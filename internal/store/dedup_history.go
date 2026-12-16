@@ -28,6 +28,16 @@ func duplicateMergePreservesHistory(ctx context.Context, q contextStatementQueri
 		if !archiveOnly {
 			continue
 		}
+		// Merging can backfill the current raw payload, but never its history.
+		var hasRawHistory bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM message_raw_history WHERE message_id = ?
+		)`, id).Scan(&hasRawHistory); err != nil {
+			return false, fmt.Errorf("check duplicate %d raw history: %w", id, err)
+		}
+		if hasRawHistory {
+			return false, nil
+		}
 		var historicalText, historicalHTML, survivorText, survivorHTML sql.NullString
 		err := q.QueryRowContext(ctx, `SELECT body_text, body_html FROM message_bodies WHERE message_id = ?`, id).
 			Scan(&historicalText, &historicalHTML)

@@ -1583,7 +1583,7 @@ CREATE TABLE IF NOT EXISTS message_raw_history (
     raw_data BYTEA NOT NULL,
     raw_format TEXT NOT NULL,
     compression TEXT,
-    replaced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    replaced_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS idx_message_raw_history_message ON message_raw_history(message_id, id);
 

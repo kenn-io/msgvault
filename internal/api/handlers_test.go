@@ -4748,39 +4748,26 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 
 func TestMessageRawVersions(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	f := storetest.New(t)
-	id := f.CreateMessage("history")
-	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	t.Cleanup(func() { _ = engine.Close() })
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:  f.Store,
-		Engine: engine,
-		Logger: testLogger(),
-	})
-	paths := []string{fmt.Sprintf("/api/v1/messages/%d", id), "/api/v1/cli/message?id=history"}
+	f := newCLIOriginalFixture(t)
+	paths := []string{fmt.Sprintf("/api/v1/messages/%d", f.withRaw), "/api/v1/cli/message?id=provider-original"}
 	read := func(path string) map[string]json.RawMessage {
 		t.Helper()
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
+		w := f.get(t, path)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var resp map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		return resp
 	}
-	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("earlier bytes"), "chat_json"))
 	for _, path := range paths {
 		assert.NotContains(t, read(path), "raw_versions")
 	}
-	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("current bytes"), "chat_json"))
+	require.NoError(t, f.st.UpsertMessageRaw(f.withRaw, []byte("Subject: Edited\r\n\r\nCurrent body")))
 	for _, path := range paths {
 		var versions []map[string]string
 		require.NoError(t, json.Unmarshal(read(path)["raw_versions"], &versions))
 		require.Len(t, versions, 1)
 		assert.Len(t, versions[0], 2)
-		assert.Equal(t, "chat_json", versions[0]["raw_format"])
+		assert.Equal(t, "mime", versions[0]["raw_format"])
 		_, err := time.Parse(time.RFC3339, versions[0]["replaced_at"])
 		assert.NoError(t, err)
 	}

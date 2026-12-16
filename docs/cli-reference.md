@@ -5587,7 +5587,9 @@ opt in to cross-source deduplication.
 
 ## delete-deduped
 
-Permanently delete dedup-hidden messages from the selected msgvault archive.
+Permanently delete hidden duplicates and their earlier raw versions from the
+selected msgvault archive. Deduplication leaves each copy's history with that
+copy. See [which copy survives](usage/deduplication.md#which-copy-survives).
 
 ```bash
 msgvault delete-deduped --batch <batch-id>

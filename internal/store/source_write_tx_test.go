@@ -422,6 +422,38 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ts":"2","v":2}`, string(raw2))
 
+	// Revert b-2 in a transaction that is already open, then abort the import.
+	// The new version and the raw overwrite must roll back together.
+	abort := errors.New("abort import")
+	err = st.WithSourceWriteTxContext(t.Context(), source.ID, func(ctx context.Context) error {
+		db := store.ReadDBContext(ctx, st.DB())
+		var beforeWrite time.Time
+		if st.IsPostgreSQL() {
+			if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&beforeWrite); err != nil {
+				return err
+			}
+		}
+		if _, err := st.PersistMessagesContext(ctx, initial[:2]); err != nil {
+			return err
+		}
+		versions, err := store.MessageRawVersionsContext(ctx, db, st.Rebind, "", ids[1])
+		if err != nil {
+			return err
+		}
+		require.Len(t, versions, 2)
+		if st.IsPostgreSQL() {
+			assert.GreaterOrEqual(t, versions[1].ReplacedAt, beforeWrite)
+		}
+		return abort
+	})
+	require.ErrorIs(t, err, abort)
+	updated, err = st.GetMessageContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Len(t, updated.RawVersions, 1)
+	raw2, err = st.GetMessageRawContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, mixed[1].RawMIME, raw2)
+
 	// b-2 must preserve is_edited=true, bump embedding_revision to 2, clear hidden_text_present, update FTS + reactions + mentions.
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT is_edited, hidden_text_present, embedding_revision FROM messages WHERE id = ?`), ids[1]).Scan(&edited2, &hidden2, &embRev2))

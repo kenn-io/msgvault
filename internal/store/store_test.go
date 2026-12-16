@@ -2,11 +2,9 @@ package store_test
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"database/sql"
 	"fmt"
-	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -911,6 +909,7 @@ func TestStore_UpsertMessageRaw_Update(t *testing.T) {
 	f := storetest.New(t)
 	id := f.CreateMessage("msg-raw-update")
 	ctx := t.Context()
+	var want [][]byte
 	for _, step := range []struct {
 		raw      string
 		versions int
@@ -918,6 +917,12 @@ func TestStore_UpsertMessageRaw_Update(t *testing.T) {
 		{"A", 0}, {"A", 0}, {"B", 1}, {"B", 1},
 		{"A", 2}, {"B", 3}, {"A", 4}, {"B", 5},
 	} {
+		if step.versions > len(want) {
+			var encoded []byte
+			require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(
+				"SELECT raw_data FROM message_raw WHERE message_id = ?"), id).Scan(&encoded))
+			want = append(want, encoded)
+		}
 		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte(step.raw)))
 		current, err := f.Store.GetMessageRawContext(ctx, id)
 		require.NoError(t, err)
@@ -932,7 +937,7 @@ func TestStore_UpsertMessageRaw_Update(t *testing.T) {
 		WHERE message_id = ? ORDER BY id`), id)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
-	var got []string
+	var got [][]byte
 	for rows.Next() {
 		var data []byte
 		var compression, format string
@@ -941,15 +946,10 @@ func TestStore_UpsertMessageRaw_Update(t *testing.T) {
 		assert.Equal(t, "mime", format)
 		assert.Equal(t, "zlib", compression)
 		assert.False(t, replaced.IsZero())
-		reader, err := zlib.NewReader(bytes.NewReader(data))
-		require.NoError(t, err)
-		plain, err := io.ReadAll(reader)
-		require.NoError(t, reader.Close())
-		require.NoError(t, err)
-		got = append(got, string(plain))
+		got = append(got, data)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, []string{"A", "B", "A", "B", "A"}, got)
+	assert.Equal(t, want, got)
 
 	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind("DELETE FROM messages WHERE id = ?"), id)
 	require.NoError(t, err)
@@ -974,15 +974,30 @@ func TestStore_UpsertMessageRaw_Representations(t *testing.T) {
 	require.Len(t, detail.RawVersions, 1)
 	assert.Equal(t, "chat_json", detail.RawVersions[0].RawFormat)
 
-	broken := f.CreateMessage("broken")
-	setRaw(t, f, broken, []byte("broken zlib"), "zlib")
-	require.NoError(t, f.Store.UpsertMessageRaw(broken, []byte("repaired")))
-	var data []byte
-	var compression string
-	require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`
-		SELECT raw_data, compression FROM message_raw_history WHERE message_id = ?`), broken).Scan(&data, &compression))
-	assert.Equal(t, "broken zlib", string(data))
-	assert.Equal(t, "zlib", compression)
+	empty := f.CreateMessage("empty")
+	setRaw(t, f, empty, []byte{}, "")
+	require.NoError(t, f.Store.UpsertMessageRaw(empty, []byte{}))
+	detail, err = f.Store.GetMessageContext(ctx, empty)
+	require.NoError(t, err)
+	assert.Empty(t, detail.RawVersions)
+
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"corrupt", []byte("broken zlib")},
+		{"longer", zlibBytes(t, bytes.Repeat([]byte("prefix"), 1<<15))},
+	} {
+		id := f.CreateMessage(tc.name)
+		setRaw(t, f, id, tc.data, "zlib")
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("prefix")))
+		var data []byte
+		var compression string
+		require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(`
+			SELECT raw_data, compression FROM message_raw_history WHERE message_id = ?`), id).Scan(&data, &compression))
+		assert.Equal(t, tc.data, data, tc.name)
+		assert.Equal(t, "zlib", compression)
+	}
 }
 
 func TestStore_UpsertMessageBody(t *testing.T) {

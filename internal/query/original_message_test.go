@@ -3,9 +3,12 @@ package query_test
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/rand"
+	"database/sql"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +60,57 @@ func TestMessageDetailRawVersions(t *testing.T) {
 	detail, err := f.Store.GetMessageContext(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, msg.RawVersions, detail.RawVersions)
+}
+
+type editBeforeBodyReader struct {
+	store.SQLReader
+
+	edit func()
+}
+
+func (r editBeforeBodyReader) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	if strings.Contains(query, "FROM message_bodies") {
+		r.edit()
+	}
+	return r.SQLReader.QueryRowContext(ctx, query, args...)
+}
+
+func TestMessageDetailRawVersionsDuringEdit(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	engine := originalEngine(f)
+	for _, path := range []string{"query", "store"} {
+		t.Run(path, func(t *testing.T) {
+			persist := func(body string) int64 {
+				t.Helper()
+				id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: path, MessageType: "email",
+					},
+					BodyText: sql.NullString{String: body, Valid: true},
+					RawMIME:  []byte("Subject: Edit\r\n\r\n" + body),
+				})
+				require.NoError(t, err)
+				return id
+			}
+			id := persist("original")
+			db := f.Store.DB()
+			ctx := store.WithReadSnapshotReaderContext(t.Context(), db, editBeforeBodyReader{
+				SQLReader: db, edit: func() { persist("edited") },
+			})
+			if path == "query" {
+				msg, err := engine.GetMessage(ctx, id)
+				require.NoError(t, err)
+				assert.Equal(t, "edited", msg.BodyText)
+				assert.Len(t, msg.RawVersions, 1)
+			} else {
+				msg, err := f.Store.GetMessageContext(ctx, id)
+				require.NoError(t, err)
+				assert.Equal(t, "edited", msg.BodyText)
+				assert.Len(t, msg.RawVersions, 1)
+			}
+		})
+	}
 }
 
 func TestReadOriginalMessage(t *testing.T) {

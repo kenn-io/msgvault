@@ -436,9 +436,6 @@ func importedRecordsFromGenerated(records []generated.ImportedRecord) []mailreco
 }
 
 func rawVersionsFromGenerated(versions []generated.MessageRawVersion) []store.MessageRawVersion {
-	if len(versions) == 0 {
-		return nil
-	}
 	out := make([]store.MessageRawVersion, len(versions))
 	for i, v := range versions {
 		out[i] = store.MessageRawVersion{RawFormat: v.RawFormat, ReplacedAt: v.ReplacedAt}

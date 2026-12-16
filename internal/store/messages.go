@@ -2316,10 +2316,13 @@ const archiveRawSQL = `
 	INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression)
 	SELECT message_id, raw_data, raw_format, compression FROM message_raw WHERE message_id = `
 
+var errRawLonger = errors.New("previous raw payload exceeds comparison limit")
+
 // Different encodings can represent identical bytes. Preserve an unreadable
 // old payload too, since overwriting it would lose the only copy.
 func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte) bool {
-	old, err := decodeMessageRaw(stored, compression)
+	// Keep the limit positive even when comparing two empty payloads.
+	old, _, err := decodeMessageRawBounded(stored, compression, int64(len(plain))+1, errRawLonger)
 	return err != nil || !bytes.Equal(old, plain)
 }
 

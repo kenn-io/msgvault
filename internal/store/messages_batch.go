@@ -694,7 +694,7 @@ func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compresse
 		  ON u.id = r.message_id
 		WHERE r.raw_data <> u.raw_data OR COALESCE(r.compression, '') <> 'zlib'`, ids, compressed)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("query stored raw payloads: %w", err)
 	}
 	defer rows.Close()
 	var changed []int64
@@ -703,7 +703,7 @@ func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compresse
 		var stored []byte
 		var compression sql.NullString
 		if err := rows.Scan(&pos, &stored, &compression); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("scan stored raw payload: %w", err)
 		}
 		if rawPayloadChanged(stored, compression, plain[pos-1]) {
 			changed = append(changed, ids[pos-1])
