@@ -80,11 +80,9 @@ func TestSlackColdMessageIdentitiesPreserveText(t *testing.T) {
 	}
 	cc := &convScope{channelID: "C_ORIGIN", convID: room, sourceID: src.ID, opts: ImportOptions{NoMedia: true}, cs: &ConvState{}}
 	msg := &Message{Type: "message", TS: "1700000000.000001", User: "USENDER", Text: "Retained <@UMENTION>", Raw: []byte(`{"type":"message","text":"Retained <@UMENTION>"}`), Reactions: []Reaction{{Name: "wave", Users: []string{"UREACTION"}}}}
-	_, err = imp.processMessage(t.Context(), cc, msg, nil, &ImportSummary{})
-	requirements.NoError(err)
+	requirements.NoError(imp.processMessage(t.Context(), cc, msg, &ImportSummary{}))
 	bot := &Message{Type: "message", TS: "1700000001.000001", BotID: "B_SYNTHETIC", Username: "Cold bot name", Text: "Retained bot text", Raw: []byte(`{"type":"message","text":"Retained bot text"}`)}
-	_, err = imp.processMessage(t.Context(), cc, bot, nil, &ImportSummary{})
-	requirements.NoError(err)
+	requirements.NoError(imp.processMessage(t.Context(), cc, bot, &ImportSummary{}))
 	var rich int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address IS NOT NULL OR COALESCE(display_name,'')<>''`).Scan(&rich))
 	assertions.Zero(rich)

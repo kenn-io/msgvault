@@ -213,7 +213,7 @@ func (imp *Importer) processBatchMessage(
 	if beforeMsg != nil {
 		beforeMsg(m)
 	}
-	if _, err := imp.processMessage(ctx, cc, m, existing, sum); err != nil {
+	if err := imp.processMessageWithExisting(ctx, cc, m, existing, sum); err != nil {
 		return err
 	}
 	if afterMsg != nil {
@@ -265,7 +265,7 @@ func (imp *Importer) persistPreparedBatch(
 		p := prepared[i]
 		if p.wasExisting {
 			existingLiveSMIDs = append(existingLiveSMIDs, p.data.Message.SourceMessageID)
-			if len(m.Files) == 0 {
+			if !cc.filesHandledExternally && len(m.Files) == 0 {
 				if id := existing[p.data.Message.SourceMessageID]; id != 0 {
 					existingNoFileIDs = append(existingNoFileIDs, id)
 				}
@@ -298,7 +298,7 @@ func (imp *Importer) persistPreparedBatch(
 		m := &chunk[i]
 		p := prepared[i]
 		msgID := ids[i]
-		if len(m.Files) > 0 || hasSlackAtt[msgID] {
+		if !cc.filesHandledExternally && (len(m.Files) > 0 || hasSlackAtt[msgID]) {
 			if err := imp.stageOrPersistMessageFiles(ctx, cc, msgID, m, sum); err != nil {
 				return err
 			}
