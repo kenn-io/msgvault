@@ -211,90 +211,59 @@ func (s *Store) HasPersonSweepChangesAfter(
 	return exists, nil
 }
 
-type briefEmailCitation struct {
-	ref     peoplesweep.EvidenceRef
-	version string
-	current bool
-}
-
-// CheckPersonSweepBriefEmails revalidates saved citations in one batch.
-// Profile refusal can retire prose without changing source support.
+// CheckPersonSweepBriefEmails aligns only the current brief against the
+// archive. Local validation is independent of permission to send a new packet.
 func (s *Store) CheckPersonSweepBriefEmails(
-	ctx context.Context, personID int64, version int, now time.Time, allowed bool,
+	ctx context.Context, personID int64, version int,
 ) (peoplesweep.BriefEmailCheck, error) {
 	var check peoplesweep.BriefEmailCheck
-	citations, err := s.briefEmailCitations(ctx, personID, version, now)
-	if err != nil || len(citations) == 0 {
-		return check, err
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+		SELECT evidence.source_ref, evidence.evidence_key, evidence.source_version
+		FROM person_briefs b
+		JOIN person_brief_evidence pointer ON pointer.brief_id = b.id
+		JOIN person_fact_evidence evidence ON evidence.id = pointer.evidence_id
+		WHERE b.person_id = ? AND b.version = ? AND b.status = ? AND evidence.source_version LIKE ?`),
+		personID, version, PersonBriefStatusCurrent, briefEmailVersionFamily+"%")
+	if err != nil {
+		return check, fmt.Errorf("read brief email citations: %w", err)
 	}
+	defer func() { _ = rows.Close() }()
 	pins := peoplesweep.BriefEmailPins(ctx)
+	citations := make(map[string]string)
 	var ids []int64
-	for _, item := range citations {
-		check.CurrentCitesEmail = check.CurrentCitesEmail || item.current
-		if len(pins[item.ref.SourceID]) > 0 {
-			ids = append(ids, item.ref.MessageID)
+	for rows.Next() {
+		var sourceRef, key, sourceVersion string
+		if err := rows.Scan(&sourceRef, &key, &sourceVersion); err != nil {
+			return check, err
+		}
+		if !strings.HasPrefix(sourceVersion, briefEmailVersionPrefix) {
+			return check, errors.New("unsupported verified email evidence version")
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
+		if err != nil {
+			return check, err
+		}
+		citations[key] = sourceVersion
+		if len(pins[ref.SourceID]) > 0 {
+			ids = append(ids, ref.MessageID)
 		}
 	}
-	if !allowed {
-		return check, nil
+	if err := rows.Err(); err != nil {
+		return check, err
 	}
+	check.CurrentCitesEmail = len(citations) > 0
 	aligned, err := s.alignedBriefEmailKeys(ctx, personID, ids)
 	if err != nil {
 		return check, err
 	}
-	for key, item := range citations {
+	for key, sourceVersion := range citations {
 		if !aligned[key] {
-			check.RetireCurrent = check.RetireCurrent || item.current
 			check.Withdrawn = append(check.Withdrawn, personfacts.EvidenceStatusChange{
-				EvidenceKey: key, SourceVersion: item.version, Reason: personfacts.EvidenceStatusScopeUnlinked,
+				EvidenceKey: key, SourceVersion: sourceVersion, Reason: personfacts.EvidenceStatusScopeUnlinked,
 			})
 		}
 	}
 	return check, nil
-}
-
-// Always check the latest and preceding version. Rotate through older
-// versions by UTC day so a long history never requires an unbounded scan.
-func (s *Store) briefEmailCitations(
-	ctx context.Context, personID int64, version int, now time.Time,
-) (map[string]briefEmailCitation, error) {
-	older := 0
-	if version > 2 {
-		older = 1 + int(now.Unix()/86400%int64(version-2))
-	}
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT b.status, evidence.source_ref, evidence.evidence_key, evidence.source_version,
-		       `+personBriefEvidenceSupportSQL+`
-		FROM person_briefs b
-		JOIN person_brief_evidence pointer ON pointer.brief_id = b.id
-		JOIN person_fact_evidence evidence ON evidence.id = pointer.evidence_id
-		WHERE b.person_id = ? AND b.version IN (?, ?, ?) AND evidence.source_version LIKE ?`),
-		personID, version, version-1, older, briefEmailVersionFamily+"%")
-	if err != nil {
-		return nil, fmt.Errorf("read brief email citations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	citations := make(map[string]briefEmailCitation)
-	for rows.Next() {
-		var status, sourceRef, key, sourceVersion string
-		var supported sql.NullBool
-		if err := rows.Scan(&status, &sourceRef, &key, &sourceVersion, &supported); err != nil {
-			return nil, err
-		}
-		if !strings.HasPrefix(sourceVersion, briefEmailVersionPrefix) {
-			return nil, errors.New("unsupported verified email evidence version")
-		}
-		current := status == PersonBriefStatusCurrent
-		if !current && supported.Valid && !supported.Bool {
-			continue
-		}
-		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
-		if err != nil {
-			return nil, err
-		}
-		citations[key] = briefEmailCitation{ref: ref, version: sourceVersion, current: current || citations[key].current}
-	}
-	return citations, rows.Err()
 }
 
 // Rebuild the same immutable evidence keys used at apply. Packet IDs omit
@@ -324,11 +293,11 @@ func (s *Store) alignedBriefEmailKeys(ctx context.Context, personID int64, ids [
 	return aligned, nil
 }
 
-// ApplyPersonSweepBriefWithdrawal records lost support under the person
-// lease. Only loss affecting the current version also retires its prose.
+// ApplyPersonSweepBriefWithdrawal retires the current brief and records
+// any lost email support under the same person lease.
 func (s *Store) ApplyPersonSweepBriefWithdrawal(
 	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time,
-	retire bool, changes []personfacts.EvidenceStatusChange,
+	changes []personfacts.EvidenceStatusChange,
 ) error {
 	if expectedVersion <= 0 || at.IsZero() {
 		return errors.New("retire person brief requires a version and timestamp")
@@ -347,15 +316,10 @@ func (s *Store) ApplyPersonSweepBriefWithdrawal(
 			}
 		}
 		var briefID, generationID int64
-		if retire {
-			err = tx.QueryRowContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
-				WHERE person_id = ? AND version = ? AND status = ? RETURNING id, generation_id`,
-				PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent).
-				Scan(&briefID, &generationID)
-		} else {
-			err = tx.QueryRowContext(ctx, `SELECT id, generation_id FROM person_briefs
-				WHERE person_id = ? AND version = ?`, lease.PersonID, expectedVersion).Scan(&briefID, &generationID)
-		}
+		err = tx.QueryRowContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
+			WHERE person_id = ? AND version = ? AND status = ? RETURNING id, generation_id`,
+			PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent).
+			Scan(&briefID, &generationID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("current person brief changed before event retirement")
 		}

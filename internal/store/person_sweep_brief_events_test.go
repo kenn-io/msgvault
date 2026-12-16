@@ -299,14 +299,14 @@ func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NotNil(lease)
-	require.Error(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 2, *now, true, nil))
+	require.Error(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 2, *now, nil))
 	stale := *lease
 	stale.Fence++
-	require.ErrorIs(st.ApplyPersonSweepBriefWithdrawal(t.Context(), stale, 1, *now, true, nil), peoplesweep.ErrLeaseLost)
+	require.ErrorIs(st.ApplyPersonSweepBriefWithdrawal(t.Context(), stale, 1, *now, nil), peoplesweep.ErrLeaseLost)
 	current, err := st.GetPersonBriefContext(t.Context(), person, 0)
 	require.NoError(err)
 	assert.Equal(1, current.Version)
-	require.NoError(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 1, *now, true, nil))
+	require.NoError(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 1, *now, nil))
 	_, err = st.GetPersonBriefContext(t.Context(), person, 0)
 	require.ErrorIs(err, store.ErrPersonBriefNotFound)
 }

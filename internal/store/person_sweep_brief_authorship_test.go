@@ -5,14 +5,20 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/email"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -459,11 +465,11 @@ func TestPersonSweepBriefVerifiedEmailHistory(t *testing.T) {
 	require.Equal(t, 2, current.Version)
 	delete(f.worker.SenderAuthPins, first.Source.ID)
 	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
-	for _, brief := range []*store.PersonBrief{original, current} {
-		pointers, err := st.ListPersonBriefEvidenceContext(ctx, brief.ID)
-		require.NoError(t, err)
-		require.Len(t, pointers, 1)
-		assert.Equal(t, brief.ID == current.ID, pointers[0].Supported, "version %d", brief.Version)
+	versions := briefEmailVersions(t, f)
+	require.Len(t, versions, 2)
+	for _, brief := range versions {
+		require.Len(t, brief.Evidence, 1)
+		assert.Equal(t, brief.Version == current.Version, brief.Evidence[0].Supported, "version %d", brief.Version)
 	}
 	stillCurrent, err := st.GetPersonBriefContext(ctx, person, 0)
 	require.NoError(t, err)
@@ -472,7 +478,7 @@ func TestPersonSweepBriefVerifiedEmailHistory(t *testing.T) {
 }
 
 func TestPersonSweepBriefVerifiedEmailRetirement(t *testing.T) {
-	for _, reason := range []string{"budget", "provider", "profile"} {
+	for _, reason := range []string{"budget", "provider", "profile", "profile and unpin"} {
 		t.Run(reason, func(t *testing.T) {
 			ctx := t.Context()
 			f, mail := singleEmailBriefFixture(t)
@@ -491,7 +497,7 @@ func TestPersonSweepBriefVerifiedEmailRetirement(t *testing.T) {
 				f.runner.briefErr = &peoplesweep.ProviderError{StatusCode: 503}
 				failure = peoplesweep.FailureProviderHTTP
 				wantCalls++
-			case "profile":
+			case "profile", "profile and unpin":
 				provider := f.worker.Config.Providers["default"]
 				provider.AllowSensitive = false
 				f.worker.Config.Providers["default"] = provider
@@ -523,24 +529,102 @@ func TestPersonSweepBriefVerifiedEmailRetirement(t *testing.T) {
 	}
 }
 
-func TestPersonSweepBriefVerifiedEmailBoundedHistory(t *testing.T) {
+func briefEmailVersions(t *testing.T, f briefWorkerEndToEndFixture) []api.PersonBrief {
+	t.Helper()
+	cfg := &config.Config{}
+	cfg.People.Sweep = f.worker.Config
+	for id, pins := range f.worker.SenderAuthPins {
+		cfg.SenderAuth.Sources = append(cfg.SenderAuth.Sources, config.SenderAuthSource{
+			SourceID: id, TrustedAuthservIDs: pins,
+		})
+	}
+	server := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: f.journal.store, Logger: slog.New(slog.DiscardHandler),
+	})
+	t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
+	path := fmt.Sprintf("/api/v1/people/%d/brief/versions", f.journal.alicePersonID)
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var history api.PersonBriefVersionsResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &history))
+	return history.Versions
+}
+
+func TestPersonSweepBriefVerifiedEmailWeeklyHistory(t *testing.T) {
+	f, first := singleEmailBriefFixture(t)
+	second := briefMailbox(t, f.journal.store, "second")
+	f.worker.SenderAuthPins[second.Source.ID] = []string{"mx.example.test"}
+	now := f.now
+	f.worker.Clock = func() time.Time { return now }
+	for i := range 9 {
+		mail := first
+		if i >= 7 {
+			mail = second
+		}
+		persistBriefEmail(mail, "alice@example.test", fmt.Sprintf("Update %d", i), briefDMARCPass, now)
+		runStoreEvent(t, f, peoplesweep.BriefModeForce)
+		now = now.AddDate(0, 0, 7)
+	}
+	delete(f.worker.SenderAuthPins, first.Source.ID)
+	for range 2 {
+		runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+		now = now.AddDate(0, 0, 7)
+	}
+	versions := briefEmailVersions(t, f)
+	require.Len(t, versions, 9)
+	for _, version := range versions {
+		require.Len(t, version.Evidence, 1)
+		assert.Equal(t, version.Version > 7, version.Evidence[0].Supported, "version %d", version.Version)
+	}
+	f.worker.SenderAuthPins[first.Source.ID] = []string{"replacement.example.test"}
+	assert.False(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
+	f.worker.SenderAuthPins[first.Source.ID] = []string{"MX.EXAMPLE.TEST"}
+	assert.True(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
+	f.worker.Config.Brief.VerifiedEmail = false
+	assert.False(t, briefEmailVersions(t, f)[8].Evidence[0].Supported)
+	assert.Equal(t, 9, f.runner.briefRequests)
+}
+
+func TestPersonSweepBriefVerifiedEmailParticipantMerge(t *testing.T) {
+	ctx := t.Context()
 	f, mail := singleEmailBriefFixture(t)
 	st, person := f.journal.store, f.journal.alicePersonID
-	for i := range 4 {
-		persistBriefEmail(mail, "alice@example.test", fmt.Sprintf("Update %d", i), briefDMARCPass, f.now.Add(time.Duration(i)*time.Minute))
-		runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	// The surviving address needs its own observed envelope to be displayed.
+	persistBriefEmail(mail, "other@example.test", "Earlier", "", f.now.Add(-time.Hour))
+	message := persistBriefEmail(mail, "alice@example.test", "Monday", briefDMARCPass, f.now)
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	first, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	other := mail.EnsureParticipant("other@example.test", "Other", "example.test")
+	require.NoError(t, st.MergeParticipantsContext(ctx, f.journal.aliceID, other))
+	displayed, err := st.GetMessageContext(ctx, message)
+	require.NoError(t, err)
+	require.Equal(t, "other@example.test", displayed.FromEmail)
+	block, err := st.MessageHeaderBlockContext(ctx, message)
+	require.NoError(t, err)
+	require.True(t, senderauth.Evaluate(block, f.worker.SenderAuthPins[mail.Source.ID], displayed.FromEmail).Verified)
+
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	pointers, err := st.ListPersonBriefEvidenceContext(ctx, first.ID)
+	require.NoError(t, err)
+	require.Len(t, pointers, 1)
+	assert.False(t, pointers[0].Supported)
+	require.Len(t, f.runner.briefPackets, 2)
+	packet, err := json.Marshal(f.runner.briefPackets[1])
+	require.NoError(t, err)
+	assert.NotContains(t, string(packet), "Monday")
+}
+
+func TestPersonSweepBriefVerifiedEmailSenderChangeAtApply(t *testing.T) {
+	f, mail := singleEmailBriefFixture(t)
+	message := persistBriefEmail(mail, "alice@example.test", "Monday", briefDMARCPass, f.now)
+	f.runner.afterBrief = func() {
+		raw := email.NewMessage().From("bob@example.test").Header("Authentication-Results", briefDMARCPass).CRLF().Bytes()
+		require.NoError(t, f.journal.store.UpsertMessageRawWithFormatContext(t.Context(), message, raw, "mime"))
 	}
-	// Without pins all versions need withdrawal. Each check covers the
-	// latest two plus one older version, rotating across successive days.
-	keys := make(map[string]bool)
-	for day := range 2 {
-		check, err := st.CheckPersonSweepBriefEmails(t.Context(), person, 4, f.now.AddDate(0, 0, day), true)
-		require.NoError(t, err)
-		assert.True(t, check.RetireCurrent)
-		require.Len(t, check.Withdrawn, 3)
-		for _, change := range check.Withdrawn {
-			keys[change.EvidenceKey] = true
-		}
-	}
-	assert.Len(t, keys, 4)
+	result := runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	require.Len(t, result.People, 1)
+	assert.NotEmpty(t, result.People[0].BriefFailureClass)
+	assert.Zero(t, result.People[0].BriefVersion)
 }

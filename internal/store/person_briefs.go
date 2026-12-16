@@ -130,6 +130,11 @@ type PersonBriefEvidencePointer struct {
 	Supported        bool      `json:"evidence_supported"`
 }
 
+// IsVerifiedEmail reports whether this citation depends on a receiver pin.
+func (p PersonBriefEvidencePointer) IsVerifiedEmail() bool {
+	return strings.HasPrefix(p.sourceVersion, briefEmailVersionFamily)
+}
+
 // PersonBriefEligibility is one enrolled and tracked person with the metadata a
 // scheduler needs to decide whether a new brief is due. Version is zero when the
 // person has no brief yet; otherwise the fields describe the latest version,

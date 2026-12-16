@@ -1283,7 +1283,9 @@ For older versions, when citation order cannot be accounted for exactly,
 `evidence_ordinals` is empty and a client falls back to the whole `evidence`
 array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
-later status event invalidates an item's source. `dropped_item_count` counts the
+later status event invalidates an item's source. Email citations also report
+`false` in any version if verified email is off or the receiver is no longer
+pinned for that source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,

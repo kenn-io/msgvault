@@ -362,6 +362,8 @@ stay excluded. See the [brief guide](usage/people-briefs.md) for enrollment.
 To include email, set `verified_email = true` and
 [pin the receiving server](#sender-authentication) for each trusted email
 source. The receiver must report a DMARC pass for the sender's domain.
+The message's `From` address must also match the archived sender's address.
+Briefs ignore differences in letter case but keep plus tags distinct.
 **DMARC verifies the domain only.** Another sender on a shared domain could
 pass this check while using the person's address. Only enable this option if
 you trust other senders on those domains.

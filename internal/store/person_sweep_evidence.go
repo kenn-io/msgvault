@@ -436,7 +436,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 			if err != nil && !errors.As(err, new(messageHeaderDecodeError)) {
 				return nil, nil, fmt.Errorf("read person brief email headers: %w", err)
 			}
-			if err == nil && senderauth.Evaluate(block, trusted, row.from).Verified {
+			if err == nil && senderauth.VerifiedMailbox(block, trusted, row.from) {
 				authenticated = true
 				versionPrefix = briefEmailVersionPrefix
 				// Snippets are made before quote removal and can consist

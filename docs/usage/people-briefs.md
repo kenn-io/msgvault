@@ -17,17 +17,20 @@ replies stay excluded.
 To generate a brief for an email-only contact, [enable `verified_email` and
 pin a receiving server](../configuration.md#peoplesweepbrief). This sends
 eligible email text to your selected provider for briefs only. Profile
-extraction stays unchanged. The receiver verifies the domain only, so another
-sender on a shared domain could pass the same check.
+extraction stays unchanged. The message's `From` address must match the
+archived sender's address. The receiver verifies only the domain, so another
+sender on a shared domain could pass the check using the same address.
 
 Email is off by default. Mail from unpinned sources stays out. Messages that
 fail verification can use up the candidate limit, leaving a shorter brief or
-no eligible evidence. If you remove a required pin or turn off verified email,
-restart the daemon. The next sweep retires affected current briefs and keeps
-their history. It checks email citations in the latest two versions and one
-older version that rotates each UTC day. Older citations can therefore take
-several sweeps to show lost support. A change confined to history does not
-trigger generation.
+no eligible evidence.
+
+Restart the daemon after removing or replacing a pin or turning off verified
+email. When you read a brief or its history, citations that need a missing
+pin or a disabled setting appear unsupported. The next sweep rechecks the
+current brief locally and retires it if a citation has lost support, even
+when the provider profile blocks generation. A change confined to history
+does not trigger generation.
 
 Enabling `verified_email` or adding a pin takes effect after a restart. An
 existing chat-only brief picks up eligible email on its next qualifying

@@ -93,11 +93,11 @@ type briefRetireCall struct {
 	at      time.Time
 }
 
-func (*briefFakeStore) CheckPersonSweepBriefEmails(context.Context, int64, int, time.Time, bool) (BriefEmailCheck, error) {
+func (*briefFakeStore) CheckPersonSweepBriefEmails(context.Context, int64, int) (BriefEmailCheck, error) {
 	return BriefEmailCheck{}, nil
 }
 
-func (s *briefFakeStore) ApplyPersonSweepBriefWithdrawal(_ context.Context, lease Lease, version int, at time.Time, _ bool, _ []personfacts.EvidenceStatusChange) error {
+func (s *briefFakeStore) ApplyPersonSweepBriefWithdrawal(_ context.Context, lease Lease, version int, at time.Time, _ []personfacts.EvidenceStatusChange) error {
 	s.retireCalls = append(s.retireCalls, briefRetireCall{lease: lease, version: version, at: at})
 	return s.retireErr
 }

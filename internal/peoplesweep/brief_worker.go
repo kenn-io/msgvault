@@ -82,11 +82,9 @@ var (
 	ErrPersonBriefBusy = errors.New("person brief is held by another worker")
 )
 
-// BriefEmailCheck separates loss of support in history from a change
-// that requires withdrawing the current paragraph.
+// BriefEmailCheck distinguishes a policy retirement from loss of evidence.
 type BriefEmailCheck struct {
 	CurrentCitesEmail bool
-	RetireCurrent     bool
 	Withdrawn         []personfacts.EvidenceStatusChange
 }
 
@@ -127,8 +125,8 @@ type BriefStore interface {
 	// LatestPersonSweepChangeSequence is the archive's commit high water, which
 	// the brief records as its window's through_sequence.
 	LatestPersonSweepChangeSequence(ctx context.Context) (int64, error)
-	CheckPersonSweepBriefEmails(ctx context.Context, personID int64, version int, now time.Time, allowed bool) (BriefEmailCheck, error)
-	ApplyPersonSweepBriefWithdrawal(ctx context.Context, lease Lease, version int, at time.Time, retire bool, changes []personfacts.EvidenceStatusChange) error
+	CheckPersonSweepBriefEmails(ctx context.Context, personID int64, version int) (BriefEmailCheck, error)
+	ApplyPersonSweepBriefWithdrawal(ctx context.Context, lease Lease, version int, at time.Time, changes []personfacts.EvidenceStatusChange) error
 	// EnsurePersonSweepWork publishes work even when extraction is caught up.
 	// forceAvailable clears retry backoff for an explicit generation request;
 	// automatic scheduling preserves it. Untracked people return false.
@@ -185,7 +183,6 @@ type briefPlan struct {
 	priorEventMemoryVersion int
 	retireOnly              bool
 	emailCheck              BriefEmailCheck
-	version                 int
 }
 
 // planPersonBrief decides whether this attempt should append a brief call. It
@@ -212,12 +209,11 @@ func (w *Worker) planPersonBrief(
 	if !enrolled {
 		return briefPlan{}, nil
 	}
-	// A refused profile needs no archive reads to withdraw its events or email.
 	profileAllowed := profile.AllowSensitive && len(briefWindowLanes(profile.AllowedSources)) > 0
-	plan := briefPlan{version: eligibility.Version, previous: eligibility.Boundary, asOf: now.UTC()}
-	if eligibility.Version > 0 {
+	plan := briefPlan{previous: eligibility.Boundary, asOf: now.UTC()}
+	if eligibility.Status == BriefStatusCurrent {
 		plan.emailCheck, err = w.Brief.CheckPersonSweepBriefEmails(
-			withBriefEmailPins(ctx, w.briefEmailPins()), personID, eligibility.Version, now, profileAllowed)
+			withBriefEmailPins(ctx, w.briefEmailPins()), personID, eligibility.Version)
 		if err != nil {
 			return preflightFailure(err)
 		}
@@ -235,7 +231,7 @@ func (w *Worker) planPersonBrief(
 		return preflightFailure(err)
 	}
 	plan.throughSequence = through
-	if plan.emailCheck.RetireCurrent {
+	if len(plan.emailCheck.Withdrawn) > 0 {
 		// Withdraw stale prose immediately. A replacement bypasses cadence
 		// and min_interval, but runBriefCall still reserves provider budget.
 		plan.retireVersion = eligibility.Version
@@ -584,7 +580,7 @@ func (w *Worker) runBriefCall(
 				if buildErr != nil {
 					if errors.Is(buildErr, ErrEmptyBrief) && parsed.DroppedItemCount == 0 &&
 						call.plan.retireVersion > 0 && briefEventMemoryChanged(call.plan, window) {
-						if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, call.plan.retireVersion, call.resolvedAt, true, nil); err != nil {
+						if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, call.plan.retireVersion, call.resolvedAt, nil); err != nil {
 							return nil, briefFailureClass(err), lease, briefFatalError(ctx, err)
 						}
 					}

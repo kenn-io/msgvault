@@ -25,16 +25,35 @@ type Verdict struct {
 
 // Evaluate reads only the topmost Authentication-Results header.
 func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
+	verdict, _ := evaluate(block, trusted, displayedFrom)
+	return verdict
+}
+
+// VerifiedMailbox also requires the archived From address to match the
+// participant receiving authorship. DMARC alone only checks the domain.
+func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool {
+	verdict, from := evaluate(block, trusted, displayedFrom)
+	if !verdict.Verified {
+		return false
+	}
+	// The verdict already compares IDNA domains. Match local parts as
+	// ingest does, preserving aliases, plus tags and embedded @ signs.
+	local, _, _ := strings.CutLast(from, "@")
+	displayed, _, _ := strings.CutLast(displayedFrom, "@")
+	return local != "" && strings.ToLower(local) == strings.ToLower(displayed)
+}
+
+func evaluate(block []byte, trusted []string, displayedFrom string) (*Verdict, string) {
 	verdict := &Verdict{}
 	// Keep headers parsed before a malformed line in an archived message.
 	headers, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
 	cleaned, ok := cleanResults(headers.Get("Authentication-Results"))
 	if !ok || cleaned == "" {
-		return verdict
+		return verdict, ""
 	}
 	id, results, err := authres.Parse(cleaned)
 	if err != nil {
-		return verdict
+		return verdict, ""
 	}
 	pinned := false
 	for _, pin := range trusted {
@@ -44,7 +63,7 @@ func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
 		}
 	}
 	if !pinned {
-		return verdict
+		return verdict, ""
 	}
 	verdict.AuthservID = id
 	seenSPF, seenDKIM, seenDMARC := false, false, false
@@ -77,8 +96,9 @@ func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
 		displayedDomain, displayedErr := idna.Lookup.ToASCII(mime.ExtractDomain(displayedFrom))
 		verdict.Verified = domainErr == nil && reportedErr == nil && displayedErr == nil &&
 			verdict.DMARC == "pass" && domain != "" && strings.EqualFold(reportedDomain, domain) && strings.EqualFold(domain, displayedDomain)
+		return verdict, from[0].Address
 	}
-	return verdict
+	return verdict, ""
 }
 
 // authres splits on semicolons and whitespace without recognizing quoted values.

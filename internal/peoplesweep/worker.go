@@ -598,9 +598,9 @@ func (w *Worker) runPerson(
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
-	if plan.retireVersion > 0 || len(plan.emailCheck.Withdrawn) > 0 {
-		retire := plan.retireOnly || plan.emailCheck.RetireCurrent
-		if !retire && plan.retireVersion > 0 {
+	if plan.retireVersion > 0 {
+		retire := plan.retireOnly || len(plan.emailCheck.Withdrawn) > 0
+		if !retire {
 			window, windowErr := BuildBriefWindow(ctx, w.Archive,
 				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
 			if windowErr != nil && !errors.Is(windowErr, ErrNoBriefEvidence) {
@@ -617,15 +617,15 @@ func (w *Worker) runPerson(
 				}
 			}
 		}
-		if retire || len(plan.emailCheck.Withdrawn) > 0 {
-			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.version, resolvedAt, retire, plan.emailCheck.Withdrawn); err != nil {
+		if retire {
+			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.retireVersion, resolvedAt, plan.emailCheck.Withdrawn); err != nil {
 				if fatal := briefFatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = err, true
-			} else if retire {
+			} else {
 				plan.retireVersion = 0
-				plan.run = plan.emailCheck.RetireCurrent
+				plan.run = !plan.retireOnly && len(plan.emailCheck.Withdrawn) > 0
 			}
 		}
 	}
@@ -1331,7 +1331,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 					return fmt.Errorf("plan person %d brief work: %w", personID, err)
 				}
 				withdraw := plan.retireOnly || len(plan.emailCheck.Withdrawn) > 0
-				if plan.run || plan.retireVersion > 0 || withdraw {
+				if plan.run || plan.retireVersion > 0 {
 					// An enrolled person with no admissible text never produces a
 					// version. Check the bounded window before publishing work so
 					// such a person does not repeat backstop extraction every tick.
