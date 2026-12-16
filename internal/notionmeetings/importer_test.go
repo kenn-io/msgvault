@@ -915,37 +915,12 @@ func TestImporterStopsAndReopensExpiredTranscriptRetry(t *testing.T) {
 	assert.Contains(body, "Transcript arrived after expiry.")
 }
 
-func TestImporterMigratesPendingRetryDeadlineFromVersionOneCursor(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st, source, imp := newImporterFixture(t)
-	meeting := hydrationMeeting()
-	meeting.MeetingNotes.CalendarEvent.EndTime = ""
-	source.query.Results = []MeetingNote{meeting}
-	empty := paragraph("transcript-1", "", false)
-	source.blocks["transcript-1"] = &empty
-	source.markdown.Markdown = "# Weekly planning"
-
-	sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
-	require.NoError(err)
-	syncID, err := st.StartSync(sourceRecord.ID, SourceType)
-	require.NoError(err)
-	require.NoError(st.CompleteSync(syncID, `{"version":1,"last_query_at":"2026-08-29T12:00:00Z","known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}],"coverage":{"has_more":false,"returned":1}}`))
-
-	imp.now = func() time.Time { return time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC) }
-	summary, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-	require.NoError(err)
-	state := lastNotionState(t, st, summary.SourceID)
-	assert.Empty(state.Pending)
-	assert.Equal("2026-08-31T12:00:00Z", lastTranscriptRetryUntil(t, st, summary.SourceID)["meeting-1"])
-}
-
 func TestSyncStateValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, cursor, wantErr string
 	}{
 		{"valid incomplete", `{"version":2,"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z","incomplete":true}]}`, ""},
-		{"invalid transcript retry deadline", `{"version":1,"known":{},"transcript_retry_until":{"meeting-1":"not-a-time"}}`, `transcript retry deadline "meeting-1" is invalid`},
+		{"invalid transcript retry deadline", `{"version":2,"known":{},"transcript_retry_until":{"meeting-1":"not-a-time"}}`, `transcript retry deadline "meeting-1" is invalid`},
 		{"future version", `{"version":3}`, "unsupported Notion sync cursor version 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -963,23 +938,253 @@ func TestSyncStateValidation(t *testing.T) {
 	}
 }
 
-func TestImporterMigratesVersionOneCheckpointOnFailure(t *testing.T) {
+func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	st, source, imp := newImporterFixture(t)
 	sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
 	require.NoError(t, err)
 	run, err := st.StartSync(sourceRecord.ID, SourceType)
 	require.NoError(t, err)
-	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`}))
+	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":2,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`}))
 	source.queryErr = errors.New("query failed")
 	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
 	require.ErrorContains(t, err, "query failed")
 	checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), sourceRecord.ID, SourceType)
 	require.NoError(t, err)
+	require.NotEqual(t, run, checkpoint.ID)
 	var state syncState
 	require.NoError(t, json.Unmarshal([]byte(checkpoint.CursorBefore.String), &state))
-	assert.Equal(t, 2, state.Version)
 	require.Len(t, state.Pending, 1)
 	assert.Equal(t, "meeting-1", state.Pending[0].BlockID)
+}
+
+func TestImporterRescansVersionOneCursors(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		for _, full := range []bool{false, true} {
+			for _, visible := range []bool{false, true} {
+				t.Run(fmt.Sprintf("checkpoint=%t/full=%t/visible=%t", checkpoint, full, visible), func(t *testing.T) {
+					st, source, imp := newImporterFixture(t)
+					first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+					require.NoError(t, err)
+					var messageID int64
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'meeting-1'`).Scan(&messageID))
+					body, err := st.GetMessageBodyText(t.Context(), messageID)
+					require.NoError(t, err)
+					state := lastNotionState(t, st, first.SourceID)
+					state.Version = 1
+					state.Pending = []pendingTranscript{{BlockID: "outside-window", NextAttemptAt: "2026-08-29T11:00:00Z", RetryUntil: "2026-08-31T12:00:00Z"}}
+					state.TranscriptRetryUntil = map[string]string{"outside-window": "2026-08-31T12:00:00Z"}
+					cursor, err := state.marshal()
+					require.NoError(t, err)
+					run, err := st.StartSync(first.SourceID, SourceType)
+					require.NoError(t, err)
+					if checkpoint {
+						require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+					} else {
+						require.NoError(t, st.CompleteSync(run, cursor))
+					}
+					if !visible {
+						source.query.Results = nil
+					}
+					second, err := imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: full})
+					require.NoError(t, err)
+					assert.Zero(t, second.MaintenanceRetries)
+					if visible {
+						assert.Equal(t, int64(1), second.MeetingsUpdated)
+					}
+					after, err := st.GetMessageBodyText(t.Context(), messageID)
+					require.NoError(t, err)
+					assert.Equal(t, body, after)
+					state = lastNotionState(t, st, first.SourceID)
+					assert.Equal(t, syncStateVersion, state.Version)
+					assert.Empty(t, state.Pending)
+					assert.NotContains(t, state.TranscriptRetryUntil, "outside-window")
+				})
+			}
+		}
+	}
+}
+
+func TestImporterVersionOneRescanSurvivesFailure(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
+			st, source, imp := newImporterFixture(t)
+			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			state := lastNotionState(t, st, first.SourceID)
+			state.Version = 1
+			cursor, err := state.marshal()
+			require.NoError(t, err)
+			run, err := st.StartSync(first.SourceID, SourceType)
+			require.NoError(t, err)
+			if checkpoint {
+				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+			} else {
+				require.NoError(t, st.CompleteSync(run, cursor))
+			}
+			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+			require.NoError(t, err)
+			source.blockErrs = map[string]error{"summary-1": errors.New("provider failed")}
+			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.Error(t, err)
+			source.blockErrs = nil
+			recovered, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), recovered.MeetingsUpdated)
+			var body string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+			assert.NotEmpty(t, body)
+		})
+	}
+}
+
+func TestImporterVersionOneFailedRescanKeepsNewRetries(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
+			st, source, imp := newImporterFixture(t)
+			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			state := lastNotionState(t, st, first.SourceID)
+			state.Version = 1
+			cursor, err := state.marshal()
+			require.NoError(t, err)
+			run, err := st.StartSync(first.SourceID, SourceType)
+			require.NoError(t, err)
+			if checkpoint {
+				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+			} else {
+				require.NoError(t, st.CompleteSync(run, cursor))
+			}
+
+			second := hydrationMeeting()
+			second.ID = "meeting-2"
+			second.MeetingNotes.Children.SummaryBlockID = "summary-2"
+			raw, err := json.Marshal(second)
+			require.NoError(t, err)
+			source.blocks["meeting-2"] = &Block{Object: "block", ID: "meeting-2", Type: "meeting_notes", Raw: raw}
+			source.query.Results = []MeetingNote{hydrationMeeting(), second}
+			source.blockErrs = map[string]error{
+				"summary-1": &APIError{Kind: ErrRateLimited, Status: 429},
+				"summary-2": errors.New("provider failed"),
+			}
+			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.Error(t, err)
+
+			source.query.Results = []MeetingNote{second}
+			source.blockErrs = nil
+			summary := paragraph("summary-2", "Second summary", false)
+			source.blocks["summary-2"] = &summary
+			imp.now = func() time.Time { return time.Date(2026, 8, 29, 19, 0, 0, 0, time.UTC) }
+			recovered, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), recovered.MaintenanceRetries)
+			assert.Empty(t, lastNotionState(t, st, first.SourceID).Pending)
+		})
+	}
+}
+
+func TestImporterVersionOneRescanCheckpointKeepsNewRetries(t *testing.T) {
+	st, source, imp := newImporterFixture(t)
+	first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.NoError(t, err)
+	state := lastNotionState(t, st, first.SourceID)
+	state.Version = 1
+	cursor, err := state.marshal()
+	require.NoError(t, err)
+	run, err := st.StartSync(first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(run, cursor))
+
+	source.blockErrs = map[string]error{"summary-1": &APIError{Kind: ErrRateLimited, Status: 429}}
+	remove := failNotionSyncWrite(t, st, "status", "NEW.status IN ('completed', 'failed')")
+	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.ErrorContains(t, err, "forced final write failure")
+	remove()
+
+	source.query.Results = nil
+	source.blockErrs = nil
+	summary := paragraph("summary-1", "Recovered summary.", false)
+	source.blocks["summary-1"] = &summary
+	imp.now = func() time.Time { return time.Date(2026, 8, 29, 19, 0, 0, 0, time.UTC) }
+	recovered, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), recovered.MaintenanceRetries)
+	var body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+	assert.Contains(t, body, "Recovered summary.")
+}
+
+func TestImporterVersionOneRescanIncludesFilteredMeetings(t *testing.T) {
+	for _, filter := range []string{"limit", "created after"} {
+		t.Run(filter, func(t *testing.T) {
+			st, source, imp := newImporterFixture(t)
+			second := hydrationMeeting()
+			second.ID = "meeting-2"
+			raw, err := json.Marshal(second)
+			require.NoError(t, err)
+			source.blocks["meeting-2"] = &Block{Object: "block", ID: "meeting-2", Type: "meeting_notes", Raw: raw}
+			source.query.Results = []MeetingNote{hydrationMeeting(), second}
+			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			state := lastNotionState(t, st, first.SourceID)
+			state.Version = 1
+			cursor, err := state.marshal()
+			require.NoError(t, err)
+			run, err := st.StartSync(first.SourceID, SourceType)
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSync(run, cursor))
+			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'meeting-2')`)
+			require.NoError(t, err)
+			opts := ImportOptions{Identifier: "work"}
+			var progress []string
+			opts.Progress = func(message string) { progress = append(progress, message) }
+			flag := "--limit"
+			if filter == "limit" {
+				opts.Limit = 1
+			} else {
+				opts.CreatedAfter = time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+				flag = "--after"
+			}
+			rescan, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, int64(2), rescan.MeetingsProcessed)
+			assert.Contains(t, strings.Join(progress, "\n"), "ignoring "+flag)
+			var body string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'meeting-2')`).Scan(&body))
+			assert.NotEmpty(t, body)
+		})
+	}
+}
+
+func TestImporterRejectsUnsupportedCursors(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		for _, full := range []bool{false, true} {
+			t.Run(fmt.Sprintf("checkpoint=%t/full=%t", checkpoint, full), func(t *testing.T) {
+				st, source, imp := newImporterFixture(t)
+				sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
+				require.NoError(t, err)
+				run, err := st.StartSync(sourceRecord.ID, SourceType)
+				require.NoError(t, err)
+				cursor := `{"version":3,"pending":[{"block_id":"outside-window","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
+				if checkpoint {
+					require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+				} else {
+					require.NoError(t, st.CompleteSync(run, cursor))
+				}
+				source.queryErr = errors.New("unexpected provider query")
+				_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: full})
+				require.ErrorContains(t, err, "unsupported Notion sync cursor version 3")
+				if checkpoint {
+					stored, err := st.GetLatestCheckpointedSyncByType(t.Context(), sourceRecord.ID, SourceType)
+					require.NoError(t, err)
+					assert.Equal(t, cursor, stored.CursorBefore.String)
+				} else {
+					stored, err := st.GetLastSuccessfulSync(sourceRecord.ID)
+					require.NoError(t, err)
+					assert.Equal(t, cursor, stored.CursorAfter.String)
+				}
+			})
+		}
+	}
 }
 
 func TestImporterContinuesWhenUserListingFailsTransiently(t *testing.T) {
