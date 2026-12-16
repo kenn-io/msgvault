@@ -1303,6 +1303,66 @@ func TestImportChannelsEndToEnd(t *testing.T) {
 	assert.Contains(state.ChannelDelta("team1/chanA"), "token=next")
 }
 
+func TestTeamsMessageEditedState(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	var editField atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"chat1","chatType":"group"}]}`)
+		case r.URL.Path == "/me/joinedTeams":
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"team1","displayName":"Team"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/channels"):
+			_, _ = fmt.Fprint(w, `{"value":[{"id":"chan1","displayName":"General","membershipType":"standard"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"), strings.HasSuffix(r.URL.Path, "/replies"):
+			_, _ = fmt.Fprint(w, `{"value":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages/delta"):
+			_, _ = fmt.Fprintf(w, `{"value":[],"@odata.deltaLink":"http://%s/delta"}`, r.Host)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = fmt.Fprintf(w, `{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z",
+				"lastModifiedDateTime":"2025-01-03T00:00:00Z",%s"body":{"contentType":"text","content":"hello"}}]}`, editField.Load())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	check := func(field string, want bool) {
+		t.Helper()
+		editField.Store(field)
+		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.test", IncludeChannels: true, Full: true})
+		require.NoError(t, err)
+		require.EqualValues(t, 2, sum.MessagesProcessed)
+		for _, id := range []string{chatSourceMessageID("chat1", "m1"), channelSourceMessageID("team1", "chan1", "m1")} {
+			var edited bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				`SELECT is_edited FROM messages WHERE source_message_id = ?`), id).Scan(&edited))
+			assert.Equal(t, want, edited, id)
+		}
+	}
+	const edited = `"lastEditedDateTime":"2025-01-02T00:00:00Z",`
+	check(edited, true)
+	check(`"lastEditedDateTime":null,`, false)
+	check(edited, true)
+	check("", false)
+}
+
+func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_teams_edit BEFORE UPDATE OF is_edited ON messages
+		BEGIN SELECT RAISE(ABORT, 'edit write blocked'); END`)
+	require.NoError(t, err)
+	srv := fakeChatGraph(t, nil)
+	t.Cleanup(srv.Close)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.test"})
+	require.ErrorContains(t, err, "edit write blocked")
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+}
+
 func TestFullSyncCountsOnlyNewMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

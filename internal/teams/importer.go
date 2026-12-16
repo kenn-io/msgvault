@@ -1107,6 +1107,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err != nil {
 		return 0, false, err
 	}
+	if err := imp.store.SetMessageEditedStateContext(ctx, messageID, gm.LastEditedDateTime != nil); err != nil {
+		return messageID, !exists, fmt.Errorf("set Teams message edited state: %w", err)
+	}
 	bodyHTML := sql.NullString{}
 	if gm.Body.ContentType == "html" {
 		bodyHTML = sql.NullString{String: gm.Body.Content, Valid: true}
