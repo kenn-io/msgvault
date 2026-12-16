@@ -3,12 +3,16 @@ package cmd
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -84,7 +88,9 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		t.Helper()
 		t.Setenv("MSGVAULT_IMAP_PASSWORD", password)
 		cmd := newAddIMAPCmd()
-		cmd.SetContext(testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{}))
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd.SetContext(testInvocationContext(ctx, config.NewDefaultConfig(), invocationOptions{}))
 		if security == nil {
 			security = []string{"--no-tls"}
 		}
@@ -118,7 +124,16 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 				return
 			}
 			defer func() { _ = conn.Close() }()
+			// Drain the ClientHello before responding so closing the socket does not discard the response.
+			var header [5]byte
+			if _, err := io.ReadFull(conn, header[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(header[3:]))); err != nil {
+				return
+			}
 			_, _ = conn.Write([]byte{0x16, 0x03, 0x03, 0xff, 0xff})
+			_, _ = io.Copy(io.Discard, conn)
 		}()
 		oversizedHost, oversizedPort, err := net.SplitHostPort(ln.Addr().String())
 		require.NoError(t, err)
