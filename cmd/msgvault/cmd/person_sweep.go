@@ -273,7 +273,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 			if limit < 1 || limit > maxPersonSweepHistoryLimit {
 				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
 			}
-			commandStore, cleanup, err := deps.openStore()
+			commandStore, cleanup, err := deps.openReadStore(command.Context())
 			if err != nil {
 				return err
 			}
