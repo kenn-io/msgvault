@@ -302,7 +302,7 @@ func TestSyncMediaStorageErrorStopsSync(t *testing.T) {
 	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0o600))
 
 	_, err := Sync(t.Context(), server.client(), st, sourceID, opts)
-	require.ErrorIs(t, err, ErrMediaStorage)
+	require.ErrorIs(t, err, ErrLocalStorage)
 	assert.Equal(t, 1, conversationMessageCount(t, st, sourceID), "a storage error finishes the stored messages")
 }
 
@@ -320,22 +320,26 @@ func TestContactVCardEscapesValues(t *testing.T) {
 	assert.NotContains(t, got, "TEL:")
 }
 
-func TestSyncMediaDatabaseErrorStopsSync(t *testing.T) {
-	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
-	server.files[documentID] = []byte("%PDF-")
-	if st.IsPostgreSQL() {
-		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_attachment_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`)
-		require.NoError(t, err)
-		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_update BEFORE UPDATE ON attachments FOR EACH ROW EXECUTE FUNCTION fail_attachment_update()`)
-		require.NoError(t, err)
-	} else {
-		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_update BEFORE UPDATE ON attachments BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
-		require.NoError(t, err)
-	}
+func TestSyncDatabaseErrorStopsSync(t *testing.T) {
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		t.Run(op, func(t *testing.T) {
+			st, sourceID := newSyncStore(t)
+			server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
+			server.files[documentID] = []byte("%PDF-")
+			if st.IsPostgreSQL() {
+				_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_attachment_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_write BEFORE `+op+` ON attachments FOR EACH ROW EXECUTE FUNCTION fail_attachment_write()`)
+				require.NoError(t, err)
+			} else {
+				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_write BEFORE `+op+` ON attachments BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+				require.NoError(t, err)
+			}
 
-	_, err := Sync(t.Context(), server.client(), st, sourceID, mediaOptions(t))
-	require.ErrorIs(t, err, ErrMediaStorage)
+			_, err := Sync(t.Context(), server.client(), st, sourceID, mediaOptions(t))
+			require.ErrorIs(t, err, ErrLocalStorage)
+		})
+	}
 }
 
 func TestSyncMarksShortDownloadFailed(t *testing.T) {
@@ -359,8 +363,8 @@ func TestSyncMarksShortDownloadFailed(t *testing.T) {
 }
 
 func TestStorageErrorKeepsCancellation(t *testing.T) {
-	assert.NotErrorIs(t, storageError(fmt.Errorf("query: %w", context.Canceled)), ErrMediaStorage)
-	assert.ErrorIs(t, storageError(errors.New("disk full")), ErrMediaStorage)
+	assert.NotErrorIs(t, storageError(fmt.Errorf("query: %w", context.Canceled)), ErrLocalStorage)
+	assert.ErrorIs(t, storageError(errors.New("disk full")), ErrLocalStorage)
 	assert.NoError(t, storageError(nil))
 }
 

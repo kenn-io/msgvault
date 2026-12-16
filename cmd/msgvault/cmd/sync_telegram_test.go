@@ -225,10 +225,10 @@ func TestRunTelegramSyncStopsAccountsOnMediaStorageError(t *testing.T) {
 	var synced []int64
 	syncer := func(_ context.Context, _ string, userID int64, _ *store.Store, _ int64, _ telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
 		synced = append(synced, userID)
-		return &telegramsync.SyncSummary{}, fmt.Errorf("%w: disk full", telegramsync.ErrMediaStorage)
+		return &telegramsync.SyncSummary{}, fmt.Errorf("%w: disk full", telegramsync.ErrLocalStorage)
 	}
 
 	_, err := runTelegramSync(t.Context(), s, cfg, telegramSyncFlags{}, io.Discard, syncer)
-	require.ErrorIs(t, err, telegramsync.ErrMediaStorage)
+	require.ErrorIs(t, err, telegramsync.ErrLocalStorage)
 	assert.Len(t, synced, 1)
 }

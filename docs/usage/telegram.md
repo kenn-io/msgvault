@@ -105,8 +105,10 @@ Later syncs continue from the last stored message of each chat.
   it, chats that the first run did not reach download their whole history.
 - **Chats without access.** A chat that you left or were removed from is
   skipped and reported.
-- **Other errors.** The other chats still sync, and the command reports the
-  failure.
+- **Other Telegram errors.** The other chats still sync, and the command
+  reports the failure.
+- **Archive write errors** (disk full, database error). The sync of all
+  accounts stops.
 
 ## Media
 
@@ -132,8 +134,7 @@ max_media_mb = 8  # larger files are skipped; same default as Telegram export
 
 - **`--no-media`.** This run does not download media.
 - **Errors.** A failed download is marked failed and the sync continues. The
-  run counts it as an error in Sources. A file storage or database error stops
-  the sync of all accounts.
+  run counts it as an error in Sources.
 - **Large groups.** There is no participant limit: media of every synced chat
   is downloaded. Use `exclude_chats` or `media = false` to limit it.
 

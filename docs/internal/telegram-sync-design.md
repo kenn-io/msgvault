@@ -108,9 +108,12 @@ order `remove-account` uses for a Matrix device.
 - **No access to a chat** (`CHANNEL_PRIVATE`, `CHAT_FORBIDDEN`,
   `USER_BANNED_IN_CHANNEL`, `CHANNEL_INVALID`). The chat is skipped and
   reported; the run stays successful. See decision 5.
-- **One chat fails** for another reason. Later chats still run and keep their
+- **One chat fails** for another Telegram reason. Later chats still run and keep their
   cursors. The run is marked failed and the command exits non-zero with an
   aggregate error.
+- **Local write fails** (message, cursor, username, or media write). The run
+  stops, and the next Telegram accounts do not start, as a Matrix import
+  stops on a store error.
 - **Cancellation.** Messages commit in 50-message batches and the cursor
   checkpoints after each page; already-committed rows deduplicate on resume.
   The checkpoint write uses `context.WithoutCancel`.

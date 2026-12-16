@@ -164,7 +164,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 				return err
 			}
 			// A stored page must keep its cursor even if the run stops now.
-			return scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
+			return storageError(scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp))
 		})
 		if err == nil && dialog.usernameKnown {
 			err = telegram.RecordUsername(ctx, scoped, sourceID, dialog.Key, dialog.Username)
@@ -174,7 +174,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			return summary, writer.Finish(ctx)
 		case err != nil && ctx.Err() != nil:
 			return summary, err
-		case IsSessionRevoked(err) || errors.Is(err, ErrMediaStorage):
+		case IsSessionRevoked(err) || errors.Is(err, ErrLocalStorage):
 			return summary, errors.Join(err, writer.Finish(ctx))
 		case isNoAccess(err):
 			summary.NoAccess = append(summary.NoAccess, dialog.Key)
@@ -395,7 +395,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		writeRes, err := writer.WriteChat(ctx, chat, remaining)
 		summary.MessagesAdded += writeRes.Added
 		if err != nil {
-			return err
+			return storageError(err)
 		}
 		// The page's usernames are stored before its cursor moves, because a
 		// resumed run skips the page.
@@ -404,7 +404,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 			pageUsers.addUser(u)
 		}
 		if err := pageUsers.record(ctx, st, sourceID); err != nil {
-			return err
+			return storageError(err)
 		}
 		if writeRes.LimitReached {
 			next = max(high, int(writeRes.LastMessageID))

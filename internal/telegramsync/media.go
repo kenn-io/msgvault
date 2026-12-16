@@ -91,20 +91,20 @@ func (f *mediaFetcher) message(ctx context.Context, messageID int64, item mediaI
 	return nil
 }
 
-var ErrMediaStorage = errors.New("store Telegram media")
+var ErrLocalStorage = errors.New("store Telegram data")
 
 func storageError(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("%w: %w", ErrMediaStorage, err)
+	return fmt.Errorf("%w: %w", ErrLocalStorage, err)
 }
 
 func fatalMediaError(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
-	if _, ok := errors.AsType[*FloodWaitError](err); ok || IsSessionRevoked(err) || errors.Is(err, ErrMediaStorage) {
+	if _, ok := errors.AsType[*FloodWaitError](err); ok || IsSessionRevoked(err) || errors.Is(err, ErrLocalStorage) {
 		return err
 	}
 	return nil

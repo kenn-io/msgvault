@@ -160,7 +160,7 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, fl
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", source.Identifier, err))
-			if errors.Is(err, telegramsync.ErrMediaStorage) {
+			if errors.Is(err, telegramsync.ErrLocalStorage) {
 				break
 			}
 		}
