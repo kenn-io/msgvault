@@ -52,8 +52,8 @@ func (s *Store) ListPersonChangesContext(ctx context.Context, after int64, limit
 	return page, rows.Err()
 }
 
-// Serialize with the triggers and skip people already journaled if setup
-// stopped between committing this transaction and recording the migration.
+// Serialize with the triggers and skip existing created rows on retry.
+// An update can reach the journal before this seed runs.
 func seedPersonChangesTx(ctx context.Context, tx *loggedTx) error {
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE person_change_clock SET sequence = sequence WHERE singleton = TRUE`); err != nil {
@@ -63,7 +63,9 @@ func seedPersonChangesTx(ctx context.Context, tx *loggedTx) error {
 		INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind)
 		SELECT c.sequence + ROW_NUMBER() OVER (ORDER BY p.id), p.id, p.vcard_uid, 'created'
 		FROM persons p CROSS JOIN person_change_clock c
-		WHERE c.singleton = TRUE AND p.id NOT IN (SELECT person_id FROM person_changes)`); err != nil {
+		WHERE c.singleton = TRUE AND p.id NOT IN (
+			SELECT person_id FROM person_changes WHERE change_kind = 'created'
+		)`); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `

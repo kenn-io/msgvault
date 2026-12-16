@@ -142,13 +142,17 @@ func TestPersonChangesMigrationAndRollback(t *testing.T) {
 	second, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Second"})
 	require.NoError(t, err)
 	want := []store.PersonChange{
-		{Sequence: 1, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "created"},
-		{Sequence: 2, PersonID: second.ID, VCardUID: second.VCardUID, ChangeKind: "created"},
+		{Sequence: 1, PersonID: second.ID, VCardUID: second.VCardUID, ChangeKind: "updated"},
+		{Sequence: 2, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "created"},
+		{Sequence: 3, PersonID: second.ID, VCardUID: second.VCardUID, ChangeKind: "created"},
 	}
 	// Simulate a pre-journal archive, then retry after a lost ledger write.
 	_, err = st.DB().ExecContext(ctx, "DELETE FROM person_changes")
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, "UPDATE person_change_clock SET sequence = 0")
+	require.NoError(t, err)
+	// Another writer edits the second person after trigger installation but before seeding.
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE persons SET revision = revision + 1 WHERE id = ?"), second.ID)
 	require.NoError(t, err)
 	for range 2 {
 		_, err = st.DB().ExecContext(ctx, "DELETE FROM applied_migrations WHERE name = 'person_change_journal_v1'")
@@ -166,12 +170,12 @@ func TestPersonChangesMigrationAndRollback(t *testing.T) {
 	var sequence int64
 	require.NoError(t, tx.QueryRowContext(ctx,
 		"SELECT sequence FROM person_changes WHERE vcard_uid = 'rolled-back'").Scan(&sequence))
-	require.Equal(t, int64(3), sequence)
+	require.Equal(t, int64(4), sequence)
 	require.NoError(t, tx.Rollback())
 	assert.Equal(t, want, personChangesAfter(t, st, 0))
 
 	require.NoError(t, st.DeletePersonContext(ctx, first.ID, first.Revision))
 	assert.Equal(t, []store.PersonChange{
-		{Sequence: 3, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "deleted"},
-	}, personChangesAfter(t, st, 2))
+		{Sequence: 4, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "deleted"},
+	}, personChangesAfter(t, st, 3))
 }
