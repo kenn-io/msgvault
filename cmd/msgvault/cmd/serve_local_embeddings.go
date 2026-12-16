@@ -209,40 +209,23 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if marker != nil && (marker["settings"] != digest || marker["state"] == "requested" && marker["previous_enabled"] != loaded.Vector.Enabled) {
-		if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
-			return err
-		}
-		// The settings changed independently of the request.
-		return nil
-	}
 	nemotron := marker["target"] == "nemotron"
 	recovery := graniteMigrationPending(digest, marker)
+	if marker != nil && (marker["settings"] != digest || nemotron && (!loaded.Vector.Enabled || marker["previous_enabled"] != true)) {
+		// An independent settings change supersedes the request, including
+		// disabling search after an interrupted activation.
+		return clearGraniteMigration(loaded.ConfigFilePath(), snapshot)
+	}
 	if nemotron || loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
 		if nemotron {
 			if err := checkNemotronBackend(loaded); err != nil {
 				return err
 			}
 		}
-		current := loaded.Vector
-		if nemotron && !recovery && marker["inherited"] == true {
-			// Restore the shared choice without letting its startup build
-			// replace the pending generation.
-			if err := c.startShared(ctx, report); err != nil {
-				return err
-			}
-			c.handle.mu.Lock()
-			live := c.handle.vf
-			c.handle.mu.Unlock()
-			if live == nil || !live.Cfg.Enabled {
-				return errors.New("cannot restore the shared embedding provider; persist it in [vector.embeddings] before switching")
-			}
-			current = live.Cfg
-		}
 		if nemotron && !recovery {
 			// An invalid policy cannot have a matching consent; disabled people
 			// search commonly has no retention or training posture configured.
-			profile, profileErr := current.SemanticPersonEmbeddingProfile()
+			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
 			if profileErr == nil {
 				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 				if err != nil {
@@ -259,10 +242,6 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		}
 		return err
 	}
-	return c.startShared(ctx, report)
-}
-
-func (c *localEmbeddingsController) startShared(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
 	if store.IsPostgresURL(c.dbPath) {
 		return nil
 	}
@@ -274,7 +253,7 @@ func (c *localEmbeddingsController) startShared(ctx context.Context, report func
 			return err
 		}
 	}
-	_, loaded, err := c.settledSettings(ctx)
+	_, loaded, err = c.settledSettings(ctx)
 	if err != nil {
 		return err
 	}
@@ -351,7 +330,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 	}
 	var lane setupLanePlan
-	var restoreShared bool
 	if retry {
 		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
 	} else {
@@ -359,7 +337,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return fmt.Errorf("read local search settings: %w", err)
 		}
-		restoreShared = startup && configKeys.IsDefined(tomlTableVector, "granite_migration")
 		deps := defaultSetupProvidersDeps(ctx)
 		deps.lookupEnv = func(string) (string, bool) { return "", false }
 		deps.localEndpoint = localEmbeddingEndpoint
@@ -493,13 +470,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		activeExists, buildingExists = activeErr == nil, building != nil
 		fingerprint := vf.Cfg.GenerationFingerprint()
-		if restoreShared && (!activeExists || active.Fingerprint != fingerprint) {
-			closeNew()
-			return errors.New("the shared embedding choice no longer matches the active index")
-		}
 		// The named server's model changes without the user here, so its
 		// build picks the generation below instead.
-		if !restoreShared && named == nil && ((activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)) {
+		if named == nil && ((activeExists && active.Fingerprint != fingerprint) || (buildingExists && building.Fingerprint != fingerprint)) {
 			closeNew()
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
@@ -525,9 +498,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	publicationErr := publishTextVectorFeatures(nextCtx, c.store, c.server, c.scheduler, vf, &state)
 	if live == nil {
 		publishVisualVectorFeatures(c.store, c.server, c.scheduler, vf, &state)
-	}
-	if restoreShared {
-		return publicationErr
 	}
 	defer func() { result = errors.Join(result, publicationErr) }()
 	releaseGate()

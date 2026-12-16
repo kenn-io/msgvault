@@ -479,6 +479,23 @@ func (w *GenerationWorker) RunOnce(
 	return mergeGenerationResults(messageResult, personResult), newGenerationRunError(messageErr, personErr)
 }
 
+// RunUnstampedMessages keeps per-message search current while a replacement
+// build is paused. Contextual workers have their own convergence journal.
+func (w *GenerationWorker) RunUnstampedMessages(ctx context.Context, gen vector.GenerationID, scope operations.PassScope) error {
+	worker, ok := w.messages.(*Worker)
+	if !ok {
+		return nil
+	}
+	pass := *worker
+	pass.unstampedOnly = true
+	messageScope, err := scope.ForKind(operations.KindMessageEmbedding)
+	if err != nil {
+		return fmt.Errorf("active message embedding pass scope: %w", err)
+	}
+	_, err = pass.RunOnce(ctx, gen, messageScope)
+	return err
+}
+
 // RunPersonsOnce performs only curated-person reconciliation. The scheduler
 // uses it to maintain the compatible active generation independently while a
 // message rebuild drains into another generation.

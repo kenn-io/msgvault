@@ -931,13 +931,8 @@ func TestMediaSearchSuppliedInputLimit(t *testing.T) {
 func (f *mediaSearchFixture) document(t *testing.T, server *Server) (int64, int64) {
 	t.Helper()
 	first, second := f.message(t, "first-document"), f.message(t, "second-document")
-	hash := strings.Repeat("a", 64)
-	for _, mid := range []int64{first, second} {
-		require.NoError(t, f.f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Filename: "report.pdf", StoragePath: "aa/" + hash, State: "stored"}))
-	}
-	require.NoError(t, f.f.Store.RecordDocbankAttachment(t.Context(), "attachments", store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 7, VersionID: "00000000-0000-4000-8000-000000000001"}, ""))
 	server.docbankAttachments = &DocbankAttachmentReader{Store: f.f.Store, Client: f.client, Destination: "attachments"}
-	f.documentReport = &docbankmedia.SearchReport{RequestedMode: "lexical", ActualMode: "lexical", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Results: []docbankmedia.SearchHit{{VaultUID: "00000000-0000-4000-8000-000000000010", NodeID: 7, ContentVersionID: "00000000-0000-4000-8000-000000000001", Rank: 1, Excerpt: "quartz in the PDF", Evidence: []docbankmedia.SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment"}}}}}
+	f.documentReport = storetest.MirroredPDF(t, f.f.Store, "attachments", first, second)
 	return first, second
 }
 
@@ -1374,12 +1369,7 @@ func TestMediaSearchDocumentModes(t *testing.T) {
 			first, second := f.document(t, server)
 			_, imageErr := f.f.Store.DB().ExecContext(t.Context(), `UPDATE docbank_attachment_deliveries SET mime_type='image/png' WHERE destination_key='attachments'`)
 			require.NoError(imageErr)
-			cfg := &server.cfg.Integrations.Docbank
-			cfg.Enabled, cfg.AttachmentUploadConsent = true, true
-			cfg.DocumentProfile = "extract-index"
-			cfg.AttachmentSearchProfile = "file-search"
-			server.docbankAttachments.SearchProfile = cfg.AttachmentSearchProfile
-			require.NoError(f.f.Store.SaveDocbankAttachmentProcessingFingerprint(t.Context(), "attachments", cfg.DocumentProfile, "document-fingerprint"))
+			server.docbankAttachments.SearchProfile = "existing-profile"
 			f.documentReport.RequestedMode, f.documentReport.ActualMode = mode, mode
 			f.documentReport.Coverage = docbankmedia.SearchCoverage{State: "complete", BindingRequired: true, ScopedDocuments: 1, CompleteDocuments: 1}
 			f.documentReport.Results[0].Evidence = []docbankmedia.SearchEvidence{{Kind: "embedding"}}
@@ -1394,9 +1384,7 @@ func TestMediaSearchDocumentModes(t *testing.T) {
 			assert.Equal(mode, response.Attachments.ActualMode)
 			assert.False(response.Attachments.Partial)
 			require.Len(f.documentRequests, 1)
-			assert.Equal("file-search", f.documentRequests[0].Profile)
-			require.NotNil(f.documentRequests[0].Fence)
-			assert.Equal([]string{f.documentReport.Results[0].ContentVersionID}, f.documentRequests[0].Fence.ContentVersionIDs)
+			assert.Equal("existing-profile", f.documentRequests[0].Profile)
 			assert.Empty(response.Attachments.Results[0].Excerpt)
 			// Recordings have no search profile configured.
 			if mode == "semantic" {

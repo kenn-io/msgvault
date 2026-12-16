@@ -140,8 +140,9 @@ type ProgressReport struct {
 // upserts the vectors, then stamps embed_gen so they drop out of the next
 // scan. A single Worker is safe for sequential use.
 type Worker struct {
-	deps WorkerDeps
-	wm   *Watermark
+	deps          WorkerDeps
+	unstampedOnly bool
+	wm            *Watermark
 	// rebind translates ?-placeholders to the driver's native form for
 	// queries the worker issues directly against MainDB (embedBatch's
 	// IN-clause). nil is normalized to the identity.
@@ -749,6 +750,13 @@ func (w *Worker) run(
 func (w *Worker) scanForEmbedding(ctx context.Context, gen int64, afterID int64) ([]int64, error) {
 	batchSize := w.batchSize()
 	scope := vector.NewBuildScope(w.deps.BuildScope.MessageTypes, w.deps.BuildScope.SourceIDs)
+	if w.unstampedOnly {
+		st, ok := w.deps.Store.(*store.Store)
+		if !ok {
+			return nil, errors.New("work store does not support unstamped message scans")
+		}
+		return st.ScanUnstampedForEmbedding(ctx, afterID, batchSize, scope.MessageTypes, scope.SourceIDs)
+	}
 	if scope.IsEmpty() {
 		return w.deps.Store.ScanForEmbedding(ctx, gen, afterID, batchSize)
 	}

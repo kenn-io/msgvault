@@ -372,7 +372,6 @@ type setupInferencePlan struct {
 type setupProvidersPlan struct {
 	server            string
 	migrateText       bool
-	retireRevision    int64
 	serverCredentials map[string]string
 	restarted         bool
 	Lanes             []setupLanePlan
@@ -649,16 +648,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
 		lane.Reason = "the embedding server named in the shared choice"
 		if lane.Model == embedlocal.Nemotron35Embed8BModel {
-			target := nemotronRecipe(embeddings, detection.server.URL)
-			if detection.server.Dimensions != target.Dimension {
-				lane.Action, lane.Reason = planActionSkip, fmt.Sprintf("the Nemotron server must provide %d dimensions", target.Dimension)
-				return lane
-			}
-			if err := checkNemotronBackend(loaded); err != nil {
-				lane.Action, lane.Reason = planActionSkip, err.Error()
-				return lane
-			}
-			lane.edits = append([]config.TableEdit{vectorEdit, serverRecipeEdit(target)}, setupScheduleEdits(detection.configKeys, "embed")...)
+			lane.Action, lane.Reason = planActionSkip, "select Nemotron explicitly with msgvault setup providers --embedding-server URL --embedding-model "+lane.Model
 			return lane
 		}
 		doc, query := serverTextPrefixes(detection.server.Model)
@@ -911,8 +901,8 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	switch gate {
 	case gateServer:
 		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.")
-		if plan.migrateText {
-			lines = append(lines, "Setup restarts the daemon. Any existing search stays available during backfill. The daemon switches settings at activation.")
+		if plan.Lanes[0].Model == embedlocal.Nemotron35Embed8BModel {
+			lines = append(lines, "Setup restarts the daemon and builds the message index. Existing search stays available until activation. Stored keys are preserved.")
 		} else {
 			lines = append(lines, "Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
 		}
@@ -1139,18 +1129,13 @@ options.missingPeoplePostures = !nemotron && options.embeddingServer != "" && lo
 	}
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
-	if options.embeddingServer != "" {
-		credentials, err := providercredentials.Read(loaded.TokensDir())
-		if err != nil {
-			return fmt.Errorf("read provider credentials: %w", err)
-		}
-		if err := planServerCredentialRemoval(credentials, &plan); err != nil {
+	if nemotron {
+		if err := prepareNemotron(ctx, deps, before, loaded, &plan, keys); err != nil {
 			return err
 		}
-		if nemotron {
-			if err := prepareNemotron(ctx, deps, before, loaded, &plan, credentials); err != nil {
-				return err
-			}
+	} else if options.embeddingServer != "" {
+		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
+			return err
 		}
 	}
 	out := command.OutOrStdout()
@@ -1722,7 +1707,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		plan.restarted = true
 		return nil
 	}}}
-	if textMoved && loaded.Vector.People.Enabled {
+	if textMoved && loaded.Vector.People.Enabled && plan.Lanes[0].Model != embedlocal.Nemotron35Embed8BModel {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
 	if textMoved {
@@ -1773,7 +1758,11 @@ func serverCredentialID(lane string) string {
 
 // planServerCredentialRemoval names each moved lane's stored key bound to
 // another origin and captures its revision, so only that record is removed.
-func planServerCredentialRemoval(snapshot providercredentials.Snapshot, plan *setupProvidersPlan) error {
+func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan) error {
+	snapshot, err := providercredentials.Read(loaded.TokensDir())
+	if err != nil {
+		return fmt.Errorf("read provider credentials: %w", err)
+	}
 	origin, err := providercredentials.EndpointOrigin(plan.server)
 	if err != nil {
 		return fmt.Errorf("embedding server origin: %w", err)
@@ -1787,11 +1776,6 @@ func planServerCredentialRemoval(snapshot providercredentials.Snapshot, plan *se
 		}
 		for _, entry := range snapshot.Metadata() {
 			if entry.ID != id || entry.Origin == origin {
-				continue
-			}
-			if plan.migrateText {
-				// Only the daemon may retire this key, after activation.
-				plan.retireRevision = snapshot.StoredRevision(id)
 				continue
 			}
 			revision, err := snapshot.Revision(id)
@@ -1812,16 +1796,9 @@ func removeServerCredentials(loaded *config.Config, plan *setupProvidersPlan) er
 		if !ok || lane.Gate != gateServer || lane.Action != planActionEnable {
 			continue
 		}
-		if err := removeServerCredential(loaded, id, revision); err != nil {
-			return err
+		if _, err := providercredentials.DeleteIfRevision(loaded.TokensDir(), revision, id, func() error { return nil }); err != nil {
+			return fmt.Errorf("remove stored credential for %s: %w", id, err)
 		}
-	}
-	return nil
-}
-
-func removeServerCredential(cfg *config.Config, id, revision string) error {
-	if _, err := providercredentials.DeleteIfRevision(cfg.TokensDir(), revision, id, func() error { return nil }); err != nil {
-		return fmt.Errorf("remove stored credential for %s: %w", id, err)
 	}
 	return nil
 }

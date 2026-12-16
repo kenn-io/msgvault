@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
@@ -148,7 +149,23 @@ func startVectorInit(
 		h.mu.Lock()
 		h.vf = vf
 		h.mu.Unlock()
-		if cfg.Vector.Enabled {
+		publish := cfg.Vector.Enabled
+		if publish && cfg.Vector.Embeddings.Model == embedlocal.Nemotron35Embed8BModel {
+			// A crash can leave the new recipe on disk before activation.
+			// Let Start verify the archive and scope before scheduling work.
+			file, err := config.ReadConfigFile(cfg.ConfigFilePath())
+			if err != nil {
+				apiServer.SetVectorInitError(err)
+				return
+			}
+			digest, marker, err := graniteMigrationDigest(file)
+			if err != nil {
+				apiServer.SetVectorInitError(err)
+				return
+			}
+			publish = marker["target"] != "nemotron" || !graniteMigrationPending(digest, marker)
+		}
+		if publish {
 			if err := publishTextVectorFeatures(ctx, s, apiServer, sched, vf, state); err != nil {
 				logger.Error("register vector jobs failed", "error", err)
 			}
@@ -622,6 +639,7 @@ func newSchedulerEmbedJob(vf *vectorFeatures, s *store.Store, logger *slog.Logge
 		SequenceBoundActivation: vf.Cfg.Embeddings.EffectiveAPIFormat() ==
 			vector.APIFormatVoyageContextual,
 		Fingerprint:      vf.Cfg.GenerationFingerprint(),
+		StagedModel:      embedlocal.Nemotron35Embed8BModel,
 		RequestTimeout:   vf.Cfg.Embeddings.Timeout,
 		BatchSize:        vf.Cfg.Embeddings.BatchSize,
 		BackstopInterval: vf.Cfg.Embed.BackstopInterval,

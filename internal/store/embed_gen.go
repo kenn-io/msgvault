@@ -45,18 +45,32 @@ func (s *Store) ScanForEmbedding(ctx context.Context, target int64, afterID int6
 // types and source IDs. Empty messageTypes and sourceIDs slices mean the
 // full live corpus.
 func (s *Store) ScanForEmbeddingScoped(ctx context.Context, target int64, afterID int64, limit int, messageTypes []string, sourceIDs []int64) ([]int64, error) {
+	return s.scanForEmbedding(ctx, &target, afterID, limit, messageTypes, sourceIDs)
+}
+
+// ScanUnstampedForEmbedding finds new or edited messages without disturbing
+// the coverage stamp of a paused replacement generation.
+func (s *Store) ScanUnstampedForEmbedding(ctx context.Context, afterID int64, limit int, messageTypes []string, sourceIDs []int64) ([]int64, error) {
+	return s.scanForEmbedding(ctx, nil, afterID, limit, messageTypes, sourceIDs)
+}
+
+func (s *Store) scanForEmbedding(ctx context.Context, target *int64, afterID int64, limit int, messageTypes []string, sourceIDs []int64) ([]int64, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
 	liveWhere, liveArgs := liveMessagesWhereScoped(messageTypes, sourceIDs)
+	predicate := "embed_gen IS NULL"
+	args := make([]any, 0, 3+len(liveArgs))
+	if target != nil {
+		predicate = "(embed_gen IS NULL OR embed_gen <> ?)"
+		args = append(args, *target)
+	}
 	q := `SELECT id FROM messages
-	       WHERE (embed_gen IS NULL OR embed_gen <> ?)
+	       WHERE ` + predicate + `
 	         AND ` + liveWhere + `
 	         AND id > ?
 	       ORDER BY id
 	       LIMIT ?`
-	args := make([]any, 0, 3+len(liveArgs))
-	args = append(args, target)
 	args = append(args, liveArgs...)
 	args = append(args, afterID, limit)
 	rows, err := s.db.QueryContext(ctx, q, args...)

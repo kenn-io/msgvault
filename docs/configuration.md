@@ -2913,8 +2913,9 @@ downloads), run `msgvault setup providers --local-embeddings`. When msgvault
 has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests
+or its model changes, and displays the server in **Settings**. The
+[Nemotron preset](usage/vector-search.md#use-nemotron-for-message-search)
+requires an explicit server selection. A configured provider takes precedence. Local requests
 ignore saved and environment API keys. Local and self-hosted endpoints keep
 text on your machine or network, whereas hosted endpoints receive the text
 being embedded.
@@ -2952,7 +2953,9 @@ A stored key takes precedence over `api_key_env` and is bound to the exact
 endpoint origin (scheme, host, and port) you saved it for. If you later change
 the endpoint to a different origin, msgvault removes the stored key
 automatically and you must enter it again, so a key is never sent to a host it
-was not entered for.
+was not entered for. The Nemotron preset preserves the previous key during
+and after a switch to a keyless loopback server. You can clear that key in
+**Settings** once the new index is active.
 
 Like other `[vector]` settings, changing a stored key for vector or multimodal
 (visual) embeddings requires a daemon restart. Person enrichment and sweep keys

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -30,7 +31,7 @@ func runEmbed(cmd *cobra.Command) error {
 	return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: embedFullRebuild, yes: embedYes, backstop: embedBackstop, accounts: embedAccounts, collections: embedCollections})
 }
 
-func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) (result error) {
+func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -174,17 +175,6 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) (result e
 		return err
 	}
 
-	if rebuildInProgress && ctx.Value(nemotronMigrationKey{cfg.TokensDir()}) != nil {
-		// A failed candidate would block scheduled top-ups of the old
-		// generation. Retire only this build, under the CLI's lease. Leave
-		// shutdown interruptions resumable for the next daemon.
-		defer func() {
-			if result != nil && ctx.Err() == nil {
-				result = errors.Join(result, backend.RetireGeneration(ctx, gen, false))
-			}
-		}()
-	}
-
 	// "Pending" is now the count of live messages still needing work for
 	// this generation (embed_gen <> gen), read from the main DB coverage
 	// rather than a queue table.
@@ -221,7 +211,7 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) (result e
 		}
 	}
 	personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(cfg.Vector, personConfigSource, s)
-	credentialSnapshot, err := vectorCredentials(ctx, cfg.TokensDir())
+	credentialSnapshot, err := providercredentials.Read(cfg.TokensDir())
 	if err != nil {
 		return fmt.Errorf("load provider credentials: %w", err)
 	}

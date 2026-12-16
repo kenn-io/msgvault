@@ -101,20 +101,27 @@ its key to the server origin with
 You can stage this key before first use or while using built-in Granite.
 There is one stored text key. If the current server uses a different origin,
 switch to built-in Granite before staging a replacement key. A keyless
-loopback server can replace a keyed provider directly.
+loopback server can replace a keyed provider directly. The old key stays
+bound to its origin. After activation, you can clear it in **Settings**.
+
+A recorded shared choice alone cannot enable Nemotron. If search currently
+inherits a shared provider, save that provider in `[vector.embeddings]` and
+enable `[vector]` before switching. The daemon needs those settings to keep
+serving the current index.
 
 Setup stops if it cannot resolve a required key or if people search has
 active consent for the current provider. Revoke that consent with
 `msgvault person provider revoke --semantic-embeddings` and review people
 search separately after the switch.
 
-- Setup records the request and restarts the daemon. Check progress with
-  `msgvault embeddings status`. During backfill, the previous provider
-  continues serving the old index. At activation the daemon saves the new
-  recipe and removes the superseded key only if it is unchanged. If the
-  server was unavailable, fix it and repeat setup. Repeating setup with a
-  matching active index leaves it alone. Changing the server URL, including
-  a loopback port, selects a different generation and requires a rebuild.
+- On first use, setup saves the recipe, restarts the daemon and builds the
+  index. With search enabled, setup stages a replacement for the current
+  archive and scope. The previous provider serves searches during backfill.
+  The daemon saves the new recipe at activation. Check progress with
+  `msgvault embeddings status`. If the server fails, fix it and repeat setup
+  to resume the unfinished generation. Repeating setup with a matching
+  active index leaves it alone. Changing the server URL, including a
+  loopback port, selects a different generation and requires a rebuild.
 - The client sends up to eight chunks per batch. Slow requests can time out
   and retry in smaller batches. It adds `passage: ` to each chunk and
   `query: ` to each search once. Chunks cover up to 2,048 source runes
@@ -125,10 +132,12 @@ search separately after the switch.
 - Each 4,096-dimensional float32 vector uses 16 KiB, compared with 1.5 KiB
   for Granite. One million new chunks use about 15.3 GiB. Setup counts
   in-scope messages and shows raw storage at one chunk per message and at
-  the 64-chunk ceiling. The old chunk count is a comparison only. Allow
+  the 64-chunk ceiling. The current index's chunk count and average chunks
+  per indexed message are for comparison. Allow
   additional space for the old generation, SQLite and index overhead.
-  PostgreSQL setup refuses this preset because HNSW supports up to 2,000
-  dimensions. Msgvault keeps the full width.
+  Setup requires HNSW on PostgreSQL for this preset, so it refuses the
+  full 4,096 dimensions above the 2,000-dimension HNSW limit. Custom
+  PostgreSQL models can still use exact search at full width.
 - Attachment processing and search stay in [Docbank](../configuration.md#search-document-text-through-docbank).
   `document_profile` controls extraction and indexing. `attachment_search_profile`
   selects the retrieval profile. Existing consent and scope still apply.

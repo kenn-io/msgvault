@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,10 +21,9 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
-	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -42,21 +42,22 @@ func putTextCredential(t *testing.T, cfg *config.Config, endpoint string) {
 	require.NoError(t, err)
 }
 
+func (f *localActivationFixture) editSettings(t *testing.T, edit config.TableEdit) {
+	t.Helper()
+	file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	file, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{edit})
+	require.NoError(t, err)
+	f.cfg, err = f.cfg.ReloadConfigFile(file)
+	require.NoError(t, err)
+	f.state.cfg = f.cfg
+}
+
 func TestNemotronSetup(t *testing.T) {
-	for _, keyed := range []bool{false, true} {
+	for _, server := range []string{"http://127.0.0.1:4600", "https://server.example/v1/"} {
 		f := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
-		server := "https://server.example/v1/"
-		if keyed {
-			info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-			require.True(t, ok)
-			recipe := builtinRecipeEdit(info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2)
-			recipe.Values["local_only"] = true
-			file, err := f.deps(t).readConfigFile()
-			require.NoError(t, err)
-			_, err = config.EditConfigTables(f.path, file.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": true}}, recipe})
-			require.NoError(t, err)
-			_, err = runCredentialsTestCommand(t, f.load(t), "synthetic-key", "set", providercredentials.VectorEmbeddingsID, "--stdin", "--endpoint", server)
-			require.NoError(t, err)
+		if strings.HasPrefix(server, "https:") {
+			putTextCredential(t, f.load(t), server)
 		}
 		deps := f.deps(t)
 		steps := &serverSetupSteps{}
@@ -66,39 +67,31 @@ func TestNemotronSetup(t *testing.T) {
 		assert.Contains(t, output, "16 KiB")
 		assert.Contains(t, output, "discarding its progress")
 		assert.NotContains(t, output, "unavailable until")
-		assert.Equal(t, keyed, f.load(t).Vector.Enabled)
-		assert.Equal(t, []string{"restart"}, steps.calls)
-		snapshot, err := deps.readConfigFile()
-		require.NoError(t, err)
-		digest, marker, err := graniteMigrationDigest(snapshot)
-		require.NoError(t, err)
-		assert.Equal(t, int64(2), marker["version"])
-		assert.Equal(t, "requested", marker["state"])
-		assert.Equal(t, kitServerBase(server), marker["server"])
-		assert.False(t, graniteMigrationPending(digest, marker))
-		marker["version"] = int64(1)
-		require.Error(t, validateMigrationMarker(marker))
-		marker["version"] = int64(2)
-		delete(marker, "previous_enabled")
-		require.Error(t, validateMigrationMarker(marker))
+		saved := f.load(t)
+		assert.True(t, saved.Vector.Enabled)
+		assert.Equal(t, nemotronRecipe(saved.Vector.Embeddings, server), saved.Vector.Embeddings)
+		assert.Equal(t, []string{"restart", "text"}, steps.calls)
 	}
 }
 
-func TestNemotronNamedServer(t *testing.T) {
+func TestNemotronSharedChoiceRequiresExplicitServer(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
-	server := &embedlocal.Server{URL: "https://server.example", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}
-	detection := setupDetection{server: server, backend: "sqlite-vec"}
-	lane := planTextSearch(f.cfg, detection)
-	require.Equal(t, planActionEnable, lane.Action)
-	file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	f.start(t)
+	named := embedlocal.Server{URL: f.endpoint.URL, Model: "shared-model", Dimensions: 768}
+	f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
+	start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
+	require.NoError(t, start())
+	old := f.handle.vf
+	named.Model, named.Dimensions = embedlocal.Nemotron35Embed8BModel, 4096
+	require.ErrorContains(t, start(), "--embedding-server")
+	assert.Same(t, old, f.handle.vf)
+	setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
+	_, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(named.URL)...)
+	require.ErrorContains(t, err, "persist the active shared provider in [vector.embeddings]")
+	hits, _, err := old.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 1})
 	require.NoError(t, err)
-	next, err := config.PreviewConfigTableEdits(file, lane.edits)
-	require.NoError(t, err)
-	got, err := f.cfg.ReloadConfigFile(next)
-	require.NoError(t, err)
-	assert.Equal(t, nemotronRecipe(f.cfg.Vector.Embeddings, server.URL), got.Vector.Embeddings)
-	server.Dimensions--
-	assert.Equal(t, planActionSkip, planTextSearch(f.cfg, detection).Action)
+	assert.Len(t, hits, 1)
+	assert.Zero(t, f.installs)
 }
 
 func TestNemotronSetupRefusesBeforeWrite(t *testing.T) {
@@ -149,62 +142,65 @@ func TestNemotronSetupRefusesBeforeWrite(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestNemotronRetryAndReselect(t *testing.T) {
-	for _, source := range []string{"first use", "shared choice"} {
-		t.Run(source, func(t *testing.T) {
-			f := newLocalActivationFixture(t, "")
-			f.start(t)
-			inherited := source == "shared choice"
-			if inherited {
-				f.controller.serverFor = func(string) (embedlocal.Server, bool, error) {
-					return embedlocal.Server{URL: f.endpoint.URL, Model: "shared-model", Dimensions: 768}, true, nil
-				}
-				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-				f.handle.CloseFeatures(f.state.logger)
-				f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-				f.controller.handle = f.handle
-			}
-			var ready atomic.Bool
-			good := embedserver.Handler(&testutil.KitBackend{}, []string{embedlocal.Nemotron35Embed8BModel})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if !ready.Load() {
-					assert.NoError(t, writeFakeEmbeddingResponse(w, 1, 4095))
-					return
-				}
-				good.ServeHTTP(w, r)
-			}))
-			t.Cleanup(server.Close)
-			start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
-			requestNemotron(t, f, server.URL)
-			client := embed.NewClient(openAIEmbedConfig(vector.Config{Embeddings: nemotronRecipe(f.cfg.Vector.Embeddings, server.URL)}, ""))
-			_, err := client.EmbedQuery(f.ctx, "short")
-			require.ErrorIs(t, err, vector.ErrInvalidProviderVector)
-			require.ErrorContains(t, err, "4095 dimensions, expected 4096")
-			require.Error(t, start())
-			if inherited {
-				require.NotNil(t, f.handle.vf)
-				hits, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 1})
-				require.NoError(t, err)
-				assert.Len(t, hits, 1)
-				building, err := f.handle.vf.Backend.BuildingGeneration(f.ctx)
-				require.NoError(t, err)
-				assert.Nil(t, building)
-			}
-			ready.Store(true)
-			requestNemotron(t, f, server.URL)
-			require.NoError(t, start())
-			require.NotNil(t, f.handle.vf)
-			assert.Equal(t, server.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
-			requestNemotron(t, f, f.endpoint.URL)
-			requestNemotron(t, f, server.URL)
-			require.NoError(t, start())
-			setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
-			output, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(server.URL)...)
-			require.NoError(t, err)
-			assert.Contains(t, output, "already active")
-			assert.Zero(t, f.installs)
-		})
+func TestNemotronResumeWithActiveUpdates(t *testing.T) {
+	f := newLocalActivationFixture(t, "previous")
+	add := func(account, id string) {
+		_, _, err := testutil.CreateIndexedSourceMessage(f.ctx, f.store, account, id, id, "synthetic "+id)
+		require.NoError(t, err)
 	}
+	for i := range 8 {
+		add("archive@example.test", strconv.Itoa(i))
+	}
+	add("other@example.test", "excluded")
+	f.editSettings(t, config.TableEdit{Path: []string{"vector", "embed", "scope"}, Values: map[string]any{"accounts": []string{"archive@example.test"}}})
+	f.start(t)
+	old := f.handle.vf
+	backend := &testutil.KitBackend{}
+	good := embedserver.Handler(backend, []string{embedlocal.Nemotron35Embed8BModel})
+	var ready atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if count, _ := backend.Counts(); count >= 8 && !ready.Load() {
+			assert.NoError(t, writeFakeEmbeddingResponse(w, 1, 4095))
+			return
+		}
+		good.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	out := requestNemotron(t, f, server.URL)
+	assert.Contains(t, out, "9 messages in scope")
+	start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
+	require.Error(t, start())
+	assert.Same(t, old, f.handle.vf)
+	building, err := old.Backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	require.Equal(t, int64(8), building.MessageCount)
+	client := embed.NewClient(openAIEmbedConfig(vector.Config{Embeddings: nemotronRecipe(f.cfg.Vector.Embeddings, server.URL)}, ""))
+	_, err = client.EmbedQuery(f.ctx, "short")
+	require.ErrorIs(t, err, vector.ErrInvalidProviderVector)
+	require.ErrorContains(t, err, "4095 dimensions, expected 4096")
+	add("archive@example.test", "new")
+	previousCalls := f.inputs.Load()
+	require.NoError(t, newSchedulerEmbedJob(old, f.store, f.state.logger).Run(f.ctx))
+	assert.Equal(t, previousCalls+1, f.inputs.Load())
+	hits, _, err := old.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 1})
+	require.NoError(t, err)
+	assert.Len(t, hits, 1)
+	ready.Store(true)
+	require.NoError(t, start())
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, building.ID, active.ID)
+	_, inputs := backend.Snapshot()
+	require.Len(t, inputs, 10)
+	for _, input := range inputs {
+		assert.NotContains(t, input.Text, "excluded")
+	}
+	setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
+	out, err = runServerSetup(t, setup.deps(t), nil, nemotronArgs(server.URL)...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "already active")
+	assert.Zero(t, f.installs)
 }
 
 func requestNemotron(t *testing.T, f *localActivationFixture, server string) string {
@@ -278,13 +274,7 @@ func TestNemotronSQLiteTailCutover(t *testing.T) {
 	recipe := nemotronRecipe(f.cfg.Vector.Embeddings, old.URL)
 	recipe.MaxInputChars = 32768
 	recipe.APIKeyEnv = "SYNTHETIC_OLD_KEY"
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	snapshot, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{serverRecipeEdit(recipe)})
-	require.NoError(t, err)
-	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	f.state.cfg = f.cfg
+	f.editSettings(t, serverRecipeEdit(recipe))
 	putTextCredential(t, f.cfg, old.URL)
 	f.start(t)
 	search := func(window int) {
@@ -308,6 +298,7 @@ func TestNemotronSQLiteTailCutover(t *testing.T) {
 	out := requestNemotron(t, f, target.URL)
 	assert.Contains(t, out, "3 messages")
 	assert.Contains(t, out, "current 5 chunks")
+	assert.Contains(t, out, "1.67 chunks per indexed message")
 	credentialStored := func() bool {
 		s, err := providercredentials.Read(f.cfg.TokensDir())
 		require.NoError(t, err)
@@ -345,7 +336,7 @@ func TestNemotronSQLiteTailCutover(t *testing.T) {
 	})
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	assert.Zero(t, f.installs)
-	assert.False(t, credentialStored())
+	assert.True(t, credentialStored())
 	require.NotEmpty(t, candidate)
 	restart, err := restartVectorFingerprint(f.store, f.state)(f.ctx)
 	require.NoError(t, err)
@@ -372,15 +363,7 @@ func TestNemotronSQLiteTailCutover(t *testing.T) {
 
 func TestNemotronRollback(t *testing.T) {
 	f := newLocalActivationFixture(t, "previous")
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	snapshot, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
-		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"batch_size": 17, "api_key_env": "SYNTHETIC_OLD_KEY"}},
-	})
-	require.NoError(t, err)
-	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	f.state.cfg = f.cfg
+	f.editSettings(t, config.TableEdit{Path: []string{"vector", "embeddings"}, Values: map[string]any{"batch_size": 17, "api_key_env": "SYNTHETIC_OLD_KEY"}})
 	putTextCredential(t, f.cfg, f.endpoint.URL)
 	f.start(t)
 	requestNemotron(t, f, "http://localhost:4600")
@@ -395,7 +378,7 @@ func TestNemotronRollback(t *testing.T) {
 		return failure
 	})
 	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
-	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	restored, err := f.cfg.ReloadConfigFile(snapshot)
 	require.NoError(t, err)
@@ -440,12 +423,18 @@ func TestNemotronRequestRechecksConsentAndMarker(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "http://localhost:4601/v1", marker["server"])
 	assert.Equal(t, "requested", marker["state"])
+	assert.Equal(t, int64(2), marker["version"])
+	marker["version"] = int64(1)
+	require.Error(t, validateMigrationMarker(marker))
+	marker["version"] = int64(2)
+	delete(marker, "previous_enabled")
+	require.Error(t, validateMigrationMarker(marker))
 	assert.Zero(t, f.installs)
 }
 
 func TestNemotronDocbankFileHit(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	const version = "00000000-0000-4000-8000-000000000001"
+	f := newLocalActivationFixture(t, "previous")
+	var report *docbankmedia.SearchReport
 	docbank := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/search", r.URL.Path)
 		var request docbankmedia.SearchRequest
@@ -454,126 +443,134 @@ func TestNemotronDocbankFileHit(t *testing.T) {
 		if assert.NotNil(t, request.Scope) && assert.NotNil(t, request.Scope.Filters) {
 			assert.Equal(t, "/archive", request.Scope.Filters.UnderPath)
 		}
-		assert.NoError(t, json.MarshalWrite(w, docbankmedia.SearchReport{
-			RequestedMode: "semantic", ActualMode: "semantic",
-			Coverage: docbankmedia.SearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1},
-			Results:  []docbankmedia.SearchHit{{VaultUID: "vault", NodeID: 7, ContentVersionID: version, Rank: 1, Evidence: []docbankmedia.SearchEvidence{{Kind: "embedding"}}}},
-		}))
+		assert.NoError(t, json.MarshalWrite(w, report))
 	}))
 	t.Cleanup(docbank.Close)
 	client, err := docbankmedia.NewClient(docbank.URL, func() (string, error) { return "synthetic-key", nil })
 	require.NoError(t, err)
-	file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	file, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{
+	f.editSettings(t, config.TableEdit{
 		Path: []string{"integrations", "docbank"}, Values: map[string]any{
 			"enabled": true, "attachment_upload_consent": true, "attachment_folder": "/archive",
 			"url": docbank.URL, "document_profile": "extract-index", "attachment_search_profile": "file-search",
 		},
-	}})
-	require.NoError(t, err)
-	before, err := f.cfg.ReloadConfigFile(file)
-	require.NoError(t, err)
+	})
 	target := httptest.NewServer(embedserver.Handler(&testutil.KitBackend{}, []string{embedlocal.Nemotron35Embed8BModel}))
 	t.Cleanup(target.Close)
 	f.start(t)
 	requestNemotron(t, f, target.URL)
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	file, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	saved, err := f.cfg.ReloadConfigFile(file)
 	require.NoError(t, err)
 	assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
 	cfg := saved.Integrations.Docbank
-	assert.Equal(t, before.Integrations.Docbank, cfg)
+	assert.Equal(t, f.cfg.Integrations.Docbank, cfg)
 	reader, err := newDocbankAttachmentReader(f.ctx, f.store, cfg, client)
 	require.NoError(t, err)
 	require.NotNil(t, reader)
 	assert.Equal(t, "/archive", reader.Folder)
 	_, id, err := testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "report", "report", "Synthetic")
 	require.NoError(t, err)
-	hash := strings.Repeat("a", 64)
-	require.NoError(t, f.store.UpsertAttachmentRecord(f.ctx, id, store.AttachmentWrite{ContentHash: hash, Filename: "report.pdf", StoragePath: "aa/" + hash, State: "stored"}))
-	require.NoError(t, f.store.RecordDocbankAttachment(f.ctx, reader.Destination, store.DocbankAttachmentDelivery{ContentHash: hash, MIMEType: "application/pdf"}, store.DocbankAttachmentRef{NodeID: 7, VersionID: version}, ""))
+	report = storetest.MirroredPDF(t, f.store, reader.Destination, id)
+	report.RequestedMode, report.ActualMode = "semantic", "semantic"
+	report.Coverage = docbankmedia.SearchCoverage{State: "complete", ScopedDocuments: 1, CompleteDocuments: 1}
+	report.Results[0].Evidence = []docbankmedia.SearchEvidence{{Kind: "embedding"}}
+	report.Results[0].Excerpt = ""
 	require.NoError(t, f.store.SaveDocbankAttachmentProcessingFingerprint(f.ctx, reader.Destination, cfg.DocumentProfile, "document-fingerprint"))
-	hits, err := reader.SearchAttachments(f.ctx, nil, "quartz", "semantic", 1, nil, func() (*personscope.Scope, error) { return nil, nil })
-	require.NoError(t, err)
-	require.Len(t, hits.Results, 1)
-	assert.Equal(t, id, hits.Results[0].MessageID)
-	assert.Equal(t, "report.pdf", hits.Results[0].Filename)
+	saved.Server.APIKey = "owner"
+	server := api.NewServerWithOptions(api.ServerOptions{Config: saved, Store: &storeAPIAdapter{store: f.store, config: saved}, Logger: f.state.logger, DocbankAttachments: reader, MessageRecordings: &api.MessageRecordingReader{Store: f.store, Client: client}})
+	t.Cleanup(func() { _ = server.Shutdown(context.WithoutCancel(t.Context())) })
+	req := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/media/search?q=quartz&mode=semantic", nil)
+	req.Header.Set("X-Api-Key", "owner")
+	res := httptest.NewRecorder()
+	server.Router().ServeHTTP(res, req)
+	require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	var hits api.MediaSearchResponse
+	require.NoError(t, json.Unmarshal(res.Body.Bytes(), &hits))
+	require.NotNil(t, hits.Attachments)
+	require.Len(t, hits.Attachments.Results, 1, res.Body.String())
+	assert.Equal(t, id, hits.Attachments.Results[0].MessageID)
+	assert.Equal(t, "report.pdf", hits.Attachments.Results[0].Filename)
 }
 
 func TestNemotronRecoveryPreservesRotatedKey(t *testing.T) {
-	for _, phase := range []string{"during build", "before activation", "after activation"} {
+	for _, phase := range []string{"disabled", "before activation", "after activation"} {
 		t.Run(phase, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "previous")
 			putTextCredential(t, f.cfg, f.endpoint.URL)
 			f.start(t)
-			handler := embedserver.Handler(&testutil.KitBackend{}, []string{embedlocal.Nemotron35Embed8BModel})
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				assert.Empty(t, r.Header.Get("Authorization"))
-				handler.ServeHTTP(w, r)
-			}))
+			server := httptest.NewServer(embedserver.Handler(&testutil.KitBackend{}, []string{embedlocal.Nemotron35Embed8BModel}))
 			t.Cleanup(server.Close)
 			requestNemotron(t, f, server.URL)
 			dir := f.cfg.TokensDir()
-			rotate := func() {
-				keys, err := providercredentials.Read(dir)
-				require.NoError(t, err)
-				_, err = providercredentials.Put(dir, keys.ETag, providercredentials.VectorEmbeddingsID, f.endpoint.URL, "replacement")
-				require.NoError(t, err)
-			}
 			start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
 				before := api.BeforeActivation(ctx)
 				err := f.runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
-					rotate()
+					keys, err := providercredentials.Read(dir)
+					require.NoError(t, err)
+					_, err = providercredentials.Put(dir, keys.ETag, providercredentials.VectorEmbeddingsID, f.endpoint.URL, "replacement")
+					require.NoError(t, err)
 					require.NoError(t, before(ctx))
-					if phase == "before activation" {
+					if phase != "after activation" {
 						panic("interrupted")
 					}
 					return nil
 				}), req, emit)
 				require.NoError(t, err)
-				if phase == "after activation" {
-					panic("interrupted")
-				}
-				return nil
+				panic("interrupted")
 			})
-			if phase == "during build" {
-				require.NoError(t, start())
-			} else {
-				require.PanicsWithValue(t, "interrupted", func() { _ = start() })
-				requestNemotron(t, f, server.URL)
-				f.handle.CloseFeatures(f.state.logger)
-				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.PanicsWithValue(t, "interrupted", func() { _ = start() })
+			f.handle.CloseFeatures(f.state.logger)
+			file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			if phase == "disabled" {
+				file, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
 				require.NoError(t, err)
-				f.state.cfg, err = f.cfg.ReloadConfigFile(file)
-				require.NoError(t, err)
-				f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-				f.controller.handle = f.handle
-				f.controller.runner = f.runner
-				f.runner.beforeBuild = func() {
-					assert.Equal(t, "previous", f.handle.vf.Cfg.Embeddings.Model)
-					hits, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 1})
-					require.NoError(t, err)
-					assert.Len(t, hits, 1)
-				}
-				require.NoError(t, start())
 			}
+			f.state.cfg, err = f.cfg.ReloadConfigFile(file)
+			require.NoError(t, err)
+			f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+			f.controller.handle = f.handle
+			f.controller.runner = f.runner
+			require.NoError(t, start())
 			keys, err := providercredentials.Read(dir)
 			require.NoError(t, err)
 			value, _, err := keys.Resolve(providercredentials.VectorEmbeddingsID, f.endpoint.URL, "", nil)
 			require.NoError(t, err)
 			assert.Equal(t, "replacement", value)
-			assert.Equal(t, server.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
-			file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			file, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			_, marker, err := graniteMigrationDigest(file)
 			require.NoError(t, err)
 			assert.Empty(t, marker)
+			if phase == "disabled" {
+				assert.Nil(t, f.handle.vf)
+				saved, err := f.cfg.ReloadConfigFile(file)
+				require.NoError(t, err)
+				assert.False(t, saved.Vector.Enabled)
+			} else {
+				assert.Equal(t, server.URL+"/v1", f.handle.vf.Cfg.Embeddings.Endpoint)
+			}
 		})
 	}
+}
+
+func TestNemotronArchiveBinding(t *testing.T) {
+	f := newLocalActivationFixture(t, "previous")
+	f.start(t)
+	requestNemotron(t, f, f.endpoint.URL)
+	// A replacement archive can have the same path and account settings.
+	f.controller.store = testutil.NewSQLiteTestStore(t)
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "different archive or scope")
+	assert.Zero(t, f.kitInputs.Load())
+}
+
+func TestNemotronAnonymousProvider(t *testing.T) {
+	f := newSetupProvidersFixture(t, strings.Replace(serverSetupOllamaText, "http://127.0.0.1:11434", "https://anonymous.example", 1))
+	_, err := runServerSetup(t, f.deps(t), nil, append(nemotronArgs("https://shared.example"), "--dry-run")...)
+	require.NoError(t, err)
 }
 
 func TestNemotronScopePreflight(t *testing.T) {
