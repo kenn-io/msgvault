@@ -23,8 +23,8 @@ func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing
 		CREATE TABLE messages AS
 		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
 		FROM generate_series(1, 10) rows(i);
-		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
-		INSERT INTO conversations VALUES (700, 'channel');
+		CREATE TABLE conversations(id BIGINT, group_id BIGINT, conversation_type VARCHAR);
+		INSERT INTO conversations VALUES (700, 700, 'channel');
 		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
 		INSERT INTO conversation_participants VALUES (700, 1);
 		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
@@ -55,8 +55,8 @@ func BenchmarkPersonFileMatchCTEs(b *testing.B) {
 		CREATE TABLE messages AS
 		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
 		FROM generate_series(1, 100000) rows(i);
-		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
-		INSERT INTO conversations VALUES (700, 'channel');
+		CREATE TABLE conversations(id BIGINT, group_id BIGINT, conversation_type VARCHAR);
+		INSERT INTO conversations VALUES (700, 700, 'channel');
 		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
 		INSERT INTO conversation_participants VALUES (700, 1);
 		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);

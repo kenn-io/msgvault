@@ -128,6 +128,16 @@ func reconcileFullBuildConversationPolicy(
 		return false, "snapshot conversation policy revision did not advance", nil
 	}
 
+	// A policy change can also change a linked chat's visible roster and
+	// survivor metadata. Rebuild those datasets from one pinned snapshot.
+	var linked bool
+	if err := s2.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM conversation_replacements)").Scan(&linked); err != nil {
+		return false, "", err
+	}
+	if linked {
+		return false, "linked conversation visibility may have changed", nil
+	}
+
 	// Verify that no message within the staged boundary was deleted, toggled in
 	// exportability, or reparented to a different source/conversation (e.g.
 	// source merge or channel purge). Harmless fact edits such as subject or

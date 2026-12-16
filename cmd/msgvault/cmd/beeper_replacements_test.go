@@ -1,0 +1,201 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestBeeperReplacementsDaemon(t *testing.T) {
+	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
+		assert.Equal(t, []string{"sync-beeper", "replacements", "--json", "--pair=1=2", "--pair=2=3", "--source-id=7", "--yes"}, req.Args)
+	}, `{"type":"complete"}`)
+	root := &cobra.Command{Use: "msgvault"}
+	root.AddCommand(newSyncBeeperCmd())
+	root.SetContext(configureRemoteDaemonForTest(t, server.URL))
+	root.SetArgs([]string{"sync-beeper", "replacements", "--source-id", "7", "--pair", "1=2", "--pair", "2=3", "--json", "--yes"})
+	require.NoError(t, root.Execute())
+	assert.EqualValues(t, 1, requests.Load())
+}
+
+func TestBeeperReplacementsMaintenance(t *testing.T) {
+	for _, tc := range []struct {
+		args    []string
+		refresh bool
+	}{
+		{nil, false}, {[]string{"--pair=1=2"}, false}, {[]string{"--pair=1=2", "--yes=false"}, false},
+		{[]string{"--pair=1=2", "--yes"}, true}, {[]string{"--pair=1=2", "--undo", "--yes=true"}, true},
+	} {
+		args := append([]string{"sync-beeper", "replacements", "--source-id=7"}, tc.args...)
+		assert.Equal(t, tc.refresh, manualSyncCLICommand(args))
+		assert.False(t, attachmentProducingCommand(args))
+	}
+}
+
+func TestBeeperReplacementsCLI(t *testing.T) {
+	cfg, _ := policyCacheFixture(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := newSyncBeeperCmd()
+		cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"replacements", "--source-id=1"}, args...))
+		require.NoError(t, cmd.Execute())
+		return out.String()
+	}
+	assert.Contains(t, run("--pair=2=1"), "0 copies hidden")
+	assert.Contains(t, run(), "empty")
+	var report store.BeeperReplacementReport
+	require.NoError(t, json.Unmarshal([]byte(run("--pair=2=1", "--yes", "--json")), &report))
+	assert.Equal(t, "applied", report.State)
+	assert.Contains(t, run(), "cold-room")
+	assert.Contains(t, run("--pair=2=1", "--undo"), "preview")
+	assert.Contains(t, run("--pair=2=1", "--undo", "--yes"), "undone")
+	assert.Contains(t, run(), "empty")
+}
+
+func TestBeeperReplacementCache(t *testing.T) {
+	ctx := t.Context()
+	cfg, st := policyCacheFixture(t)
+	_, err := st.DB().ExecContext(ctx, `
+ INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title)
+ VALUES(3,1,'new','group_chat','Survivor'),(4,1,'other','group_chat','Other');
+ INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id,snippet)
+ VALUES(3,1,'m3',3,'beeper','2023-12-01 00:00:00',1,'earlier'),(4,1,'m4',4,'beeper','2023-11-01 00:00:00',1,'other');
+ INSERT INTO participants(id,email_address,display_name,domain) VALUES(3,'member@example.test','First Room','example.test');
+ INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1,'from'),(4,1,'from'),(1,3,'to');
+ UPDATE message_recipients SET email_address='member@example.test' WHERE participant_id=3;
+ INSERT INTO conversation_participants(conversation_id, participant_id) VALUES(1,3),(2,2);`)
+	require.NoError(t, err)
+	for _, key := range []string{"new", "other"} {
+		require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, key, "full"))
+	}
+	_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.NoError(t, err)
+	req := store.BeeperReplacementRequest{
+		SourceID: 1, Apply: true,
+		Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}, {OldID: 2, NewID: 3}},
+	}
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.NoError(t, err)
+	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
+	require.NoError(t, err)
+	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cached.Close()) })
+	live := query.NewSQLiteEngine(st.DB())
+	explore := query.NewLiveExploreEngine(st.DB(), cfg.DatabaseDSN())
+	t.Cleanup(func() { assert.NoError(t, explore.Close()) })
+	for offset, id := range []int64{3, 4} {
+		filter := query.TextFilter{Pagination: query.Pagination{Limit: 1, Offset: offset}, SortDirection: query.SortDesc}
+		want, err := live.ListConversations(ctx, filter)
+		require.NoError(t, err)
+		got, err := cached.ListConversations(ctx, filter)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, want, got)
+		assert.Equal(t, id, got[0].ConversationID)
+		if offset == 0 {
+			assert.EqualValues(t, 2, got[0].MessageCount)
+			assert.Equal(t, "retained full", got[0].LastPreview)
+		}
+		req := query.ExploreRequest{Page: query.PageSpec{Limit: 1, Offset: offset}}
+		for _, engine := range []query.EntryExplorer{explore, cached} {
+			result, err := engine.Explore(ctx, req)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, result.TotalCount)
+			require.Len(t, result.Rows, 1)
+			row := result.Rows[0]
+			assert.Equal(t, "source:1:conversation:"+strconv.FormatInt(id, 10), row.Key)
+			assert.Equal(t, &id, row.ConversationID)
+			if offset == 0 {
+				assert.Equal(t, "Survivor", row.Title)
+				assert.Equal(t, "retained full", row.Preview)
+				assert.EqualValues(t, 2, row.MessageCount)
+			}
+		}
+	}
+	for _, engine := range []query.TextEngine{live, cached} {
+		for _, id := range []int64{1, 2, 3} {
+			rows, err := engine.ListConversationMessages(ctx, id, query.TextFilter{})
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			assert.ElementsMatch(t, []int64{1, 3}, []int64{rows[0].ConversationID, rows[1].ConversationID})
+		}
+		member := query.TextFilter{ParticipantIDs: []int64{3}}
+		chats, err := engine.ListConversations(ctx, member)
+		require.NoError(t, err)
+		require.Len(t, chats, 1)
+		assert.EqualValues(t, 2, chats[0].MessageCount)
+		cold := query.TextFilter{ParticipantIDs: []int64{2}}
+		rows, err := engine.ListConversationMessages(ctx, 3, cold)
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	}
+	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, engine := range []query.EntryExplorer{explore, cached} {
+		result, err := engine.Explore(ctx, query.ExploreRequest{Context: query.Context{Domains: []string{"example.test"}}})
+		require.NoError(t, err)
+		if assert.Len(t, result.Rows, 1) {
+			assert.EqualValues(t, 2, result.Rows[0].MessageCount)
+		}
+	}
+	for _, dimension := range []string{"participant", "domain"} {
+		groups := query.ExploreGroupRequest{Dimension: dimension}
+		totals, err := cached.ExploreGroups(ctx, groups)
+		require.NoError(t, err)
+		groups.Explore.Context.After = &before
+		recomputed, err := cached.ExploreGroups(ctx, groups)
+		require.NoError(t, err)
+		assert.Equal(t, recomputed, totals, dimension)
+	}
+	for _, after := range []*time.Time{nil, &before} {
+		counts := map[int64]int64{}
+		for offset := range 2 {
+			search := query.PersonSearchRequest{Page: query.PageSpec{Limit: 1, Offset: offset}}
+			search.Explore.Context.After = after
+			people, err := cached.SearchPeople(ctx, search)
+			require.NoError(t, err)
+			require.Len(t, people.Rows, 1)
+			counts[people.Rows[0].ID] = people.Rows[0].ActivityCount
+		}
+		assert.Equal(t, map[int64]int64{1: 2, 3: 1}, counts)
+	}
+	file, err := st.GetFileMetadata(ctx, 1)
+	require.NoError(t, err)
+	require.NotNil(t, file)
+	assert.EqualValues(t, 1, file.ConversationID)
+	assert.EqualValues(t, 3, file.EntryConversationID)
+	files, err := cached.SearchFiles(ctx, query.FileSearchRequest{Person: &query.PersonFileScope{
+		ParticipantIDs: []int64{3}, Directions: []query.PersonFileDirection{query.PersonFileGroup},
+	}})
+	require.NoError(t, err)
+	if assert.Len(t, files.Files, 1) {
+		assert.Equal(t, "source:1:conversation:3", files.Files[0].EntryKey)
+	}
+	_, linked, err := live.ListConversationMessagesSnapshot(ctx, 3, query.TextFilter{})
+	require.NoError(t, err)
+	req.Undo = true
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.NoError(t, err)
+	rows, split, err := live.ListConversationMessagesSnapshot(ctx, 3, query.TextFilter{})
+	require.NoError(t, err)
+	assert.NotEqual(t, linked, split)
+	assert.Len(t, rows, 1)
+	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
+	require.NoError(t, err)
+	chats, err := cached.ListConversations(ctx, query.TextFilter{})
+	require.NoError(t, err)
+	assert.Len(t, chats, 3)
+}

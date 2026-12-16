@@ -681,7 +681,7 @@ func messageIDsFingerprint(ctx context.Context, db sqlRunner, statement string, 
 	return identityindex.FingerprintMessageIDs(rows)
 }
 
-// sourceConversationTypesFingerprint hashes (id, conversation_type, title) for
+// sourceConversationTypesFingerprint hashes (id, type, title, group, visibility) for
 // conversations with exportable messages inside the committed watermark. The
 // NULL normalization matches fingerprintConversationTypesFromSnapshot.
 // FingerprintConversationMetadata repairs invalid UTF-8 from either source
@@ -693,7 +693,8 @@ func sourceConversationTypesFingerprint(
 ) (string, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT c.id, COALESCE(c.conversation_type, 'email_thread'),
-		       COALESCE(c.title, '')
+		       COALESCE(c.title, ''),
+		       `+store.ConversationGroupSQL("c.id")+`, `+store.GroupRoomVisibleSQL("c")+`
 		FROM conversations c
 		WHERE EXISTS (
 			SELECT 1
@@ -701,7 +702,7 @@ func sourceConversationTypesFingerprint(
 			WHERE m.conversation_id = c.id
 			  AND `+exportableMessageWhere("m")+`
 			  AND m.id <= ?
-		)
+		) OR EXISTS (SELECT 1 FROM conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)
 		ORDER BY c.id
 	`, lastMessageID)
 	if err != nil {
@@ -720,18 +721,7 @@ func sourceConversationParticipantsFingerprint(
 	db *sql.DB,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT cp.conversation_id, cp.participant_id
-		FROM conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM messages m
-			WHERE m.conversation_id = cp.conversation_id
-			  AND `+exportableMessageWhere("m")+`
-			  AND m.id <= ?
-		)
-		ORDER BY cp.conversation_id, cp.participant_id
-	`, lastMessageID)
+	rows, err := db.QueryContext(ctx, conversationParticipantsSQL(lastMessageID)+" ORDER BY 1, 2")
 	if err != nil {
 		return "", fmt.Errorf("query conversation participants for fingerprint: %w", err)
 	}

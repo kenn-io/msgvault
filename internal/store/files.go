@@ -13,25 +13,26 @@ import (
 // SourceID, SourceMessageID, MessageType, and ConversationType carry the
 // facts that determine the containing item's canonical explore entry key.
 type FileMetadata struct {
-	ID               int64
-	MessageID        int64
-	ConversationID   int64
-	SourceID         int64
-	SourceMessageID  string
-	MessageType      string
-	ConversationType string
-	Filename         string
-	MimeType         string
-	Size             int64
-	ContentHash      string
-	StoragePath      string
-	URL              string
-	AttachmentRole   AttachmentRole
-	RoleSource       AttachmentRoleSource
-	SourcePartKey    string
-	Docbank          []DocbankAttachmentRef
-	ContentID        string
-	receiptHash      string
+	ID                  int64
+	MessageID           int64
+	ConversationID      int64
+	EntryConversationID int64 // Group key for Explore only. Membership stays physical.
+	SourceID            int64
+	SourceMessageID     string
+	MessageType         string
+	ConversationType    string
+	Filename            string
+	MimeType            string
+	Size                int64
+	ContentHash         string
+	StoragePath         string
+	URL                 string
+	AttachmentRole      AttachmentRole
+	RoleSource          AttachmentRoleSource
+	SourcePartKey       string
+	Docbank             []DocbankAttachmentRef
+	ContentID           string
+	receiptHash         string
 }
 
 func (s *Store) GetFileMetadata(ctx context.Context, id int64) (*FileMetadata, error) {
@@ -80,6 +81,7 @@ func (s *Store) GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int6
 	}
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
 		SELECT a.id, a.message_id, m.conversation_id,
+			CASE WHEN `+FullConversationWhere("c")+` THEN `+ConversationGroupSQL("c.id")+` ELSE c.id END,
 			m.source_id, COALESCE(m.source_message_id, ''),
 			COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
 			COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0),
@@ -99,7 +101,7 @@ func (s *Store) GetFileMetadataBatch(ctx context.Context, ids []int64) (map[int6
 	for rows.Next() {
 		var file FileMetadata
 		var sourceAttachmentID string
-		if err := rows.Scan(&file.ID, &file.MessageID, &file.ConversationID,
+		if err := rows.Scan(&file.ID, &file.MessageID, &file.ConversationID, &file.EntryConversationID,
 			&file.SourceID, &file.SourceMessageID, &file.MessageType, &file.ConversationType,
 			&file.Filename, &file.MimeType, &file.Size, &file.ContentHash, &file.StoragePath,
 			&file.AttachmentRole, &file.RoleSource, &file.SourcePartKey, &file.ContentID, &sourceAttachmentID); err != nil {

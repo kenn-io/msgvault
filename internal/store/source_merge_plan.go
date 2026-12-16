@@ -407,6 +407,14 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 		return plan, err
 	}
 	if sourceType == "beeper" {
+		var linked bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_replacements r
+      JOIN conversations c ON c.id=r.conversation_id WHERE c.source_id IN (?,?))`, from, into).Scan(&linked); err != nil {
+			return plan, err
+		}
+		if linked {
+			return plan, invalidSourceMerge("remove Beeper room links with sync-beeper replacements --undo before merging either source")
+		}
 		if err := validateMergeBeeperFamilies(ctx, tx, from, into); err != nil {
 			return plan, err
 		}

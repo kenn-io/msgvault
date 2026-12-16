@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-15"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -2537,6 +2537,36 @@ msgvault sync-beeper reanchor --account signal --anchor '!chat:beeper.local=back
 | `--yes` | `false` | Apply the verified re-anchor plan (omit to preview without modifying the archive) |
 | `--anchor` | | Explicit operator resolution for a chat (repeatable): `<chatID>=<liveID>` or `<chatID>=<archivedID>:<liveID>` binds a message pair and resumes normal sync after it (older unarchived gaps stay missing—use `backfill` to import them), `<chatID>=keep-history` anchors at the current live head and preserves archived history (existing unarchived live messages are skipped by normal syncs), and `<chatID>=backfill` preserves archived history and imports live history (unmatched archived messages may duplicate) |
 | `--json` | `false` | Output the re-anchor report as JSON |
+
+### `sync-beeper replacements`
+
+On newer `main` builds, owners can group [replaced Beeper rooms](usage/beeper.md#link-rooms-after-a-bridge-replacement)
+in one active source. No Beeper token or running provider is needed.
+
+```bash
+msgvault sync-beeper replacements --source-id 7
+msgvault sync-beeper replacements --source-id 7 --pair 41=58 --json
+msgvault sync-beeper replacements --source-id 7 --pair 41=58 --yes
+msgvault sync-beeper replacements --source-id 7 --pair 41=58 --undo --yes
+```
+
+| Flag | Meaning |
+|---|---|
+| `--source-id` | Required numeric Beeper source ID |
+| `--pair OLD=NEW` | Two archive conversation IDs from `policy list`. Repeat for a batch or omit to list current links. |
+| `--undo` | Remove the exact direct pairs supplied and recompute the remaining chains |
+| `--yes` | Commit the whole batch. Omit to preview linking or undo. |
+| `--json` | Print the report as JSON |
+
+The report gives each room's key and archived message count, the resulting
+terminal ID and group count, and any conflicts. Counts include Cold history.
+A running sync, missing or foreign room, self-link, cycle, or second successor
+blocks the batch. Repeating an existing link makes no change. No copies are
+hidden because the Beeper message ID is local to an installation.
+
+Chat lists, windows, discovery, open loops, Explore and activity group eligible
+messages under the final room. Each physical room retains its own policy.
+Search and individual message records keep the original room IDs.
 
 ---
 
@@ -6902,6 +6932,9 @@ msgvault merge-account --from-source-id 42 --into-source-id 43 --yes
 | `--dry-run` | Run the compatibility and duplicate checks and report counts without changing archive data |
 | `--yes` | Confirm and perform the source-retiring merge; required unless `--dry-run` is set |
 | `--json` | Output the merge report as JSON |
+
+Before merging a Beeper source with [replacement links](#sync-beeper-replacements)
+on either side, list those links and remove them with `--undo --yes`.
 
 Both sources must share the same source type and be idle, and known conflicting
 Beeper networks cannot merge. Pending provider drafts on the historical source

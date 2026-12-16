@@ -91,7 +91,7 @@ func (s *Store) anchorTimestampInRangeContext(
 		SELECT COALESCE(m.sent_at, m.received_at, m.internal_date),
 			COALESCE(m.sent_at, m.received_at, m.internal_date) IS NOT NULL
 		FROM messages m
-		WHERE m.conversation_id = ? AND m.id = ? AND %s%s
+		WHERE m.conversation_id IN (`+ConversationMembersSQL("?")+`) AND m.id = ? AND %s%s
 	`, LiveMessagesWhere("m", false), scope)
 
 	var ts nullableTimestamp
@@ -127,7 +127,7 @@ func (s *Store) conversationWindowSegments(ctx context.Context, conversationID, 
 	}
 	rangeClause, rangeArgs := conversationRangeClause(start, end)
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
-	base := "m.conversation_id = ? AND " + LiveMessagesWhere("m", false) + rangeClause + scope
+	base := "m.conversation_id IN (" + ConversationMembersSQL("?") + ") AND " + LiveMessagesWhere("m", false) + rangeClause + scope
 	args := append([]any{conversationID}, rangeArgs...)
 	args = append(args, scopeArgs...)
 	add := func(predicate string, undated bool, extra ...any) conversationWindowSegment {

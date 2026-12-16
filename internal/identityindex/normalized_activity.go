@@ -39,7 +39,7 @@ func buildSparseRelationshipActivitySQL(path func(string) string, messages, reci
 	}
 	return fmt.Sprintf(`
 WITH message_facts AS (
-	SELECT m.id::BIGINT AS message_id, m.conversation_id::BIGINT AS conversation_id,
+	SELECT m.id::BIGINT AS message_id, coalesce(c.group_id,m.conversation_id)::BIGINT AS conversation_id,
 	       m.source_id::BIGINT AS source_id, s.source_type::VARCHAR AS source_type,
 	       m.sent_at::TIMESTAMP AS occurred_at, m.message_type::VARCHAR AS message_type,
 	       coalesce(try_cast(c.conversation_type AS VARCHAR), '') AS conversation_type,

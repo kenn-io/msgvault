@@ -78,12 +78,13 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 		conditions = append(conditions, `(
 			EXISTS (
 				SELECT 1 FROM cp
-				WHERE cp.conversation_id = msg.conversation_id
+				WHERE cp.conversation_id = (SELECT group_id FROM conv WHERE id=msg.conversation_id)
 				  AND cp.participant_id IN (`+placeholders+`)
 			)
 			OR EXISTS (
 				SELECT 1 FROM msg msg_participant
-				WHERE msg_participant.conversation_id = msg.conversation_id
+				JOIN conv member_room ON member_room.id=msg_participant.conversation_id
+                WHERE member_room.group_visible AND member_room.group_id=(SELECT group_id FROM conv WHERE id=msg.conversation_id)
 				  AND (
 					msg_participant.sender_id IN (`+placeholders+`)
 					OR EXISTS (
@@ -234,20 +235,20 @@ func (e *DuckDBEngine) listConversations(
 		WITH %s,
 		conv_stats AS (
 			SELECT
-				msg.conversation_id,
-				COUNT(*) AS message_count,
+				room.group_id AS conversation_id,
+                COUNT(*) AS message_count,
 				COUNT(DISTINCT COALESCE(msg.sender_id, 0)) AS participant_count,
 				MAX(msg.sent_at) AS last_message_at,
 				COALESCE(SUM(CAST(msg.size_estimate AS BIGINT)), 0) AS total_size,
 				FIRST(msg.snippet ORDER BY msg.sent_at DESC, msg.id DESC) AS last_preview,
 				FIRST(msg.source_id) AS source_id
-			FROM msg
-			WHERE %s
-			GROUP BY msg.conversation_id
+			FROM msg JOIN conv room ON room.id=msg.conversation_id
+            WHERE %s
+            GROUP BY room.group_id
 		)
 		SELECT
 			conv.id,
-			COALESCE(conv.title, '') AS title,
+			CASE WHEN conv.group_visible THEN COALESCE(conv.title, '') ELSE '' END AS title,
 			COALESCE(src.source_type, '') AS source_type,
 			cs.message_count,
 			cs.participant_count,
@@ -458,7 +459,8 @@ func (e *DuckDBEngine) listConversationMessages(
 	ctx context.Context, convID int64, filter TextFilter,
 ) ([]MessageSummary, error) {
 	where, args := e.buildTextFilterConditions(filter)
-	where += " AND msg.conversation_id = ?"
+	where += ` AND msg.conversation_id IN (SELECT id FROM conv WHERE group_visible AND group_id =
+     (SELECT group_id FROM conv WHERE id=?))`
 	args = append(args, convID)
 
 	limit := filter.Pagination.Limit

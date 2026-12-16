@@ -236,7 +236,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			"message_labels", "message_labels.parquet"},
 		{"SELECT attachment_id, message_id, size, filename, mime_type FROM bench_attachments",
 			"attachments", "attachments.parquet"},
-		{"SELECT id, source_conversation_id, title, conversation_type FROM bench_conversations",
+		{"SELECT id, id AS group_id, source_conversation_id, title, conversation_type FROM bench_conversations",
 			"conversations", "conversations.parquet"},
 		{"SELECT conversation_id, participant_id FROM bench_conversation_participants",
 			"conversation_participants", "conversation_participants.parquet"},

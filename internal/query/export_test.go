@@ -4,4 +4,4 @@ package query
 // varies by build environment.
 var HasSQLiteScanner = (*DuckDBEngine).hasSQLite
 
-const SQLiteTimelineSnapshotProbe = sqliteTimelineSnapshotProbe
+var SQLiteTimelineSnapshotProbe = sqliteTimelineSnapshotProbe

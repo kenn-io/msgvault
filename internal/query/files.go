@@ -449,7 +449,7 @@ func personFileMatchCTEs(scope PersonFileScope) (string, []any) {
 	FROM attachment_message_ids ami
 	JOIN messages m ON m.id = ami.message_id
 	JOIN conversations c ON c.id = m.conversation_id
-	JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
+	JOIN conversation_participants cp ON cp.conversation_id = c.group_id
 	JOIN person_ids p ON p.participant_id = cp.participant_id
 	WHERE lower(coalesce(c.conversation_type, '')) = 'direct_chat'
 	  AND ` + directChatDirectionEvidence + `
@@ -473,7 +473,7 @@ func personFileMatchCTEs(scope PersonFileScope) (string, []any) {
 	FROM attachment_message_ids ami
 	JOIN messages m ON m.id = ami.message_id
 	JOIN conversations c ON c.id = m.conversation_id
-	JOIN conversation_participants cp ON cp.conversation_id = m.conversation_id
+	JOIN conversation_participants cp ON cp.conversation_id = c.group_id
 	JOIN person_ids p ON p.participant_id = cp.participant_id
 	WHERE ` + rosterConversationCondition + `
 ), person_matches_unfiltered AS (

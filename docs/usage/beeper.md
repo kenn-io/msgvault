@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-15"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -142,6 +142,36 @@ Each chat line shows its title or Beeper chat ID, error count, failed steps,
 and newest error. Counts cover the whole run, and up to 20 chats are listed
 along with a separate line for errors with no chat. When retrying an account's
 failures, pass the same global options, such as `--local`.
+
+## Link rooms after a bridge replacement
+
+If a bridge recreates a chat, sync archives its new Matrix room separately.
+On newer `main` builds you can join the chat histories in views without
+changing where messages are stored.
+
+1. Match old and new room keys using the stable conversation identifier in
+   your bridge's portal records. Titles and participant lists can repeat.
+2. Run `msgvault policy list`. Within one Beeper `source_id`, match each room
+   key to `provider_id` and note its numeric archive `conversation_id`. For
+   history moved by `merge-account`, look for a `msgvault-archive:` key.
+   Check its original key in the preview. A room that returns under that
+   original key has a separate archive ID and needs its own explicit link.
+3. Preview the pairs, review the counts and final room, then repeat with
+   `--yes` to apply. You can link several generations at once.
+
+```bash
+msgvault sync-beeper replacements --source-id 7 --pair 41=58 --pair 58=73
+msgvault sync-beeper replacements --source-id 7 --pair 41=58 --pair 58=73 --yes
+```
+
+Room 73 now represents the chat. Each room keeps its archive tier, raw
+payloads and attachments. Sync still stores late arrivals under the room
+and message IDs Beeper supplies. Cold rooms contribute no messages to the
+group. Matching text and timestamps cannot prove that a backfill is a copy,
+so both messages remain visible.
+
+See [the command reference](../cli-reference.md#sync-beeper-replacements)
+to inspect or undo a link.
 
 ## What is archived
 

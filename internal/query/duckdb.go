@@ -335,6 +335,7 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string
 		{datasetMessages, "list_id"},
 		{datasetMessages, "account_address"},
 		{datasetMessages, "account_path"},
+		{datasetConversations, "group_id"},
 		{datasetConversations, "title"},
 		{datasetConversations, "conversation_type"},
 		{"sources", "source_type"},
@@ -921,6 +922,14 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
 	}
 	var convExtra []string
+	if !e.hasCol(datasetConversations, "group_visible") {
+		convExtra = append(convExtra, "TRUE AS group_visible")
+	}
+	if e.hasCol(datasetConversations, "group_id") {
+		convReplace = append(convReplace, "CAST(group_id AS BIGINT) AS group_id")
+	} else {
+		convExtra = append(convExtra, "CAST(id AS BIGINT) AS group_id")
+	}
 	if e.hasCol(datasetConversations, "title") {
 		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
 	} else {

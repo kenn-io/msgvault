@@ -172,7 +172,7 @@ func refreshDerivedDatasetsOnly(
 
 	datasets := []string{
 		"cache_unsent_messages",
-		"conversation_policy", "sources",
+		"conversation_policy", "sources", "conversation_replacements",
 		tableMessages,
 		"message_recipients",
 		tableConversations,
@@ -482,18 +482,7 @@ func fingerprintConversationParticipantsFromSnapshot(
 	db sqlRunner,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT cp.conversation_id::BIGINT, cp.participant_id::BIGINT
-		FROM sqlite_db.conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM sqlite_db.messages m
-			WHERE m.conversation_id = cp.conversation_id
-			  AND %s
-			  AND TRY_CAST(m.id AS BIGINT) <= ?
-		)
-		ORDER BY cp.conversation_id, cp.participant_id
-	`, exportableMessageWhere("m")), lastMessageID)
+	rows, err := db.QueryContext(ctx, conversationParticipantsSelectSQL(lastMessageID)+" ORDER BY 1, 2")
 	if err != nil {
 		return "", fmt.Errorf("query conversation participants from source snapshot: %w", err)
 	}
@@ -519,7 +508,8 @@ func fingerprintConversationTypesFromSnapshot(
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT c.id::BIGINT,
 		       COALESCE(TRY_CAST(c.conversation_type AS VARCHAR), 'email_thread'),
-		       COALESCE(TRY_CAST(c.title AS VARCHAR), '')
+		       COALESCE(TRY_CAST(c.title AS VARCHAR), ''),
+		       `+cacheRoomSQL(store.ConversationGroupSQL("c.id"))+`, `+cacheRoomSQL(store.GroupRoomVisibleSQL("c"))+`
 		FROM sqlite_db.conversations c
 		WHERE EXISTS (
 			SELECT 1
@@ -527,7 +517,7 @@ func fingerprintConversationTypesFromSnapshot(
 			WHERE m.conversation_id = c.id
 			  AND %s
 			  AND TRY_CAST(m.id AS BIGINT) <= ?
-		)
+		) OR EXISTS (SELECT 1 FROM sqlite_db.conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)
 		ORDER BY c.id
 	`, exportableMessageWhere("m")), lastMessageID)
 	if err != nil {
@@ -578,15 +568,21 @@ const participantClustersSelectSQL = `SELECT participant_id, canonical_id FROM t
 const participantClusterMaxBatchRows = 1024
 
 func conversationParticipantsSelectSQL(maxMessageID int64) string {
-	return fmt.Sprintf(`SELECT cp.conversation_id, cp.participant_id
-		FROM sqlite_db.conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM sqlite_db.messages m
-			WHERE m.conversation_id = cp.conversation_id
+	return cacheRoomSQL(conversationParticipantsSQL(maxMessageID))
+}
+
+// Fingerprint exactly the roster exported to DuckDB, including members who
+// appear in more than one generation of the same room.
+func conversationParticipantsSQL(maxMessageID int64) string {
+	return fmt.Sprintf(`SELECT `+store.ConversationGroupSQL("c.id")+` AS conversation_id, cp.participant_id
+		FROM conversations c
+		JOIN conversation_participants cp ON c.id=cp.conversation_id
+		WHERE `+store.GroupRoomVisibleSQL("c")+` AND EXISTS (
+			SELECT 1 FROM messages m
+			WHERE m.conversation_id = c.id
 			  AND %s
-			  AND TRY_CAST(m.id AS BIGINT) <= %d
-		)`, exportableMessageWhere("m"), maxMessageID)
+			  AND m.id <= %d
+		) GROUP BY 1, 2`, exportableMessageWhere("m"), maxMessageID)
 }
 
 // copyParquet writes selectSQL to dir/file as zstd Parquet, creating dir.

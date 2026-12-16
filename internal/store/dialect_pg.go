@@ -2335,7 +2335,7 @@ var exclusiveLockTables = []string{
 	"source_merges", "source_settings", "source_merge_preserved_labels",
 	// Source merge takes the identity row before any archive writes, matching
 	// BeginExclusive. Subset copies write these markers only to new SQLite DBs.
-	"source_merge_messages", "source_merge_archive_only_messages", "source_merge_conversations",
+	"source_merge_messages", "source_merge_archive_only_messages", "source_merge_conversations", "conversation_replacements",
 	"source_merge_attachments", "source_merge_preserved_attachments",
 	"sync_operations",
 	"source_import_items", "sync_run_items", "sync_checkpoints",

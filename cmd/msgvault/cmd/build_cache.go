@@ -668,7 +668,18 @@ func ownerParticipantsSelectSQL(primaryEmailPresence string) string {
 
 // cacheFullMessageWhere reuses Store eligibility against the pinned source tables.
 func cacheFullMessageWhere(alias string) string {
-	return strings.NewReplacer("FROM conversations ", "FROM sqlite_db.conversations ", "FROM conversation_policy ", "FROM sqlite_db.conversation_policy ", "FROM sources ", "FROM sqlite_db.sources ").Replace(store.FullMessageWhere(alias))
+	return cacheRoomSQL(store.FullMessageWhere(alias))
+}
+
+func cacheRoomSQL(expr string) string {
+	return strings.NewReplacer(
+		"FROM conversation_replacements ", "FROM sqlite_db.conversation_replacements ",
+		"FROM conversations ", "FROM sqlite_db.conversations ",
+		"FROM conversation_policy ", "FROM sqlite_db.conversation_policy ",
+		"FROM sources ", "FROM sqlite_db.sources ",
+		"FROM messages ", "FROM sqlite_db.messages ",
+		"JOIN conversation_participants ", "JOIN sqlite_db.conversation_participants ",
+	).Replace(expr)
 }
 
 // cacheConversationTierSQL computes the conversation_tier column against the
@@ -986,6 +997,8 @@ func acquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 func (s *cacheSourceSnapshot) conversationsExportSelectSQL(lastMessageID int64) string {
 	return fmt.Sprintf(`SELECT
 			id,
+			`+cacheRoomSQL(store.ConversationGroupSQL("c.id"))+` AS group_id,
+			`+cacheRoomSQL(store.GroupRoomVisibleSQL("c"))+` AS group_visible,
 			COALESCE(%s, '') as source_conversation_id,
 			COALESCE(%s, '') as title,
 			COALESCE(%s, 'email') as conversation_type
@@ -995,7 +1008,7 @@ func (s *cacheSourceSnapshot) conversationsExportSelectSQL(lastMessageID int64) 
 			WHERE m.conversation_id = c.id
 			  AND %s
 			  AND TRY_CAST(m.id AS BIGINT) <= %d
-		)`, s.identityExportSQL("source_conversation_id"), s.textSQL("title"), s.textSQL("conversation_type"), exportableMessageWhere("m"), lastMessageID)
+		) OR EXISTS (SELECT 1 FROM sqlite_db.conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)`, s.identityExportSQL("source_conversation_id"), s.textSQL("title"), s.textSQL("conversation_type"), exportableMessageWhere("m"), lastMessageID)
 }
 
 // participantIdentifiersExportSelectSQL renders the participant_identifiers
@@ -2539,6 +2552,7 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 		// on the sqlite_scanner path; otherwise DuckDB binds against a
 		// CSV view that lacks the column and the export fails on Windows.
 		{tableMessages, "SELECT " + messageColumns + " FROM messages", messageTypes, identityColumns("source_message_id", "rfc822_message_id", "list_id")},
+		{"conversation_replacements", "SELECT conversation_id, terminal_id FROM conversation_replacements", "types={'conversation_id':'BIGINT','terminal_id':'BIGINT'}", nil},
 		{"conversation_policy", "SELECT conversation_id,effective_tier FROM conversation_policy", "types={'conversation_id':'BIGINT','effective_tier':'VARCHAR'}", nil},
 		{"source_merge_archive_only_messages", "SELECT message_id FROM source_merge_archive_only_messages", "types={'message_id': 'BIGINT'}", nil},
 		{"message_recipients", "SELECT message_id, participant_id, recipient_type, display_name, " + recipientEnvelopeColumn + ", " + recipientEnvelopePresence + ", is_relayed FROM message_recipients" + childFilter("message_recipients"),

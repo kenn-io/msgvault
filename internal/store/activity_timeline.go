@@ -191,7 +191,7 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 			}
 		}
 		if q.ConversationID > 0 {
-			where = append(where, "ae.conversation_id = ?")
+			where = append(where, "ae.conversation_id IN ("+ConversationMembersSQL("?")+")")
 			args = append(args, q.ConversationID)
 		}
 		if scope, scopeArgs := sourceScopeClause(ctx, "ae.source_id"); scope != "" {
@@ -221,15 +221,15 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 		query := `
 			WITH filtered AS (
 				SELECT ae.source_id,
-				       COALESCE(ae.conversation_id, -ae.message_id) AS conv_key,
-				       COALESCE(ae.conversation_id, 0) AS conv_id,
+				       COALESCE(` + ConversationGroupSQL("ae.conversation_id") + `, -ae.message_id) AS conv_key,
+				       COALESCE(` + ConversationGroupSQL("ae.conversation_id") + `, 0) AS conv_id,
 				       ae.local_date,
 				       ae.channel,
 				       ae.occurred_at,
 				       ae.direction,
 				       ae.message_id,
 				       ROW_NUMBER() OVER (
-				           PARTITION BY ae.source_id, COALESCE(ae.conversation_id, -ae.message_id), ae.local_date
+				           PARTITION BY ae.source_id, COALESCE(` + ConversationGroupSQL("ae.conversation_id") + `, -ae.message_id), ae.local_date
 				           ORDER BY ae.occurred_at DESC, ae.message_id DESC
 				       ) AS rn
 				FROM activity_events ae
@@ -539,7 +539,7 @@ func (s *Store) GetTimelineMessageContext(ctx context.Context, messageID int64) 
 		var channel, direction string
 		var occurred nullableTimestamp
 		err := tx.QueryRowContext(ctx, `
-			SELECT ae.message_id, ae.source_id, COALESCE(ae.conversation_id, 0),
+			SELECT ae.message_id, ae.source_id, COALESCE(`+ConversationGroupSQL("ae.conversation_id")+`, 0),
 			       ae.channel, ae.direction, ae.occurred_at, ae.local_date,
 			       COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.hidden_text_present, FALSE)
 			FROM activity_events ae
@@ -583,7 +583,7 @@ func (s *Store) LatestTimelineMessageInConversationContext(ctx context.Context, 
 		err := tx.QueryRowContext(ctx, `
 			SELECT ae.message_id
 			FROM activity_events ae
-			WHERE ae.conversation_id = ? AND `+FullActivityEventWhere("ae")+scope+`
+			WHERE ae.conversation_id IN (`+ConversationMembersSQL("?")+`) AND `+FullActivityEventWhere("ae")+scope+`
 			ORDER BY ae.occurred_at DESC, ae.message_id DESC
 			LIMIT 1`, args...).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {

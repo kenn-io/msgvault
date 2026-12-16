@@ -1031,6 +1031,9 @@ func writeRelationshipParquet(
 	root, dataset, query string,
 ) {
 	tb.Helper()
+	if dataset == "conversations" {
+		query = "SELECT *, id AS group_id FROM (" + query + ")"
+	}
 	if dataset == "messages" && !strings.Contains(query, "archive_only") {
 		query = "SELECT *, false AS archive_only FROM (" + query + ")"
 	}

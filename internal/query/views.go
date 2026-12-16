@@ -377,6 +377,16 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 				},
 				optionalCols: []optionalCol{
 					{
+						name:        "group_visible",
+						replaceExpr: "CAST(group_visible AS BOOLEAN) AS group_visible",
+						defaultExpr: "TRUE AS group_visible",
+					},
+					{
+						name:        "group_id",
+						replaceExpr: "CAST(group_id AS BIGINT) AS group_id",
+						defaultExpr: "CAST(id AS BIGINT) AS group_id",
+					},
+					{
 						name:        "title",
 						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
 						defaultExpr: "'' AS title",
@@ -592,7 +602,13 @@ func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary, incl
 // A non-empty where filters the message rows. Cache datasets already exclude
 // Cold rooms, so only live SQLite reads pass the policy predicate.
 func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary, includeSenderFacts bool, sourceIdentifier, archiveOnly, where string) string {
+	groupID := "COALESCE(room.group_id,m.conversation_id)"
+	roomJoin := "LEFT JOIN conversations room ON room.id=m.conversation_id"
+	visible := "c.group_visible"
 	if where != "" {
+		// Live Explore materializes eligible physical room IDs before grouping.
+		roomJoin = "LEFT JOIN full_conversations room ON room.id=m.conversation_id"
+		visible = "c.id IN (SELECT id FROM full_conversations)"
 		where = `
 	WHERE ` + where
 	}
@@ -625,8 +641,8 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
 		COALESCE(mailbox.read_state, 'unknown') AS read_state,
 		m.source_message_id,
-		m.conversation_id,
-		COALESCE(c.source_conversation_id, '') AS source_conversation_id,
+		` + groupID + ` AS conversation_id,
+        COALESCE(c.source_conversation_id, '') AS source_conversation_id,
 		COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
 		COALESCE(c.title, '') AS conversation_title,
 		COALESCE(m.message_type, '') AS message_type,
@@ -645,8 +661,9 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 	FROM messages m
 	JOIN sources s ON s.id = m.source_id
 	LEFT JOIN mailbox_state mailbox ON mailbox.message_id = m.id
-	LEFT JOIN conversations c ON c.id = m.conversation_id
-	LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + where + `
+	` + roomJoin + `
+    LEFT JOIN conversations c ON c.id = ` + groupID + ` AND ` + visible + `
+    LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + where + `
 )`
 }
 
@@ -689,7 +706,7 @@ SELECT
     COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
     COALESCE(mailbox.read_state, 'unknown') AS read_state,
     m.source_message_id,
-    m.conversation_id,
+    COALESCE(room.group_id,m.conversation_id) AS conversation_id,
     COALESCE(c.source_conversation_id, '') AS source_conversation_id,
     COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
     COALESCE(c.title, '') AS conversation_title,
@@ -719,10 +736,11 @@ SELECT
 FROM messages m
 JOIN sources s ON s.id = m.source_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = m.id
-LEFT JOIN conversations c ON c.id = m.conversation_id
+LEFT JOIN conversations room ON room.id=m.conversation_id
+LEFT JOIN conversations c ON c.id=room.group_id AND c.group_visible
 LEFT JOIN participants sender ON sender.id = m.sender_id
 LEFT JOIN message_participant_facts recip ON recip.message_id = m.id
-LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = m.conversation_id
+LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = room.group_id
 LEFT JOIN (
     SELECT message_id, COUNT(*) AS attachment_count, COALESCE(SUM(size), 0) AS attachment_size
     FROM attachments

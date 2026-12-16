@@ -3911,6 +3911,15 @@ DROP TRIGGER IF EXISTS source_retired_messages ON messages;
 CREATE TRIGGER source_retired_messages BEFORE INSERT OR UPDATE OF source_id ON messages
     FOR EACH ROW EXECUTE FUNCTION reject_retired_source_write();
 
+-- Operator-declared Beeper room succession. Messages keep their original room.
+CREATE TABLE IF NOT EXISTS conversation_replacements (
+    conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    replacement_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    terminal_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_replacements_terminal ON conversation_replacements(terminal_id);
+
 -- Historical conversation and attachment endpoints never become provider IDs.
 CREATE TABLE IF NOT EXISTS source_merge_conversations (
  conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,

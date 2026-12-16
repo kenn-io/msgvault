@@ -940,9 +940,13 @@ func (s *Server) handleGetFileContent(w http.ResponseWriter, r *http.Request) {
 // containing item through the same classification the explore engine renders
 // in SQL, so metadata-only deep links can match a listed entry exactly.
 func fileEntryKey(file store.FileMetadata) string {
+	conversationID := file.EntryConversationID
+	if conversationID == 0 {
+		conversationID = file.ConversationID
+	}
 	return query.EntryKeyFacts{
 		SourceID: file.SourceID, SourceMessageID: file.SourceMessageID,
-		MessageID: file.MessageID, ConversationID: file.ConversationID,
+		MessageID: file.MessageID, ConversationID: conversationID,
 		MessageType: file.MessageType, ConversationType: file.ConversationType,
 	}.EntryKey()
 }

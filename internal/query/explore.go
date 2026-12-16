@@ -249,6 +249,7 @@ func validateResolvedSearch(search SearchSpec) (SearchProvenance, error) {
 }
 
 type exploreConditionDialect struct {
+	roster         string
 	unicodeLower   func(string) string
 	envelopeColumn string
 	dateComparison func(string, string) string
@@ -264,6 +265,7 @@ func buildExploreConditions(request ExploreRequest) (string, []any) {
 
 func duckDBExploreDialect() exploreConditionDialect {
 	return exploreConditionDialect{
+		roster:         "conversation_participants",
 		unicodeLower:   func(column string) string { return "LOWER(" + column + ")" },
 		envelopeColumn: "envelope_address",
 		dateComparison: func(column, operator string) string { return column + " " + operator + " CAST(? AS TIMESTAMP)" },
@@ -342,7 +344,7 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 				SELECT participant_recipient.message_id FROM message_recipients participant_recipient
 				WHERE participant_recipient.participant_id = ?
 			) OR conversation_id IN (
-				SELECT participant_member.conversation_id FROM conversation_participants participant_member
+				SELECT participant_member.conversation_id FROM ` + dialect.roster + ` participant_member
 				WHERE participant_member.participant_id = ?
 			))`
 			args = append(args, value, value, value)
@@ -369,7 +371,7 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 				JOIN participants domain_person ON domain_person.id = domain_recipient.participant_id
 				WHERE COALESCE(` + identityindex.SenderDomainExpr("domain_recipient", "domain_person") + `, '') = ` + dialect.unicodeLower("?") + `
 			) OR conversation_id IN (
-				SELECT domain_member.conversation_id FROM conversation_participants domain_member
+				SELECT domain_member.conversation_id FROM ` + dialect.roster + ` domain_member
 				JOIN participants domain_person ON domain_person.id = domain_member.participant_id
 				WHERE COALESCE(domain_person.domain, '') = ` + dialect.unicodeLower("?") + `
 			))`
@@ -599,8 +601,8 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
-    FROM messages m
+    SELECT room.group_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
+    FROM messages m JOIN conversations room ON room.id=m.conversation_id
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me AND m.conversation_id IS NOT NULL
     UNION ALL
@@ -738,7 +740,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     FROM page_keys k
     JOIN messages m ON m.id = k.anchor_message_id
     JOIN sources s ON s.id = m.source_id
-    LEFT JOIN conversations c ON c.id = m.conversation_id
+    LEFT JOIN conversations c ON c.id = k.conversation_id AND c.group_visible
 ), membership AS (
     SELECT source_id, conversation_id, message_id
     FROM %s
@@ -797,10 +799,10 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
-    FROM messages m
+    SELECT room.group_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
+    FROM messages m JOIN conversations room ON room.id=m.conversation_id
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
-    WHERE m.is_from_me AND m.conversation_id IN (SELECT conversation_id FROM page WHERE entry_kind = 'conversation')
+    WHERE m.is_from_me AND room.group_id IN (SELECT conversation_id FROM page WHERE entry_kind = 'conversation')
     UNION ALL
     SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m

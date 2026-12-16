@@ -1,8 +1,9 @@
 package beeper
 
 // The reinstall guard. Beeper message IDs are plain per-installation rowids:
-// a reinstall or re-index keeps the (network-derived) chat IDs but re-assigns
-// every message ID, which would silently corrupt cursor-based dedup. Anchor
+// a reinstall or re-index can keep chat IDs but reassign message IDs.
+// A bridge that recreates its rooms can also change chat IDs. Reusing
+// cursors after reassignment would silently corrupt deduplication. Anchor
 // probes — recent messages remembered with their timestamps across several
 // distinct chats — fingerprint the installation and are verified before any
 // stored cursor is trusted.
