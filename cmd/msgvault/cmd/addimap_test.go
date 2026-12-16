@@ -105,7 +105,7 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		got := run(t, host, port, "secret", "--starttls=false")
 		assert.Contains(t, got.Message, "first record does not look like a TLS handshake")
 		assert.NotContains(t, got.Message, "couldn't reach")
-		assert.Equal(t, "check that the Security choice (--starttls or --no-tls on the CLI) and port match your mail server's settings", got.Hint)
+		assert.Equal(t, "Check that the Security choice and port match your mail server's settings", got.Hint)
 	})
 
 	t.Run("oversized TLS record gets no Security hint", func(t *testing.T) {
