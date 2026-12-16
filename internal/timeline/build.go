@@ -77,7 +77,7 @@ func activityState(ctx context.Context, st *store.Store, loc *time.Location) (un
 	return transition.Target == "", pending, err
 }
 
-// Build composes one bounded day, relationship, or anchor timeline view.
+// Build composes one bounded day, relationship, anchor, or reply timeline view.
 func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 	if src.Store == nil {
 		return nil, fmt.Errorf("%w: store is required", ErrInvalidRequest)
@@ -108,6 +108,10 @@ func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 	}
 
 	switch mode {
+	case ModeReply:
+		if err := buildReply(ctx, src, req, loc, out); err != nil {
+			return nil, err
+		}
 	case ModeDay:
 		if err := buildLatestDay(ctx, src, req, loc, now, out); err != nil {
 			return nil, err
@@ -142,6 +146,14 @@ func resolveMode(req Request) (Mode, error) {
 		}
 	}
 	switch mode {
+	case ModeReply:
+		if !req.Scope.Owner {
+			return "", ErrForbidden
+		}
+		if req.Around == "" || req.With != "" || req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 ||
+			req.BeforeSet || req.AfterSet || req.Before != 0 || req.After != 0 || (req.Format != "" && req.Format != "json") {
+			return "", fmt.Errorf("%w: reply requires only around=conv:<id> and JSON", ErrInvalidRequest)
+		}
 	case ModeDay:
 		if req.With != "" || req.Around != "" {
 			return "", fmt.Errorf("%w: mode=day cannot be combined with --with or --around", ErrInvalidRequest)

@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -27,6 +28,8 @@ import (
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/timeline"
 )
 
 func TestMCPDelegatedArchive(t *testing.T) {
@@ -332,8 +335,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 326_738},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_141},
+		{"mail only", []string{"mbox"}, 333_866},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 398_269},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -471,4 +474,45 @@ func TestMCPArchivedCalendarImportedRead(t *testing.T) {
 			assert.ElementsMatch(t, []string{want, "Weekly sync"}, subjects)
 		})
 	}
+}
+
+func TestMCPArchiveReplyContext(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	const peer = "peer@example.com"
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{storetest.OwnerAddress}, Body: "current", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "earlier", From: peer, To: []string{storetest.OwnerAddress}, Body: "question", SentAt: at.Add(-2 * time.Hour)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "earlier", From: storetest.OwnerAddress, To: []string{peer}, Body: "Sounds good.\n> question", SentAt: at.Add(-time.Hour)})
+	p, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = p.RunOnce(t.Context())
+	require.NoError(t, err)
+
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}}
+	server := mcpDraftTestDaemon(t, &storeAPIAdapter{store: f.Store, config: cfg}, nil)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	session, closeSession := archiveMCPSession(t, daemonMCPServeOptions(t.Context(), client, &invocation{cfg: cfg}))
+	t.Cleanup(closeSession)
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "get_reply_context", Arguments: map[string]any{"conversation_id": f.ConvID}})
+	require.NoError(t, err)
+	require.False(t, result.IsError, "%v", result.Content)
+	var got struct {
+		Format   string            `json:"format"`
+		Timeline timeline.Timeline `json:"timeline"`
+	}
+	data, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &got))
+	assert.Equal(t, "json", got.Format)
+	assert.Equal(t, timeline.ModeReply, got.Timeline.Mode)
+	require.NotNil(t, got.Timeline.Reply)
+	assert.Equal(t, f.ConvID, got.Timeline.Reply.ConversationID)
+	require.Len(t, got.Timeline.Reply.Examples, 1)
+	assert.Equal(t, "Sounds good.", got.Timeline.Reply.Examples[0].Text.Text)
+	require.Len(t, got.Timeline.History, 1)
+	assert.Equal(t, "Sounds good.", got.Timeline.History[0].Message.Snippet.Text)
+	assert.NotContains(t, string(data), "question")
+	assert.NotContains(t, string(data), "current")
 }
