@@ -1250,7 +1250,7 @@ func TestSearchCmdConversation(t *testing.T) {
 	assert.Equal(t, "2026-01-03T00:00:00Z", rows[0]["newest_match_at"])
 	assert.Equal(t, "2026-01-02T03:04:05Z", rows[0]["sent_at"])
 	assert.Equal(t, "thread", rows[0]["source_conversation_id"])
-	assert.Equal(t, "", rows[0]["subject"])
+	assert.Empty(t, rows[0]["subject"])
 	assert.Equal(t, "Project chat", rows[0]["conversation_title"])
 	assert.InDelta(t, 12, rows[0]["matched_count"], 0)
 	assert.Equal(t, []any{"writer@example.org", "reader@example.org"}, rows[0]["participants"])

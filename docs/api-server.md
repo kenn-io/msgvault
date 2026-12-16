@@ -2708,6 +2708,7 @@ forwarded-address headers do not replace it.
 
 API schema 5.122.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
 `GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
+With DuckDB, grouped searches run against the live SQL database.
 Each endpoint applies its usual filters before grouping. Omit `group_by` for
 individual messages. Empty, repeated or unsupported `group_by` values return
 `400 invalid_group_by`. Engines without grouped search return
@@ -2717,11 +2718,17 @@ individual messages. Empty, repeated or unsupported `group_by` values return
 one entry per conversation, ordered by `newest_match_at` descending. Each
 entry includes the best-ranked matching `message`, `matched_count`, and
 `participants` from matching senders and To/Cc recipients. Participants are
-distinct by identity and relay address. Bcc is excluded. Ties and searches
-without a relevance score use the newest match. The nested `message.sent_at`
-can precede `newest_match_at`. Undated groups use the same zero
-timestamp as undated messages. Use `has_more` to page forward.
+distinct by identity and relay address. The API returns all eligible labels,
+even when distinct people have identical labels. Bcc is excluded.
+Ties and searches without a relevance score use the newest match.
+The nested `message.sent_at` can precede `newest_match_at`.
+Undated groups use the same zero timestamp as undated messages.
+Use `has_more` to page forward.
 An omitted `has_more` means the page is final.
+
+On the final page of grouped body search, `total_count` gives the total
+number of matching conversations when known. It is `-1` on earlier pages
+and on empty pages with a positive offset.
 
 The ordinary `messages` or `results` array is empty. Body search
 returns `body_contexts` for those message IDs. It uses the body index for

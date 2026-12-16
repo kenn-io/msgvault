@@ -207,6 +207,7 @@ func TestConversationSearchSenderOccurrence(t *testing.T) {
 
 type bodyUpdateDialect struct {
 	query.Dialect
+
 	afterReadiness func()
 }
 
