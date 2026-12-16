@@ -25,14 +25,20 @@ type Verdict struct {
 
 // Evaluate reads only the topmost Authentication-Results header.
 func Evaluate(block []byte, trusted []string, displayedFrom string) *Verdict {
-	verdict, _ := evaluate(block, trusted, displayedFrom)
+	// Single-message diagnostics can report headers parsed before a malformed line.
+	headers, _ := readHeaders(block)
+	verdict, _ := evaluate(headers, trusted, displayedFrom)
 	return verdict
 }
 
-// VerifiedMailbox also requires the archived From address to match the
-// participant receiving authorship. DMARC alone only checks the domain.
+// VerifiedMailbox requires a complete header parse and an archived From address
+// matching the participant receiving authorship. DMARC alone only checks the domain.
 func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool {
-	verdict, from := evaluate(block, trusted, displayedFrom)
+	headers, err := readHeaders(block)
+	if err != nil {
+		return false
+	}
+	verdict, from := evaluate(headers, trusted, displayedFrom)
 	if !verdict.Verified {
 		return false
 	}
@@ -43,10 +49,12 @@ func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool 
 	return local != "" && strings.EqualFold(local, displayed)
 }
 
-func evaluate(block []byte, trusted []string, displayedFrom string) (*Verdict, string) {
+func readHeaders(block []byte) (textproto.MIMEHeader, error) {
+	return textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+}
+
+func evaluate(headers textproto.MIMEHeader, trusted []string, displayedFrom string) (*Verdict, string) {
 	verdict := &Verdict{}
-	// Keep headers parsed before a malformed line in an archived message.
-	headers, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
 	cleaned, ok := cleanResults(headers.Get("Authentication-Results"))
 	if !ok || cleaned == "" {
 		return verdict, ""

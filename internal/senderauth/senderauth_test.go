@@ -64,3 +64,18 @@ func TestVerifiedMailbox(t *testing.T) {
 		assert.Equal(t, tc.want, VerifiedMailbox(block, pins, tc.displayed), tc.from)
 	}
 }
+
+func TestVerifiedMailboxMalformedHeaders(t *testing.T) {
+	const from = "sender@example.test"
+	pins := []string{"mx.example.test"}
+	for _, dmarc := range []string{"pass", "fail"} {
+		t.Run(dmarc, func(t *testing.T) {
+			block := []byte("From: " + from + "\r\nAuthentication-Results: mx.example.test; dmarc=" +
+				dmarc + " header.from=example.test\r\nBroken header\r\n\r\n")
+			verdict := Evaluate(block, pins, from)
+			assert.Equal(t, dmarc, verdict.DMARC)
+			assert.Equal(t, dmarc == "pass", verdict.Verified)
+			assert.False(t, VerifiedMailbox(block, pins, from))
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -140,6 +141,15 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	missing := insert("missing", "")
 	noReceiver := insert("no receiver", "dmarc=pass header.from=example.test")
 	otherReceiver := insert("wrong receiver", "other.example.test; dmarc=pass header.from=example.test")
+	const broken = "From: " + bob + "\r\nAuthentication-Results: " + briefDMARCPass + "\r\n" +
+		"Content-Type: multipart mixed; boundary=outer\r\nBroken header\r\n\r\nbody"
+	parsed, err := mime.ParseWithRecovery([]byte(broken), "")
+	require.Error(t, err)
+	require.True(t, parsed.Incomplete)
+	recovered := pinned.PersistEmail(storetest.EmailSpec{
+		From: parsed.GetFirstFrom().Email, To: []string{storetest.OwnerAddress},
+		Body: parsed.BodyText, Raw: broken, SentAt: f.now,
+	})
 	persistBriefEmail(briefMailbox(t, st, "unpinned"), bob, "unpinned", briefDMARCPass, f.now)
 	pinned.PersistEmail(storetest.EmailSpec{
 		From: storetest.OwnerAddress, To: []string{bob}, Body: "reply", SentAt: f.now,
@@ -172,7 +182,7 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.People, 1)
 	require.Equal(t, 1, result.People[0].BriefVersion)
-	assert.Equal(t, []int64{quoted, corrupt, relayed, otherReceiver, noReceiver, missing, failed, verified}, archive.candidates)
+	assert.Equal(t, []int64{quoted, corrupt, relayed, recovered, otherReceiver, noReceiver, missing, failed, verified}, archive.candidates)
 	require.Len(t, f.runner.briefPackets, 1)
 	assert.Len(t, briefPacketSeedIDs(t, f.runner.briefPackets[0]), 1)
 	packet, err := json.Marshal(f.runner.briefPackets[0])
@@ -180,6 +190,7 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	assert.Contains(t, string(packet), "I start the new role")
 	assert.NotContains(t, string(packet), "private plans")
 	assert.NotContains(t, string(packet), "owner's words")
+	assert.NotContains(t, string(packet), "MIME parsing failed")
 	assert.Zero(t, f.runner.extractionRequests, "verified mail cannot seed profile extraction")
 	current, err := st.GetPersonBriefContext(ctx, person, 0)
 	require.NoError(t, err)
