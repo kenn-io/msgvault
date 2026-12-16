@@ -4775,6 +4775,7 @@ func TestMessageRawVersions(t *testing.T) {
 
 type messageEditStore struct {
 	*store.Store
+
 	edit func()
 }
 
@@ -4790,6 +4791,7 @@ func (s *messageEditStore) GetMessageContext(ctx context.Context, id int64) (*AP
 
 type messageEditEngine struct {
 	query.Engine
+
 	st *messageEditStore
 }
 
@@ -4803,6 +4805,7 @@ func (e messageEditEngine) GetMessageBySourceID(ctx context.Context, id string, 
 
 type editBeforeHistoryReader struct {
 	store.SQLReader
+
 	edit func()
 }
 

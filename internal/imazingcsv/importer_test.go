@@ -1368,6 +1368,9 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ?`), source.ID).Scan(&messageCount))
 	assert.Equal(2, messageCount, "rerun must not duplicate messages")
+	var historyCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&historyCount))
+	assert.Zero(historyCount, "rerun must not create raw versions")
 }
 
 func TestImporterRejectsTimezoneChangeAndRecordsFailedSync(t *testing.T) {
