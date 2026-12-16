@@ -139,16 +139,36 @@ func TestCurrentDeletedMessageIsSkipped(t *testing.T) {
 	assert.Equal(t, int64(6), summary.MessagesAdded)
 	assert.Equal(t, int64(4), summary.MessagesSkipped)
 	assert.Equal(t, 6, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Zero(t, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE snippet = 'Carol here' OR source_message_id = ?`,
+		"signal:aci:"+signalfixture.CarolACI+":peer:"+ms(signalfixture.TCarol)))
+}
+
+func assertSignalMessageState(t *testing.T, st *store.Store, id int64, deleted bool, text string) {
+	t.Helper()
+	var marked bool
+	var snippet string
+	var size int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL, COALESCE(snippet, ''), size_estimate
+		FROM messages WHERE id = ?`), id).Scan(&marked, &snippet, &size))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, deleted, marked)
+	assert.Equal(t, text, body)
+	assert.Equal(t, text, snippet)
+	assert.Equal(t, len(text), size)
 }
 
 func TestReimportRemoteDeletedMessage(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		layout signalfixture.Layout
-		mark   string
+		name    string
+		layout  signalfixture.Layout
+		mark    string
+		aciOnly bool
 	}{
-		{"current", signalfixture.Current, "deleted_by = from_recipient_id"},
-		{"v215", signalfixture.V215, "remote_deleted = 1"},
+		{"current", signalfixture.Current, "deleted_by = from_recipient_id", false},
+		{"v215", signalfixture.V215, "remote_deleted = 1", false},
+		{"former member with ACI only", signalfixture.Current, "deleted_by = from_recipient_id", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -159,44 +179,81 @@ func TestReimportRemoteDeletedMessage(t *testing.T) {
 			require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
 			var id int64
 			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
-			check := func(deleted bool, text string) {
-				t.Helper()
-				var marked bool
-				var snippet string
-				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-					`SELECT deleted_from_source_at IS NOT NULL, COALESCE(snippet, '') FROM messages WHERE id = ?`), id).Scan(&marked, &snippet))
-				body, err := st.GetMessageBodyText(t.Context(), id)
-				require.NoError(err)
-				assert.Equal(deleted, marked)
-				assert.Equal(text, body)
-				assert.Equal(text, snippet)
-			}
+			_, raw, err := st.GetMessageBodyAndRawContext(t.Context(), id)
+			require.NoError(err)
+			require.NotEmpty(raw)
 			const original = "Hi @Alice Example, look\n\nBeach"
-			check(false, original)
+			assertSignalMessageState(t, st, id, false, original)
 
-			// The sender gained an ACI since the phone-keyed message was archived.
+			// Only the unsend links the former member's phone number to their ACI.
 			unsent := t.TempDir()
 			signalfixture.Write(t, unsent, tc.layout, 0)
 			changeFixture(t, unsent, `DELETE FROM thread WHERE _id <> 11`,
+				`DELETE FROM group_membership WHERE recipient_id = 3`,
 				`UPDATE recipient SET e164 = '+15555550102' WHERE _id = 3`,
 				`UPDATE message SET body = NULL, `+tc.mark+` WHERE _id = 200`,
 				`DELETE FROM reaction`, `DELETE FROM attachment`)
-			summary := runImport(t, st, unsent, storage)
-			assert.Zero(summary.Errors)
-			assert.Zero(summary.MessagesAdded)
-			assert.Equal(int64(1), summary.MessagesUpdated)
-			check(true, "")
+			for range 2 {
+				summary := runImport(t, st, unsent, storage)
+				assert.Zero(summary.Errors)
+				assert.Zero(summary.MessagesAdded)
+				assert.Equal(int64(1), summary.MessagesUpdated)
+				assertSignalMessageState(t, st, id, true, "")
+			}
+			_, retained, err := st.GetMessageBodyAndRawContext(t.Context(), id)
+			require.NoError(err)
+			assert.Equal(raw, retained)
 			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM reactions WHERE message_id = ?`, id))
 			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM attachments WHERE message_id = ?`, id))
 
+			if tc.aciOnly {
+				changeFixture(t, dir, `DELETE FROM group_membership WHERE recipient_id = 3`,
+					`UPDATE recipient SET aci = '`+signalfixture.BobACI+`', e164 = NULL WHERE _id = 3`)
+			}
 			// A missing long-text file must not prefer the cleared body over the live preview.
 			changeFixture(t, dir, `INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 200, 'text/x-signal-plain')`)
-			summary = runImport(t, st, dir, storage)
+			summary := runImport(t, st, dir, storage)
 			assert.Zero(summary.Errors)
 			assert.Zero(summary.MessagesAdded)
-			check(false, original)
+			assert.Equal(int64(1), summary.MessagesUpdated)
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+			assertSignalMessageState(t, st, id, false, original)
 		})
 	}
+}
+
+func TestRemoteDeletionRollback(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewSQLiteTestStore(t), t.TempDir(), t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 12`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+
+	// Fail the final write in each direction, after the body and snippet changed.
+	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id WHERE _id = 300`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_size BEFORE UPDATE OF size_estimate ON messages
+		WHEN NEW.size_estimate = 0 BEGIN SELECT RAISE(ABORT, 'size failure'); END`)
+	require.NoError(err)
+	summary := runImport(t, st, dir, storage)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Zero(summary.MessagesUpdated)
+	assertSignalMessageState(t, st, id, false, "Carol here")
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_size`)
+	require.NoError(err)
+	require.Zero(runImport(t, st, dir, storage).Errors)
+	assertSignalMessageState(t, st, id, true, "")
+
+	changeFixture(t, dir, `UPDATE message SET deleted_by = NULL WHERE _id = 300`)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE UPDATE OF deleted_from_source_at ON messages
+		WHEN NEW.deleted_from_source_at IS NULL BEGIN SELECT RAISE(ABORT, 'restore failure'); END`)
+	require.NoError(err)
+	summary = runImport(t, st, dir, storage)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Zero(summary.MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, "")
 }
 
 func TestRerunPreservesGroupRecipients(t *testing.T) {

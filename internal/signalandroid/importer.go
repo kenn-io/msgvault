@@ -747,8 +747,14 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, p *pendingMessage) (int64, bool, error) {
 	preferredID := p.id
 	archivedID, isExisting := keepArchivedID(existing, p)
-	if !isExisting || p.id == preferredID || p.row.RemoteDeleted != 0 {
+	if !isExisting || p.id == preferredID {
 		return archivedID, isExisting, nil
+	}
+	if p.row.RemoteDeleted != 0 {
+		// A former group member may appear only on the unsend. Bind their
+		// identifiers for ACI-only reruns, keeping the key for older backups.
+		_, _, err := r.participant(ctx, p.senderID)
+		return archivedID, true, err
 	}
 	rekeyed, err := r.imp.store.RekeyMessageSourceID(ctx, archivedID, p.id, preferredID)
 	if err != nil {
@@ -782,14 +788,20 @@ func (r *run) writeMessage(
 	m := p.row
 	st := r.imp.store
 	if m.RemoteDeleted != 0 {
-		if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
-			return 0, fmt.Errorf("mark Signal message deleted: %w", err)
+		err := st.WithSourceWriteTxContext(ctx, r.sourceID, func(ctx context.Context) error {
+			if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
+				return fmt.Errorf("mark Signal message deleted: %w", err)
+			}
+			// Keep the raw record, attachments, reactions and reply metadata.
+			if err := st.RepairMessageBodyContext(ctx, archivedID, sql.NullString{}, sql.NullString{}); err != nil {
+				return fmt.Errorf("clear unsent Signal message text: %w", err)
+			}
+			return st.SetMessageSizeEstimate(ctx, archivedID, 0)
+		})
+		if err != nil {
+			return 0, err
 		}
-		// Keep attachments, reactions and reply metadata when clearing the text.
-		if err := st.RepairMessageBodyContext(ctx, archivedID, sql.NullString{}, sql.NullString{}); err != nil {
-			return archivedID, fmt.Errorf("clear unsent Signal message text: %w", err)
-		}
-		return archivedID, st.SetMessageSizeEstimate(ctx, archivedID, 0)
+		return archivedID, nil
 	}
 	var previous sigMessage
 	var archivedBody string
@@ -940,18 +952,28 @@ func (r *run) writeMessage(
 		}
 		data.Reactions = &refs
 	}
-	messageID, err := st.PersistMessageContext(ctx, &data)
+	var messageID int64
+	if archivedID == 0 {
+		messageID, err = st.PersistMessageContext(ctx, &data)
+	} else {
+		err = st.WithSourceWriteTxContext(ctx, r.sourceID, func(ctx context.Context) error {
+			var err error
+			messageID, err = st.PersistMessageContext(ctx, &data)
+			if err != nil {
+				return err
+			}
+			if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
+				return fmt.Errorf("clear Signal message deletion: %w", err)
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		return 0, err
 	}
-	if archivedID != 0 {
-		if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
-			return messageID, fmt.Errorf("clear Signal message deletion: %w", err)
-		}
-		if mediaMissing == 0 {
-			if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
-				return messageID, err
-			}
+	if archivedID != 0 && mediaMissing == 0 {
+		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
+			return messageID, err
 		}
 	}
 	r.summary.AttachmentsFound += found + mediaFound
