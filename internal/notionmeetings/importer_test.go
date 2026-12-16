@@ -957,6 +957,53 @@ func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	assert.Equal(t, "meeting-1", state.Pending[0].BlockID)
 }
 
+func TestImporterRescansVersionOneCursors(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		for _, full := range []bool{false, true} {
+			for _, visible := range []bool{false, true} {
+				t.Run(fmt.Sprintf("checkpoint=%t/full=%t/visible=%t", checkpoint, full, visible), func(t *testing.T) {
+					st, source, imp := newImporterFixture(t)
+					first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+					require.NoError(t, err)
+					var messageID int64
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'meeting-1'`).Scan(&messageID))
+					body, err := st.GetMessageBodyText(t.Context(), messageID)
+					require.NoError(t, err)
+					state := lastNotionState(t, st, first.SourceID)
+					state.Version = 1
+					state.Pending = []pendingTranscript{{BlockID: "outside-window", NextAttemptAt: "2026-08-29T11:00:00Z", RetryUntil: "2026-08-31T12:00:00Z"}}
+					state.TranscriptRetryUntil = map[string]string{"outside-window": "2026-08-31T12:00:00Z"}
+					cursor, err := state.marshal()
+					require.NoError(t, err)
+					run, err := st.StartSync(first.SourceID, SourceType)
+					require.NoError(t, err)
+					if checkpoint {
+						require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+					} else {
+						require.NoError(t, st.CompleteSync(run, cursor))
+					}
+					if !visible {
+						source.query.Results = nil
+					}
+					second, err := imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: full})
+					require.NoError(t, err)
+					assert.Zero(t, second.MaintenanceRetries)
+					if visible {
+						assert.Equal(t, int64(1), second.MeetingsUpdated)
+					}
+					after, err := st.GetMessageBodyText(t.Context(), messageID)
+					require.NoError(t, err)
+					assert.Equal(t, body, after)
+					state = lastNotionState(t, st, first.SourceID)
+					assert.Equal(t, syncStateVersion, state.Version)
+					assert.Empty(t, state.Pending)
+					assert.NotContains(t, state.TranscriptRetryUntil, "outside-window")
+				})
+			}
+		}
+	}
+}
+
 func TestImporterRejectsUnsupportedCursors(t *testing.T) {
 	for _, checkpoint := range []bool{false, true} {
 		for _, full := range []bool{false, true} {
@@ -966,7 +1013,7 @@ func TestImporterRejectsUnsupportedCursors(t *testing.T) {
 				require.NoError(t, err)
 				run, err := st.StartSync(sourceRecord.ID, SourceType)
 				require.NoError(t, err)
-				cursor := `{"version":1,"pending":[{"block_id":"outside-window","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
+				cursor := `{"version":3,"pending":[{"block_id":"outside-window","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
 				if checkpoint {
 					require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
 				} else {
@@ -974,7 +1021,7 @@ func TestImporterRejectsUnsupportedCursors(t *testing.T) {
 				}
 				source.queryErr = errors.New("unexpected provider query")
 				_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: full})
-				require.ErrorContains(t, err, "unsupported Notion sync cursor version 1")
+				require.ErrorContains(t, err, "unsupported Notion sync cursor version 3")
 				if checkpoint {
 					stored, err := st.GetLatestCheckpointedSyncByType(t.Context(), sourceRecord.ID, SourceType)
 					require.NoError(t, err)
