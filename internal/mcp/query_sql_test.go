@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -216,6 +217,87 @@ func TestQuerySQLToolDoesNotUseOwnerOnlyDaemon(t *testing.T) {
 	result := callSQLToolHTTP(t, handler, "SELECT 1", "")
 	assert.NotEmpty(t, result.Error)
 	assert.Zero(t, ownerCalls.Load())
+}
+
+func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
+	tests := []struct {
+		name, code, retryAfter, want string
+		status                       int
+	}{
+		{"rate limit", "rate_limit_exceeded", "3", "rate_limit_exceeded: too many archive requests; try again later; retry after 3s", http.StatusTooManyRequests},
+		{"long delay", "rate_limit_exceeded", "900", "rate_limit_exceeded: too many archive requests; try again later; retry after 15m0s", http.StatusTooManyRequests},
+		{"invalid delay", "rate_limit_exceeded", "invalid", "rate_limit_exceeded: too many archive requests; try again later", http.StatusTooManyRequests},
+		{"unavailable engine", "engine_unavailable", "", "engine_unavailable: archive analytics may be initializing; try again later, or request a rebuild with fresh=true or ask the archive owner to run msgvault build-cache if the cache is unavailable", http.StatusServiceUnavailable},
+		{"unavailable builder", "cache_build_unavailable", "", "cache_build_unavailable: the analytics cache build is unavailable; ask the archive owner to check or build the cache", http.StatusServiceUnavailable},
+		{"unavailable cache", "analytical_cache_unavailable", "", "analytical_cache_unavailable: the analytics cache may be initializing; try again later, or ask the archive owner to build the cache if it remains unavailable", http.StatusServiceUnavailable},
+		{"timed out", "query_timeout", "", "query_timeout: the request exceeded its time limit; narrow the request and retry", http.StatusServiceUnavailable},
+		{"canceled", "query_canceled", "", "query_canceled: the request was canceled before it completed", http.StatusServiceUnavailable},
+		{"rejected", "query_error", "", "query_error: the archive could not run this query; check the supported fields and try again", http.StatusBadRequest},
+		{"permission", "permission_denied", "", "permission_denied: synthetic confidential detail", http.StatusForbidden},
+		{"scope", "unsupported_agent_scope", "", "unsupported_agent_scope: synthetic confidential detail", http.StatusForbidden},
+		{"unauthorized", "unauthorized", "", "unauthorized: Archive authentication failed", http.StatusUnauthorized},
+		{"unexpected", "unexpected", "", "", http.StatusInternalServerError},
+		{"mismatched status", "query_error", "", "", http.StatusInternalServerError},
+	}
+	const private = "synthetic confidential detail"
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				assertions := assert.New(t)
+				checks := require.New(t)
+				var daemonCalls atomic.Int32
+				daemon := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					daemonCalls.Add(1)
+					assertions.Equal("/api/v1/query/archive", r.URL.Path)
+					w.Header().Set("Content-Type", "application/json")
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					assertions.NoError(json.NewEncoder(w).Encode(map[string]string{"error": tc.code, "message": private}))
+				}))
+				httpClient := daemon.Client()
+				engine, err := daemonclient.NewEngine(daemonclient.Config{URL: daemon.URL, APIKey: "synthetic-key", AllowInsecure: true, HTTPClient: httpClient})
+				checks.NoError(err)
+				t.Cleanup(func() { checks.NoError(engine.Close()) })
+				handler := newMCPHTTPServer(ServeOptions{Engine: engine, ArchiveSQLQuerier: engine}, HTTPOptions{}).Handler
+				result := callSQLToolHTTP(t, handler, "SELECT 1", "")
+				assertions.GreaterOrEqual(daemonCalls.Load(), int32(1))
+				if tc.want == "" {
+					assertions.InDelta(-32603, result.Error["code"], 0)
+					assertions.Equal("internal server error", result.Error["message"])
+					assertions.NotContains(fmt.Sprint(result.Error), private)
+					return
+				}
+				if tc.code == "query_error" || tc.code == "rate_limit_exceeded" || tc.code == "engine_unavailable" || tc.code == "cache_build_unavailable" || tc.code == "analytical_cache_unavailable" {
+					assertions.InDelta(-32603, result.Error["code"], 0)
+					assertions.Equal(strings.TrimPrefix(strings.Split(tc.want, "; retry after")[0], tc.code+": "), result.Error["message"])
+					data, ok := result.Error["data"].(map[string]any)
+					checks.True(ok)
+					assertions.Equal(tc.code, data["code"])
+					if tc.retryAfter == "3" {
+						assertions.InDelta(3, data["retry_after_seconds"], 0)
+					}
+					if tc.retryAfter == "900" {
+						assertions.InDelta(900, data["retry_after_seconds"], 0)
+					}
+					if tc.retryAfter == "invalid" {
+						assertions.NotContains(data, "retry_after_seconds")
+					}
+					assertions.NotContains(fmt.Sprint(result.Error), private)
+					return
+				}
+				assertions.Empty(result.Error)
+				assertions.Equal(true, result.Result["isError"])
+				content, ok := result.Result["content"].([]any)
+				checks.True(ok)
+				checks.Len(content, 1)
+				entry, ok := content[0].(map[string]any)
+				checks.True(ok)
+				assertions.Equal(tc.want, entry["text"])
+			})
+		})
+	}
 }
 
 func callSQLToolHTTP(t *testing.T, handler http.Handler, statement, apiKey string) rawRPCResponse {
