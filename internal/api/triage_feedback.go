@@ -104,12 +104,6 @@ func (s *Server) handleTriageFeedback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
-	case errors.Is(err, store.ErrInvalidTriageCategory):
-		writeError(w, http.StatusBadRequest, "invalid_triage_category", err.Error())
-	case errors.Is(err, store.ErrUnknownTriageConversation):
-		writeError(w, http.StatusBadRequest, "unknown_triage_conversation", err.Error())
-	case errors.Is(err, store.ErrInvalidTriageReconfirmation):
-		writeError(w, http.StatusBadRequest, "invalid_triage_reconfirmation", err.Error())
 	case errors.Is(err, store.ErrInvalidTriageFeedback):
 		writeError(w, http.StatusBadRequest, "invalid_triage_feedback", err.Error())
 	case errors.Is(err, store.ErrTriageExclusionNotFound):

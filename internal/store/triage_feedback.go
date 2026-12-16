@@ -19,9 +19,9 @@ const (
 
 var (
 	ErrInvalidTriageFeedback       = errors.New("invalid triage feedback")
-	ErrInvalidTriageCategory       = fmt.Errorf("%w: shared category must be 1–256 bytes without control characters", ErrInvalidTriageFeedback)
-	ErrUnknownTriageConversation   = fmt.Errorf("%w: unknown conversation", ErrInvalidTriageFeedback)
-	ErrInvalidTriageReconfirmation = fmt.Errorf("%w: expected a rolled-back exclusion", ErrInvalidTriageFeedback)
+	errInvalidTriageCategory       = fmt.Errorf("%w: shared category must be 1–256 bytes without control characters", ErrInvalidTriageFeedback)
+	errUnknownTriageConversation   = fmt.Errorf("%w: unknown conversation", ErrInvalidTriageFeedback)
+	errInvalidTriageReconfirmation = fmt.Errorf("%w: expected a rolled-back exclusion", ErrInvalidTriageFeedback)
 	ErrTriageExclusionNotFound     = errors.New("active triage exclusion not found")
 )
 
@@ -69,7 +69,7 @@ type TriageExclusions struct {
 func triageCategory(raw string) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(raw))
 	if name == "" || len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
-		return "", ErrInvalidTriageCategory
+		return "", errInvalidTriageCategory
 	}
 	return name, nil
 }
@@ -305,7 +305,7 @@ func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackIn
 		FROM triage_feedback WHERE id=? AND outcome IN ('rolled_back','sweep') AND NOT batch`, *in.ReconfirmID).
 		Scan(&f.IdentifierType, &f.Identifier, &f.Category, &f.ConversationID, &f.PersonUID, &key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return f, nil, ErrInvalidTriageReconfirmation
+		return f, nil, errInvalidTriageReconfirmation
 	}
 	if err != nil || f.PersonUID == "" {
 		return f, []string{key}, err
@@ -313,7 +313,7 @@ func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackIn
 	var person PersonMessagingRoutesPage
 	err = resolveMessagingPersonTx(ctx, tx, f.PersonUID, &person)
 	if errors.Is(err, ErrPersonUIDGone) || errors.Is(err, ErrPersonNotFound) {
-		return f, nil, fmt.Errorf("%w: original person no longer exists", ErrInvalidTriageReconfirmation)
+		return f, nil, fmt.Errorf("%w: original person no longer exists", errInvalidTriageReconfirmation)
 	}
 	return f, []string{key}, err
 }
@@ -358,7 +358,7 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 					return err
 				}
 				if !exists {
-					return ErrUnknownTriageConversation
+					return errUnknownTriageConversation
 				}
 			}
 		}

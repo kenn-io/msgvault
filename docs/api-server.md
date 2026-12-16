@@ -1005,9 +1005,7 @@ for exact matching, the ten-correction sweep and how to undo a decision.
   handle and category. Reconfirmation preserves the original person or
   handle scope, replaces only an ordinary exclusion on that original
   subject and survives later sweeps. It does not count as another removal.
-  A 400 response distinguishes `invalid_triage_category`,
-  `unknown_triage_conversation`, `invalid_triage_reconfirmation` and
-  other `invalid_triage_feedback` errors.
+  An invalid correction returns 400 `invalid_triage_feedback` with its reason.
 - `GET /api/v1/triage-exclusions` lists active exclusions and sweep history.
   Optional filters are `category` and the pair `identifier_type` and `identifier`.
   Malformed, repeated or empty filters return 400.
