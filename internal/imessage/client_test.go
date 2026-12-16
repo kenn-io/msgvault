@@ -848,6 +848,7 @@ func TestImportRevisionText(t *testing.T) {
 	partial := revisionBlob(t, parts, nil, 0)
 	full := revisionBlob(t, parts, nil, 0, 1)
 	current := makeAttributedBodyBlob("current")
+	unverified := makeAttributedBodyBlob("unverified")
 	for _, tc := range []struct {
 		name             string
 		text             any
@@ -863,6 +864,8 @@ func TestImportRevisionText(t *testing.T) {
 		{name: "current attributed body", edited: true, attributed: current, blob: partial, want: "current"},
 		{name: "empty edited text", edited: true, text: "", attributed: current, blob: edit, want: "current"},
 		{name: "empty unedited text", text: "", attributed: current},
+		{name: "valid edit with both bodies", edited: true, text: "oldmarker", attributed: unverified, blob: edit, want: "newmarker"},
+		{name: "invalid edit with both bodies", edited: true, text: "oldmarker", attributed: unverified, blob: bad, archived: true, want: "archived", unreadable: 1},
 		{name: "unreadable body with complete edits", edited: true, attributed: []byte("invalid"), blob: recoverable, archived: true, want: "new"},
 		{name: "unreadable body with incomplete edits", edited: true, attributed: []byte("invalid"), blob: edit, archived: true, want: "archived", unreadable: 1},
 		{name: "invalid edit without date", edited: true, text: "oldmarker", blob: bad, archived: true, want: "archived", unreadable: 1},

@@ -566,7 +566,8 @@ func (c *Client) importMessage(
 		// A full retraction overrides even a stale or unreadable attributed body.
 		body = ""
 	case len(msg.AttributedBody) > 0 && (msg.Text == nil || edited && body == ""):
-		// The attributed body is already current. Original offsets don't apply.
+		// On edited rows, trust the attributed body as current only when
+		// plain text is absent or empty.
 		body, decoded = extractAttributedBodyTextWithStatus(msg.AttributedBody)
 		if !decoded && rev.changed() {
 			body, decoded = rev.current("")
