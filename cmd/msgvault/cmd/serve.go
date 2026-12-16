@@ -2725,6 +2725,10 @@ func (a *storeAPIAdapter) ListChangedMessages(
 	return a.store.ListChangedMessages(ctx, since, limit)
 }
 
+func (a *storeAPIAdapter) ChangeFeedBounds(ctx context.Context) (store.WatermarkBounds, error) {
+	return a.store.ChangeFeedBounds(ctx)
+}
+
 // ArchiveUIDContext exposes the archive's durable identity to the API server, which
 // binds every change-feed cursor to it so a cursor cannot be resumed against a
 // different archive. Same reason as ListChangedMessages above: the daemon

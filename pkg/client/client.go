@@ -11,6 +11,7 @@ import (
 	"strconv"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -43,6 +44,43 @@ func NewWithAPIClient(apiClient runtime.APIClient) *Client {
 		Client:    generated.NewClient(wrapped),
 		apiClient: wrapped,
 	}
+}
+
+// ListChangedMessages verifies support for start=now before an older server
+// can silently return the first page of archive history.
+func (c *Client) ListChangedMessages(
+	ctx context.Context, options *generated.ListChangedMessagesRequestOptions, reqEditors ...RequestEditorFn,
+) (*generated.ListChangedMessagesResponse, error) {
+	if err := c.checkChangesStart(ctx, options, reqEditors...); err != nil {
+		return nil, err
+	}
+	return c.Client.ListChangedMessages(ctx, options, reqEditors...)
+}
+
+// ListChangedMessagesWithResponse preserves the change feed HTTP response.
+func (c *Client) ListChangedMessagesWithResponse(
+	ctx context.Context, options *generated.ListChangedMessagesRequestOptions, reqEditors ...RequestEditorFn,
+) (*generated.ListChangedMessagesResp, error) {
+	if err := c.checkChangesStart(ctx, options, reqEditors...); err != nil {
+		return nil, err
+	}
+	return c.Client.ListChangedMessagesWithResponse(ctx, options, reqEditors...)
+}
+
+func (c *Client) checkChangesStart(
+	ctx context.Context, options *generated.ListChangedMessagesRequestOptions, reqEditors ...RequestEditorFn,
+) error {
+	if options == nil || options.Query == nil || options.Query.Start == nil || *options.Query.Start != generated.Now {
+		return nil
+	}
+	health, err := c.GetHealth(ctx, reqEditors...)
+	if err != nil {
+		return fmt.Errorf("check API version for start=now: %w", err)
+	}
+	if health == nil || health.APISchemaVersion == nil || !apiprotocol.SupportsChangesStartNow(*health.APISchemaVersion) {
+		return fmt.Errorf("start=now requires API schema %s or a newer version of the same major", apiprotocol.ChangesStartNowMinVersion)
+	}
+	return nil
 }
 
 // GetAttachmentContent downloads and verifies content against the requested

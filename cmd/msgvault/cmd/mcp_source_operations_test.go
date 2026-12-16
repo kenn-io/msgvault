@@ -705,6 +705,9 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 		status           int
 		delegated        bool
 	}{
+		{"malformed query", "invalid_query", "invalid_query", http.StatusBadRequest, false},
+		{"no safe bound", "feature_unavailable", "feature_unavailable", http.StatusServiceUnavailable, false},
+		{"owner invalid start", "invalid_start", "invalid_start", http.StatusBadRequest, false},
 		{"owner invalid cursor", "invalid_cursor", "invalid_cursor", http.StatusBadRequest, false},
 		{"owner rate limit", "rate_limit_exceeded", "rate_limit_exceeded", http.StatusTooManyRequests, false},
 		{"owner person missing", "person_not_found", "person_not_found", http.StatusNotFound, false},
@@ -737,6 +740,67 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 			assert.JSONEq(t, `{"error":"`+tc.want+`","operation_may_have_completed":false}`, string(data))
 		})
 	}
+}
+
+func TestListChangesStartNowPreservesUnauthorized(t *testing.T) {
+	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/health", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized","message":"Grant revoked"}`))
+	})
+	backend := &daemonMCPOperations{client: client, delegated: true, supported: []string{"list_changes"}}
+	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
+	require.NoError(t, err)
+	assert.Equal(t, operationFailure("unauthorized", false), result)
+}
+
+func TestListChangesStartNowRequiresSupport(t *testing.T) {
+	for _, version := range []string{"5.115.0", "5.+116.0", "6.0.0"} {
+		t.Run(version, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/health":
+					_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, version)
+				case "/api/v1/messages/changes":
+					assert.Equal(t, "beginning", r.URL.Query().Get("start"))
+					_, _ = w.Write([]byte(`{"messages":[],"count":0,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":null}`))
+				default:
+					assert.Fail(t, "unexpected request", r.URL.Path)
+				}
+			})
+			backend := &daemonMCPOperations{client: client, supported: []string{"list_changes"}}
+			result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Equal(t, operationFailure("operation_not_supported", false), result)
+			result, err = backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "beginning"})
+			require.NoError(t, err)
+			assert.Equal(t, "first", operationOutput[generated.ChangesResponse](t, result).NextCursor)
+		})
+	}
+}
+
+func TestListChangesStartNowThroughAdapter(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "feed@example.test", "first", "history", "")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET content_changed_at = '2020-01-01 00:00:00.000' WHERE id = ?"), id)
+	require.NoError(t, err)
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}},
+		Store:  &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
+	}))
+	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now", "source_ids": []int64{source.ID}})
+	require.NoError(t, err)
+	head := operationOutput[generated.ChangesResponse](t, result)
+	assert.Empty(t, head.Messages)
+	require.NotEmpty(t, head.NextCursor)
+	assert.NotNil(t, head.CompleteThrough)
+	result, err = backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"cursor": head.NextCursor})
+	require.NoError(t, err)
+	assert.Equal(t, operationFailure("invalid_cursor", false), result)
 }
 
 func TestListChangesReturnsLargeArchivedSnippet(t *testing.T) {

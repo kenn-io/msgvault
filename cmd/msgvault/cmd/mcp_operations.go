@@ -276,6 +276,13 @@ func operationFailure(code string, uncertain bool) *mcpserver.OperationResult {
 	}}
 }
 
+func mcpRequestFailure(err error, writes bool) *mcpserver.OperationResult {
+	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
+		return operationFailure(local.APIErrorCode(), false)
+	}
+	return operationFailure("operation_failed", writes)
+}
+
 func invalidOperationResponse(writes bool) *mcpserver.OperationResult {
 	if writes {
 		return operationFailure("operation_receipt_unavailable", true)
@@ -320,10 +327,7 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 	}
 	response, err := request(ctx, method, path, options)
 	if err != nil {
-		if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
-			return operationFailure(local.APIErrorCode(), false), err
-		}
-		return operationFailure("operation_failed", writes), err
+		return mcpRequestFailure(err, writes), err
 	}
 	defer func() { _ = response.Body.Close() }()
 	limited := !uncappedSuccess || !slices.Contains(success, response.StatusCode)

@@ -1927,6 +1927,45 @@ const changedMessagesBounds = `
 	ORDER BY content_changed_at, id
 	LIMIT ?`
 
+// ChangeFeedBounds reads the safe position without listing messages.
+func (s *Store) ChangeFeedBounds(ctx context.Context) (WatermarkBounds, error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "source_id")
+	return s.checkedChangeFeedBounds(ctx, scope, scopeArgs)
+}
+
+func (s *Store) checkedChangeFeedBounds(ctx context.Context, scope string, scopeArgs []any) (WatermarkBounds, error) {
+	// Scoped reads must use the bound captured before their authorization snapshot.
+	// On PostgreSQL, reading the bound first also diagnoses a missing messages
+	// table on the search_path before the NULL check can mask that error.
+	var bounds WatermarkBounds
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
+		if snapshot.bounds == nil {
+			return WatermarkBounds{}, errors.New("change feed snapshot has no captured bounds")
+		}
+		bounds = *snapshot.bounds
+	} else {
+		var err error
+		bounds, err = s.dialect.ReadWatermarkBounds(ctx, s.db.DB)
+		if err != nil {
+			return WatermarkBounds{}, err
+		}
+	}
+
+	// NULL watermarks are invisible to the range predicate. Refuse to issue
+	// even the first cursor until every authorized row has a watermark.
+	var nullWatermarkID int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id FROM messages WHERE content_changed_at IS NULL`+scope+` LIMIT 1`, scopeArgs...,
+	).Scan(&nullWatermarkID)
+	if err == nil {
+		return WatermarkBounds{}, fmt.Errorf("message %d has NULL content_changed_at", nullWatermarkID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return WatermarkBounds{}, fmt.Errorf("check message watermarks: %w", err)
+	}
+	return bounds, nil
+}
+
 // ListChangedMessages returns messages whose content changed at or after the
 // given cursor, in (content_changed_at, id) order, along with the database's
 // current clock reading.
@@ -1995,38 +2034,10 @@ func (s *Store) ListChangedMessages(
 	// runs may be invisible to that query's snapshot yet carry an earlier
 	// stamp, and a consumer resuming from a reading taken afterwards would skip
 	// it. A reading taken first is never later than the data it accompanies.
-	//
-	// PostgreSQL's bound read also verifies that `messages` resolves through the
-	// connection's search_path. Keep it ahead of the NULL preflight so a missing
-	// table produces that actionable diagnostic instead of a bare query error.
-	var bounds WatermarkBounds
-	var err error
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
-		if snapshot.bounds == nil {
-			return ChangedMessagePage{}, errors.New("change feed snapshot has no captured bounds")
-		}
-		bounds = *snapshot.bounds
-	} else {
-		bounds, err = s.dialect.ReadWatermarkBounds(ctx, s.db.DB)
-		if err != nil {
-			return ChangedMessagePage{}, err
-		}
-	}
-
-	// NULL watermarks are excluded by the range predicate and would otherwise
-	// remain invisible forever. Detect legacy or manually-corrupted rows before
-	// returning any page so consumers stop at a visible, repairable error.
-	var nullWatermarkID int64
 	scope, scopeArgs := sourceScopeClause(ctx, "source_id")
-	err = s.db.QueryRowContext(ctx,
-		`SELECT id FROM messages WHERE content_changed_at IS NULL`+scope+` LIMIT 1`, scopeArgs...,
-	).Scan(&nullWatermarkID)
-	if err == nil {
-		return ChangedMessagePage{}, fmt.Errorf(
-			"message %d has NULL content_changed_at", nullWatermarkID)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return ChangedMessagePage{}, fmt.Errorf("check message watermarks: %w", err)
+	bounds, err := s.checkedChangeFeedBounds(ctx, scope, scopeArgs)
+	if err != nil {
+		return ChangedMessagePage{}, err
 	}
 
 	cursor := s.dialect.TimestampParam(since.At())
