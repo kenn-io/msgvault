@@ -103,7 +103,7 @@ func preserveGoBuildPaths(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("run go env -json: %w", err)
 	}
 	var paths map[string]string
 	if err := json.Unmarshal(out, &paths); err != nil {

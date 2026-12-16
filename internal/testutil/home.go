@@ -18,6 +18,8 @@ func RunWithTempHome(m *testing.M, setup func(root, home string) error) (code in
 		return 1
 	}
 	defer func() {
+		// #nosec G703 -- Remove only the fresh directory MkdirTemp created
+		// under Go's trusted test scratch directory (GOTMPDIR or the OS default).
 		if err := os.RemoveAll(root); err != nil {
 			fmt.Fprintln(os.Stderr, "remove test root:", err)
 			code = 1
@@ -25,6 +27,7 @@ func RunWithTempHome(m *testing.M, setup func(root, home string) error) (code in
 	}()
 
 	home := filepath.Join(root, "home")
+	// #nosec G703 -- "home" is a fixed child of the fresh MkdirTemp directory.
 	err = os.Mkdir(home, 0700)
 	if err == nil && setup != nil {
 		err = setup(root, home)
