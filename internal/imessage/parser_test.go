@@ -320,11 +320,25 @@ func TestExtractAttributedBodyTextReportsDecodeStatus(t *testing.T) {
 		{name: "empty streamtyped archive", input: makeStreamtypedBlob(""), wantDecoded: true},
 		{name: "streamtyped length past end", input: []byte(streamtypedPrefix + "\x81\x2c\x01" + "short")},
 		{name: "streamtyped unknown length tag", input: []byte(streamtypedPrefix + "\x84\x05" + "hello")},
-		{name: "8-byte length", input: []byte(streamtypedPrefix + "\x83\x04\x00\x00\x00\x00\x00\x00\x00" + "\x00雪\x86"), want: "\x00雪", wantDecoded: true},
-		{name: "truncated 8-byte length", input: []byte(streamtypedPrefix + "\x83\x00\x00\x00\x00\x00\x00\x00")},
-		{name: "8-byte length past end", input: []byte(streamtypedPrefix + "\x83\x01\x00\x00\x00\x01\x00\x00\x00x")},
-		{name: "8-byte length overflow", input: []byte(streamtypedPrefix + "\x83\xff\xff\xff\xff\xff\xff\xff\xff")},
+		// Synthetic eight-byte lengths for imsgcrawl compatibility (0x83) and typedstream (0x87).
+		{name: "0x83 8-byte length", input: []byte(streamtypedPrefix + "\x83\x04\x00\x00\x00\x00\x00\x00\x00" + "\x00雪\x86"), want: "\x00雪", wantDecoded: true},
+		{name: "0x83 truncated 8-byte length", input: []byte(streamtypedPrefix + "\x83\x00\x00\x00\x00\x00\x00\x00")},
+		{name: "0x83 8-byte length past end", input: []byte(streamtypedPrefix + "\x83\x01\x00\x00\x00\x01\x00\x00\x00x")},
+		{name: "0x83 8-byte length overflow", input: []byte(streamtypedPrefix + "\x83\xff\xff\xff\xff\xff\xff\xff\xff")},
+		{name: "0x87 8-byte length", input: []byte(streamtypedPrefix + "\x87\x04\x00\x00\x00\x00\x00\x00\x00" + "\x00雪\x86"), want: "\x00雪", wantDecoded: true},
+		{name: "0x87 truncated 8-byte length", input: []byte(streamtypedPrefix + "\x87\x00\x00\x00\x00\x00\x00\x00")},
+		{name: "0x87 8-byte length past end", input: []byte(streamtypedPrefix + "\x87\x01\x00\x00\x00\x01\x00\x00\x00x")},
+		{name: "0x87 8-byte length overflow", input: []byte(streamtypedPrefix + "\x87\xff\xff\xff\xff\xff\xff\xff\xff")},
 		{name: "invalid UTF-8", input: makeStreamtypedBlob("bad\xc3")},
+		{name: "UTF-16 little endian", input: makeStreamtypedBlob("\xff\xfe\x00\x00\xea\x96\x3d\xd8\x80\xde\xfd\xff"), want: "\x00雪🚀\ufffd", wantDecoded: true},
+		{name: "UTF-16 big endian", input: makeStreamtypedBlob("\xfe\xff\x00\x00\x96\xea\xd8\x3d\xde\x80\xff\xfd"), want: "\x00雪🚀\ufffd", wantDecoded: true},
+		{name: "empty UTF-16 little endian", input: makeStreamtypedBlob("\xff\xfe"), wantDecoded: true},
+		{name: "empty UTF-16 big endian", input: makeStreamtypedBlob("\xfe\xff"), wantDecoded: true},
+		{name: "odd UTF-16 byte count", input: makeStreamtypedBlob("\xff\xfeZ\x00x")},
+		{name: "trailing high surrogate", input: makeStreamtypedBlob("\xfe\xff\x00Z\xd8\x00")},
+		{name: "lone low surrogate", input: makeStreamtypedBlob("\xff\xfe\x00\xdc")},
+		{name: "high surrogate before letter", input: makeStreamtypedBlob("\xfe\xff\xd8\x00\x00Z")},
+		{name: "two high surrogates", input: makeStreamtypedBlob("\xff\xfe\x00\xd8\x01\xd8")},
 		{name: "decoded text", input: makeAttributedBodyBlob("Synthetic text"), want: "Synthetic text", wantDecoded: true},
 	}
 	for _, tt := range tests {
@@ -332,31 +346,6 @@ func TestExtractAttributedBodyTextReportsDecodeStatus(t *testing.T) {
 			got, decoded := extractAttributedBodyTextWithStatus(tt.input)
 			assert.Equal(t, tt.want, got)
 			assert.Equal(t, tt.wantDecoded, decoded)
-		})
-	}
-}
-
-func TestExtractAttributedBodyTextUTF16(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		payload string
-		want    string
-		decoded bool
-	}{
-		{"little endian", "\xff\xfe\x00\x00\xea\x96\x3d\xd8\x80\xde\xfd\xff", "\x00雪🚀\ufffd", true},
-		{"big endian", "\xfe\xff\x00\x00\x96\xea\xd8\x3d\xde\x80\xff\xfd", "\x00雪🚀\ufffd", true},
-		{"empty little endian", "\xff\xfe", "", true},
-		{"empty big endian", "\xfe\xff", "", true},
-		{"odd byte count", "\xff\xfeZ\x00x", "", false},
-		{"trailing high surrogate", "\xfe\xff\x00Z\xd8\x00", "", false},
-		{"lone low surrogate", "\xff\xfe\x00\xdc", "", false},
-		{"high surrogate before letter", "\xfe\xff\xd8\x00\x00Z", "", false},
-		{"two high surrogates", "\xff\xfe\x00\xd8\x01\xd8", "", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			got, decoded := extractAttributedBodyTextWithStatus(makeStreamtypedBlob(tt.payload))
-			assert.Equal(t, tt.want, got)
-			assert.Equal(t, tt.decoded, decoded)
 		})
 	}
 }

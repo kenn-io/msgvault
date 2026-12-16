@@ -338,12 +338,14 @@ func TestImportUTF16AttributedBody(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
 	path, db := testutil.NewIMessageChatDB(t)
-	// An eight-byte length counts the BOM and the surrogate pair in "Go🚀".
+	// Synthetic streamtyped bytes. The length includes the BOM and the surrogate pair in "Go🚀".
 	valid := []byte(streamtypedPrefix + "\x83\x0a\x00\x00\x00\x00\x00\x00\x00" +
 		"\xff\xfeG\x00o\x00\x3d\xd8\x80\xde\x86")
 	invalid := makeStreamtypedBlob("\xfe\xff\xdc\x00")
+	withNUL := makeStreamtypedBlob("\xfe\xff\x00A\x00\x00\x00B")
 	_, err := db.ExecContext(ctx, `INSERT INTO message (date, service, attributedBody)
-		VALUES (725760000, 'iMessage', ?), (725760001, 'iMessage', ?)`, valid, invalid)
+		VALUES (725760000, 'iMessage', ?), (725760001, 'iMessage', ?), (725760002, 'iMessage', ?)`,
+		valid, invalid, withNUL)
 	require.NoError(err)
 	client, err := NewClient(ctx, path)
 	require.NoError(err)
@@ -354,15 +356,34 @@ func TestImportUTF16AttributedBody(t *testing.T) {
 
 	summary, err := client.Import(ctx, st, src.ID)
 	require.NoError(err)
-	assert.Equal(2, summary.MessagesImported)
+	assert.Equal(3, summary.MessagesImported)
 	assert.Equal(1, summary.BodiesUndecoded)
 	require.Len(summary.Unreadable, 1)
 	assert.Equal(int64(2), summary.Unreadable[0].RowID)
-	var id int64
-	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`), src.ID).Scan(&id))
-	body, err := st.GetMessageBodyText(ctx, id)
+	body, err := st.InspectBodyText("1")
 	require.NoError(err)
 	assert.Equal("Go🚀", body)
+
+	const wantText = "A\ufffdB"
+	body, err = st.InspectBodyText("3")
+	require.NoError(err)
+	assert.Equal(wantText, body)
+	stored, err := st.StoredMessagesContext(ctx, src.ID, rawFormatIMessage, []string{"3"})
+	require.NoError(err)
+	assert.Equal(wantText, stored["3"].Snippet.String)
+	assert.Equal(int64(len(wantText)), stored["3"].SizeEstimate)
+	var raw struct {
+		Body           string `json:"body"`
+		AttributedBody []byte `json:"attributed_body"`
+	}
+	require.NoError(json.Unmarshal(stored["3"].Raw, &raw))
+	assert.Equal("A\x00B", raw.Body)
+	assert.Equal(withNUL, raw.AttributedBody)
+
+	summary, err = client.Import(ctx, st, src.ID)
+	require.NoError(err)
+	assert.Equal(3, summary.MessagesImported)
+	assert.Zero(summary.MessagesUpdated)
 }
 
 func TestImportRepairsTruncatedLongAttributedBody(t *testing.T) {

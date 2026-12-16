@@ -119,7 +119,11 @@ func extractAttributedBodyTextWithStatus(data []byte) (string, bool) {
 //   - 0x00-0x7F: the byte itself is the length
 //   - 0x81: a 2-byte little-endian length follows
 //   - 0x82: a 4-byte little-endian length follows
-//   - 0x83: an 8-byte little-endian length follows
+//   - 0x87: an 8-byte little-endian length follows
+//
+// Typedstream reserves 0x83 for floats. For imsgcrawl compatibility we also
+// accept it as an eight-byte length only here, after the NSString marker.
+// This form is unverified in producer data. Eight zero bytes mean empty text.
 func extractStreamtypedText(data []byte) (string, bool) {
 	marker := []byte("\x84\x01+")
 	idx := bytes.Index(data, marker)
@@ -142,7 +146,7 @@ func extractStreamtypedText(data []byte) (string, bool) {
 	case b == 0x82 && len(data)-pos > 4:
 		textLen = uint64(binary.LittleEndian.Uint32(data[pos+1:]))
 		pos += 5
-	case b == 0x83 && len(data)-pos > 8:
+	case (b == 0x87 || b == 0x83) && len(data)-pos > 8:
 		textLen = binary.LittleEndian.Uint64(data[pos+1:])
 		pos += 9
 	default:
@@ -154,6 +158,7 @@ func extractStreamtypedText(data []byte) (string, bool) {
 		return "", false
 	}
 	payload = payload[:textLen]
+	// Without a BOM, interpret the payload only as UTF-8. Never guess UTF-16.
 	if text, ok := bytes.CutPrefix(payload, []byte("\xff\xfe")); ok {
 		return decodeUTF16Text(text, binary.LittleEndian)
 	}
@@ -166,6 +171,7 @@ func extractStreamtypedText(data []byte) (string, bool) {
 	return string(payload), true
 }
 
+// decodeUTF16Text rejects the entire body on an odd byte count or unpaired surrogate.
 func decodeUTF16Text(data []byte, order binary.ByteOrder) (string, bool) {
 	if len(data)%2 != 0 {
 		return "", false
