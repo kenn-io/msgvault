@@ -38,16 +38,14 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	parentArgs = append(parentArgs, sourceID, conversationID, targetID)
 	var kind, sourceType, identifier, metadata string
 	var parentID int64
-	var hasReference bool
 	err = s.db.QueryRowContext(ctx, `
-		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0),
-			COALESCE(`+s.draftThreadMetadataSQL("m", "referenced_message_id")+`, '') <> ''
+		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0)
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
 			AND p.source_id = m.source_id AND `+s.draftThreadMessageSQL("p")+parentScope+`
 		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.draftThreadMessageSQL("m")+scope,
-		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID, &hasReference)
+		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftThreadFacts{MissingThread: true}, nil
 	}
@@ -65,14 +63,14 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		}
 		linked = container != MessageExportConversationThread
 	}
-	latestID, fromMe, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, linked)
+	latestID, fromMe, incomplete, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, sourceType, linked)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
-	facts := DraftThreadFacts{LatestMine: fromMe, MissingLatest: latestID == 0, Group: kind == "group_chat" || kind == "channel"}
-	// An unresolved reference can leave siblings outside the visible links.
-	// Use the scoped parent so a hidden parent and an absent one look alike.
-	facts.MissingThread = linked && sourceType == sourceTypeDiscord && hasReference && parentID == 0
+	facts := DraftThreadFacts{
+		LatestMine: fromMe, MissingLatest: latestID == 0, MissingThread: incomplete,
+		Group: kind == "group_chat" || kind == "channel",
+	}
 	if envelope != nil || kind == "email_thread" {
 		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
 		return facts, err
@@ -187,11 +185,12 @@ func (s *Store) draftThreadMessageSQL(m string) string {
 	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN ('0','19','20','23'))"
 }
 
-func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, linked bool) (int64, bool, error) {
+func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, sourceType string, linked bool) (int64, bool, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.draftThreadMessageSQL("m") + scope
 	args := append([]any{sourceID, conversationID}, senderArgs...)
 	var prefix string
+	incompleteSQL := "FALSE"
 	if linked {
 		// Follow visible reply links both ways from the target. UNION terminates
 		// even on cycles. Check visibility by ID so SQLite can use the two
@@ -208,21 +207,36 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
+		if sourceType == sourceTypeDiscord {
+			// A gap anywhere in the chain can disconnect newer siblings. Match
+			// parents only within the scoped walk, including their pre-merge IDs.
+			incompleteSQL = `EXISTS (
+				SELECT 1 FROM thread t
+				JOIN messages child ON child.id = t.id
+				LEFT JOIN thread p ON p.id = t.parent
+				LEFT JOIN messages parent ON parent.id = p.id
+				LEFT JOIN source_merge_archive_only_messages original ON original.message_id = p.id
+				WHERE (t.parent IS NOT NULL AND p.id IS NULL)
+					OR NULLIF(` + s.draftThreadMetadataSQL("child", "referenced_message_id") + `, '') <>
+						COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, '')
+			)`
+		}
 	}
 	// An undated live message makes the newest message unverifiable. Sort
 	// those rows first to detect this without walking the thread twice.
 	key := s.loopTimeKey(conversationTimelineKey)
 	var id int64
-	var mine bool
-	err := s.db.QueryRowContext(ctx, prefix+`SELECT CASE WHEN `+key+` IS NULL THEN 0 ELSE m.id END, (`+s.senderNativeOwnershipSQL()+`)
+	var mine, incomplete bool
+	err := s.db.QueryRowContext(ctx, prefix+`SELECT CASE WHEN `+key+` IS NULL THEN 0 ELSE m.id END,
+			(`+s.senderNativeOwnershipSQL()+`), `+incompleteSQL+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		WHERE `+where+`
-		ORDER BY `+key+` DESC NULLS FIRST, m.id DESC LIMIT 1`, args...).Scan(&id, &mine)
+		ORDER BY `+key+` DESC NULLS FIRST, m.id DESC LIMIT 1`, args...).Scan(&id, &mine, &incomplete)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read newest reply thread message: %w", err)
+		return 0, false, false, fmt.Errorf("read newest reply thread message: %w", err)
 	}
-	return id, id != 0 && mine, nil
+	return id, id != 0 && mine, incomplete, nil
 }

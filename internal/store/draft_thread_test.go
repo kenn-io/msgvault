@@ -125,18 +125,31 @@ func TestDraftThreadDiscord(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.mine, facts.LatestMine, tc.metadata)
 	}
-	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":0}`, Valid: true}))
 	require.NoError(t, st.SetMessageReplyContext(t.Context(), answer, target))
-	require.NoError(t, st.SetMessageMetadata(target, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing"}`, Valid: true}))
-	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
-	require.NoError(t, err)
-	assert.True(t, facts.MissingThread)
-	assert.True(t, facts.LatestMine, "still check visible replies")
-	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":11}`, Valid: true}))
-	facts, err = st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
-	require.NoError(t, err)
-	assert.False(t, facts.MissingThread, "a native thread has its own conversation")
-	assert.True(t, facts.LatestMine)
+	for _, tc := range []struct {
+		name            string
+		channel         string
+		replyTo         int64
+		question, reply string
+		partial         bool
+	}{
+		{"target gap", `{"discord_channel_type":0}`, target, "missing", "question", true},
+		{"ancestor gap", `{"discord_channel_type":0}`, answer, "missing", "question", true},
+		{"stale descendant link", `{"discord_channel_type":0}`, target, "", "missing", true},
+		{"resolved", `{"discord_channel_type":0}`, target, "", "question", false},
+		{"native thread", `{"discord_channel_type":11}`, answer, "missing", "question", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: tc.channel, Valid: true}))
+			for id, ref := range map[int64]string{target: tc.question, answer: tc.reply} {
+				require.NoError(t, st.SetMessageMetadata(id, sql.NullString{String: `{"referenced_message_id":"` + ref + `"}`, Valid: true}))
+			}
+			facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, tc.replyTo, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.partial, facts.MissingThread)
+			assert.True(t, facts.LatestMine, "still check visible replies")
+		})
+	}
 }
 
 func TestDraftThreadChatFromEnvelope(t *testing.T) {

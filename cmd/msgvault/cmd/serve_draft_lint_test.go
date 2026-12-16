@@ -819,49 +819,72 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	require.NoError(t, err)
 	ref := sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing-parent"}`, Valid: true}
 	sent := sql.NullTime{Time: time.Now(), Valid: true}
+	// A synthetic From snapshot makes both messages visible to the limited grant.
+	from := store.RecipientSet{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}}
+	parent, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "parent", MessageType: "discord", SentAt: sent},
+		Metadata: &ref, Recipients: []store.RecipientSet{from},
+	})
+	require.NoError(t, err)
 	target, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "question", MessageType: "discord", SentAt: sent,
 			SenderID: sql.NullInt64{Int64: peer, Valid: true}},
-		Metadata: &ref,
-		Recipients: []store.RecipientSet{
-			// Add a synthetic From snapshot so the sender-limited grant can
-			// read this reply. Native Discord user IDs alone fail that check.
-			{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}},
-			{Type: "mention", ParticipantIDs: []int64{me}},
-		},
+		Recipients: []store.RecipientSet{from, {Type: "mention", ParticipantIDs: []int64{me}}},
 	})
 	require.NoError(t, err)
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), target, parent))
 	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "sibling", MessageType: "discord", SentAt: sent, IsFromMe: true},
 		Metadata: &ref,
 	})
 	require.NoError(t, err)
 	a := &storeAPIAdapter{store: st}
-	strict := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
-		"--body", "Thanks", "--json", "--strict", "--override-reply-gates"}
+	args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
+		"--body", "Thanks", "--json"}
+	strict := append(args, "--strict", "--override-reply-gates")
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{{Type: "discord", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}}}
-	refuse := func() string {
+	refuse := func(grant *agentgrant.Grant) string {
 		t.Helper()
 		events, err := lintRun(t, a, grant, strict...)
 		require.EqualError(t, err, "draft_lint_failed")
 		require.Len(t, events, 1)
 		return events[0].Data
 	}
-	before := refuse()
-	assert.Contains(t, before, "the thread this message belongs to")
-	assert.NotContains(t, before, "missing-parent")
+	before := refuse(nil)
+	assert.JSONEq(t, `{"status":"refused","error":"draft_lint_failed","warnings":[{"code":"thread_check_partial","severity":"error",
+		"message":"The thread check was partial. Could not verify the thread this message belongs to."}]}`, before)
+	assert.Equal(t, before, refuse(grant))
+	assertDraftRows(t, st)
+
 	sent.Time = sent.Time.Add(-time.Hour)
-	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "missing-parent", MessageType: "discord", SentAt: sent})
+	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "missing-parent", MessageType: "discord", SentAt: sent,
+		Snippet: sql.NullString{String: "hidden text", Valid: true}})
 	require.NoError(t, err)
 	require.NoError(t, st.ResolveDeferredMessageRepliesContext(t.Context(), src.ID, "discord", 10))
-	assert.Equal(t, before, refuse())
+	assert.Equal(t, before, refuse(grant))
+	// The stored link alone also declares a parent on older messages.
+	require.NoError(t, st.SetMessageMetadataContext(t.Context(), parent, sql.NullString{}))
+	assert.Equal(t, before, refuse(grant))
 
 	// Confirm resolution connected the sibling for an unrestricted reader.
 	events, err := lintRun(t, a, nil, append(strict, "--validate-only")...)
 	require.NoError(t, err)
 	assert.Equal(t, true, lintObject(t, events)["valid"])
 	assert.Contains(t, events[0].Data, "latest_message_is_mine")
+
+	// Without strict mode the grant still gets findings from visible messages.
+	require.NoError(t, st.ReplaceMessageRecipientsContext(t.Context(), target, "mention", nil, nil))
+	events, err = lintRun(t, a, grant, args...)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	var created chatDraftOutput
+	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &created))
+	assert.Equal(t, "created", created.Status)
+	require.Len(t, created.Warnings, 2)
+	assert.Equal(t, "not_addressed", created.Warnings[0].Code)
+	assert.Equal(t, "thread_check_partial", created.Warnings[1].Code)
+	assert.Equal(t, "warn", created.Warnings[1].Severity)
 }
 
 func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
