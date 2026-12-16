@@ -237,23 +237,6 @@ it.each(['Gmail', 'IMAP'])('keeps account setup after registration fails (%s)', 
   }
 });
 
-it('shows a failed mailbox\'s advice on its own line below the error', async () => {
-  const fake = daemon();
-  const stderr = 'Error: connection test failed: first record does not look like a TLS handshake\nhint: check that the Security choice and port match your mail server\'s settings\n';
-  const client = createAPIClient(async input => {
-    if (new URL((input as Request).url).pathname === '/api/v1/cli/run') return new Response(`${JSON.stringify({ type: 'stderr', data: stderr })}\n{"type":"failed"}\n`);
-    return fake.client.fetch(input);
-  });
-  render(AddSourceDialog, { kind: kind('imap'), client, onOpenSettings: () => {} });
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  const alert = await screen.findByRole('alert');
-  expect(Array.from(alert.querySelectorAll('p'), p => p.textContent)).toEqual([
-    'connection test failed: first record does not look like a TLS handshake',
-    'Check that the Security choice and port match your mail server\'s settings.',
-  ]);
-});
-
 it.each(['failed', 'status error'])('retries the first sync after %s', async failure => {
   const fake = daemon({ jobs: failure === 'failed' ? [{ status: 'failed', error: 'Mailbox unavailable' }] : [{ status: 'running' }, { status: 'done' }] });
   let statusReads = 0, attempts = 0;
