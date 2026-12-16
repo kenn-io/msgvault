@@ -35,10 +35,11 @@ func TestPstThreadingNUL(t *testing.T) {
 			src, err := st.GetOrCreateSource("pst", "owner@example.test")
 			require.NoError(err)
 			headers, body := "From: sender@example.test\r\nSubject: Thread\r\n", "Synthetic body"
-			entry := pstreader.ExtractMessage(&pstlib.Message{Identifier: 1, Properties: &properties.Message{
+			entry, err := pstreader.ExtractMessage(&pstlib.Message{Identifier: 1, Properties: &properties.Message{
 				InternetMessageId: &tc.mid, InReplyToId: &tc.parent, InternetReferences: &tc.refs,
 				TransportMessageHeaders: &headers, Body: &body,
-			}}, "Inbox")
+			}}, "Inbox", 0)
+			require.NoError(err)
 			require.NotNil(entry)
 			raw, err := pstreader.BuildRFC5322(entry, nil)
 			require.NoError(err)
@@ -83,7 +84,8 @@ func TestPstThreadingPipeline(t *testing.T) {
 				}
 				headers := "From: sender@example.test\r\nSubject: Thread\r\n"
 				body := "Synthetic body"
-				entry := pstreader.ExtractMessage(&pstlib.Message{Identifier: pstlib.Identifier(i + 1), Properties: &properties.Message{InternetMessageId: &mid, InReplyToId: &parent, TransportMessageHeaders: &headers, Body: &body}}, "Inbox")
+				entry, err := pstreader.ExtractMessage(&pstlib.Message{Identifier: pstlib.Identifier(i + 1), Properties: &properties.Message{InternetMessageId: &mid, InReplyToId: &parent, TransportMessageHeaders: &headers, Body: &body}}, "Inbox", 0)
+				require.NoError(err)
 				require.NotNil(entry)
 				raw, err := pstreader.BuildRFC5322(entry, nil)
 				require.NoError(err)

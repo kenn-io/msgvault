@@ -254,12 +254,21 @@ func decodeSubFolder(file *pstlib.File, table *pstlib.TableContext, row []pstlib
 	return folder, nil
 }
 
+// ErrNotEmail reports a PST item that is not an email message (for example, a
+// calendar entry, contact, or task).
+var ErrNotEmail = errors.New("not an email message")
+
 // ExtractMessage extracts email properties from a pstlib.Message.
-// Returns nil if the message is not an email (e.g. calendar, contact, task).
-func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
+// Returns (nil, ErrNotEmail) if the item is not an email.
+// When maxBodyBytes > 0, binary and String8 body properties read directly from
+// PropertyContext are size-checked before allocation, and combined decoded body
+// length is bounded by maxBodyBytes (go-pst still hydrates Unicode strings
+// eagerly during iteration). Metadata fields (including EntryID and Subject)
+// are populated before reading bodies so callers can report omissions on error.
+func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) (*MessageEntry, error) {
 	props, ok := msg.Properties.(*properties.Message)
 	if !ok {
-		return nil
+		return nil, ErrNotEmail
 	}
 
 	subject := props.GetSubject()
@@ -280,13 +289,11 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		}
 	}
 
-	return &MessageEntry{
+	entry := &MessageEntry{
 		EntryID:           fmt.Sprintf("%d", msg.Identifier),
 		FolderPath:        folderPath,
 		Subject:           subject,
 		TransportHeaders:  props.GetTransportMessageHeaders(),
-		BodyText:          props.GetBody(),
-		BodyHTML:          props.GetBodyHtml(),
 		SenderName:        props.GetSenderName(),
 		SenderEmail:       senderEmail,
 		SenderAddressType: props.GetSenderAddressType(),
@@ -300,6 +307,14 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		ReceivedAt:        windowsFiletimeToTime(props.GetMessageDeliveryTime()),
 		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
 	}
+
+	bodyText, bodyHTML, err := readMessageBodies(msg, props.GetBody(), props.GetBodyHtml(), maxBodyBytes)
+	if err != nil {
+		return entry, err
+	}
+	entry.BodyText = bodyText
+	entry.BodyHTML = bodyHTML
+	return entry, nil
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")

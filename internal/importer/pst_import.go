@@ -702,8 +702,8 @@ func importPstWithBatchSize(
 
 			msg := msgIter.Value()
 
-			entry := pstreader.ExtractMessage(msg, folder.Name)
-			if entry == nil {
+			entry, extractErr := extractPstMessage(msg, folder.Name, opts.MaxMessageBytes)
+			if errors.Is(extractErr, pstreader.ErrNotEmail) {
 				// Not an email (calendar, contact, task, etc.) — skip silently.
 				continue
 			}
@@ -730,7 +730,23 @@ func importPstWithBatchSize(
 				return false
 			}
 
-			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
+			if extractErr != nil {
+				kind := "pst_build_failed"
+				if errors.Is(extractErr, pstreader.ErrBodyTooLarge) {
+					kind = "pst_too_large"
+				}
+				if !archivedComplete() {
+					omit(sourceMsgID, kind, where)
+				}
+				log.Warn("extract PST message failed", "entry_id", entry.EntryID, "error", extractErr)
+				continue
+			}
+
+			attachmentLimit := opts.MaxMessageBytes
+			if attachmentLimit > 0 {
+				attachmentLimit = max(attachmentLimit-int64(len(entry.BodyText))-int64(len(entry.BodyHTML)), 1)
+			}
+			attachments, err := readPstAttachments(msg, attachmentLimit)
 			attachmentKind := ""
 			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
 				attachmentKind = "pst_attachments_too_large"
@@ -886,6 +902,9 @@ var threadPstMessages = finishPstThreads
 
 // readPstAttachments lets tests fail attachment reads, which a sound PST fixture can't.
 var readPstAttachments = pstreader.ReadAttachments
+
+// extractPstMessage lets tests fail message body extraction, which a sound PST fixture can't.
+var extractPstMessage = pstreader.ExtractMessage
 
 // pstOmissionReasons gives the reason the import summary shows for each omission kind.
 var pstOmissionReasons = map[string]string{

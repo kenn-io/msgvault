@@ -85,7 +85,8 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	id, parent, refs := "<message@example.test>", "<parent@example.test>", "<root@example.test> <parent@example.test>"
-	entry := ExtractMessage(&pstlib.Message{Identifier: 123, Properties: &properties.Message{InternetMessageId: &id, InReplyToId: &parent, InternetReferences: &refs}}, "Inbox")
+	entry, err := ExtractMessage(&pstlib.Message{Identifier: 123, Properties: &properties.Message{InternetMessageId: &id, InReplyToId: &parent, InternetReferences: &refs}}, "Inbox", 0)
+	require.NoError(err)
 	require.NotNil(entry)
 	assert.Equal(id, entry.MessageID)
 	assert.Equal(parent, entry.InReplyTo)
