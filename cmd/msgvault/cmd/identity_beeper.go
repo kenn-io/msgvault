@@ -105,5 +105,8 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 	default:
 		_, err = fmt.Fprintf(w, "Applied batch %d · %d links and %d memberships. Undo with --undo --batch %d\n", r.BatchID, r.Links, r.Memberships, r.BatchID)
 	}
+	if err == nil && !dryRun && r.IdentityRevision != nil && r.CacheState != nil {
+		_, err = fmt.Fprintf(w, "Identity revision %d · cache %s\n", *r.IdentityRevision, clean(string(*r.CacheState)))
+	}
 	return err
 }

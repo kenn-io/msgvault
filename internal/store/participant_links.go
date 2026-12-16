@@ -92,15 +92,15 @@ func (s *Store) loadLinkEdgesTxContext(
 	return scanLinkEdges(rows)
 }
 
-func (s *Store) loadComponentEdgesTxContext(ctx context.Context, tx *loggedTx, a, b int64) ([]linkEdge, error) {
+func (s *Store) loadComponentEdgesTxContext(ctx context.Context, tx *loggedTx, ids ...int64) ([]linkEdge, error) {
 	return s.loadComponentEdgesContext(ctx, func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
 		return tx.QueryContext(ctx, query, args...)
-	}, a, b)
+	}, ids...)
 }
 
-func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdentityQuery, a, b int64) ([]linkEdge, error) {
+func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdentityQuery, ids ...int64) ([]linkEdge, error) {
 	rows, err := query(ctx, `WITH RECURSIVE walk(id, parent) AS (
-		SELECT id, CAST(0 AS BIGINT) FROM participants WHERE id IN (?, ?)
+		SELECT id, CAST(0 AS BIGINT) FROM participants WHERE id IN (`+placeholders(len(ids))+`)
 		UNION
 		SELECT CASE WHEN l.participant_a = walk.id THEN l.participant_b ELSE l.participant_a END, walk.id
 		FROM walk JOIN participant_links l ON l.participant_a = walk.id OR l.participant_b = walk.id
@@ -108,7 +108,7 @@ func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdent
 	)
 	SELECT DISTINCT CASE WHEN id < parent THEN id ELSE parent END,
 		CASE WHEN id < parent THEN parent ELSE id END
-	FROM walk WHERE parent <> 0`, a, b)
+	FROM walk WHERE parent <> 0`, int64sToAny(ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("query participant component links: %w", err)
 	}
@@ -1224,8 +1224,10 @@ func deleteClusterEdges(ctx context.Context, tx *loggedTx, ids []int64) error {
 // so the whole pass is O(nodes + edges) regardless of how many disconnected
 // components the edge list contains.
 func clustersFromEdges(edges []linkEdge) map[int64]int64 {
-	adj := buildAdjacency(edges)
+	return clustersFromAdjacency(buildAdjacency(edges))
+}
 
+func clustersFromAdjacency(adj map[int64][]int64) map[int64]int64 {
 	ids := make([]int64, 0, len(adj))
 	for id := range adj {
 		ids = append(ids, id)

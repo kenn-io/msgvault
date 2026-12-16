@@ -4677,11 +4677,27 @@ review snapshot:
 | `identity matches link-beeper --undo --batch <id> [--dry-run] [--json]` | Preview or withdraw one batch |
 
 See [Beeper bridge changes](usage/people.md#link-beeper-participants-across-bridges)
-for supported networks and the phone exclusion. Skip counts distinguish
-`no_account`, `account_unproven`, `service_unverified`, `service_mismatch`,
-`native_id_disagrees`, `unsupported_network`, `unparsed` and `already_linked`.
-Groups marked `two_people`, `multiple_keys` or `declined` are excluded from
-apply. Undo reports `confirmed`, `other_evidence` and `already_gone`.
+for supported networks. Inspect a participant privately with
+`msgvault timeline --with participant:42` or a saved profile with
+`msgvault person card person:7`. Replace the example IDs with preview IDs.
+
+| Skip or conflict | What it means |
+|---|---|
+| `no_account` | The archived identifier lacks an account. |
+| `account_unproven` | No current Full observation verifies this account and classification. |
+| `service_unverified`, `service_mismatch` | The service is missing or disagrees with the bridge. |
+| `native_id_disagrees` | The recorded provider key disagrees with the service, scope or ID. |
+| `unsupported_network`, `unparsed` | The bridge is unknown or its ID has an unsupported format. |
+| `phone_based` | Phone-based ghosts, including iMessage cloud numbers, are excluded. |
+| `already_linked` | All participants are already connected. |
+| `two_people` | Linking would combine or assign competing saved profiles. |
+| `multiple_keys` | One component has different provider IDs on this network. |
+| `declined` | Joining the components would cross a rejection or unresolved conflict. |
+| `existing_candidate` | A candidate for this provider ID already covers a pair. Review it separately. |
+| `overlapping_cluster` | Another proposal uses the same component. Preview again after applying it. |
+
+Undo preserves links marked `confirmed` (user decision) or `other_evidence`
+(another assertion or path). A missing link is `already_gone`.
 
 Always inspect a match before deciding. If evidence or endpoints change, the
 review token becomes stale, and you must fetch the match again to get a fresh

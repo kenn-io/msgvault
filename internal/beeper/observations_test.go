@@ -1367,6 +1367,7 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 	const signalID = "00abcdef-0000-4000-8000-000000000001"
 	for _, tc := range []struct{ network, native, old, current string }{
 		{"X", "123", "@twitter_123:beeper.com", "@sh-twitter_123:beeper.local"},
+		{"Opaque bridge", "123", "@discordgo_123:beeper.com", "@sh-discord_123:beeper.local"},
 		{"Signal", signalID, "@_example_signal_" + signalID + ":beeper.com", "@sh-signal_" + signalID + ":beeper.local"},
 	} {
 		t.Run(tc.network, func(t *testing.T) {
@@ -1390,6 +1391,8 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 				require.Len(t, results, 1)
 				if tc.network == "Signal" {
 					require.Nil(t, results[0].Observation.ServiceSlug)
+				} else if tc.network == "Opaque bridge" {
+					require.Equal(t, []string{"discordgo", "sh-discord"}[i], *results[0].Observation.ServiceSlug)
 				} else if i == 1 {
 					require.True(t, results[0].Conflicting)
 				}

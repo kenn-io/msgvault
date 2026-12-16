@@ -31,13 +31,15 @@ func (o BeeperGhostLinkOptions) Validate() error {
 }
 
 type BeeperGhostLinkResult struct {
-	BatchID     int64                `json:"batch_id"`
-	ReviewToken string               `json:"review_token,omitzero"`
-	Clusters    []BeeperGhostCluster `json:"clusters"`
-	Skipped     []BeeperGhostSkip    `json:"skipped"`
-	Links       int                  `json:"links"`
-	Memberships int                  `json:"memberships"`
-	Kept        int                  `json:"kept"`
+	IdentityRevision int64                `json:"identity_revision,omitzero"`
+	CacheState       string               `json:"cache_state,omitzero" enum:"ready,stale"`
+	BatchID          int64                `json:"batch_id"`
+	ReviewToken      string               `json:"review_token,omitzero"`
+	Clusters         []BeeperGhostCluster `json:"clusters"`
+	Skipped          []BeeperGhostSkip    `json:"skipped"`
+	Links            int                  `json:"links"`
+	Memberships      int                  `json:"memberships"`
+	Kept             int                  `json:"kept"`
 }
 
 type BeeperGhostCluster struct {
@@ -85,7 +87,11 @@ func (s *Store) LinkBeeperGhostParticipantsContext(ctx context.Context, options 
 		if len(plan) == 0 {
 			return nil
 		}
-		return s.applyBeeperGhostLinksTx(ctx, tx, result, plan)
+		if err := s.applyBeeperGhostLinksTx(ctx, tx, result, plan); err != nil {
+			return err
+		}
+		result.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
+		return err
 	})
 	if err != nil {
 		return nil, err

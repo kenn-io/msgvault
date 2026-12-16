@@ -21,7 +21,7 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 		assert.NoError(t, err)
 		bodies <- string(body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"batch_id":7,"review_token":"snapshot","links":1,"memberships":1,"kept":0,
+		_, _ = io.WriteString(w, `{"batch_id":7,"identity_revision":42,"cache_state":"stale","review_token":"snapshot","links":1,"memberships":1,"kept":0,
 			"clusters":[{"network":"x","conflict":"","participants":[
 				{"participant_id":10,"source_ids":[2],"person_id":5,"component_id":10,"messages_sent":12},
 				{"participant_id":11,"source_ids":[3],"person_id":0,"component_id":11,"messages_sent":34}]}],
@@ -44,6 +44,7 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"dry_run":false,"undo":false,"review_token":"snapshot"}`, <-bodies)
 	assert.Contains(t, out, "--undo --batch 7")
+	assert.Contains(t, out, "Identity revision 42 · cache stale")
 	out, err = runIdentityMatchesCLI(ctx, t, "", "link-beeper", "--undo", "--batch", "7", "--dry-run", "--json")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"dry_run":true,"undo":true,"batch_id":7}`, <-bodies)

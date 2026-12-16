@@ -263,8 +263,9 @@ msgvault identity matches link-beeper --review-token <token>
 Check the messages sent, source IDs and saved person for each participant.
 Rows with the same component ID are already linked. A row with no source IDs
 is an existing peer that would come along with its component. The preview
-omits names, raw handles and provider IDs. If the reviewed groups change,
-preview again.
+omits names, raw handles and provider IDs. To inspect an ID privately, run
+`msgvault timeline --with participant:42` or `msgvault person card person:7`
+with the corresponding ID. If the reviewed groups change, preview again.
 
 Each side needs a current Full observation proving its own Beeper account
 and service. The network and stable provider ID must match exactly across
@@ -274,19 +275,27 @@ are outside this operation. Phone matching belongs to exact CardDAV binding
 with a retained card.
 
 A group with one saved person extends that person's membership. A group
-without a person stays a linked cluster. Separate saved people, ambiguous
-identities and declined matches stay untouched. Keep the batch ID to undo
-the links later.
+without a person stays a linked cluster. The command skips competing profiles
+(`two_people`), ambiguous IDs (`multiple_keys`), prior rejections or conflicts
+(`declined`) and existing matches awaiting separate review (`existing_candidate`).
+For `overlapping_cluster`, apply the first proposal and preview again.
+See the [CLI reference](../cli-reference.md#identity-matches) for all skip
+reasons, including `phone_based`. Keep the batch ID to undo the links later.
 
 ```bash
 msgvault identity matches link-beeper --undo --batch <id> --dry-run
 msgvault identity matches link-beeper --undo --batch <id>
 ```
 
-Undo rejects the batch's own remaining system decisions. It preserves
-confirmed links and memberships, other accepted evidence and later edits.
-Repeating undo has no effect. To reverse a rejection, inspect and accept
-the individual match with its current review token.
+Undo records your rejection of each system match the batch still owns.
+A later participant with the same provider ID cannot reconnect the separated
+groups, even indirectly. If you deliberately relink the groups, a new preview
+can propose that participant. You can also inspect and accept the rejected
+match with its current review token.
+
+Undo preserves confirmed memberships, other accepted evidence and later
+edits. If two batches support a membership, undoing the last one releases
+it unless another binding still supports it. Repeating undo has no effect.
 
 ## Optional identity scoring
 

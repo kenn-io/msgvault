@@ -814,17 +814,26 @@ type BeeperGhostLinkOptions struct {
 }
 
 type BeeperGhostLinkResult struct {
-	BatchID     int64                `json:"batch_id"`
-	Clusters    []BeeperGhostCluster `json:"clusters" validate:"required"`
-	Kept        int64                `json:"kept"`
-	Links       int64                `json:"links"`
-	Memberships int64                `json:"memberships"`
-	ReviewToken *string              `json:"review_token,omitzero"`
-	Skipped     []BeeperGhostSkip    `json:"skipped" validate:"required"`
+	BatchID          int64                            `json:"batch_id"`
+	CacheState       *BeeperGhostLinkResultCacheState `json:"cache_state,omitempty"`
+	Clusters         []BeeperGhostCluster             `json:"clusters" validate:"required"`
+	IdentityRevision *int64                           `json:"identity_revision,omitempty"`
+	Kept             int64                            `json:"kept"`
+	Links            int64                            `json:"links"`
+	Memberships      int64                            `json:"memberships"`
+	ReviewToken      *string                          `json:"review_token,omitzero"`
+	Skipped          []BeeperGhostSkip                `json:"skipped" validate:"required"`
 }
 
 func (b BeeperGhostLinkResult) Validate() error {
 	var errors runtime.ValidationErrors
+	if b.CacheState != nil {
+		if v, ok := any(b.CacheState).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("CacheState", err)
+			}
+		}
+	}
 	if err := typesValidator.Var(b.Clusters, "required"); err != nil {
 		errors = errors.Append("Clusters", err)
 	}

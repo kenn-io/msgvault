@@ -45,8 +45,8 @@ func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) 
 		s.writeIdentityMatchError(w, err)
 		return
 	}
-	if !options.DryRun && (result.Links > 0 || result.Memberships > 0) {
-		s.refreshIdentityCacheState(r.Context())
+	if !options.DryRun && result.IdentityRevision > 0 {
+		result.CacheState = s.refreshIdentityCacheState(r.Context())
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)

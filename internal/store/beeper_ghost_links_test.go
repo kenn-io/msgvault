@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,14 +20,12 @@ import (
 
 type ghostFixture struct{ id, source, room int64 }
 
-func addGhost(t *testing.T, s *store.Store, account, user, service, provider string) ghostFixture {
+func addGhost(t testing.TB, s *store.Store, account, user, service, provider string) ghostFixture {
 	t.Helper()
 	ctx := t.Context()
 	src, err := s.GetOrCreateSource("beeper", account)
 	require.NoError(t, err)
-	room, err := s.EnsureConversation(ctx, src.ID, "room-"+account, "Synthetic")
-	require.NoError(t, err)
-	require.NoError(t, s.SetConversationPolicyOverride(ctx, src.ID, "room-"+account, conversationpolicy.Full))
+	room := fullObservationTestRoom(t, s, src.ID)
 	value := beeperidentity.Fallback(account, user)
 	id, err := s.EnsureParticipantByIdentifierContext(ctx, "beeper", value, "Same name")
 	require.NoError(t, err)
@@ -43,7 +42,7 @@ func addGhost(t *testing.T, s *store.Store, account, user, service, provider str
 	_, err = s.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
 		SourceID: &src.ID, ConversationID: &room, ServiceSlug: slug, AddressKind: store.ContactAddressProviderIdentity,
 		ProviderUserID: &provider, OriginalValue: provider, Envelope: store.ValueEnvelopeInput{
-			Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + account + ":" + user)},
+			Source: store.ProvenanceArchiveObservation, SourceRef: new(beeperidentity.ObservationSourceRef(account, user))},
 	})
 	require.NoError(t, err)
 	return ghostFixture{id, src.ID, room}
@@ -57,22 +56,35 @@ func twitterGhosts(t *testing.T) (*store.Store, ghostFixture, ghostFixture) {
 	return s, a, b
 }
 
-func ghostRun(t *testing.T, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
+func ghostRun(t testing.TB, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
 	t.Helper()
 	r, err := s.LinkBeeperGhostParticipantsContext(t.Context(), o)
 	require.NoError(t, err)
 	return r
 }
 
-func ghostPreview(t *testing.T, s *store.Store) *store.BeeperGhostLinkResult {
+func ghostPreview(t testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
 	t.Helper()
 	return ghostRun(t, s, store.BeeperGhostLinkOptions{DryRun: true})
 }
 
-func ghostApply(t *testing.T, s *store.Store) *store.BeeperGhostLinkResult {
+func ghostApply(t testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
 	t.Helper()
 	r := ghostPreview(t, s)
 	return ghostRun(t, s, store.BeeperGhostLinkOptions{ReviewToken: r.ReviewToken})
+}
+
+func assertGhostUndo(t *testing.T, s *store.Store, preview, actual *store.BeeperGhostLinkResult) {
+	t.Helper()
+	assert.Zero(t, preview.IdentityRevision)
+	if actual.IdentityRevision != 0 {
+		revision, err := s.IdentityRevisionContext(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, revision, actual.IdentityRevision)
+	}
+	want := *preview
+	want.IdentityRevision = actual.IdentityRevision
+	assert.Equal(t, &want, actual)
 }
 
 func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
@@ -106,6 +118,8 @@ func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
 	applied := ghostRun(t, s, store.BeeperGhostLinkOptions{ReviewToken: preview.ReviewToken})
 	require.Positive(t, applied.BatchID)
 	preview.BatchID = applied.BatchID
+	preview.IdentityRevision = applied.IdentityRevision
+	assert.Positive(t, applied.IdentityRevision)
 	assert.Equal(t, preview, applied)
 	assert.Equal(t, 1, applied.Links)
 	assert.Equal(t, 1, applied.Memberships)
@@ -122,7 +136,7 @@ func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
 	assert.True(t, linkedPair(t, s, a.id, b.id))
 	assert.Equal(t, 2, tableRowCount(t, s, "person_participants"))
 	undo.DryRun = false
-	assert.Equal(t, check, ghostRun(t, s, undo))
+	assertGhostUndo(t, s, check, ghostRun(t, s, undo))
 	assert.Equal(t, 1, check.Links)
 	assert.Equal(t, 1, check.Memberships)
 	assert.False(t, linkedPair(t, s, a.id, b.id))
@@ -140,7 +154,7 @@ func TestBeeperGhostLinksProvenance(t *testing.T) {
 	s, a, b := twitterGhosts(t)
 	ctx := t.Context()
 	preview := ghostPreview(t, s)
-	require.NoError(t, s.SetConversationPolicyOverride(ctx, b.source, "room-new", conversationpolicy.Cold))
+	require.NoError(t, s.SetConversationPolicyOverride(ctx, b.source, "identity-test-room", conversationpolicy.Cold))
 	_, err := s.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{ReviewToken: preview.ReviewToken})
 	require.ErrorIs(t, err, store.ErrIdentityMatchReviewStale)
 	assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_batches"))
@@ -152,6 +166,8 @@ func TestBeeperGhostLinksProvenance(t *testing.T) {
 	addGhost(t, s, "bad-key", "@sh-twitter_123:beeper.com", "x", store.ProviderIdentityKey("x", "account", "bad-key", "junk:3:123"))
 	addGhost(t, s, "other-network", "@sh-discord_123:beeper.local", "discord", "")
 	addGhost(t, s, "bad-id", "@sh-signal_12025550100:beeper.com", "signal", "")
+	addGhost(t, s, "malformed", "@sh-signal_invalid:beeper.com", "signal", "")
+	addGhost(t, s, "unsupported", "@instagram_123:beeper.local", "instagram", "")
 	addGhost(t, s, "phone", "@_test_imessagecloud_12025550100:beeper.com", "imessage", "")
 	_, err = s.EnsureParticipantByPhone(ctx, "+12025550100", "Same name", "imessage")
 	require.NoError(t, err)
@@ -162,7 +178,8 @@ func TestBeeperGhostLinksProvenance(t *testing.T) {
 	assert.ElementsMatch(t, []store.BeeperGhostSkip{
 		{Network: "x", Reason: "account_unproven", Count: 2}, {Network: "x", Reason: "service_unverified", Count: 1},
 		{Network: "messenger", Reason: "service_mismatch", Count: 1}, {Network: "x", Reason: "native_id_disagrees", Count: 1},
-		{Network: "signal", Reason: "unparsed", Count: 1}, {Reason: "unsupported_network", Count: 1}, {Reason: "no_account", Count: 1},
+		{Network: "signal", Reason: "unparsed", Count: 1}, {Reason: "unsupported_network", Count: 1},
+		{Network: "signal", Reason: "phone_based", Count: 1}, {Reason: "phone_based", Count: 1}, {Reason: "no_account", Count: 1},
 	}, r.Skipped)
 	assert.False(t, linkedPair(t, s, a.id, b.id))
 	assert.Zero(t, tableRowCount(t, s, "participant_links"))
@@ -273,7 +290,11 @@ func TestBeeperGhostLinksUndoPreservesLaterDecisions(t *testing.T) {
 			preview := ghostRun(t, s, undo)
 			undo.DryRun = false
 			r := ghostRun(t, s, undo)
-			assert.Equal(t, preview, r)
+			assertGhostUndo(t, s, preview, r)
+			if action == "replace" || action == "reconnect" {
+				assert.Zero(t, r.Links)
+				assert.Positive(t, r.IdentityRevision)
+			}
 			assert.Zero(t, r.Memberships)
 			confirmed := action == "confirm" || action == "accept" || action == "replace" || action == "reconnect"
 			assert.Equal(t, confirmed, linkedPair(t, s, a.id, b.id))
@@ -431,7 +452,9 @@ func ghostCandidate(t *testing.T, s *store.Store, left, right int64) int64 {
 
 func TestBeeperGhostLinksExistingDecision(t *testing.T) {
 	s, a, b := twitterGhosts(t)
-	id := ghostCandidate(t, s, a.id, b.id)
+	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+	// An existing B-C decision must also block the proposed A-B, A-C star.
+	id := ghostCandidate(t, s, b.id, c.id)
 	for _, state := range []string{"candidate", "accepted"} {
 		if state == "accepted" {
 			_, err := s.DecideIdentityMatchCandidateContext(t.Context(), id, store.IdentityMatchStateAccepted, "system", nil)
@@ -466,7 +489,7 @@ func TestBeeperGhostLinksCandidateConsolidation(t *testing.T) {
 			undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: apply.BatchID, DryRun: true}
 			check := ghostRun(t, s, undo)
 			undo.DryRun = false
-			assert.Equal(t, check, ghostRun(t, s, undo))
+			assertGhostUndo(t, s, check, ghostRun(t, s, undo))
 			if state == "accepted" {
 				assert.True(t, linkedPair(t, s, a.id, survivor))
 				assert.Zero(t, check.Memberships)
@@ -540,7 +563,7 @@ func TestBeeperGhostLinksIndependentPairs(t *testing.T) {
 		slog.SetDefault(previous)
 	})
 	undo.DryRun = false
-	assert.Equal(t, preview, ghostRun(t, s, undo))
+	assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
 	queries := strings.Count(trace.String(), `"kind":"query"`)
 	t.Logf("%d pairs, %d streamed undo queries", pairs, queries)
 	require.Positive(t, queries)
@@ -562,4 +585,125 @@ func TestBeeperGhostLinksConsolidateSameBatch(t *testing.T) {
 	assert.Equal(t, 1, undo.Links)
 	assert.Equal(t, 1, undo.Memberships)
 	assert.False(t, linkedPair(t, s, a.id, third.id))
+}
+
+func TestBeeperGhostLinksDeclineUntilRelink(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	batch := ghostApply(t, s)
+	ghostRun(t, s, store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID})
+	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+	_, err := s.LinkParticipants(a.id, c.id)
+	require.NoError(t, err)
+	blocked := ghostApply(t, s)
+	require.Len(t, blocked.Clusters, 1)
+	assert.Equal(t, "declined", blocked.Clusters[0].Conflict)
+	assert.Zero(t, blocked.Links)
+	assert.False(t, linkedPair(t, s, b.id, c.id))
+	_, err = s.LinkParticipants(a.id, b.id)
+	require.NoError(t, err)
+	d := addGhost(t, s, "fourth", "@twitter_123:beeper.local", "x", "")
+	require.Equal(t, 1, ghostApply(t, s).Links)
+	assert.True(t, linkedPair(t, s, b.id, d.id))
+}
+
+func TestBeeperGhostLinksDependentBatches(t *testing.T) {
+	for _, order := range []string{"oldest first", "newest first"} {
+		t.Run(order, func(t *testing.T) {
+			s, a, b := twitterGhosts(t)
+			person, _, err := s.CreatePersonFromParticipantContext(t.Context(), b.id)
+			require.NoError(t, err)
+			first := ghostApply(t, s)
+			c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+			second := ghostApply(t, s)
+			require.Equal(t, 1, first.Memberships)
+			require.Equal(t, 1, second.Memberships)
+			want := []int{0, 2}
+			if order == "newest first" {
+				first, second = second, first
+				want = []int{1, 1}
+			}
+			for i, batch := range []*store.BeeperGhostLinkResult{first, second} {
+				undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+				check := ghostRun(t, s, undo)
+				assert.Equal(t, want[i], check.Memberships)
+				undo.DryRun = false
+				actual := ghostRun(t, s, undo)
+				assertGhostUndo(t, s, check, actual)
+				if i == 0 {
+					assert.Equal(t, order == "oldest first", linkedPair(t, s, a.id, c.id))
+					assert.Equal(t, 3-want[i], tableRowCount(t, s, "person_participants"))
+				}
+			}
+			got, err := s.GetPersonContext(t.Context(), person.ID)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{b.id}, got.ParticipantIDs)
+			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+		})
+	}
+}
+
+func TestBeeperGhostLinksTransferredMemberSplit(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, b.id)
+	require.NoError(t, err)
+	first := ghostApply(t, s)
+	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+	second := ghostApply(t, s)
+	// Only C and D are eligible for the third batch. The chain now runs
+	// B (independently promoted) — A — C — D.
+	for _, source := range []int64{a.source, b.source} {
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, source, "identity-test-room", conversationpolicy.Cold))
+	}
+	d := addGhost(t, s, "fourth", "@twitter_123:beeper.local", "x", "")
+	third := ghostApply(t, s)
+	require.True(t, linkedPair(t, s, c.id, d.id))
+	for i, batch := range []*store.BeeperGhostLinkResult{first, second, third} {
+		undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+		preview := ghostRun(t, s, undo)
+		require.Equal(t, []int{0, 1, 2}[i], preview.Memberships)
+		undo.DryRun = false
+		assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+	}
+	got, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{b.id}, got.ParticipantIDs)
+}
+
+// Compare a fixed one-pair undo preview before and after unrelated batches.
+// Keep the larger fixture out of the default test suite.
+func BenchmarkBeeperGhostLinks(b *testing.B) {
+	s, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "ghosts.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { _ = s.Close() })
+	require.NoError(b, s.InitSchema())
+	addPair := func(i int) {
+		addGhost(b, s, "old", fmt.Sprintf("@twitter_%d:beeper.com", i), "x", "")
+		addGhost(b, s, "new", fmt.Sprintf("@sh-twitter_%d:beeper.local", i), "x", "")
+	}
+	addPair(1)
+	batch := ghostApply(b, s)
+	require.Equal(b, 1, batch.Links)
+	undo := store.BeeperGhostLinkOptions{Undo: true, DryRun: true, BatchID: batch.BatchID}
+	previewUndo := func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			r, err := s.LinkBeeperGhostParticipantsContext(b.Context(), undo)
+			require.NoError(b, err)
+			require.Equal(b, 1, r.Links)
+		}
+	}
+	b.Run("undo", previewUndo)
+	const pairs = 512
+	for i := 2; i <= pairs+1; i++ {
+		addPair(i)
+	}
+	b.Run("plan512", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			require.Equal(b, pairs, ghostPreview(b, s).Links)
+		}
+	})
+	require.Equal(b, pairs, ghostApply(b, s).Links)
+	b.Run("undoWith512Unrelated", previewUndo)
 }

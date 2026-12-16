@@ -22,13 +22,15 @@ func (a *ghostAnchor) check() string {
 	switch {
 	case a.account == "":
 		return "no_account"
+	case a.native == "" && beeperidentity.IsPhoneGhost(a.user):
+		return "phone_based"
 	case a.network == "":
 		return "unsupported_network"
 	case a.native == "":
 		return "unparsed"
 	case a.service == "":
 		return "service_unverified"
-	case a.service != a.network && !(a.network == "messenger" && a.service == "facebook"):
+	case a.service != a.network && beeperidentity.GhostNetwork(a.service) != a.network && !(a.network == "messenger" && a.service == "facebook"):
 		return "service_mismatch"
 	case len(a.sources) == 0:
 		return "account_unproven"
@@ -105,7 +107,7 @@ func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) 
 			anchors = append(anchors, ghostAnchor{participant: pid, account: origin, user: user, service: service, network: network, native: native})
 		}
 		a := &anchors[len(anchors)-1]
-		if source == 0 || account != a.account || ref != "beeper:"+account+":"+a.user {
+		if source == 0 || account != a.account || ref != beeperidentity.ObservationSourceRef(account, a.user) {
 			continue
 		}
 		if classified && !slices.Contains(a.sources, source) {
@@ -158,10 +160,12 @@ func ghostComponent(components map[int64]int64, id int64) int64 {
 	return id
 }
 
+// A rejection separates components, even when a third participant would
+// be the proposed hub. A later explicit link reunites the endpoints and
+// leaves the historical decision in place without vetoing new participants.
 type ghostDecisions struct {
 	declined map[int64][]int64
-	keys     map[string]bool
-	existing map[ghostLink]bool
+	existing map[string][]linkEdge
 }
 
 func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]int64) (ghostDecisions, error) {
@@ -174,7 +178,7 @@ func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]
 		(COALESCE(observation_conflict_origin,'')<>'generated' OR decided_by='user'))
 		OR (basis='stable_provider_id' AND service_id IS NULL AND scope_kind IS NULL
 			AND scope_value IS NULL AND normalized_value LIKE 'provider:%'))`)
-	d := ghostDecisions{declined: map[int64][]int64{}, keys: map[string]bool{}, existing: map[ghostLink]bool{}}
+	d := ghostDecisions{declined: map[int64][]int64{}, existing: map[string][]linkEdge{}}
 	if err != nil {
 		return d, err
 	}
@@ -185,14 +189,14 @@ func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]
 		if err := rows.Scan(&link.A, &link.B, &link.Key, &declined); err != nil {
 			return d, err
 		}
+		left, right := ghostComponent(components, link.A), ghostComponent(components, link.B)
+		if left == right {
+			continue
+		}
 		if declined {
-			left, right := ghostComponent(components, link.A), ghostComponent(components, link.B)
-			if left != right {
-				d.declined[left] = append(d.declined[left], right)
-			}
-			d.keys[link.Key] = true
+			d.declined[left] = append(d.declined[left], right)
 		} else {
-			d.existing[link] = true
+			d.existing[link.Key] = append(d.existing[link.Key], linkEdge{left, right})
 		}
 	}
 	return d, rows.Err()
@@ -207,8 +211,8 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	if err != nil {
 		return nil, err
 	}
-	components := clustersFromEdges(edges)
 	adj := buildAdjacency(edges)
+	components := clustersFromAdjacency(adj)
 	bindings, err := ghostBindings(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -292,9 +296,6 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 				}
 			}
 		}
-		if decisions.keys[key] {
-			cluster.Conflict = "declined"
-		}
 		// Include existing peers in the review. Joining their component can
 		// attach them to a person even when they have no Beeper identifier.
 		unbound := 0
@@ -311,8 +312,8 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			})
 			countIDs = append(countIDs, id)
 		}
-		for _, id := range representatives[1:] {
-			if decisions.existing[ghostLink{representatives[0], id, key}] {
+		for _, pair := range decisions.existing[key] {
+			if roots[pair.a] && roots[pair.b] && cluster.Conflict == "" {
 				cluster.Conflict = "existing_candidate"
 			}
 		}

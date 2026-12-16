@@ -927,10 +927,18 @@ components:
         batch_id:
           format: int64
           type: integer
+        cache_state:
+          enum:
+            - ready
+            - stale
+          type: string
         clusters:
           items:
             $ref: "#/components/schemas/BeeperGhostCluster"
           type: array
+        identity_revision:
+          format: int64
+          type: integer
         kept:
           format: int64
           type: integer

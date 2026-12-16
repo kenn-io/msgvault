@@ -795,6 +795,11 @@ preview the withdrawal. The counts show links and memberships removed and
 links left unchanged (`kept`). Invalid combinations return HTTP 400 and
 unknown batches return HTTP 404.
 
+When apply or undo advances the identity revision, the response includes
+`identity_revision` and `cache_state` (`ready` or `stale`). Replacing a link's
+owner can advance the revision even when the removal counts are zero.
+A stale cache does not reverse a committed change.
+
 Identity scoring runs only when you request it. Call
 `GET /api/v1/identity/scoring/status` to check `ready`, `blocker`, credential
 and consent status, the exact provider `disclosure`, its

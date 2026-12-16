@@ -52,6 +52,7 @@ export * from "./basisTotals";
 export * from "./beeperGhostCluster";
 export * from "./beeperGhostLinkOptions";
 export * from "./beeperGhostLinkResult";
+export * from "./beeperGhostLinkResultCacheState";
 export * from "./beeperGhostParticipant";
 export * from "./beeperGhostSkip";
 export * from "./bodySearchContext";

@@ -33,7 +33,14 @@ func TestParseGhost(t *testing.T) {
 		{"discordgo", "sh-discord", "discord", "42"}, {"facebookgo", "sh-meta", "messenger", "42"},
 		{"signal", "sh-signal", "signal", signal},
 	} {
-		for _, token := range []string{tc.old, "_test_user_" + tc.old, tc.current} {
+		tokens := []string{tc.old, tc.current}
+		if tc.network == "signal" {
+			tokens = append(tokens, "_test_user_signal")
+		} else {
+			_, _, ok := ParseGhost("@_test_user_" + tc.old + "_" + tc.id + ":beeper.com")
+			assert.False(t, ok, tc.old)
+		}
+		for _, token := range tokens {
 			network, id, ok := ParseGhost("@" + token + "_" + tc.id + ":beeper.com")
 			assert.True(t, ok, token)
 			assert.Equal(t, tc.network, network)

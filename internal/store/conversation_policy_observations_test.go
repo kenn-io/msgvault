@@ -1135,7 +1135,7 @@ func seedFullObservationTestSupport(t *testing.T, s *store.Store) {
 	}
 }
 
-func fullObservationTestRoom(t *testing.T, s *store.Store, source int64) int64 {
+func fullObservationTestRoom(t testing.TB, s *store.Store, source int64) int64 {
 	t.Helper()
 	room, err := s.EnsureConversation(t.Context(), source, "identity-test-room", "Identity fixture")
 	require.NoError(t, err)
