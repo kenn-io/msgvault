@@ -321,6 +321,7 @@ func discoverBooks(
 		return nil, fmt.Errorf("%s discovery exceeded 1000 responses", kind.name)
 	}
 
+	_, iCloudPartition := ICloudPartitionOrigin(effectiveHome.String())
 	foundHome := false
 	books := make([]DiscoveredBook, 0, len(multiStatus.Responses))
 	seen := map[string]bool{}
@@ -391,12 +392,19 @@ func discoverBooks(
 		if displayName == "" {
 			displayName = kind.defaultName
 		}
+		capabilities := capabilitiesFrom(properties)
+		// iCloud Contacts permits deletes with DAV:write and DAV:bind even
+		// when it omits DAV:unbind. DAV:write-content alone is insufficient.
+		if iCloudPartition && kind.homeSet == AddressbookHomeSetProperty &&
+			slices.Contains(properties.Privileges, "write") && slices.Contains(properties.Privileges, "bind") {
+			capabilities.Delete = true
+		}
 		books = append(books, DiscoveredBook{
 			URL: resolved, DiscoveryAliasURL: alias, DisplayName: displayName, DiscoveryIndex: len(books),
 			SupportsSyncCollection: properties.SupportsSync,
 			SupportsMultiget:       properties.SupportsMultiget,
 			SupportedVCardVersions: append([]string(nil), properties.SupportedVCard...),
-			Capabilities:           capabilitiesFrom(properties),
+			Capabilities:           capabilities,
 		})
 	}
 	if !foundHome {

@@ -88,6 +88,18 @@ that partition as the connection's credential origin. This bootstrap selects
 only HTTPS Apple contacts partitions on port 443; other servers keep
 same-origin discovery.
 
+If msgvault previously refused iCloud Contacts as a write target, save the
+same account again with `msgvault add-carddav --icloud you@example.com`.
+For a named connection, include the same `--connection <name>`. Repeat any
+`--schedule` or `--disabled` settings you want to keep. A normal sync does
+not refresh saved book permissions.
+
+Saving the same account on the same partition preserves existing book roles.
+Run `msgvault carddav books` and [choose a write target](#choose-what-each-book-does)
+if needed. For the archive's first connection, msgvault automatically selects
+the first eligible book. Adding another connection leaves the write target
+unchanged.
+
 Before syncing an iCloud connection, msgvault checks the saved partition. If
 that host is unavailable, it rediscovers through Apple's published URL. If
 Apple has moved the account, msgvault keeps the saved connection and asks you
