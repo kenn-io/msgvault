@@ -105,7 +105,7 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 		if strings.HasPrefix(raw, "synthetic:") {
 			return "", "", invalid
 		}
-	case "whatsapp":
+	case "whatsapp", "signal":
 		if phone, err := textimport.NormalizeInternationalPhone(raw); err == nil {
 			return ContactAddressPhone, phone, nil
 		}
@@ -269,10 +269,18 @@ func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind Conta
 		if kind == ContactAddressPhone && uri.Valid && len(vcard.TelephoneParameters(uri.String)) != 0 {
 			continue
 		}
-		if kind != ContactAddressUsername && stored.Valid && stored.String != value {
-			canonical, err := triageAddress(kind, stored.String)
-			if err != nil || canonical != value {
-				continue
+		if stored.Valid && stored.String != value {
+			switch kind {
+			case ContactAddressPhone:
+				address, ok := cardDAVParticipantAddressValue(kind, stored.String)
+				if !ok || address.value != value {
+					continue
+				}
+			case ContactAddressEmail:
+				canonical, err := triageAddress(kind, stored.String)
+				if err != nil || canonical != value {
+					continue
+				}
 			}
 		}
 		curated = curated || saved
@@ -388,15 +396,25 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 		if err != nil || f.Outcome != "sweep" {
 			return err
 		}
+		// Roll back deleted profiles too, but only report IDs the owner can still list.
 		rows, err := tx.QueryContext(ctx, `UPDATE triage_feedback SET outcome='rolled_back',rolled_back_at=?,rolled_back_by=?
-			WHERE outcome='excluded' AND removed_at IS NULL AND `+triageWindow+` RETURNING id`,
+			WHERE outcome='excluded' AND removed_at IS NULL AND `+triageWindow+` RETURNING id, `+triagePersonVisible,
 			f.CreatedAt, f.ID, f.Category, f.CreatedAt.Add(-TriageSweepWindow), f.CreatedAt)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
-		f.RolledBackIDs, err = scanInt64Rows(rows)
-		return err
+		for rows.Next() {
+			var id int64
+			var visible bool
+			if err := rows.Scan(&id, &visible); err != nil {
+				return err
+			}
+			if visible {
+				f.RolledBackIDs = append(f.RolledBackIDs, id)
+			}
+		}
+		return rows.Err()
 	})
 	if err != nil {
 		return nil, err
@@ -406,6 +424,9 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 
 // Explicit reconfirmations are outside both the count and the rollback.
 const triageWindow = `category=? AND created_at>? AND created_at<=? AND reconfirms_id IS NULL`
+
+const triagePersonVisible = `NOT EXISTS (SELECT 1 FROM person_uid_aliases
+	WHERE retired_uid=triage_feedback.person_uid AND surviving_person_id IS NULL)`
 
 func triageOutcome(ctx context.Context, tx *loggedTx, f TriageFeedback, keys []string) (string, error) {
 	if f.Source == "rule" {
@@ -465,9 +486,7 @@ func (s *Store) TriageExclusionsContext(ctx context.Context, filter TriageFilter
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		query := `SELECT id, identifier_type, identifier_value, COALESCE(person_uid,''), category,
 			source, conversation_id, batch, instructed, outcome, created_at, rolled_back_at, rolled_back_by, reconfirms_id
-			FROM triage_feedback WHERE removed_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM person_uid_aliases
-				WHERE retired_uid=triage_feedback.person_uid AND surviving_person_id IS NULL) AND `
+			FROM triage_feedback WHERE removed_at IS NULL AND ` + triagePersonVisible + ` AND `
 		if filter.IncludeRolledBack {
 			query += `outcome IN ('excluded','rolled_back','sweep')`
 		} else {

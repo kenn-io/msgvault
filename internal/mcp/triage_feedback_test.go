@@ -35,6 +35,16 @@ func TestTriageFeedbackToolAccess(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, true, annotations["destructiveHint"])
 	assert.Contains(t, writes[ToolRecordTriageFeedback]["description"], "15 minutes")
+	assert.Contains(t, writes, ToolRemoveTriageExclusion)
+
+	handler := newMCPHTTPServer(opts, HTTPOptions{AllowWrites: true}).Handler
+	rec, listed := task5LegacyHTTPPost(t, handler, "2025-11-25", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+	task3RequireSuccess(t, rec, listed)
+	legacy := task3ToolNames(t, listed)
+	assert.Contains(t, legacy, ToolListTriageExclusions)
+	assert.Contains(t, legacy, ToolRecordTriageFeedback)
+	assert.NotContains(t, legacy, ToolRemoveTriageExclusion)
+
 	opts.DelegatedOnly = true
 	tools = toolsByName(t, rawListTools(t, opts, true))
 	for _, name := range []string{ToolRecordTriageFeedback, ToolListTriageExclusions, ToolRemoveTriageExclusion} {

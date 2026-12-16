@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,10 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestTriageFeedbackRequiresOwner(t *testing.T) {
@@ -43,21 +40,8 @@ func TestTriageFeedbackRequiresOwner(t *testing.T) {
 	}
 }
 
-func triageTestServer(t *testing.T) *Server {
-	t.Helper()
-	backend := struct {
-		*mockStore
-		TriageFeedbackStore
-	}{&mockStore{}, testutil.NewTestStore(t)}
-	cfg := &config.Config{HomeDir: t.TempDir()}
-	cfg.Data.DataDir = t.TempDir()
-	srv := NewServer(cfg, backend, nil, testLogger())
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	return srv
-}
-
 func TestTriageFeedbackInvalidRequests(t *testing.T) {
-	srv := triageTestServer(t)
+	srv := newOrganizationTestServer(t)
 	for _, tc := range []struct {
 		method, path, body string
 	}{
@@ -78,7 +62,7 @@ func TestTriageFeedbackInvalidRequests(t *testing.T) {
 }
 
 func TestTriageFeedbackSafeDaemonErrors(t *testing.T) {
-	srv := httptest.NewServer(triageTestServer(t).Router())
+	srv := httptest.NewServer(newOrganizationTestServer(t).Router())
 	t.Cleanup(srv.Close)
 	client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true, HTTPClient: srv.Client()})
 	require.NoError(t, err)

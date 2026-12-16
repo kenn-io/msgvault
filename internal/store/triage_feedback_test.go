@@ -195,6 +195,7 @@ func TestTriageCardDAVPhoneOwnership(t *testing.T) {
 		{"tel:555-0100;phone-context=+1-202", "+12025550100", true},
 		{"0012025550100", "+12025550100", true},
 		{"+44 (0)20 7946 0100", "+442079460100", true},
+		{"+49/30/555123", "+4930555123", true},
 	} {
 		t.Run(tc.tel, func(t *testing.T) {
 			st, account, book := newCardDAVResourceStore(t)
@@ -219,6 +220,29 @@ func TestTriageCardDAVPhoneOwnership(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTriageSignalPhoneObservation(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	const email = "ann@example.com"
+	id := f.EnsureParticipant(email, "Ann", "example.com")
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, id)
+	require.NoError(t, err)
+	// Beeper records a Signal phone as an observation without a Signal identifier.
+	_, err = f.Store.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressPhone, ServiceSlug: new("signal"), OriginalValue: "+12025550123",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	in := correction("+1 (202) 555-0123")
+	in.IdentifierType = "signal"
+	row, err := f.Store.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+	assert.Len(t, triageLookup(t, f.Store, "email", email), 1)
+	assert.Len(t, triageLookup(t, f.Store, "signal", "+12025550123"), 1)
+	assert.Empty(t, triageLookup(t, f.Store, "whatsapp", "+12025550123"))
 }
 
 func TestTriageExactContactOwners(t *testing.T) {
@@ -577,6 +601,32 @@ func TestTriageSweepCountsRepeatedRemovals(t *testing.T) {
 	assert.Equal(t, "sweep", tenth.Outcome)
 	assert.Len(t, tenth.RolledBackIDs, 1)
 	assert.Empty(t, triageLookup(t, st, "", ""))
+}
+
+func TestTriageSweepRollsBackDeletedPersonWithoutReportingID(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	const email = "retired@example.com"
+	person := bindTriageIdentifier(t, st, "email", email)
+	retired, err := st.RecordTriageFeedbackContext(ctx, correction(email))
+	require.NoError(t, err)
+	require.Equal(t, person.VCardUID, retired.PersonUID)
+	assertDeletedPersonTriageHistory(t, st, person.ID, retired)
+
+	var visible []int64
+	for i := range 8 {
+		row, err := st.RecordTriageFeedbackContext(ctx, correction(fmt.Sprintf("sender%d@example.com", i)))
+		require.NoError(t, err)
+		visible = append(visible, row.ID)
+	}
+	tenth, err := st.RecordTriageFeedbackContext(ctx, correction("tenth@example.com"))
+	require.NoError(t, err)
+	assert.Equal(t, "sweep", tenth.Outcome)
+	assert.ElementsMatch(t, visible, tenth.RolledBackIDs)
+	var trigger int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(
+		`SELECT rolled_back_by FROM triage_feedback WHERE id=? AND outcome='rolled_back'`), retired.ID).Scan(&trigger))
+	assert.Equal(t, tenth.ID, trigger)
 }
 
 func TestTriageSweepRollbackAndReconfirm(t *testing.T) {
