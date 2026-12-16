@@ -70,6 +70,8 @@
   });
   onDestroy(() => attempt.abort());
 
+  // The CLI prints its advice on a `hint:` line after the error; it shows as its own line in the regular text color.
+  const [failure, advice] = $derived((error || lookupError).split(/\n+hint: */, 2));
   function message(e: unknown, fallback: string): string { return e instanceof Error && e.message ? e.message : fallback; }
   function startOver(): void { attempt.abort(); attempt = new AbortController(); urls = []; settingsRevision++; stage = 'form'; }
 
@@ -218,7 +220,7 @@
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
   {#if scheduleError}<InlineNotice message={`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, save, and restart msgvault.`} details={scheduleError} />{/if}
-  {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
+  {#if failure}<div role="alert" class="failure"><p class="error">{failure}</p>{#if advice}<p>{advice.charAt(0).toUpperCase() + advice.slice(1)}</p>{/if}</div>{/if}
   {#if stage === 'form' && kind.id === 'imap'}
     {#if preset}<p>{preset.name} requires an app password. <a href={preset.appPasswords} target="_blank" rel="noreferrer">Create one</a></p>
     {:else}<p>Use an app password if your provider offers one.</p>{/if}
@@ -243,7 +245,9 @@
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-pane); }
   .row :global(.security) { width: 100%; max-width: none; }
   p { margin: 0; color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
-  p[role='alert'] { color: var(--status-error-ink); white-space: pre-wrap; }
+  /* The advice sits 4 under the failure it explains, in the secondary color. */
+  .failure { display: grid; gap: var(--space-tight); }
+  .failure .error { color: var(--status-error-ink); white-space: pre-wrap; }
   a { justify-self: start; color: var(--link-ink); font-size: var(--type-meta-size); line-height: var(--type-meta-line); text-decoration: none; }
   a:hover { text-decoration: underline; }
   @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
