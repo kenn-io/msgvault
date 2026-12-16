@@ -1377,7 +1377,7 @@ func TestImporterBotReactions(t *testing.T) {
 	id := messageIDBySource(t, st, summary.SourceID, message.ID)
 	rows, err := st.DB().QueryContext(ctx, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions`)
 	require.NoError(err)
-	defer rows.Close()
+	defer func() { require.NoError(rows.Close()) }()
 	var values []string
 	for rows.Next() {
 		var messageID, participantID int64

@@ -28,6 +28,7 @@ type PermissionOverwrite = discord.PermissionOverwrite
 // verifiedDiscordClient reuses the live bot lookup for one archive operation.
 type verifiedDiscordClient struct {
 	*discord.Client
+
 	bot discord.User
 }
 
