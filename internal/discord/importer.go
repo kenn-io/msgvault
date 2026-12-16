@@ -242,9 +242,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err != nil {
 		return summary, fmt.Errorf("identify Discord bot: %w", err)
 	}
-	if me.Bot && me.ID != "" {
-		imp.botID = me.ID
+	if !me.ValidBot() {
+		return summary, errors.New("identify Discord bot: expected a bot with a valid user ID")
 	}
+	imp.botID = me.ID
 	if guild.Name != "" {
 		if err := imp.store.UpdateSourceDisplayNameContext(ctx, source.ID, guild.Name); err != nil {
 			if !errors.Is(err, store.ErrSourceSettingsInvalid) {
@@ -1525,7 +1526,7 @@ func (imp *Importer) filterChangedReconcileMessages(
 	// The raw "me" flag doesn't identify the credential that saw it. A
 	// different bot (or an older importer) may have archived identical JSON.
 	var stored map[string][]string
-	if imp.botID != "" && len(candidates) > 0 {
+	if len(candidates) > 0 {
 		participantID, err := imp.reactionParticipant(ctx, false)
 		if err != nil {
 			return nil, err
@@ -1539,7 +1540,7 @@ func (imp *Importer) filterChangedReconcileMessages(
 	}
 	changed := make([]Message, 0, len(eligible))
 	for i := range eligible {
-		if unchanged[i] && imp.botID != "" {
+		if unchanged[i] {
 			values := stored[eligible[i].ID]
 			slices.Sort(values)
 			unchanged[i] = slices.Equal(values, ownReactionValues(&eligible[i]))
@@ -1803,10 +1804,8 @@ func (imp *Importer) persistPage(
 		if err != nil {
 			return err
 		}
-		if imp.botID != "" {
-			own[i] = ownReactionValues(&page[i])
-			hasReactions = hasReactions || len(own[i]) > 0
-		}
+		own[i] = ownReactionValues(&page[i])
+		hasReactions = hasReactions || len(own[i]) > 0
 	}
 	participants, err := imp.ensurePageParticipants(ctx, conversationID, mapped)
 	if err != nil {
@@ -1881,7 +1880,7 @@ func (imp *Importer) persistPage(
 			if err != nil {
 				return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
 			}
-			if botParticipant != 0 {
+			if botParticipant != 0 && (existed || alreadyProcessed || len(own[i]) > 0) {
 				// Full message listings omit reactions after the last removal.
 				refs := make([]store.ReactionRef, len(own[i]))
 				for j, value := range own[i] {
@@ -2008,9 +2007,6 @@ func (imp *Importer) persistPage(
 // Resolve per page so a participant merge cannot leave a cached ID stale.
 // A removal needs only a lookup and never creates a new participant.
 func (imp *Importer) reactionParticipant(ctx context.Context, create bool) (int64, error) {
-	if imp.botID == "" {
-		return 0, nil
-	}
 	if !create {
 		id, _, err := imp.store.ParticipantByIdentifierContext(ctx, discordUserIdentifier, imp.botID)
 		if err != nil {

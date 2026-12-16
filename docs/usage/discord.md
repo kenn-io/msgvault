@@ -125,6 +125,7 @@ remains ambiguous, msgvault fails instead of guessing.
 Discord settings in `config.toml` are optional. By default, msgvault downloads
 attachments up to 50 MiB from channels with at most 20 members, and re-scans
 the trailing seven days for edits, deletions, and reaction changes.
+The following example keeps those defaults and filters channels in one guild.
 
 ```toml
 [discord]
@@ -283,6 +284,7 @@ attachment metadata only; it doesn't download or rewrite media.
 
 With a bot token, Discord's `me=true` identifies only the authenticated bot,
 so msgvault stores that bot's reactions and keeps every other reaction as a count.
+Super reactions with `me_burst=true` alone count toward totals but get no row.
 You can query the bot's reactions in the `reactions` table. Custom emoji use
 `name:id` so two emoji with the same name stay distinct. Message metadata
 still includes counts for all reactions and the name, ID, and animation state

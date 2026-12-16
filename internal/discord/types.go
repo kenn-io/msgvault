@@ -42,6 +42,12 @@ type User struct {
 	AccentColor   *int    `json:"accent_color"`
 }
 
+// ValidBot reports whether Discord identified a bot with a nonzero user ID.
+func (u User) ValidBot() bool {
+	id, err := ParseSnowflake(u.ID)
+	return u.Bot && err == nil && id != 0
+}
+
 // Guild contains the metadata needed to bind and display a Discord source.
 // ApproximateMemberCount is Discord's own estimate of guild membership and is
 // populated only for responses requested with counts.

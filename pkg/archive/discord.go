@@ -25,7 +25,17 @@ type DiscordIdentity struct {
 // PermissionOverwrite describes Discord channel permissions.
 type PermissionOverwrite = discord.PermissionOverwrite
 
-func discordClient(ctx context.Context, credential DiscordCredential, guildID string) (*discord.Client, DiscordIdentity, error) {
+// verifiedDiscordClient reuses the live bot lookup for one archive operation.
+type verifiedDiscordClient struct {
+	*discord.Client
+	bot discord.User
+}
+
+func (c *verifiedDiscordClient) Me(ctx context.Context) (discord.User, error) {
+	return c.bot, ctx.Err()
+}
+
+func discordClient(ctx context.Context, credential DiscordCredential, guildID string) (*verifiedDiscordClient, DiscordIdentity, error) {
 	base := credential.BaseURL
 	if base == "" {
 		base = discord.DefaultBaseURL
@@ -38,7 +48,7 @@ func discordClient(ctx context.Context, credential DiscordCredential, guildID st
 	if err != nil {
 		return nil, DiscordIdentity{}, err
 	}
-	if !user.Bot || user.ID == "" {
+	if !user.ValidBot() {
 		return nil, DiscordIdentity{}, errors.New("discord collection requires a bot credential")
 	}
 	guild, err := c.Guild(ctx, guildID)
@@ -48,7 +58,8 @@ func discordClient(ctx context.Context, credential DiscordCredential, guildID st
 	if guild.ID != guildID || guild.Unavailable {
 		return nil, DiscordIdentity{}, errors.New("discord credential cannot access the selected guild")
 	}
-	return c, DiscordIdentity{BotID: user.ID, GuildID: guild.ID, GuildName: guild.Name}, nil
+	identity := DiscordIdentity{BotID: user.ID, GuildID: guild.ID, GuildName: guild.Name}
+	return &verifiedDiscordClient{Client: c, bot: user}, identity, nil
 }
 
 // InspectDiscord validates the bot and access to the exact requested guild.

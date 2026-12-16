@@ -78,6 +78,7 @@ type importerFakeAPI struct {
 
 func newImporterFakeAPI(channels ...Channel) *importerFakeAPI {
 	return &importerFakeAPI{
+		me:    User{ID: "700", Username: "archive-bot", Bot: true},
 		guild: Guild{ID: "200", Name: "Test Guild"},
 		// A guild holding only the archiving bot keeps the guild-wide floor out
 		// of the way of tests that exercise container or observed membership.
@@ -1294,7 +1295,6 @@ func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
 	}
 	// Pages run newest first: [105 104], [103 102], [101]. Message 103 is
 	// written before 102 fails, and carries every per-message write.
-	api.me = User{ID: "700", Bot: true}
 	api.messages["300"][2].Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "👍"}}}
 	api.messages["300"][2].Attachments = []Attachment{{ID: "401", Filename: "page.bin", Size: 1}}
 	api.messages["300"][2].MessageReference = &MessageReference{MessageID: "101", ChannelID: "300"}
@@ -1349,7 +1349,6 @@ func TestImporterBotReactions(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
 	ctx := t.Context()
 	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "updates"))
-	api.me = User{ID: "700", Username: "archive-bot", Bot: true}
 	const raw = `{"id":"101","channel_id":"300","author":{"id":"800","username":"example"},
 		"timestamp":"2026-07-19T12:00:00Z","future":true,"reactions":[
 		{"count":3,"me":true,"emoji":{"name":"👍"}},
@@ -1424,14 +1423,17 @@ func TestImporterBotReactionsReconcileAcrossCredentials(t *testing.T) {
 		require.NoError(err)
 		return summary
 	}
-	// A pre-feature archive has raw evidence but no authenticated attribution.
-	sourceID := syncAs(User{}).SourceID
+	botA, botB := api.me, User{ID: "701", Bot: true}
+	sourceID := syncAs(botA).SourceID
+	// Simulate an older archive with the raw payloads but no reaction rows.
+	for _, message := range api.messages["300"] {
+		require.NoError(st.ReplaceReactionsContext(ctx, messageIDBySource(t, st, sourceID, message.ID), nil))
+	}
 	_, err := imp.RepairSource(ctx, sourceID, nil)
 	require.NoError(err)
 	var count int
 	require.NoError(st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM reactions").Scan(&count))
 	assert.Zero(count)
-	botA, botB := User{ID: "700", Bot: true}, User{ID: "701", Bot: true}
 	assert.Equal(int64(2), syncAs(botA).MessagesUpdated, "backfill identical payloads")
 	assert.Zero(syncAs(botA).MessagesProcessed)
 	other, err := st.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, "702", "")
@@ -1465,7 +1467,6 @@ func TestImporterBotReactionsRemoval(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			st := testutil.NewSQLiteTestStore(t)
 			api := newImporterFakeAPI(importerTestChannel("300", "general"))
-			api.me = User{ID: "700", Bot: true}
 			imp := newTestImporter(st, api)
 			now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
 			imp.now = func() time.Time { return now }
@@ -1493,11 +1494,30 @@ func TestImporterBotReactionsRemoval(t *testing.T) {
 	}
 }
 
+func TestImporterBotReactionsDuplicateIDClearsEarlierReaction(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	source, err := st.GetOrCreateSource("discord", "200")
+	require.NoError(err)
+	room, err := st.EnsureConversationWithType(source.ID, "300", "channel", "general")
+	require.NoError(err)
+	imp := newTestImporter(st, newImporterFakeAPI())
+	imp.botID = "700"
+	cleared := importerTestMessage("101", "300", "example")
+	reacted := cleared
+	reacted.Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "👍"}}}
+	summary := &ImportSummary{processedMessageIDs: map[string]struct{}{}}
+	require.NoError(imp.persistPage(t.Context(), source.ID, room, []Message{reacted, cleared}, summary, nil))
+	assert.Equal(int64(1), summary.MessagesAdded)
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM reactions").Scan(&count))
+	assert.Zero(count)
+}
+
 func TestImporterBotReactionsRequireIdentity(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
 	api := newImporterFakeAPI(importerTestChannel("300", "general"))
-	api.me = User{ID: "700", Bot: true}
 	message := importerTestMessage("101", "300", "example")
 	message.Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "👍"}}}
 	api.messages["300"] = []Message{message}
@@ -1506,16 +1526,18 @@ func TestImporterBotReactionsRequireIdentity(t *testing.T) {
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	api.messages["300"][0].Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "🎉"}}}
-	for _, user := range []User{{}, {Bot: true}, {ID: "700"}} {
+	queries := api.channelQueries("300")
+	for _, user := range []User{{}, {Bot: true}, {ID: "700"}, {Bot: true, ID: "0"}, {Bot: true, ID: "invalid"}} {
 		api.me = user
 		_, err := imp.Import(t.Context(), opts)
-		require.NoError(err)
+		require.ErrorContains(err, "identify Discord bot")
 	}
 	for _, failure := range []error{errors.New("identity unavailable"), context.Canceled} {
 		api.meErr = failure
 		_, err := imp.Import(t.Context(), opts)
 		require.ErrorIs(err, failure)
 	}
+	assert.Equal(queries, api.channelQueries("300"), "failed identity checks must stop before fetching messages")
 	var value string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT GROUP_CONCAT(reaction_value) FROM reactions`).Scan(&value))
 	assert.Equal("👍", value)

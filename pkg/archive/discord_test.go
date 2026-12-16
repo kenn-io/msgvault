@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,10 +17,12 @@ func exerciseDiscordCollection(t *testing.T, runtime *archive.Archive) {
 	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
+	var meCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body any
 		switch r.URL.Path {
 		case "/users/@me":
+			meCalls.Add(1)
 			body = map[string]any{"id": "101", "username": "archive-bot", "bot": true}
 		case "/guilds/200":
 			body = map[string]any{"id": "200", "name": "Example guild"}
@@ -64,11 +67,14 @@ func exerciseDiscordCollection(t *testing.T, runtime *archive.Archive) {
 	source, err := runtime.BindDiscord(t.Context(), credential, "200")
 	require.NoError(err)
 	opts := archive.DiscordSync{Credential: credential, Options: archive.DiscordOptions{GuildID: "200", SourceID: source, PublicChannels: []string{"301"}}}
+	meCalls.Store(0)
 	first, err := runtime.SyncDiscord(t.Context(), opts)
 	require.NoError(err)
+	assert.Equal(int32(1), meCalls.Swap(0))
 	assert.Equal(int64(2), first.MessagesAdded)
 	second, err := runtime.SyncDiscord(t.Context(), opts)
 	require.NoError(err)
+	assert.Equal(int32(1), meCalls.Load())
 	assert.Zero(second.MessagesAdded)
 	searchIDs(t, runtime, "nebula", 2)
 	require.NoError(runtime.PurgeChannel(t.Context(), source, "301"))
