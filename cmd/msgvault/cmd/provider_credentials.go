@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -93,6 +94,17 @@ func personEnrichmentEnvironmentLookup(cfg *config.Config) personenrichment.Cred
 	}
 }
 
+// A migration prepares the serving runtime and runs the managed CLI build
+// against one snapshot. A rotation must not change providers between them.
+type nemotronMigrationKey struct{ dir string }
+
+func vectorCredentials(ctx context.Context, dir string) (providercredentials.Snapshot, error) {
+	if snapshot, ok := ctx.Value(nemotronMigrationKey{dir}).(providercredentials.Snapshot); ok {
+		return snapshot, nil
+	}
+	return providercredentials.Read(dir)
+}
+
 func resolveTextEmbeddingCredential(snapshot providercredentials.Snapshot, cfg vector.Config) (string, error) {
 	return resolveTextEmbeddingCredentialWithLookup(snapshot, cfg, os.LookupEnv)
 }
@@ -104,10 +116,13 @@ func resolveTextEmbeddingCredentialWithLookup(snapshot providercredentials.Snaps
 	credential, _, err := snapshot.Resolve(providercredentials.VectorEmbeddingsID, cfg.Embeddings.Endpoint, cfg.Embeddings.APIKeyEnv, lookup)
 	// A loopback cutover leaves the old origin's stored key in place until
 	// activation. Never send that key to the local server.
-	e := cfg.Embeddings
-	if errors.Is(err, providercredentials.ErrOriginMismatch) && e.Model == embedlocal.Nemotron35Embed8BModel &&
-		e.APIFormat == vector.APIFormatKit && e.APIKeyEnv == "" && embeddingProviderName(e.Endpoint) == "local" {
+	if errors.Is(err, providercredentials.ErrOriginMismatch) && keylessNemotronLoopback(cfg.Embeddings) {
 		return "", nil
 	}
 	return credential, err
+}
+
+func keylessNemotronLoopback(e vector.EmbeddingsConfig) bool {
+	return e.Model == embedlocal.Nemotron35Embed8BModel && e.APIKeyEnv == "" &&
+		embeddingProviderName(e.Endpoint) == "local" && e == nemotronRecipe(e, e.Endpoint)
 }

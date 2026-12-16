@@ -1336,9 +1336,9 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			}()
 			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			pending, err := graniteMigrationPending(snapshot)
+			digest, pendingMarker, err := graniteMigrationDigest(snapshot)
 			require.NoError(t, err)
-			require.True(t, pending)
+			require.True(t, graniteMigrationPending(digest, pendingMarker))
 			if change == "changed settings" {
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "preprocess"}, Values: map[string]any{"strip_quotes": false}}})
 				require.NoError(t, err)

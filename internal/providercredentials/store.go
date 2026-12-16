@@ -298,6 +298,12 @@ func (s Snapshot) Revision(id string) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
+// StoredRevision identifies the persisted record across process restarts, or
+// zero when absent. Use Revision from the same snapshot for a guarded write.
+func (s Snapshot) StoredRevision(id string) int64 {
+	return s.credentials[id].Revision
+}
+
 // Stored reports whether the snapshot holds a credential for id, regardless
 // of which endpoint origin it is bound to.
 func (s Snapshot) Stored(id string) bool {

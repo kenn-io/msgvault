@@ -94,30 +94,41 @@ msgvault setup providers --embedding-server http://127.0.0.1:4600 \
 ```
 
 Review the destination and backfill estimate, then remove `--dry-run` and
-accept the server prompt. A root URL uses `/v1/embed`. Loopback works without
-a key. For a shared server, configure a credential bound to its origin first.
-Setup refuses the switch if it cannot resolve a required key or if people
-search has active consent for the current provider. To proceed in the latter
-case, revoke that consent with `msgvault person provider revoke --semantic-embeddings`.
-Review people search separately after the switch.
+accept the server prompt. A root URL uses `/v1/embed`. Local and shared
+servers can run without authentication. For an authenticated server, bind
+its key to the server origin with
+`msgvault credentials set vector.embeddings --endpoint URL --stdin`.
+You can stage this key before first use or while using built-in Granite.
+There is one stored text key. If the current server uses a different origin,
+switch to built-in Granite before staging a replacement key. A keyless
+loopback server can replace a keyed provider directly.
 
-- On first use, setup enables message search, restarts the daemon and builds
-  the index. For an existing index the daemon keeps serving searches with the
-  old provider while building a separate generation. It saves the new recipe
-  at activation and then removes any superseded key. Repeating an already
-  configured preset leaves the index alone. Check progress with
-  `msgvault embeddings status`.
-- The client sends up to eight chunks per batch. It adds `passage: ` to each
-  chunk and `query: ` to each search once. Chunks cover up to 2,048 source
-  runes with 68 runes of overlap. The 64-chunk cap reaches at most 126,788
-  runes. Earlier breaks can shorten that reach. Synthetic long-thread and
-  CJK tests check tail coverage. Real-model retrieval quality is unmeasured.
+Setup stops if it cannot resolve a required key or if people search has
+active consent for the current provider. Revoke that consent with
+`msgvault person provider revoke --semantic-embeddings` and review people
+search separately after the switch.
+
+- Setup records the request and restarts the daemon. Check progress with
+  `msgvault embeddings status`. During backfill, the previous provider
+  continues serving the old index. At activation the daemon saves the new
+  recipe and removes the superseded key only if it is unchanged. If the
+  server was unavailable, fix it and repeat setup. Repeating setup with a
+  matching active index leaves it alone. Changing the server URL, including
+  a loopback port, selects a different generation and requires a rebuild.
+- The client sends up to eight chunks per batch. Slow requests can time out
+  and retry in smaller batches. It adds `passage: ` to each chunk and
+  `query: ` to each search once. Chunks cover up to 2,048 source runes
+  with 68 runes of overlap. The 64-chunk cap reaches at most 126,788 runes.
+  Earlier breaks can shorten that reach. The window is untuned. Synthetic
+  long-thread and CJK tests compare tail retrieval at 32,768 and 2,048
+  runes under a simulated input limit. Real-model quality is unmeasured.
 - Each 4,096-dimensional float32 vector uses 16 KiB, compared with 1.5 KiB
-  for Granite. Setup estimates raw storage at the current chunk count when
-  available and up to 1 MiB per in-scope message. Allow additional space for
-  the old generation, SQLite and index overhead. PostgreSQL setup refuses
-  this preset because HNSW supports up to 2,000 dimensions. Msgvault keeps
-  the full width.
+  for Granite. One million new chunks use about 15.3 GiB. Setup counts
+  in-scope messages and shows raw storage at one chunk per message and at
+  the 64-chunk ceiling. The old chunk count is a comparison only. Allow
+  additional space for the old generation, SQLite and index overhead.
+  PostgreSQL setup refuses this preset because HNSW supports up to 2,000
+  dimensions. Msgvault keeps the full width.
 - Attachment processing and search stay in [Docbank](../configuration.md#search-document-text-through-docbank).
   `document_profile` controls extraction and indexing. `attachment_search_profile`
   selects the retrieval profile. Existing consent and scope still apply.

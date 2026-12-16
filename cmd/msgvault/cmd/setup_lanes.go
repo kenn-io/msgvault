@@ -252,7 +252,7 @@ func setupConsentFromStore(ctx context.Context, cfg *config.Config, st *store.St
 			}
 		}
 	}
-	if cfg.Vector.Enabled {
+	if cfg.Vector.Enabled && cfg.Vector.People.Enabled {
 		if profile, err := cfg.Vector.SemanticPersonEmbeddingProfile(); err == nil {
 			state.PersonSemantic, state.personSemanticErr = st.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 		}

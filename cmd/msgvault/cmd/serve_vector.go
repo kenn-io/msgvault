@@ -490,7 +490,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 	if err != nil {
 		return nil, err
 	}
-	credentialSnapshot, err := providercredentials.Read(cfg.TokensDir())
+	credentialSnapshot, err := vectorCredentials(ctx, cfg.TokensDir())
 	if err != nil {
 		return nil, fmt.Errorf("load provider credentials: %w", err)
 	}
