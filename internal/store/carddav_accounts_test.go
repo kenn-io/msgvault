@@ -1911,6 +1911,12 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}
 	all := target
 	all.PublishPolicy = "all"
+	invalid := target
+	invalid.PublishPolicy = "curated"
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, invalid, nil), store.ErrCardDAVInvalidPublishPolicy)
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, target, &store.CardDAVBookRoleExpectation{
+		WriteTargetPublishPolicy: new(""),
+	}), store.ErrCardDAVInvalidPublishPolicy)
 	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{
 		IsSubscribed: true, PublishPolicy: "all",
 	}, nil), store.ErrCardDAVPublishPolicyNeedsWriteTarget)

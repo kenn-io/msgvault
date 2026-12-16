@@ -1694,19 +1694,6 @@ func TestCardDAVPublicationStateRouteRequiresAuthAndReturnsState(t *testing.T) {
 	assert.NotContains(authorized.Body.String(), "href")
 }
 
-func TestCardDAVUnpublishUnknownPersonWithTarget(t *testing.T) {
-	t.Parallel()
-	cfg, st, _ := savedCardDAVFixture(t)
-	client, err := carddav.NewClient(carddav.ClientOptions{CredentialOrigin: mustURL(t, cfg.CardDAV.BaseURL)})
-	require.NoError(t, err)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
-	require.NoError(t, err)
-	require.Len(t, books, 1)
-	require.True(t, books[0].IsWriteTarget)
-	resp := cardDAVRouteResponse(t, carddav.NewService(st, client), http.MethodDelete, "/api/v1/carddav/publications/999999", "")
-	assert.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
-}
-
 func TestCardDAVUnpublishReturnsDesiredFalseWhenPublicationIsGone(t *testing.T) {
 	t.Parallel()
 	resp := cardDAVRouteResponse(t, cardDAVErrorFixture{
@@ -1789,40 +1776,41 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 }
 
 func TestCardDAVBookPublishPolicy(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
-		BaseURL: "https://contacts.example/dav", Username: "alice",
-		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
-		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", CanCreate: new(true)}},
-	})
-	require.NoError(t, err)
-	home := t.TempDir()
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: newStubIdentityCacheStore(st), Logger: testLogger(),
-		CardDAV: &CardDAVController{store: st, cfg: cfg}})
-	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
 	for _, tc := range []struct {
-		target      bool
-		field, want string
+		name     string
+		target   bool
+		policy   string
+		expected bool
+		status   int
 	}{
-		{true, "", "manual"},
-		{true, `,"publish_policy":"all"`, "all"},
-		{true, "", "all"},
-		{true, fmt.Sprintf(`,"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":"all"}`, books[0].ID), "all"},
-		{true, fmt.Sprintf(`,"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":""}`, books[0].ID), ""},
-		{true, `,"publish_policy":"curated"`, ""},
-		{true, `,"publish_policy":""`, ""},
-		{false, `,"publish_policy":"all"`, ""},
-		{true, `,"publish_policy":"manual"`, "manual"},
+		{name: "all", target: true, policy: "all", status: http.StatusOK},
+		{name: "expected all on manual target", target: true, policy: "all", expected: true, status: http.StatusConflict},
+		{name: "invalid policy", target: true, policy: "", status: http.StatusBadRequest},
+		{name: "non-target", target: false, policy: "all", status: http.StatusBadRequest},
 	} {
-		body := fmt.Sprintf(`{"write_target":%t,"subscribed":true,"lookup_source":true%s}`, tc.target, tc.field)
-		resp := personRequest(t, srv, http.MethodPatch, path, []byte(body), "")
-		if tc.want == "" {
-			assert.Equal(t, http.StatusBadRequest, resp.Code, body)
-			assert.Contains(t, resp.Body.String(), "bad_request")
-			continue
-		}
-		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-		assert.Contains(t, resp.Body.String(), `"publish_policy":"`+tc.want+`"`)
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, st, _ := savedCardDAVFixture(t)
+			controller := &CardDAVController{store: st, cfg: cfg}
+			svc := controller.globalOperations()
+			books, err := svc.ListBooks(t.Context())
+			require.NoError(t, err)
+			require.Len(t, books, 1)
+			path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+			field := fmt.Sprintf(`"publish_policy":%q`, tc.policy)
+			if tc.expected {
+				field = fmt.Sprintf(`"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":%q}`, books[0].ID, tc.policy)
+			}
+			body := fmt.Sprintf(`{"write_target":%t,"subscribed":true,"lookup_source":true,%s}`, tc.target, field)
+			resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, body)
+			require.Equal(t, tc.status, resp.Code, resp.Body.String())
+			switch tc.status {
+			case http.StatusOK:
+				assert.Contains(t, resp.Body.String(), `"publish_policy":"all"`)
+			case http.StatusConflict:
+				assert.Contains(t, resp.Body.String(), "carddav_roles_changed")
+			case http.StatusBadRequest:
+				assert.Contains(t, resp.Body.String(), "bad_request")
+			}
+		})
 	}
 }

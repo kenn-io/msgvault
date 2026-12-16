@@ -166,16 +166,6 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
 
-		_, err := st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO carddav_publication_optouts
-			(address_book_id, person_id) VALUES (?, ?)`), book.ID, absorbed.ID)
-		require.NoError(err)
-		checkOptOut := func(id int64) {
-			t.Helper()
-			var count int
-			require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM carddav_publication_optouts
-				WHERE address_book_id = ? AND person_id = ?`), book.ID, id).Scan(&count))
-			assert.Equal(1, count)
-		}
 		var resourceID int64
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`INSERT INTO carddav_resources (
 			address_book_id, href, remote_etag, remote_body, remote_semantic_hash,
@@ -196,7 +186,6 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		var ownsDisplayName bool
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
 			`SELECT person_id, owns_display_name FROM carddav_resources WHERE id = ?`), resourceID).Scan(&ownerID, &ownsDisplayName))
-		checkOptOut(survivor.ID)
 		assert.Equal(survivor.ID, ownerID)
 		assert.False(ownsDisplayName)
 
@@ -209,10 +198,36 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		require.NoError(err)
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
 			`SELECT person_id, owns_display_name FROM carddav_resources WHERE id = ?`), resourceID).Scan(&ownerID, &ownsDisplayName))
-		checkOptOut(survivor.ID)
-		checkOptOut(split.NewPerson.ID)
 		assert.Equal(split.NewPerson.ID, ownerID)
 		assert.True(ownsDisplayName)
+	})
+
+	t.Run("opt-out follows merge and exact split", func(t *testing.T) {
+		ctx := t.Context()
+		var bookID int64
+		f := newPersonSplitFixtureWithAbsorbedSetup(t, func(st *store.Store, absorbed *store.Person) {
+			_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+			require.NoError(t, err)
+			bookID = books[0].ID
+			require.NoError(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, bookID, absorbed.ID))
+		})
+		checkOptOut := func(id int64) {
+			t.Helper()
+			var count int
+			require.NoError(t, f.store.DB().QueryRowContext(ctx, f.store.Rebind(`SELECT COUNT(*) FROM carddav_publication_optouts
+				WHERE address_book_id = ? AND person_id = ?`), bookID, id).Scan(&count))
+			assert.Equal(t, 1, count)
+		}
+		checkOptOut(f.survivor.ID)
+		split, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
+			ParticipantIDs:         f.absorbedParticipants,
+			ExpectedSourceRevision: f.survivor.Revision,
+			IdempotencyKey:         "carddav-opt-out-split", Actor: "test",
+		})
+		require.NoError(t, err)
+		checkOptOut(f.survivor.ID)
+		checkOptOut(split.NewPerson.ID)
 	})
 
 	t.Run("publication blocks merge", func(t *testing.T) {

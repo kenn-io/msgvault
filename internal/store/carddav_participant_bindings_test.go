@@ -923,6 +923,22 @@ func recordBindingConflict(t *testing.T, st *store.Store, bookID int64, card sto
 	Require.NoError(t, err)
 }
 
+func TestCardDAVPublicationCreateCleansUpDisputedBindings(t *testing.T) {
+	ctx := t.Context()
+	st, account, book := newCardDAVResourceStore(t)
+	id, err := st.EnsureParticipantContext(ctx, "shared@example.test", "Alice", "example.test")
+	Require.NoError(t, err)
+	card := remoteResource(book.CanonicalURL+"alice.vcf", "alice", "Alice", "shared@example.test", "one")
+	applyParticipantBindingCards(t, st, account, book, card)
+	Require.True(t, bindingOwned(t, st, id))
+
+	// The competing create must release the binding before another sync runs.
+	settleCardDAVTestPublication(t, st, book, "shared")
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
+	Require.NoError(t, err)
+	Assert.Nil(t, owner)
+}
+
 func TestCardDAVParticipantBindingDisputedAddresses(t *testing.T) {
 	t.Run("shared address", func(t *testing.T) {
 		require := Require.New(t)
