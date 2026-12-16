@@ -733,7 +733,6 @@ func assignPersonMergeComponentLineage(
 // Idempotent: unlinking a pair with no edge is a no-op that returns the
 // current revision unchanged. Returns the identity revision after the call.
 func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
-	ctx := context.Background()
 	lo, hi := normalizeEdge(a, b)
 
 	var revision int64
@@ -761,12 +760,12 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		}
 		affectedMembers := sortedComponentMembers(lo, edges)
 		affectedPeople, err := personIDsForParticipantsTx(
-			ctx, tx, affectedMembers)
+			context.Background(), tx, affectedMembers)
 		if err != nil {
 			return err
 		}
 		trackedPeople, err := s.trackedPersonIDsForParticipantsTx(
-			ctx, tx, affectedMembers)
+			context.Background(), tx, affectedMembers)
 		if err != nil {
 			return err
 		}
@@ -785,7 +784,7 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 			return err
 		}
 		if err := s.rejectAcceptedIdentityMatchesAcrossUnlinkTx(
-			ctx, tx, lo, hi, edges,
+			tx, lo, hi, edges,
 		); err != nil {
 			return err
 		}
@@ -793,7 +792,7 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		if err != nil {
 			return err
 		}
-		return s.finishParticipantUnlinkTx(ctx, tx, trackedPeople, affectedPeople)
+		return s.finishParticipantUnlinkTx(context.Background(), tx, trackedPeople, affectedPeople)
 	})
 	return revision, err
 }
@@ -813,7 +812,7 @@ func (s *Store) finishParticipantUnlinkTx(ctx context.Context, tx *loggedTx, sco
 // scan is restricted to the component that contained the removed edge, and
 // the caller already holds the identity-mutation lock.
 func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
-	ctx context.Context, tx *loggedTx, a, b int64, edges []linkEdge,
+	tx *loggedTx, a, b int64, edges []linkEdge,
 ) error {
 	original := componentOf(a, edges)
 	if _, ok := original[b]; !ok {
@@ -837,33 +836,60 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
 		return nil
 	}
 
-	if err := retireUnlinkedGhostMembersTx(ctx, tx, a, left); err != nil {
+	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, a, left); err != nil {
 		return err
 	}
-	if err := retireUnlinkedGhostMembersTx(ctx, tx, b, right); err != nil {
+	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, b, right); err != nil {
 		return err
 	}
 
-	clusters := make(map[int64]int64, len(original))
-	for id := range original {
-		clusters[id] = a
-	}
-	var candidateIDs []int64
-	err := visitAcceptedParticipantMatchesTx(ctx, tx, clusters, func(id int64, edge linkEdge, _ bool) {
-		_, fromLeft := left[edge.a]
-		_, toLeft := left[edge.b]
-		if fromLeft != toLeft {
-			candidateIDs = append(candidateIDs, id)
-		}
-	})
+	// Scan accepted participant candidates without interpolating the component
+	// into an IN list: a large identity cluster can exceed SQLite or PostgreSQL
+	// bind-parameter limits. The component and split checks below keep the
+	// result bounded to the original cluster in memory.
+	rows, err := tx.Query(`
+		SELECT id, left_id, right_id
+		FROM identity_match_candidates
+		WHERE state = ? AND left_kind = ? AND right_kind = ?`,
+		IdentityMatchStateAccepted,
+		IdentityMatchParticipant,
+		IdentityMatchParticipant,
+	)
 	if err != nil {
-		return err
+		return fmt.Errorf("find accepted identity matches crossing unlink: %w", err)
+	}
+	candidateIDs := make([]int64, 0)
+	for rows.Next() {
+		var candidateID, leftID, rightID int64
+		if err := rows.Scan(&candidateID, &leftID, &rightID); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan accepted identity match crossing unlink: %w", err)
+		}
+		_, leftInOriginal := original[leftID]
+		_, rightInOriginal := original[rightID]
+		if !leftInOriginal || !rightInOriginal {
+			continue
+		}
+		_, leftInLeft := left[leftID]
+		_, leftInRight := right[leftID]
+		_, rightInLeft := left[rightID]
+		_, rightInRight := right[rightID]
+		if (leftInLeft && rightInRight) || (leftInRight && rightInLeft) {
+			candidateIDs = append(candidateIDs, candidateID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate accepted identity matches crossing unlink: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close accepted identity matches crossing unlink: %w", err)
 	}
 	if len(candidateIDs) == 0 {
 		return nil
 	}
 	return s.rejectAcceptedIdentityMatchCandidatesTx(
-		ctx, tx, candidateIDs, "crossing unlink")
+		context.Background(), tx, candidateIDs, "crossing unlink")
 }
 
 func (s *Store) rejectAcceptedIdentityMatchesAcrossPersonSplitTx(

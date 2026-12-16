@@ -1135,14 +1135,14 @@ func seedFullObservationTestSupport(t *testing.T, s *store.Store) {
 	}
 }
 
-func fullObservationTestRoom(tb testing.TB, s *store.Store, source int64) int64 {
-	tb.Helper()
-	room, err := s.EnsureConversation(tb.Context(), source, "identity-test-room", "Identity fixture")
-	require.NoError(tb, err)
+func fullObservationTestRoom(t *testing.T, s *store.Store, source int64) int64 {
+	t.Helper()
+	room, err := s.EnsureConversation(t.Context(), source, "identity-test-room", "Identity fixture")
+	require.NoError(t, err)
 	var kind string
-	require.NoError(tb, s.DB().QueryRowContext(tb.Context(), s.Rebind(`SELECT source_type FROM sources WHERE id=?`), source).Scan(&kind))
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT source_type FROM sources WHERE id=?`), source).Scan(&kind))
 	if conversationpolicy.Supported(kind) {
-		require.NoError(tb, s.SetConversationPolicyOverride(tb.Context(), source, "identity-test-room", conversationpolicy.Full))
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "identity-test-room", conversationpolicy.Full))
 	}
 	return room
 }

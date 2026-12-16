@@ -16,14 +16,8 @@ import (
 func newCardDAVResourceStore(t *testing.T) (*store.Store, store.CardDAVAccount, store.CardDAVAddressBook) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	account, book := discoverResourceBook(t, st)
-	return st, account, book
-}
-
-func discoverResourceBook(tb testing.TB, st *store.Store) (store.CardDAVAccount, store.CardDAVAddressBook) {
-	tb.Helper()
 	allowed := true
-	account, books, err := st.ReplaceCardDAVDiscoveryContext(tb.Context(), store.CardDAVDiscoveryInput{
+	account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		BaseURL: "https://contacts.example/dav", Username: "alice",
 		PrincipalURL: "https://contacts.example/principal/alice/",
 		HomeURL:      "https://contacts.example/books/alice/",
@@ -33,9 +27,9 @@ func discoverResourceBook(tb testing.TB, st *store.Store) (store.CardDAVAccount,
 			SupportsMultiget: true, CanCreate: &allowed,
 		}},
 	})
-	require.NoError(tb, err)
-	require.Len(tb, books, 1)
-	return *account, books[0]
+	require.NoError(t, err)
+	require.Len(t, books, 1)
+	return st, *account, books[0]
 }
 
 func remoteResource(href, uid, name, email, etag string) store.CardDAVRemoteResource {

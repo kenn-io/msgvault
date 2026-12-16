@@ -42,12 +42,31 @@ func TestBeeperGhostLinksUndoAfterReviewedRejection(t *testing.T) {
 }
 
 func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
-	for _, action := range []string{"unlink", "reject"} {
-		t.Run(action, func(t *testing.T) {
-			s, a, b := twitterGhosts(t)
+	for _, tc := range []struct {
+		name         string
+		reject, card bool
+	}{
+		{name: "unlink"},
+		{name: "reject", reject: true},
+		{name: "unlink with CardDAV", card: true},
+		{name: "reject with CardDAV", reject: true, card: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, account, book := newCardDAVResourceStore(t)
+			a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+			b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", store.ProviderIdentityKey("x", "account", "new", "123"))
 			ctx := t.Context()
-			person, _, err := s.CreatePersonFromParticipantContext(ctx, b.id)
-			require.NoError(t, err)
+			var person *store.Person
+			var err error
+			if tc.card {
+				recordGhostEmail(t, s, b, "new@example.test")
+				card := remoteResource(book.CanonicalURL+"new.vcf", "new", "New", "new@example.test", "one")
+				applyParticipantBindingCards(t, s, account, book, card)
+				person = bindingCardPerson(t, s, book, card.Href)
+			} else {
+				person, _, err = s.CreatePersonFromParticipantContext(ctx, b.id)
+				require.NoError(t, err)
+			}
 			first := ghostApply(t, s)
 			require.Equal(t, 1, first.Memberships)
 			c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
@@ -55,7 +74,8 @@ func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 			require.Equal(t, 1, second.Memberships)
 
 			// Splitting A-B keeps A's assignment even while A-C is active.
-			if action == "unlink" {
+			require.Equal(t, tc.card, bindingOwned(t, s, a.id))
+			if !tc.reject {
 				_, err = s.UnlinkParticipants(a.id, b.id)
 			} else {
 				reviews, listErr := s.ListIdentityMatchReviewsContext(ctx, []store.IdentityMatchState{store.IdentityMatchStateAccepted}, 10, 0)
@@ -68,6 +88,9 @@ func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, linkedPair(t, s, a.id, b.id))
 			require.True(t, linkedPair(t, s, a.id, c.id))
+			assert.False(t, bindingOwned(t, s, a.id))
+			assert.Equal(t, tc.card, bindingOwned(t, s, b.id))
+			assert.Equal(t, tc.card, bindingOwned(t, s, c.id))
 			assert.Equal(t, 1, ghostUndo(t, s, second).Memberships)
 			got, err := s.GetPersonContext(ctx, person.ID)
 			require.NoError(t, err)

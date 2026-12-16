@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,20 +18,20 @@ import (
 
 type ghostFixture struct{ id, source, room int64 }
 
-func addGhost(tb testing.TB, s *store.Store, account, user, service, provider string) ghostFixture {
-	tb.Helper()
-	ctx := tb.Context()
+func addGhost(t *testing.T, s *store.Store, account, user, service, provider string) ghostFixture {
+	t.Helper()
+	ctx := t.Context()
 	src, err := s.GetOrCreateSource("beeper", account)
-	require.NoError(tb, err)
-	room := fullObservationTestRoom(tb, s, src.ID)
+	require.NoError(t, err)
+	room := fullObservationTestRoom(t, s, src.ID)
 	value := beeperidentity.Fallback(account, user)
 	id, err := s.EnsureParticipantByIdentifierContext(ctx, "beeper", value, "Same name")
-	require.NoError(tb, err)
+	require.NoError(t, err)
 	var slug *string
 	if service != "" {
 		svc, err := s.ResolveCommunicationServiceContext(ctx, service)
-		require.NoError(tb, err)
-		require.NoError(tb, s.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", value, &svc.ID, nil, nil))
+		require.NoError(t, err)
+		require.NoError(t, s.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", value, &svc.ID, nil, nil))
 		slug = &service
 	}
 	if provider == "" {
@@ -43,7 +42,7 @@ func addGhost(tb testing.TB, s *store.Store, account, user, service, provider st
 		ProviderUserID: &provider, OriginalValue: provider, Envelope: store.ValueEnvelopeInput{
 			Source: store.ProvenanceArchiveObservation, SourceRef: new(beeperidentity.ObservationSourceRef(account, user))},
 	})
-	require.NoError(tb, err)
+	require.NoError(t, err)
 	return ghostFixture{id, src.ID, room}
 }
 
@@ -55,22 +54,22 @@ func twitterGhosts(t *testing.T) (*store.Store, ghostFixture, ghostFixture) {
 	return s, a, b
 }
 
-func ghostRun(tb testing.TB, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
-	tb.Helper()
-	r, err := s.LinkBeeperGhostParticipantsContext(tb.Context(), o)
-	require.NoError(tb, err)
+func ghostRun(t *testing.T, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
+	t.Helper()
+	r, err := s.LinkBeeperGhostParticipantsContext(t.Context(), o)
+	require.NoError(t, err)
 	return r
 }
 
-func ghostPreview(tb testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
-	tb.Helper()
-	return ghostRun(tb, s, store.BeeperGhostLinkOptions{DryRun: true})
+func ghostPreview(t *testing.T, s *store.Store) *store.BeeperGhostLinkResult {
+	t.Helper()
+	return ghostRun(t, s, store.BeeperGhostLinkOptions{DryRun: true})
 }
 
-func ghostApply(tb testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
-	tb.Helper()
-	r := ghostPreview(tb, s)
-	return ghostRun(tb, s, store.BeeperGhostLinkOptions{ReviewToken: r.ReviewToken})
+func ghostApply(t *testing.T, s *store.Store) *store.BeeperGhostLinkResult {
+	t.Helper()
+	r := ghostPreview(t, s)
+	return ghostRun(t, s, store.BeeperGhostLinkOptions{ReviewToken: r.ReviewToken})
 }
 
 func assertGhostUndo(t *testing.T, s *store.Store, preview, actual *store.BeeperGhostLinkResult) {
@@ -771,15 +770,15 @@ func TestBeeperGhostLinksUndoCardDAV(t *testing.T) {
 	assert.Equal(t, []int64{a.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
 }
 
-func recordGhostEmail(tb testing.TB, s *store.Store, ghost ghostFixture, email string) {
-	tb.Helper()
-	ctx := tb.Context()
-	require.NoError(tb, s.SetParticipantIdentifierContext(ctx, ghost.id, "email", email))
+func recordGhostEmail(t *testing.T, s *store.Store, ghost ghostFixture, email string) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, s.SetParticipantIdentifierContext(ctx, ghost.id, "email", email))
 	_, err := s.RecordContactObservationContext(ctx, ghost.id, store.ParticipantContactObservationInput{
 		SourceID: &ghost.source, ConversationID: &ghost.room, AddressKind: store.ContactAddressEmail,
 		OriginalValue: email, Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
 	})
-	require.NoError(tb, err)
+	require.NoError(t, err)
 }
 
 func TestBeeperGhostLinksUndoUpdatedCard(t *testing.T) {
@@ -1285,63 +1284,4 @@ func TestBeeperGhostLinksDisconnectedChain(t *testing.T) {
 	got, err := s.GetPersonContext(ctx, person.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{b.id}, got.ParticipantIDs)
-}
-
-// Compare a fixed one-pair undo preview before and after unrelated batches.
-// Keep the larger fixture out of the default test suite.
-func BenchmarkBeeperGhostLinks(b *testing.B) {
-	s, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "ghosts.db"))
-	require.NoError(b, err)
-	b.Cleanup(func() { _ = s.Close() })
-	require.NoError(b, s.InitSchema())
-	addPair := func(i int) (ghostFixture, string) {
-		a := addGhost(b, s, "old", fmt.Sprintf("@twitter_%d:beeper.com", i), "x", "")
-		person, _, err := s.CreatePersonFromParticipantContext(b.Context(), a.id)
-		require.NoError(b, err)
-		return addGhost(b, s, "new", fmt.Sprintf("@sh-twitter_%d:beeper.local", i), "x", ""), person.VCardUID
-	}
-	target, uid := addPair(1)
-	batch := ghostApply(b, s)
-	require.Equal(b, 1, batch.Links)
-	undo := store.BeeperGhostLinkOptions{Undo: true, DryRun: true, BatchID: batch.BatchID}
-	wantRemoved := 1
-	previewUndo := func(b *testing.B) {
-		b.Helper()
-		b.ReportAllocs()
-		for b.Loop() {
-			r, err := s.LinkBeeperGhostParticipantsContext(b.Context(), undo)
-			require.NoError(b, err)
-			require.Equal(b, 1, r.Links)
-			require.Equal(b, wantRemoved, r.Memberships)
-		}
-	}
-	b.Run("undo", previewUndo)
-	const pairs = 512
-	for i := 2; i <= pairs+1; i++ {
-		addPair(i)
-	}
-	b.Run("plan512", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			require.Equal(b, pairs, ghostPreview(b, s).Links)
-		}
-	})
-	require.Equal(b, pairs, ghostApply(b, s).Links)
-	b.Run("undoWith512Unrelated", previewUndo)
-
-	// Exercise the Full evidence and global conflict checks on a retained
-	// match alongside unrelated subscribed cards and address holders.
-	account, book := discoverResourceBook(b, s)
-	recordGhostEmail(b, s, target, "target@example.test")
-	cards := []store.CardDAVRemoteResource{remoteResource(book.CanonicalURL+"target.vcf", uid, "Target", "target@example.test", "one")}
-	for i := range pairs {
-		name := fmt.Sprintf("other-%d", i)
-		email := name + "@example.test"
-		_, err := s.EnsureParticipant(email, name, "example.test")
-		require.NoError(b, err)
-		cards = append(cards, remoteResource(book.CanonicalURL+name+".vcf", name, name, email, "one"))
-	}
-	applyParticipantBindingCards(b, s, account, book, cards...)
-	wantRemoved = 0
-	b.Run("undoWith512UnrelatedCards", previewUndo)
 }

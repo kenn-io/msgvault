@@ -252,6 +252,16 @@ func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, endpoint in
 	if pending {
 		ids = []int64{endpoint}
 	}
+	// Retained members no longer inherit CardDAV ownership through the
+	// batch. Leave independent bindings and reassigned participants alone.
+	if err := execInChunksContext(ctx, tx, ids, nil, `UPDATE person_participants SET carddav_owned = FALSE
+		WHERE participant_id IN (%s) AND carddav_owned = TRUE AND EXISTS (
+			SELECT 1 FROM beeper_ghost_link_members m
+			WHERE m.participant_id = person_participants.participant_id
+			  AND m.person_id = person_participants.person_id
+		)`); err != nil {
+		return err
+	}
 	return execInChunksContext(ctx, tx, ids, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)")
 }
 

@@ -9,20 +9,20 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func applyParticipantBindingCards(tb testing.TB, st *store.Store, account store.CardDAVAccount, book store.CardDAVAddressBook, cards ...store.CardDAVRemoteResource) {
-	tb.Helper()
-	books, err := st.ListCardDAVAddressBooksContext(tb.Context(), store.AllCardDAVAccounts)
-	Require.NoError(tb, err)
+func applyParticipantBindingCards(t *testing.T, st *store.Store, account store.CardDAVAccount, book store.CardDAVAddressBook, cards ...store.CardDAVRemoteResource) {
+	t.Helper()
+	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	Require.NoError(t, err)
 	for _, current := range books {
 		if current.ID == book.ID {
 			book = current
 		}
 	}
-	_, err = st.ApplyCardDAVSyncPlanContext(tb.Context(), store.CardDAVSyncPlan{
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
 		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 		SyncRevision: book.SyncRevision, Upserts: cards,
 	})
-	Require.NoError(tb, err)
+	Require.NoError(t, err)
 }
 
 func TestCardDAVParticipantBindingExactAndIncremental(t *testing.T) {
