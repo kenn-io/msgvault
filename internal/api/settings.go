@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -317,6 +318,13 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("inline.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Inline.Schedule }),
 	boolSetting("github.enabled", settingsGroupSources, func(c *config.Config) bool { return c.GitHub.Enabled }),
 	stringSetting("github.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.GitHub.Schedule }),
+	boolSetting("parcel.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Parcel.Enabled }),
+	stringSetting("parcel.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Parcel.Schedule }),
+	boolSetting("telegram.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Telegram.Enabled }),
+	stringSetting("telegram.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Telegram.Schedule }),
+	stringArraySetting("telegram.chats", settingsGroupSources, func(c *config.Config) []string { return c.Telegram.Chats }),
+	stringArraySetting("telegram.exclude_chats", settingsGroupSources, func(c *config.Config) []string { return c.Telegram.ExcludeChats }),
+	boolSetting("telegram.channels", settingsGroupSources, func(c *config.Config) bool { return c.Telegram.Channels }),
 	boolSetting("feeds.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Feeds.Enabled }),
 	stringSetting("feeds.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Feeds.Schedule }),
 	configuredBoolSetting("inline.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Inline.Media == nil || *c.Inline.Media }, func(c *config.Config) bool { return c.Inline.Media == nil }),
@@ -632,6 +640,23 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
+	for _, edit := range edits {
+		switch edit.Key {
+		case "integrations.kata.enabled":
+			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		case "integrations.kata.endpoint":
+			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		}
+	}
+	if touched && enabled && strings.TrimSpace(endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
+			return
+		}
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)

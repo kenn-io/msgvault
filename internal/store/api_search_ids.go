@@ -2,42 +2,53 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/search"
 )
 
-// SearchMessageIDsQueryContext resolves a bounded ranked candidate pool without
-// hydrating messages, recipients, or labels. Total counts the entire matching
-// population so callers can distinguish a complete pool from a truncated one.
+// SearchMessageIDsQueryContext resolves a bounded candidate pool without hydrating messages.
+// Total is exact up to limit; limit+1 indicates more matches.
 func (s *Store) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
-	return s.searchMessageIDsQuery(ctx, q, limit, s.ftsSearchReadyContext(ctx))
+	return s.searchMessageIDsQuery(ctx, q, limit, s.ftsSearchReadyContext(ctx), false)
+}
+
+// SearchMessageIDsFTSContext requires the full-text index and never falls back
+// to the partial subject and snippet search.
+func (s *Store) SearchMessageIDsFTSContext(ctx context.Context, q *search.Query, limit int) ([]int64, int64, error) {
+	if !s.ftsSearchReadyContext(ctx) {
+		return nil, 0, errors.New("full-text search is unavailable")
+	}
+	return s.searchMessageIDsQuery(ctx, q, limit, true, true)
 }
 
 func (s *Store) searchMessageIDsQuery(
-	ctx context.Context, q *search.Query, limit int, ftsAvailable bool,
+	ctx context.Context, q *search.Query, limit int, ftsAvailable, strict bool,
 ) ([]int64, int64, error) {
 	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
-	from := " FROM messages m " + plan.join + " WHERE " + plan.where
-	var total int64
-	if err := s.db.QueryRowContext(
-		ctx, "SELECT COUNT(*)"+from, plan.args...,
-	).Scan(&total); err != nil {
-		if plan.fts && ctx.Err() == nil {
-			return s.searchMessageIDsQuery(ctx, q, limit, false)
+	total, err := s.cappedMessageSearchCount(ctx, plan, limit)
+	if err != nil {
+		if plan.fts && !strict && ctx.Err() == nil {
+			return s.searchMessageIDsQuery(ctx, q, limit, false, false)
 		}
 		return nil, 0, fmt.Errorf("count search candidates: %w", err)
 	}
-	args := append(append([]any{}, plan.args...), plan.orderArgs...)
-	args = append(args, limit)
+	order := ""
+	if total > int64(limit) {
+		plan = s.newestMessageSearchPlan(ctx, q, ftsAvailable, true)
+		order = " ORDER BY " + plan.orderBy
+	}
+	from := " FROM messages m" + plan.indexHint + " " + plan.join + " WHERE " + plan.where
+	args := append(append([]any{}, plan.args...), limit)
 	rows, err := s.db.QueryContext(
-		ctx, "SELECT m.id"+from+" ORDER BY "+plan.orderBy+" LIMIT ?", args...,
+		ctx, "SELECT m.id"+from+order+" LIMIT ?", args...,
 	)
 	if err != nil {
-		if plan.fts && ctx.Err() == nil {
-			return s.searchMessageIDsQuery(ctx, q, limit, false)
+		if plan.fts && !strict && ctx.Err() == nil {
+			return s.searchMessageIDsQuery(ctx, q, limit, false, false)
 		}
 		return nil, 0, fmt.Errorf("query search candidates: %w", err)
 	}

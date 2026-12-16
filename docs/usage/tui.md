@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-13"
 title: Interactive TUI
 description: Browse messages and people, search your archive, save attachments, and stage email deletion from the terminal.
 ---
@@ -7,7 +7,7 @@ description: Browse messages and people, search your archive, save attachments, 
 Use the TUI to browse your archive right from the terminal. You can group messages by sender, list, or date, open a conversation, find an attachment, or look up a person before your next conversation.
 
 1. Run `msgvault tui`.
-2. Press `m` to cycle through Email, Texts, Meetings, and People. The TUI skips Texts or People if those modes are unavailable.
+2. Press `m` to cycle through Email, Texts, Meetings, People, and Timeline. The TUI skips Texts, People, or Timeline if those modes are unavailable.
 3. Move with `j`/`k` or the arrow keys, press `Enter` to open a row, and press `Esc` to go back. Press `?` to see the shortcuts for your current mode.
 
 ## Launch
@@ -146,6 +146,25 @@ In the People browser, a person's **Overview** tab shows their **Last time we ta
 
 Press `:` to run `brief enroll`, `brief generate`, or `brief reject <reason>`. Enrolling a person also turns on tracking. Generating a brief sends eligible message text to your consented provider and spends its budget. A person needs a saved profile first; see [person briefs](/docs/usage/people-briefs/) for setup and supported sources.
 
+## Timeline
+
+Timeline mode shows the same day, person, and anchor views as [`msgvault timeline`](/docs/cli-reference/#timeline): meetings, conversations, open loops, and daily notes in one dated list. It opens on yesterday and today, and includes the latest older conversations if there are none in that window. The mode needs a daemon that serves the timeline API; with an older remote daemon, `m` skips it.
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `↑` / `↓` | Select an entry |
+| `PgUp` / `PgDn` | Page up or down |
+| `Home`, `End` / `G` | Go to the first entry, or to the last entry and the notes below it |
+| `[` / `]` | Previous or next day |
+| `t` | Today |
+| `a` | Show the entries around the selected entry |
+| `w` | Show the timeline with the entry's first person |
+| `Enter` | Open the message, or a meeting's transcript |
+| `r` | Refresh, or retry a failed load |
+| `Esc` / `Backspace` | Close the reader, or return to the previous view |
+
+Inside a message or transcript, press `/` to find text. `w` uses a meeting attendee's email address when the attendee has no saved profile.
+
 ## Drill down and sub-group
 
 Press `Enter` on any row to drill into it. For example, selecting a sender lists their individual messages. Press `Esc` or `Backspace` to go back.
@@ -229,7 +248,7 @@ If you are connected to a remote server, the TUI writes the file on the machine 
 | `Enter` | Drill down into selection |
 | `T` | View full email thread |
 | `Esc` / `Backspace` | Go back |
-| `m` | Cycle Email, Texts, Meetings, and People; skip unavailable modes |
+| `m` | Cycle Email, Texts, Meetings, People, and Timeline; skip unavailable modes |
 | `g` / `Tab` | Cycle aggregate views; `Tab` cycles search modes while typing in a message-list search |
 | `s` | Save email as `.eml` in message detail; cycle sort field in lists |
 | `v` / `r` | Reverse sort direction in Email and Texts |

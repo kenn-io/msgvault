@@ -13,7 +13,7 @@ export interface ArchiveSort {
   direction: 'asc' | 'desc';
 }
 
-export type ArchivePresentation = 'table' | 'timeline' | 'files';
+export type ArchivePresentation = 'table' | 'timeline' | 'files' | 'conversations';
 
 /**
  * Browser-restorable analytical context. Bulk selection is deliberately
@@ -60,6 +60,13 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   recipientParticipants?: { display: string; participantID: number }[];
   messageType?: string;
   relatedMessageId?: number;
+  /** The archive owner sent this message. */
+  fromMe?: boolean;
+  /** The owner's participant, set on messages the owner sent. */
+  ownerParticipantID?: number;
+  /** The conversation window sent only a snippet; the body loads on demand. */
+  bodyOmitted?: boolean;
+  linkedMessageIds?: number[];
   body: string;
   bodyHtml?: string;
   attachments: ArchiveAttachment[];

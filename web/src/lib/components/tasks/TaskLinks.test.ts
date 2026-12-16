@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { chooseSelectOption } from '../../../test/kit-ui';
 import TaskLinks from './TaskLinks.svelte';
+import { KataReadiness, kataReadinessKey } from '../../kata/kata-ready.svelte';
 
 function expectOneInitialTaskRead(requests: Request[]): void {
   expect(requests.filter(request => request.url.endsWith('/integrations/tasks/status'))).toHaveLength(1);
@@ -290,6 +291,34 @@ describe('TaskLinks', () => {
       expect(onsettings).toHaveBeenCalledOnce();
     }
   );
+
+  it.each([
+    ['unreachable', false],
+    ['disabled', true],
+    ['ready', false],
+  ])('shows the disabled notice in the list only when Kata is known to be off (%s)', async (kataState, shown) => {
+    const client = createAPIClient(async input => {
+      const url = (input as Request).url;
+      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: kataState, project: 'example' });
+      if (url.endsWith('/status')) return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
+      return Response.json(taskLookup({ tasks: [{ id: 'cached', title: 'Cached task' }] }));
+    });
+    const readiness = new KataReadiness(client);
+    const context = new Map([[kataReadinessKey, readiness]]);
+    try {
+      if (kataState === 'ready') await waitFor(() => expect(readiness.ready).toBe(true));
+      const reader = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic' }, context });
+      await screen.findByText('Cached task');
+      await waitFor(() => expect(readiness.absent).toBe(shown));
+      expect(screen.queryByText('Task integration is disabled.') !== null).toBe(shown);
+      if (kataState === 'ready') {
+        reader.unmount();
+        const dialog = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic', mode: 'add' }, context });
+        expect(await screen.findByText('Task integration is disabled.')).toBeDefined();
+        dialog.unmount();
+      }
+    } finally { readiness.dispose(); }
+  });
 
   it('keeps the setup notice hidden after remount when storage rejects writes', async () => {
     const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });

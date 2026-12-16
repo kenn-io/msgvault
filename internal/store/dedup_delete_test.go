@@ -148,6 +148,110 @@ func TestDeleteDedupedBatchesContext_CancellationRollsBackEveryBatch(t *testing.
 	}
 }
 
+// Cover the PostgreSQL counterpart to the SQLite trigger/driver-function test
+// above without changing its backend selection or synchronization.
+func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	st := f.Store
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL row-lock cancellation; set MSGVAULT_TEST_DB")
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 60*time.Second)
+	t.Cleanup(stop)
+
+	var duplicates []int64
+	for _, batch := range []string{"alpha", "beta"} {
+		keep := newRFC822Message(t, f, "keep-"+batch, batch+"@example.test")
+		drop := newRFC822Message(t, f, "drop-"+batch, batch+"@example.test")
+		_, err := st.MergeDuplicates(ctx, keep, []int64{drop}, "batch-"+batch)
+		require.NoError(err)
+		duplicates = append(duplicates, drop)
+	}
+
+	t.Cleanup(func() {
+		cleanupCtx := context.WithoutCancel(t.Context())
+		for _, query := range []string{
+			"DROP TRIGGER IF EXISTS mark_first_dedup_delete ON messages",
+			"DROP FUNCTION IF EXISTS mark_first_dedup_delete()",
+			"DROP SEQUENCE IF EXISTS dedup_delete_steps",
+		} {
+			_, cleanupErr := st.DB().ExecContext(cleanupCtx, query)
+			assert.NoError(cleanupErr)
+		}
+	})
+
+	// Sequences are not rolled back. This test-only AFTER DELETE marker proves
+	// the first mutation happened even though independent readers cannot see it.
+	_, err := st.DB().ExecContext(ctx, `
+		CREATE SEQUENCE dedup_delete_steps;
+		CREATE FUNCTION mark_first_dedup_delete() RETURNS trigger LANGUAGE plpgsql
+		SET search_path FROM CURRENT AS $$
+		BEGIN
+			PERFORM nextval('dedup_delete_steps');
+			RETURN OLD;
+		END $$;
+		CREATE TRIGGER mark_first_dedup_delete AFTER DELETE ON messages
+		FOR EACH ROW WHEN (OLD.delete_batch_id = 'batch-alpha')
+		EXECUTE FUNCTION mark_first_dedup_delete()`)
+	require.NoError(err)
+	blocker, err := st.DB().BeginTx(ctx, nil)
+	require.NoError(err)
+	t.Cleanup(func() { _ = blocker.Rollback() })
+	var blockerPID int
+	var lockedID int64
+	require.NoError(blocker.QueryRowContext(ctx,
+		"SELECT pg_backend_pid(), id FROM messages WHERE id = $1 FOR UPDATE", duplicates[1]).Scan(&blockerPID, &lockedID))
+	require.Equal(duplicates[1], lockedID)
+
+	deleteCtx, cancel := context.WithCancel(ctx)
+	type outcome struct {
+		deleted int64
+		err     error
+	}
+	done := make(chan outcome, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		_ = blocker.Rollback()
+		waitForPostgreSQLTestGoroutine(t, finished)
+	})
+	go func() {
+		defer close(finished)
+		n, deleteErr := st.DeleteDedupedBatchesContext(deleteCtx, []string{"batch-alpha", "batch-beta"})
+		done <- outcome{n, deleteErr}
+	}()
+
+	// Observe the real DELETE waiting on this exact blocker, not an unrelated
+	// lock wait in another fixture/database. Polling only observes the barrier;
+	// elapsed time and machine throughput are not correctness oracles.
+	waitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
+	var called bool
+	var steps int64
+	require.NoError(st.DB().QueryRowContext(ctx, "SELECT is_called, last_value FROM dedup_delete_steps").Scan(&called, &steps))
+	require.True(called, "first batch must actually delete its row before cancellation")
+	require.Equal(int64(1), steps)
+
+	cancel() // The second batch is still blocked; the first has already mutated.
+	var result outcome
+	select {
+	case result = <-done:
+	case <-time.After(10 * time.Second):
+		require.FailNow("dedup did not return after cancellation")
+	}
+	require.ErrorIs(result.err, context.Canceled)
+	assert.Zero(result.deleted, "rolled-back rows must not count as committed deletes")
+	for _, batch := range []string{"batch-alpha", "batch-beta"} {
+		var count int64
+		err = st.DB().QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM messages WHERE delete_batch_id = $1", batch).Scan(&count)
+		require.NoError(err)
+		assert.Equal(int64(1), count, "%s should be restored by transaction rollback", batch)
+	}
+	requireStoredCountsMatch(t, st, "after rollback")
+}
+
 // TestDeleteAllDeduped_MultiplesBatches verifies that DeleteAllDeduped removes
 // rows from all batches and reports the correct counts.
 func TestDeleteAllDeduped_MultipleBatches(t *testing.T) {

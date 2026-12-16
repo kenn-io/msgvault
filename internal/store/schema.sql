@@ -1824,6 +1824,17 @@ CREATE TABLE IF NOT EXISTS email_link_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_email_link_keys_value ON email_link_keys(value, message_id);
 
+-- Empty target_source denotes a mail Message-ID. Other references address
+-- an imported message. Resolve at read time, including later arrivals.
+CREATE TABLE IF NOT EXISTS import_message_links (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    target_source TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (message_id, target_source, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_import_message_links_target ON import_message_links(target_source, target_id, message_id);
+
+
 -- Resumable cursor for the bounded, raw-MIME-only attachment role repair.
 CREATE TABLE IF NOT EXISTS attachment_role_repair_progress (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -2481,6 +2492,8 @@ BEGIN UPDATE operation_history_state SET membership_revision = membership_revisi
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_phase_message
+    ON sync_run_items(phase, source_message_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 
@@ -4257,6 +4270,8 @@ CREATE TABLE IF NOT EXISTS source_merge_messages (
     match_basis TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_source_merge_messages_original ON source_merge_messages(original_source_id);
+CREATE INDEX IF NOT EXISTS idx_source_merge_messages_original_name ON source_merge_messages(original_source_id, original_message_id);
+CREATE INDEX IF NOT EXISTS idx_source_merge_messages_survivor ON source_merge_messages(survivor_message_id);
 -- These owning-row markers survive subsets that omit merge provenance. The
 -- original provider message ID lets media consumers verify imported raw data.
 CREATE TABLE IF NOT EXISTS source_merge_archive_only_messages (

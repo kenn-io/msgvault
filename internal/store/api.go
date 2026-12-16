@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
@@ -70,6 +71,9 @@ var (
 // APIMessage represents a message for API responses.
 type APIMessage struct {
 	senderclass.Readout
+
+	ImportedRecords  []mailrecords.ImportedRecord
+	LinkedMessageIDs []int64
 
 	SenderAuth           *senderauth.Verdict
 	RelatedMessageID     *int64
@@ -150,30 +154,58 @@ func (s *Store) ListMessages(offset, limit int) ([]APIMessage, int64, error) {
 	return s.ListMessagesContext(context.Background(), offset, limit, nil)
 }
 
+func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column string) (string, []any) {
+	var clause string
+	var args []any
+	if sourceIDs != nil {
+		predicate := "0 = 1"
+		if len(sourceIDs) > 0 {
+			predicate, args = messageExportInClause(column, sourceIDs)
+		}
+		clause = " AND " + predicate
+	}
+	authorized, authorizedArgs := sourceScopeClause(ctx, column)
+	return clause + authorized, append(args, authorizedArgs...)
+}
+
+// Production writers keep each message's source_id equal to its conversation's source_id.
+func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "s.id")
+	query := `WITH scoped AS (SELECT s.id, s.source_type FROM sources s WHERE 1=1` + scope + `)
+		SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
+		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `))
+		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)))
+		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)))`
+	return query, args
+}
+
 // ListMessagesContext is the context-aware form of ListMessages. Request
 // paths pass the request context so the count, list, and hydration queries
 // carry the request_id for SQL logging and are cancelled together when the
 // request is abandoned or times out.
 func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sourceIDs []int64) ([]APIMessage, int64, error) {
-	scope := ""
-	var args []any
-	if sourceIDs != nil {
-		predicate := "0 = 1"
-		if len(sourceIDs) > 0 {
-			predicate, args = messageExportInClause("m.source_id", sourceIDs)
-		}
-		scope = " AND " + predicate
-	}
-	authorizedScope, authorizedArgs := sourceScopeClause(ctx, "m.source_id")
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "m.source_id")
 	scope += " AND " + FullMessageWhere("m")
-	scope += authorizedScope
-	args = append(args, authorizedArgs...)
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	args = append(args, incomingArgs...)
-	// Get total count. Use the canonical live-messages predicate so
-	// dedup-hidden rows (deleted_at) are excluded alongside source-
-	// deleted rows.
+	countQuery := "SELECT COUNT(*) FROM messages m WHERE " + LiveMessagesWhere("m", true) + scope
+	countArgs := args
+	if !sourcescope.IncomingRestricted(ctx) {
+		applied, err := s.IsMigrationAppliedContext(ctx, migrationSourceMessageCounts, 1)
+		if err != nil {
+			return nil, 0, err
+		}
+		if applied {
+			countQuery, countArgs = listMessagesCountSQL(ctx, sourceIDs)
+		}
+	}
 	// Query messages with sender info
 	query := fmt.Sprintf(`
 		SELECT
@@ -211,7 +243,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	err := RunIndependentReads(ctx, s.db.DB,
 		func(ctx context.Context) error {
 			return s.db.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM messages m WHERE "+LiveMessagesWhere("m", true)+scope, args...,
+				countQuery, countArgs...,
 			).Scan(&total)
 		},
 		func(ctx context.Context) error {
@@ -345,6 +377,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		return nil, err
 	}
 	m.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(metadata.String))
+	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {
 		m.Calendar = ParseCalendarProjection(metadata.String)
@@ -354,6 +387,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		return nil, err
 	}
 	m.RelatedMessageID = messages[0].RelatedMessageID
+	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool
 	if sentAt.Valid {
 		m.SentAt = sentAt.Time
@@ -595,6 +629,8 @@ type searchOperator struct {
 	args      []any
 }
 
+const MaxExploreCandidateMessageIDs = 10_000
+
 const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC"
 
 type messageSearchSQL struct {
@@ -607,11 +643,16 @@ type messageSearchSQL struct {
 	args       []any
 	orderArgs  []any
 	fts        bool
+	indexHint  string
 }
 
 // buildMessageSearchSQL keeps candidate-only and full-message searches on the
 // same filters and ranking, including the subject/snippet fallback without FTS.
 func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsAvailable bool) messageSearchSQL {
+	return s.buildMessageSearchSQLMode(ctx, q, ftsAvailable, false)
+}
+
+func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
 	var visibility string
 	// The FTS index covers source-deleted messages too: soft deletion only
 	// stamps deleted_from_source_at, leaving the FTS5 row (and the PG
@@ -630,7 +671,7 @@ func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsA
 		visibility = LiveMessagesWhere("m", true)
 	}
 
-	plan := s.buildMessageSearchSQLWithVisibility(ctx, q, ftsAvailable, visibility)
+	plan := s.buildMessageSearchSQLWithVisibilityMode(ctx, q, ftsAvailable, visibility, rowIDs)
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
@@ -640,12 +681,16 @@ func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsA
 	return plan
 }
 
-func (s *Store) buildMessageSearchSQLWithVisibility(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string) messageSearchSQL {
-	plan := s.buildMessageSearchCriteria(q, ftsAvailable, false)
+func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string, rowIDs bool) messageSearchSQL {
+	plan := s.buildMessageSearchCriteria(q, ftsAvailable, rowIDs)
 	s.preferOperatorLookups(ctx, &plan)
 	// The policy condition binds no arguments; keep it after the operator
 	// conditions so each condition stays aligned with its arguments.
-	plan.conditions = append(append([]string{visibility}, plan.conditions...), LexicalMessageWhere("m", q.IncludeCold))
+	policy := LexicalMessageWhere("m", q.IncludeCold)
+	if !s.IsPostgreSQL() {
+		policy = sqliteLexicalMessageWhere("m", q.IncludeCold)
+	}
+	plan.conditions = append(append([]string{visibility}, plan.conditions...), policy)
 	plan.where = strings.Join(plan.conditions, " AND ")
 	return plan
 }
@@ -683,6 +728,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		} else {
 			join, where, orderBy, orderArgCount := s.dialect.FTSSearchClause(rowIDs, q.TextTerms)
 			ftsJoin = join
+			if rowIDs && !s.IsPostgreSQL() {
+				ftsJoin = ""
+			}
 			ftsOrder = orderBy
 			ftsOrderArgCount = orderArgCount
 			conditions = append(conditions, where)
@@ -716,11 +764,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		}
 	}
 
-	// subject: filter — LOWER on both sides for PG portability.
-	// SQLite's default LIKE is ASCII-case-insensitive; PG's is strict-
-	// case, so a bare `m.subject LIKE '%invoice%'` returned zero hits
-	// against "Invoice from acme" on PG. Every other LIKE in this
-	// function already wraps with LOWER.
+	// subject: filters use the dialect's Unicode-aware lowercase on both
+	// sides for case-insensitive literal substring matching.
 	for _, term := range q.SubjectTerms {
 		// An empty subject term would build LIKE '%%' and match every
 		// message; skip it. (The parser already drops empties; this guards
@@ -729,8 +774,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		if strings.TrimSpace(term) == "" {
 			continue
 		}
-		conditions = append(conditions,
-			`LOWER(m.subject) LIKE LOWER(?) ESCAPE '\'`)
+		conditions = append(conditions, fmt.Sprintf(`%s LIKE %s ESCAPE '\'`,
+			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
 		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
 	}
 
@@ -950,7 +995,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		if strings.TrimSpace(term) == "" {
 			continue
 		}
-		conditions = append(conditions, `NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\')`)
+		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
+			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
 		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
 	}
 	for _, listID := range q.Exclude.ListIDs {
@@ -1071,6 +1117,35 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 }
 
+// newestMessageSearchPlan orders common searches by date, using the date index
+// for unrestricted FTS searches and leaving filtered searches to the planner.
+func (s *Store) newestMessageSearchPlan(ctx context.Context, q *search.Query, ftsAvailable, candidates bool) messageSearchSQL {
+	plan := s.buildMessageSearchSQLMode(ctx, q, ftsAvailable, true)
+	plan.rank = ""
+	plan.orderArgs = nil
+	plan.orderBy = messageSearchDateOrder
+	// The three conditions are visibility, the FTS predicate, and lexical
+	// policy. OR branches can hide other filters inside their one condition.
+	unrestricted := plan.fts && len(q.TextTerms) > 0 && !q.HasOR() && len(plan.conditions) == 3 &&
+		!sourcescope.Restricted(ctx) && !sourcescope.IncomingRestricted(ctx) && q.DeletionScope != search.DeletionScopeDeleted
+	if candidates {
+		plan.orderBy = "m.sent_at DESC NULLS LAST, m.source_id ASC, COALESCE(NULLIF(m.source_message_id, ''), CAST(m.id AS TEXT)) ASC"
+		if !s.IsPostgreSQL() && unrestricted {
+			plan.indexHint = " INDEXED BY idx_messages_sent_at"
+		}
+	} else if !s.IsPostgreSQL() && unrestricted && (q.DeletionScope == search.DeletionScopeActive || q.DeletionScope == "") {
+		plan.indexHint = " INDEXED BY idx_messages_live_sent_at"
+	}
+	return plan
+}
+
+func (s *Store) cappedMessageSearchCount(ctx context.Context, plan messageSearchSQL, limit int) (int64, error) {
+	var total int64
+	args := append(append([]any{}, plan.args...), limit+1)
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT m.id FROM messages m "+plan.join+" WHERE "+plan.where+" LIMIT ?) matches", args...).Scan(&total)
+	return total, err
+}
+
 // Broad operators pay a capped probe so operators matching up to an eighth
 // of the archive run in time that follows their matches.
 const searchOperatorShare = 8
@@ -1127,7 +1202,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 			m.hidden_text_present,
 			m.size_estimate
 		FROM (
-			SELECT m.id%s FROM messages m
+			SELECT m.id%s FROM messages m%s
 			%s
 			WHERE %s
 			ORDER BY %s
@@ -1142,7 +1217,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		ORDER BY %s
-	`, participantSummarySenderSQL, rankColumn, plan.join, plan.where, innerOrder, outerOrder)
+	`, participantSummarySenderSQL, rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
 
 	// Bind rank in the SELECT list before WHERE; ORDER BY reuses its alias.
 	args := make([]any, 0, len(plan.args)+len(plan.orderArgs)+2)
@@ -1157,8 +1232,11 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 func (s *Store) searchMessagesQueryImpl(
 	ctx context.Context, q *search.Query, offset, limit int, ftsAvailable bool,
 ) ([]APIMessage, int64, error) {
-	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
+	return s.searchMessagesQueryWithThreshold(ctx, q, offset, limit, ftsAvailable, MaxExploreCandidateMessageIDs)
+}
 
+func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.Query, offset, limit int, ftsAvailable bool, threshold int) ([]APIMessage, int64, error) {
+	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
 	// Count query.
 	countSQL := fmt.Sprintf(`
 		SELECT COUNT(*)
@@ -1166,8 +1244,6 @@ func (s *Store) searchMessagesQueryImpl(
 		%s
 		WHERE %s
 	`, plan.join, plan.where)
-
-	searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
 
 	var (
 		total              int64
@@ -1181,6 +1257,46 @@ func (s *Store) searchMessagesQueryImpl(
 			return nil
 		},
 		func(ctx context.Context) error {
+			pagePlan := plan
+			if plan.fts {
+				rankedCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var cappedTotal int64
+				var probeErr, rankedQueryErr error
+				var rankedMessages []APIMessage
+				var rankedIDs []int64
+				rankedScanErr := RunIndependentReads(ctx, s.db.DB,
+					func(ctx context.Context) error {
+						cappedTotal, probeErr = s.cappedMessageSearchCount(ctx, plan, threshold)
+						if probeErr != nil || cappedTotal > int64(threshold) {
+							cancel()
+						}
+						return nil
+					},
+					func(context.Context) error {
+						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
+						rows, err := s.db.QueryContext(rankedCtx, searchSQL, resultArgs...)
+						if err != nil {
+							rankedQueryErr = err
+							return nil
+						}
+						defer func() { _ = rows.Close() }()
+						rankedMessages, rankedIDs, err = scanMessageRows(rows)
+						return err
+					},
+				)
+				if probeErr != nil {
+					queryErr = probeErr
+					return nil
+				}
+				if cappedTotal > int64(threshold) {
+					pagePlan = s.newestMessageSearchPlan(ctx, q, ftsAvailable, false)
+				} else {
+					messages, ids, queryErr = rankedMessages, rankedIDs, rankedQueryErr
+					return rankedScanErr
+				}
+			}
+			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit)
 			rows, err := s.db.QueryContext(ctx, searchSQL, resultArgs...)
 			if err != nil {
 				queryErr = err

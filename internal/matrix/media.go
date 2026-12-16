@@ -222,20 +222,12 @@ func (imp *Importer) retryArchivedMedia(ctx context.Context, sourceID int64, opt
 			if !roomIncluded(item.ChatID, opts.Rooms, opts.ExcludeRooms) {
 				continue
 			}
-			refs, err := imp.existingMediaAttachments(ctx, item.MessageID)
+			conversation := attachmentpolicy.Conversation{Type: item.ConversationType, ParticipantCount: item.ParticipantCount}
+			retry, err := imp.shouldRetryMedia(ctx, item.MessageID, conversation, opts)
 			if err != nil {
 				return err
 			}
-			conversation := attachmentpolicy.Conversation{Type: item.ConversationType, ParticipantCount: item.ParticipantCount}
-			excluded, backoff := false, !opts.Full && len(refs) > 0
-			for _, ref := range refs {
-				excluded = excluded || opts.MediaPolicy.Evaluate(store.MediaConversation(conversation), int64(ref.Size)) != ""
-				var metadata matrixMediaMetadata
-				backoff = backoff &&
-					(ref.State == attachmentpolicy.StatePending || ref.State == attachmentpolicy.StateFailed) &&
-					json.Unmarshal([]byte(ref.Metadata), &metadata) == nil && time.Now().Before(metadata.RetryAfter)
-			}
-			if !excluded && (opts.NoMedia || opts.AttachmentsDir == "" || backoff) {
+			if !retry {
 				continue
 			}
 			archived, content, _, err := imp.archivedMediaContent(ctx, item.MessageID)
@@ -251,6 +243,32 @@ func (imp *Importer) retryArchivedMedia(ctx context.Context, sourceID int64, opt
 			}
 		}
 	}
+}
+
+func (imp *Importer) shouldRetryMedia(ctx context.Context, messageID int64, conversation attachmentpolicy.Conversation, opts ImportOptions) (bool, error) {
+	refs, err := imp.existingMediaAttachments(ctx, messageID)
+	if err != nil {
+		return false, err
+	}
+	for _, ref := range refs {
+		if opts.MediaPolicy.Evaluate(store.MediaConversation(conversation), int64(ref.Size)) != "" {
+			if ref.State != attachmentpolicy.StateSkipped && ref.State != attachmentpolicy.StateStored {
+				return true, nil
+			}
+			continue
+		}
+		if opts.NoMedia || opts.AttachmentsDir == "" || ref.State == attachmentpolicy.StateStored {
+			continue
+		}
+		var metadata matrixMediaMetadata
+		backoff := !opts.Full &&
+			(ref.State == attachmentpolicy.StatePending || ref.State == attachmentpolicy.StateFailed) &&
+			json.Unmarshal([]byte(ref.Metadata), &metadata) == nil && time.Now().Before(metadata.RetryAfter)
+		if !backoff {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 type selectedMediaContent struct {

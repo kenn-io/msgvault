@@ -647,6 +647,8 @@ func TestSearchCmd_PrintsBackgroundIndexNote(t *testing.T) {
 			assert.Contains(out, "Lunch", "results still print")
 			assert.True(strings.HasPrefix(strings.TrimSpace(out), "["), "JSON remains an array")
 			assert.NotContains(out, "Note:")
+			assert.NotContains(errOut, "Searching", "no transient status on a pipe")
+			assert.NotContains(errOut, "\r", "no terminal erasure on a pipe")
 			if tt.wantNote == "" {
 				assert.NotContains(errOut, "Note:", "no index note without a known gap")
 			} else {
@@ -654,6 +656,51 @@ func TestSearchCmd_PrintsBackgroundIndexNote(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSearchCmd_SlowSearchRedirectedStderr(t *testing.T) {
+	origQuiet, origTick := searchStatusQuietWindow, searchStatusTick
+	searchStatusQuietWindow, searchStatusTick = 0, 5*time.Millisecond
+	t.Cleanup(func() { searchStatusQuietWindow, searchStatusTick = origQuiet, origTick })
+	t.Cleanup(resetSearchFlags)
+
+	var healthRequests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		healthRequests.Add(1)
+		_, _ = io.WriteString(w, `{"operation":{"busy":true,"label":"indexing"}}`)
+	})
+	mux.HandleFunc("/api/v1/cli/search", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: keep the search pending across status ticks
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[{"id":42,"subject":"Lunch"}],"index_state":"building"}`)
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	cfg := &config.Config{}
+	cfg.Remote.URL = server.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	root.SetArgs([]string{"search", "lunch", "--json"})
+
+	doneOut, doneErr := captureStdout(t), captureStderr(t)
+	err := root.Execute()
+	out, errOut := doneOut(), doneErr()
+	require.NoError(t, err)
+	assert.Contains(t, out, "Lunch")
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(out), "["), "JSON remains an array")
+	assert.Contains(t, errOut, "the search index is rebuilding or awaiting a rebuild in the background")
+	assert.NotContains(t, errOut, "Searching")
+	assert.NotContains(t, errOut, "\r")
+	assert.NotContains(t, errOut, "Search still running")
+	assert.NotContains(t, errOut, "daemon also running")
+	assert.Zero(t, healthRequests.Load())
 }
 
 func TestSearchCmd_AccountFlagWithoutQuery(t *testing.T) {

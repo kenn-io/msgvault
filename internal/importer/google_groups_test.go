@@ -127,11 +127,20 @@ func TestImportMbox_GoogleGroupsHeadersInOrdinaryMail(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "user@example.com"})
 	require.NoError(err)
 	require.Equal(int64(2), summary.MessagesAdded)
-	var conversations, labels int
+	var conversations int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversations").Scan(&conversations))
 	assert.Equal(t, 1, conversations, "on-list and off-list replies must retain ordinary email threading")
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels").Scan(&labels))
-	assert.Zero(t, labels, "Groups metadata must require an explicit Groups import")
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT name FROM labels")
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+	var labels []string
+	for rows.Next() {
+		var name string
+		require.NoError(rows.Scan(&name))
+		labels = append(labels, name)
+	}
+	require.NoError(rows.Err())
+	assert.ElementsMatch(t, []string{"Inbox", "Important"}, labels, "a group label must require an explicit Groups import")
 }
 
 func TestImportMbox_GoogleGroupsHeaderFallbackKeepsThread(t *testing.T) {

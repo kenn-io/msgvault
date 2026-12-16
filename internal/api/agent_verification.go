@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -57,7 +58,8 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		var wg sync.WaitGroup
 		for i, msg := range messages {
 			wg.Go(func() {
-				results[i] = verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename }))
+				content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+				results[i] = verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
 			})
 		}
 		wg.Wait()
@@ -110,9 +112,9 @@ func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (ma
 	return checkers, nil
 }
 
-func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
-	if !s.withholdsVerification(r) || len(occurrences) == 0 {
-		return true
+func (s *Server) maskCalendarOccurrencesContext(ctx context.Context, occurrences []store.CalendarOccurrence) error {
+	if len(occurrences) == 0 {
+		return nil
 	}
 	ids := make([]int64, 0, len(occurrences)*2)
 	for _, row := range occurrences {
@@ -124,10 +126,9 @@ func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request,
 			ids = append(ids, row.SeriesMessageID)
 		}
 	}
-	checkers, err := s.analyzeVerificationFields(r.Context(), ids)
+	checkers, err := s.analyzeVerificationFields(ctx, ids)
 	if err != nil {
-		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
-		return false
+		return err
 	}
 	for i := range occurrences {
 		row := &occurrences[i]
@@ -147,6 +148,17 @@ func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func (s *Server) maskCalendarOccurrences(w http.ResponseWriter, r *http.Request, occurrences []store.CalendarOccurrence) bool {
+	if !s.withholdsVerification(r) || len(occurrences) == 0 {
+		return true
+	}
+	if err := s.maskCalendarOccurrencesContext(r.Context(), occurrences); err != nil {
+		writeAPIHTTPError(w, newAPIHTTPError(503, "source_scope_unavailable", "Message content classification is unavailable"))
+		return false
 	}
 	return true
 }
@@ -215,26 +227,34 @@ func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query
 }
 
 func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
-	if s.withholdsVerification(r) && verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })) {
-		msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
-		msg.SourceProvenance = nil
-		msg.SourceConversationID = ""
-		for i := range msg.Attachments {
-			msg.Attachments[i].Filename = verification.Masked
-			msg.Attachments[i].URL = ""
+	if s.withholdsVerification(r) {
+		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
+			msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
+			msg.ImportedRecords = nil
+			msg.SourceProvenance = nil
+			msg.SourceConversationID = ""
+			for i := range msg.Attachments {
+				msg.Attachments[i].Filename = verification.Masked
+				msg.Attachments[i].URL = ""
+			}
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
 }
 
 func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
-	if s.withholdsVerification(r) && verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })) {
-		msg.Subject, msg.Snippet, msg.ConversationTitle, msg.Body, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
-		msg.SourceProvenance = nil
-		msg.SourceConversationID = ""
-		for i := range msg.Attachments {
-			msg.Attachments[i].Filename = verification.Masked
-			msg.Attachments[i].URL = ""
+	if s.withholdsVerification(r) {
+		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
+			msg.Subject, msg.Snippet, msg.ConversationTitle, msg.Body, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
+			msg.ImportedRecords = nil
+			msg.SourceProvenance = nil
+			msg.SourceConversationID = ""
+			for i := range msg.Attachments {
+				msg.Attachments[i].Filename = verification.Masked
+				msg.Attachments[i].URL = ""
+			}
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)

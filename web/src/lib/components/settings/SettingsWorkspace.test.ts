@@ -15,6 +15,7 @@ const providerDefaults = {
   poll_interval: '1s', max_job_age: '1h', max_retries: 2, max_requests_per_run: 10, max_requests_per_day: 100,
   num_results: 1, mode: 'people'
 };
+const primaryProvider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
 const inferenceProfile = {
   name: 'primary', preset_id: 'openrouter', protocol: 'openai-chat', model: 'model-one', endpoint: 'https://provider.example.test/v1',
   credential_source: 'stored', credential_configured: true, credential_revision: '"key-a"', checked: false,
@@ -135,6 +136,8 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       return Response.json({ conflicts: [] });
     }
+    // A working custom provider, which adds no built-in search row or error.
+    if (path === '/api/v1/embeddings/local') return Response.json({ provider: 'configured', phase: 'idle', running: false });
     if (path.includes('/embeddings/status')) return Response.json({}, { status: 503 });
     if (path.includes('/multimodal/status')) return Response.json({}, { status: 503 });
     if (path.includes('/settings/people-inference')) {
@@ -190,6 +193,54 @@ it('shows restart guidance after saving a restart-required setting', async () =>
   await fireEvent.click(await screen.findByRole('switch', { name: 'Keep logs' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText(/Restart pending/);
+});
+
+it.each([
+  ['downloading', 'indexing'],
+  ['downloading', 'idle'],
+  ['idle', 'indexing'],
+] as const)('defers local search transition from %s to %s during a provider save', async (start, phase) => {
+  vi.useFakeTimers();
+  let finishWrite!: () => void;
+  let finishStatus!: () => void;
+  const write = new Promise<void>(resolve => { finishWrite = resolve; });
+  const status = new Promise<void>(resolve => { finishStatus = resolve; });
+  let localReads = 0;
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [primaryProvider] }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') return Response.json(localStatus({}), { status: 202 });
+    if (path === '/api/v1/embeddings/local') {
+      if (++localReads === 1) return Response.json(start === 'idle' ? localStatus({}) : localStatus({ phase: start, running: true }));
+      await status;
+      return Response.json(localStatus({ enabled: true, provider: 'builtin', phase, running: phase === 'indexing' }));
+    }
+    if (path.endsWith('/providers/primary') && request.method === 'PUT') await write;
+    return undefined;
+  });
+  const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: start === 'idle' ? 'search' : 'people_catalog' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  if (start === 'idle') {
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await view.rerender({ category: 'people_catalog' });
+  }
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  try {
+    await act(async () => { if (start === 'idle') await vi.advanceTimersByTimeAsync(0); else await vi.runOnlyPendingTimersAsync(); });
+    expect(seen.some(request => request.method === 'PUT')).toBe(true);
+    const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { finishStatus(); await status; });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
+    await act(async () => { finishWrite(); await write; await vi.advanceTimersByTimeAsync(0); });
+    const afterSave = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(afterSave + 1);
+  } finally {
+    finishStatus();
+    finishWrite();
+    vi.useRealTimers();
+  }
 });
 
 it.each([
@@ -469,7 +520,7 @@ it.each([
   ['People sweep profile', 'people_catalog', 'Model ID'],
   ['contact account', 'carddav', 'Base URL'],
 ] as const)('warns before leaving with an unsaved %s and drops it on leave', async (_form, category, label) => {
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
   let hold: ((leave: () => void) => boolean) | undefined;
   render(SettingsWorkspace, {
@@ -581,11 +632,15 @@ it('keeps a failed Overview action error on Overview', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('carddav_sync', { supported_actions: ['carddav_sync'] })) });
     if (request.url.endsWith('/carddav/sync')) throw new Error('Synthetic sync failure');
+    if (request.url.endsWith('/embeddings/local')) return Response.json(localStatus({}));
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
   await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Search by meaning' }));
+  expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
   expect(screen.queryByRole('alert')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
@@ -866,7 +921,7 @@ it('locks fields and newly mounted category controls without holding leave while
 it('holds leave for a self-saving form while an ordinary save waits', async () => {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const doc = settingsDoc({ person_enrichment_providers: [provider] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => request.method === 'PATCH' ? pending : undefined);
   let hold: ((leave: () => void) => boolean) | undefined;
@@ -887,8 +942,101 @@ it('holds leave for a self-saving form while an ordinary save waits', async () =
   }
 });
 
+it.each([
+  ['update', 'disable', 'provider'],
+  ['create', 'enable', 'provider'],
+  ['update', 'enable', 'sweep'],
+  ['create', 'disable', 'sweep'],
+  ['update', 'workspace', 'provider'],
+  ['create', 'workspace', 'provider'],
+] as const)('serializes provider %s and %s through refresh (%s first)', async (action, change, first) => {
+  let finishWrite!: () => void;
+  let finishRefresh!: () => void;
+  const pending = new Promise<void>(resolve => { finishWrite = resolve; });
+  const refresh = new Promise<void>(resolve => { finishRefresh = resolve; });
+  let refreshing = false;
+  let revision = 1;
+  let enabled = change === 'disable';
+  let checked = false;
+  let consented = false;
+  const provider = primaryProvider;
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, async request => {
+    const path = new URL(request.url).pathname;
+    const sweep = path.includes('/settings/people-inference');
+    const put = path.includes('/person-enrichment/providers/');
+    if (!sweep && !put && path !== '/api/v1/settings') return;
+    if (path.endsWith('/check')) {
+      checked = true;
+      return Response.json({ ok: true, fingerprint: inferenceProfile.fingerprint });
+    }
+    if (path.endsWith('/consent')) consented = true;
+    if (put || request.method === 'PATCH' || path.endsWith('/disable') || path.endsWith('/select')) {
+      if (revision === 1) await pending;
+      if (request.headers.get('If-Match') !== `"s${revision}"`) return Response.json({ message: 'Config changed' }, { status: 412 });
+      revision++;
+      if (sweep) enabled = change === 'enable';
+    } else if (revision === 2 && request.method === 'GET') {
+      refreshing = true;
+      await refresh;
+    }
+    return Response.json(sweep ? {
+      profiles: [{ ...inferenceProfile, checked, consent_active: consented }],
+      configured_name: 'primary', configured_enabled: enabled, running_enabled: false, pending_restart: enabled,
+    } : doc, { headers: { ETag: `"s${revision}"` } });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('model-one');
+  const button = (name: string) => screen.getByRole('button', { name });
+  const sweepButton = () => button(change === 'disable' ? 'Disable people sweep' : 'Select and enable');
+  if (change === 'enable') {
+    await fireEvent.click(button('Check provider'));
+    await fireEvent.click(await screen.findByLabelText('I confirm this exact disclosure'));
+    await fireEvent.click(button('Grant consent'));
+    await waitFor(() => expect(sweepButton()).toHaveProperty('disabled', false));
+  }
+  if (change === 'workspace') await fireEvent.click(screen.getByRole('switch', { name: 'Look people up' }));
+  if (action === 'create' || change === 'workspace') {
+    await fireEvent.click(button('Add Exa'));
+    await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
+  }
+  const form = () => screen.getByRole('form', { name: 'Add Exa' });
+  const providerButton = () => action === 'update' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' });
+  const saveProvider = () => action === 'create' ? fireEvent.submit(form()) : fireEvent.click(providerButton());
+  const second = change === 'workspace' ? () => button('Save changes') : first === 'provider' ? sweepButton : providerButton;
+  const saveSecond = change === 'workspace' ? () => fireEvent.click(second()) : first === 'provider' ? () => fireEvent.click(sweepButton()) : saveProvider;
+  const writes = () => seen.filter(r => r.method === 'PUT' || r.method === 'PATCH' || r.path.endsWith('/disable') || r.path.endsWith('/select')).map(r => r.ifMatch);
+  try {
+    if (first === 'provider') await saveProvider();
+    else await fireEvent.click(sweepButton());
+    await waitFor(() => expect(writes()).toEqual(['"s1"']));
+    expect(second()).toHaveProperty('disabled', true);
+    if (change === 'workspace') {
+      expect(action === 'create' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' })).toHaveProperty('disabled', true);
+      if (action === 'update') await fireEvent.submit(form());
+      await fireEvent.click(button('Contacts'));
+      expect(second()).toHaveProperty('disabled', true);
+    }
+    expect(writes()).toEqual(['"s1"']);
+    finishWrite();
+    await waitFor(() => expect(refreshing).toBe(true));
+    if (action === 'update' && change !== 'workspace') {
+      await fireEvent.click(button('Contacts'));
+      await fireEvent.click(button('People'));
+    }
+    expect(second()).toHaveProperty('disabled', true);
+    expect(writes()).toEqual(['"s1"']);
+  } finally {
+    finishWrite();
+    finishRefresh();
+  }
+  await waitFor(() => expect(second()).toHaveProperty('disabled', false));
+  await saveSecond();
+  await waitFor(() => expect(writes()).toEqual(['"s1"', '"s2"']));
+});
+
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
   const writes = () => seen.filter(request => request.method !== 'GET').map(({ method, path, ifMatch }) => [method, path, ifMatch]);
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
@@ -912,7 +1060,6 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
-  expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false);
   expect(writes()).toEqual([
     ['PUT', '/api/v1/settings/provider-credentials/vector.embeddings', '"credential-a"'],
     ['PUT', '/api/v1/settings/person-enrichment/providers/primary', '"s1"']
@@ -1023,7 +1170,7 @@ it.each([
   let consented = false;
   let selected = false;
   const checkedFingerprints = new Set<string>();
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const doc = settingsDoc({ person_enrichment_providers: [provider] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, async request => {
     const path = new URL(request.url).pathname;
@@ -1301,6 +1448,28 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
   expect(screen.getByText('1 unsaved change')).toBeDefined();
 });
 
+it('reloads settings once when a followed setup starts indexing', async () => {
+  vi.useFakeTimers();
+  let phase = 'downloading';
+  const doc = settingsDoc();
+  const { client, operationsController, seen } = fixture(doc, request => {
+    if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+    return Response.json(localStatus({ phase, running: true }));
+  });
+  render(SettingsWorkspace, { client, operationsController, category: 'search' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const toggle = () => screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
+  const settingsReads = () => seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+  expect(toggle().checked).toBe(false);
+  const mounted = settingsReads();
+  // Setup saves the switch before it starts indexing.
+  phase = 'indexing';
+  (doc.settings as Setting[]).find(candidate => candidate.key === 'vector.enabled')!.value = typed(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(toggle().checked).toBe(true);
+  expect(settingsReads()).toBe(mounted + 1);
+});
+
 it.each([
   { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [] },
   { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'] },
@@ -1428,7 +1597,7 @@ it('shows a saved custom provider only while startup runs or after it failed', a
     if (path === '/api/v1/embeddings/local') {
       reads += 1;
       if (reads === 1) return Response.json(localStatus({ ...savedCustom, running: true }));
-      if (reads === 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
+      if (reads >= 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
     }
   });
   render(SettingsWorkspace, { client, operationsController });
@@ -1526,6 +1695,67 @@ it('keeps a followed server whose index chip says On free of the setup error and
   expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
 });
 
+describe('Search by meaning tab', () => {
+  it('turns on built-in search without an endpoint when no provider is set', async () => {
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+    expect(seen.filter(request => request.method === 'PATCH')).toEqual([]);
+    expect(seen.filter(request => request.path === '/api/v1/multimodal/status')).toEqual([]);
+  });
+
+  it('drops the Turn on row after saving a custom provider', async () => {
+    let custom = false;
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') { custom = true; return; }
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus(custom ? savedCustom : {}));
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.input(screen.getByLabelText('Endpoint'), { target: { value: 'https://embed.example.test/v1' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull());
+    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+  });
+
+  it('clears a failed save error when Turn on is clicked', async () => {
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') return Response.json({ error: 'invalid', message: 'Text embedding endpoint is required.' }, { status: 400 });
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.click(screen.getByRole('switch', { name: 'Semantic search' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Text embedding endpoint is required.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(screen.queryByText('Text embedding endpoint is required.')).toBeNull());
+  });
+
+  it.each(['network', 'empty 503'] as const)('offers Retry when the first local status read fails (%s)', async failure => {
+    let reads = 0;
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      if (++reads > 1) return Response.json(localStatus({}));
+      if (failure === 'network') throw new TypeError('Network interrupted');
+      return new Response('', { status: 503 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't check built-in search.");
+    expect(screen.queryByRole('button', { name: 'Set up Search by meaning' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry, Search by meaning' }));
+    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(localPosts(seen)).toEqual([]);
+  });
+});
+
 function sharedSearchDoc(inherited: boolean) {
   const doc = settingsDoc();
   doc.settings.push(setting('vector.embeddings.dimension', 'search', 'integer', 0, { label: 'Dimension' }));
@@ -1593,4 +1823,90 @@ describe('shared search server', () => {
     await waitFor(() => expect(seen.filter(request => request.method === 'PATCH')).toHaveLength(2));
     expect(seen.filter(request => request.method === 'PATCH').at(-1)!.body).toEqual({ updates: [{ key: 'vector.search.rrf_k', value: { integer: 70 } }] });
   });
+});
+
+it('clears a Telegram chat save block when Discard runs from another category', async () => {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', ['chat22'], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats: [], errors: [] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await fireEvent.click(await screen.findByRole('button', { name: /Choose chats/ }));
+  const row = (await screen.findAllByRole('button', { name: /chat22/ })).find(button => button.hasAttribute('aria-pressed'))!;
+  await fireEvent.click(row);
+  await screen.findByText(/Choose at least one of the chats to sync/, { selector: '[role="alert"]' });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true));
+
+  await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  await fireEvent.input(await screen.findByLabelText('Stop when idle after'), { target: { value: '15m' } });
+  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', false);
+});
+
+it('offers Discard after switching empty Telegram chat lists to only mode', async () => {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', [], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats: [], errors: [] });
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await fireEvent.click(await screen.findByRole('radio', { name: 'Only selected chats' }));
+  expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', true);
+  await fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+  expect(screen.getByRole('radio', { name: 'All chats except selected' })).toHaveProperty('checked', true);
+  expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull();
+});
+
+function telegramConflictFixture(changeLists: boolean) {
+  const doc = settingsDoc();
+  doc.settings.push(
+    setting('telegram.chats', 'sources', 'string_array', [], { label: 'Telegram chats' }),
+    setting('telegram.exclude_chats', 'sources', 'string_array', [], { label: 'Telegram excluded chats' }),
+  );
+  const chats = [{ account: 'user1', key: 'chat22', type: 'group', title: 'Book Club' }];
+  let conflicts = 1;
+  return fixture(doc, request => {
+    if (new URL(request.url).pathname === '/api/v1/telegram/chats') return Response.json({ chats, errors: [] });
+    if (request.method === 'PATCH' && conflicts-- > 0) {
+      if (changeLists) doc.settings.find(item => item.key === 'telegram.chats')!.value = { strings: ['user33'] };
+      return Response.json({ error: 'conflict' }, { status: 412 });
+    }
+    return undefined;
+  });
+}
+
+async function excludeBookClubAndSave() {
+  await fireEvent.click(await screen.findByRole('button', { name: /Choose exceptions/ }));
+  const row = (await screen.findAllByRole('button', { name: /Book Club/ })).find(button => button.hasAttribute('aria-pressed'))!;
+  await fireEvent.click(row);
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await screen.findByText(/The settings changed on disk/);
+}
+
+it('keeps a Telegram chat selection when a reload leaves the chat lists unchanged', async () => {
+  const { client, operationsController, onStatusChange, seen } = telegramConflictFixture(false);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await excludeBookClubAndSave();
+  await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  await waitFor(() => expect(seen.filter(entry => entry.method === 'PATCH')).toHaveLength(2));
+  expect(seen.filter(entry => entry.method === 'PATCH').at(-1)!.body).toEqual({ updates: [
+    { key: 'telegram.exclude_chats', value: { strings: ['chat22'] } },
+  ] });
+});
+
+it('drops a Telegram chat selection when a reload changes the chat lists', async () => {
+  const { client, operationsController, onStatusChange } = telegramConflictFixture(true);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
+  await excludeBookClubAndSave();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
+  expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
 });

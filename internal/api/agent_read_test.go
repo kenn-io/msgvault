@@ -109,7 +109,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 	src, other := sources[0], sources[1]
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
-	defer srv.agentGrants.Close()
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, coll := range []struct {
 		name string
 		ids  []int64
@@ -394,6 +394,8 @@ func TestAgentCollections(t *testing.T) {
 		}
 	}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	// Stop the background search-index probe before the store and its directory are removed.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{"search.read", "stats.read"}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	for _, tc := range []struct {
@@ -659,7 +661,7 @@ func TestAgentReadScopeCounts(t *testing.T) {
 	requirements.NoError(st.MarkMessageDeleted(src.ID, "deleted-email"))
 	requirements.NoError(st.UpdateSourceDisplayName(src.ID, "Reader archive"))
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: newExploreDuckDBFixture(t), Logger: testLogger()})
-	defer srv.agentGrants.Close()
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	get := func(path, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		r.Header.Set(apiprotocol.AgentTokenHeader, token)
@@ -947,7 +949,7 @@ func TestAgentIncomingSenderScopesReads(t *testing.T) {
 	var deniedAttachment int64
 	requirementsForTest.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id = ?"), denied).Scan(&deniedAttachment))
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
-	defer srv.agentGrants.Close()
+	t.Cleanup(func() { requirementsForTest.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	contentRoute := "/api/v1/attachments/" + hash + "/content"
 	contentRequest := httptest.NewRequestWithContext(t.Context(), http.MethodGet, contentRoute, nil)
 	contentRequest.Header.Set("X-Api-Key", "owner-key")
@@ -1044,7 +1046,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 
 	st, err := store.OpenForTest(ctx, dbPath)
 	requirements.NoError(err)
-	defer func() { _ = st.Close() }()
+	t.Cleanup(func() { requirements.NoError(st.Close()) })
 	finish, err := st.PrepareSchemaForDaemonContext(ctx)
 	requirements.NoError(err)
 	requirements.NotNil(finish)
@@ -1058,7 +1060,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 		Engine: eng,
 		Logger: testLogger(),
 	})
-	defer srv.agentGrants.Close()
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, token, grant, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
 

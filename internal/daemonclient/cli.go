@@ -394,6 +394,35 @@ type CLIDeleteDedupedExecute struct {
 	BackupPath string
 }
 
+type CLIDeletionPurgeRequest struct {
+	SourceID       int64
+	Labels         []string
+	MessageIDs     []int64
+	IncludeSynced  bool
+	NoBackup       bool
+	ExpectedTotal  *int64
+	ExpectedDigest string
+}
+
+type CLIDeletionPurgeSource = generated.CliDeletionPurgeSourceResponse
+
+type CLIDeletionPurgePlan struct {
+	Labels            []string                 `json:"labels,omitempty"`
+	Total             int64                    `json:"total"`
+	EstimatedBytes    int64                    `json:"estimated_bytes"`
+	MissingIDs        int64                    `json:"missing_ids,omitempty"`
+	SyncedActiveCount int64                    `json:"synced_active_count,omitempty"`
+	Sources           []CLIDeletionPurgeSource `json:"sources"`
+	Digest            string                   `json:"digest"`
+}
+
+type CLIDeletionPurgeExecute struct {
+	Deleted           int64  `json:"deleted"`
+	BackupPath        string `json:"backup_path,omitempty"`
+	RemovedLooseBlobs int    `json:"removed_loose_blobs"`
+	LooseSweepError   string `json:"loose_sweep_error,omitempty"`
+}
+
 type cliRebuildFTSEvent struct {
 	Type    string `json:"type"`
 	Done    int64  `json:"done,omitzero"`
@@ -410,9 +439,6 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
-	apiErrorCodeLegacyNotFound  = "not_found"
-	// apiErrorCodeRawMessageNotFound means the message exists without raw data.
-	apiErrorCodeRawMessageNotFound = "raw_message_not_found"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -1298,6 +1324,36 @@ func (c *Client) ExecuteCLIDeleteDeduped(
 	return cliDeleteDedupedExecuteFromGenerated(resp.JSON200), nil
 }
 
+func (c *Client) PlanCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgePlan, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.PlanCLIDeletionPurgeResp, error) {
+		return client.PlanCLIDeletionPurgeWithResponse(ctx, &generated.PlanCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgePlanBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgePlanFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgeExecute, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.ExecuteCLIDeletionPurgeResp, error) {
+		return client.ExecuteCLIDeletionPurgeWithResponse(ctx, &generated.ExecuteCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgeExecuteBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgeExecuteFromGenerated(resp.JSON200), nil
+}
+
 func (c *Client) RebuildCLIFTS(
 	ctx context.Context,
 	progress func(done, total int64),
@@ -1354,55 +1410,6 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 		message.WebURL = c.messageWebURL(ctx, message.ID)
 	}
 	return message, nil
-}
-
-func (c *Client) GetCLIMessageRaw(ctx context.Context, id string) ([]byte, string, error) {
-	resp, err := APIResponseWithNotFound(
-		c,
-		func(client *apiclient.Client) (*generated.GetCLIMessageRawResp, error) {
-			return client.GetCLIMessageRawWithResponse(ctx, &generated.GetCLIMessageRawRequestOptions{
-				Query: &generated.GetCLIMessageRawQuery{ID: id},
-			})
-		},
-		func(resp *generated.GetCLIMessageRawResp) error {
-			return handleCLIMessageRawNotFound(resp, id)
-		},
-	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	sourceMessageID := ""
-	if resp.HTTPResponse != nil {
-		sourceMessageID = resp.HTTPResponse.Header.Get("X-Msgvault-Source-Message-Id")
-	}
-	return resp.Body, sourceMessageID, nil
-}
-
-func handleCLIMessageRawNotFound(resp *generated.GetCLIMessageRawResp, id string) error {
-	if resp == nil {
-		return fmt.Errorf("API error (%d)", http.StatusNotFound)
-	}
-	if resp.JSON404 != nil {
-		message := ""
-		if resp.JSON404.Message != nil {
-			message = *resp.JSON404.Message
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeMessageNotFound ||
-			(resp.JSON404.ErrorData == apiErrorCodeLegacyNotFound && message == "Message not found") {
-			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeRawMessageNotFound {
-			return fmt.Errorf("message %s: %w", id, ErrMessageRawNotFound)
-		}
-		if message != "" {
-			return fmt.Errorf("API error (%d): %s", http.StatusNotFound, message)
-		}
-	}
-	if len(resp.Body) == 0 {
-		return fmt.Errorf("API error (%d): ", http.StatusNotFound)
-	}
-	return fmt.Errorf("API error (%d): %s", http.StatusNotFound, string(resp.Body))
 }
 
 func (c *Client) GetCLIAttachment(ctx context.Context, contentHash string) ([]byte, error) {

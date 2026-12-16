@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"go.kenn.io/msgvault/internal/apiimport"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -57,17 +58,19 @@ type MessageImportSource struct {
 // for. Exactly one body field may be set, and a message needs a title or a
 // body.
 type ImportedMessage struct {
-	ExternalID   string                    `json:"external_id" maxLength:"256" doc:"Stable ID of the message in its source; with source.identifier it is the idempotency key"`
-	MessageType  string                    `json:"message_type" maxLength:"64" pattern:"^[a-z][a-z0-9_]*$" doc:"Caller-chosen type such as feed_item; lowercase letters, digits and underscores, starting with a letter"`
-	Conversation MessageImportConversation `json:"conversation"`
-	Sender       MessageImportSender       `json:"sender"`
-	Title        string                    `json:"title,omitempty" maxLength:"4096"`
-	URL          string                    `json:"url,omitempty" format:"uri" maxLength:"4096" doc:"Canonical URL of the message"`
-	SentAt       string                    `json:"sent_at" format:"date-time"`
-	BodyMarkdown string                    `json:"body_markdown,omitempty"`
-	BodyHTML     string                    `json:"body_html,omitempty"`
-	BodyText     string                    `json:"body_text,omitempty"`
-	Metadata     map[string]any            `json:"metadata,omitempty"`
+	ExternalID   string                       `json:"external_id" maxLength:"256" doc:"Stable ID of the message in its source; with source.identifier it is the idempotency key"`
+	MessageType  string                       `json:"message_type" maxLength:"64" pattern:"^[a-z][a-z0-9_]*$" doc:"Caller-chosen type such as feed_item; lowercase letters, digits and underscores, starting with a letter"`
+	Conversation MessageImportConversation    `json:"conversation"`
+	Sender       MessageImportSender          `json:"sender"`
+	Title        string                       `json:"title,omitempty" maxLength:"4096"`
+	URL          string                       `json:"url,omitempty" format:"uri" maxLength:"4096" doc:"Canonical URL of the message"`
+	SentAt       string                       `json:"sent_at" format:"date-time"`
+	BodyMarkdown string                       `json:"body_markdown,omitempty"`
+	BodyHTML     string                       `json:"body_html,omitempty"`
+	BodyText     string                       `json:"body_text,omitempty"`
+	Records      []mailrecords.ImportedRecord `json:"records,omitempty" maxItems:"20" doc:"Transactional claims supplied by the importer"`
+	Related      []MessageReference           `json:"related,omitempty" doc:"Mail Message-IDs or source identifier and external ID of another import to link in both directions"`
+	Metadata     map[string]any               `json:"metadata,omitempty"`
 }
 
 // MessageImportConversation groups messages, such as all items of one feed.
@@ -145,7 +148,15 @@ func normalizeMessage(message ImportedMessage) (NormalizedRequest, error) {
 	if err := apiimport.ValidateMetadataText("message.metadata", message.Metadata); err != nil {
 		return out, err
 	}
-	normalized := ImportedMessage{Metadata: message.Metadata}
+	if _, err := mailrecords.ProjectImported(message.Records); err != nil {
+		return out, apiimport.ValidationError("message.%s", err)
+	}
+	normalized := ImportedMessage{Metadata: message.Metadata, Records: message.Records}
+	related, err := normalizeReferences(message.Related)
+	if err != nil {
+		return out, err
+	}
+	normalized.Related = related
 
 	normalized.ExternalID = strings.TrimSpace(message.ExternalID)
 	if err := apiimport.ValidateBoundedRequired("message.external_id", normalized.ExternalID, maxExternalIDChars); err != nil {

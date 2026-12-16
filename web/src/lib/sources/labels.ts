@@ -11,7 +11,7 @@ import { sentenceCase } from '../explore/labels';
 // the identifier stands alone.
 const SOURCE_TYPES: Readonly<Record<string, string>> = {
   '': '', gmail: 'Gmail', imap: 'IMAP', msmail: 'Microsoft mail', teams: 'Teams',
-  discord: 'Discord', github: 'GitHub', feed: 'Feeds', chatwoot: 'Chatwoot', meeting_import: 'Meeting import', message_import: 'Message import', synctech_sms: 'SMS backup',
+  discord: 'Discord', github: 'GitHub', parcel: 'Parcel', feed: 'Feeds', chatwoot: 'Chatwoot', meeting_import: 'Meeting import', message_import: 'Message import', synctech_sms: 'SMS backup',
   imazing_csv: 'iMazing CSV', circleback: 'Circleback', plaud: 'Plaud', pocket: 'Pocket', gcal: 'Google Calendar', mscalendar: 'Microsoft calendar', caldav: 'CalDAV calendar', ics: 'ICS import', hex: 'Hex', muesli: 'Muesli',
   granola: 'Granola', notion_meetings: 'Notion meetings', twilio: 'Twilio', bland: 'Bland', pst: 'PST import',
   'apple-mail': 'Apple Mail', mbox: 'Mbox import', beeper: 'Beeper', slack: 'Slack', inline: 'Inline', matrix: 'Matrix',
@@ -94,6 +94,17 @@ export function syncCommand(source: Pick<SourceStatus, 'id' | 'source_type' | 's
   return `msgvault ${source.source_type !== 'msmail' && !source.last_successful_sync ? 'sync-full' : 'sync'} --source-id ${source.id}`;
 }
 
+/** The command to mark an unschedulable Beeper source history-only. */
+export function historyOnlyCommand(
+  source: Pick<SourceStatus, 'id' | 'source_type' | 'sync_unavailable_reason'>,
+): string | undefined {
+  if (source.source_type !== 'beeper') return undefined;
+  if (!['reanchor_required', 'excluded_by_config', 'not_in_allowlist'].includes(source.sync_unavailable_reason ?? '')) {
+    return undefined;
+  }
+  return `msgvault update-account --source-id ${source.id} --history-only`;
+}
+
 /** Source types whose schedule, filters, and attachment rules live in the settings catalog. */
 export const SOURCE_SETTING_PREFIX: Readonly<Record<string, string>> = {
   beeper: 'beeper',
@@ -106,7 +117,10 @@ export const SOURCE_SETTING_PREFIX: Readonly<Record<string, string>> = {
 
 const SYNC_UNAVAILABLE: Readonly<Record<string, string>> = {
   source_not_schedulable: 'Imported file — nothing to sync',
+  history_only: 'History only',
   reanchor_required: 'Re-anchor required',
+  excluded_by_config: 'Excluded by config',
+  not_in_allowlist: 'Not in allowlist',
   sync_already_running: 'Sync in progress',
   scheduler_unavailable: 'Scheduler unavailable',
   sync_not_configured: 'Sync not set up'

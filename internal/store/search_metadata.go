@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,7 +20,9 @@ type SearchMetadata struct {
 
 // The + keeps the ID list from becoming one MATCH per ID.
 // The rowid range limits that MATCH to the span between the page's smallest and largest id.
-const searchMetadataSnippetSQL = `SELECT rowid, snippet(messages_fts, -1, char(1), char(2), '…', 24)
+// Use FTS5’s largest bounded window so a link and nearby prose can compete
+// without a second MATCH or a full-body read. The display limit stays at 160 runes.
+const searchMetadataSnippetSQL = `SELECT rowid, snippet(messages_fts, -1, char(1), char(2), '…', 64)
 		FROM messages_fts WHERE messages_fts MATCH ? AND rowid BETWEEN ? AND ? AND +rowid IN (%s)`
 
 func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]SearchMetadata, error) {
@@ -88,8 +91,41 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 	return result, nil
 }
 
+var snippetURL = regexp.MustCompile(`(?i)\x01?https?\x02?://[^\s\p{Z}<>"'()]+`)
+
+// Work on marked text: only FTS knows which tokens matched a phrase or prefix.
+func preferSnippetProse(text string) string {
+	if !strings.Contains(text, "://") {
+		return text
+	}
+	prose := snippetURL.ReplaceAllString(text, "…")
+	if strings.ContainsRune(prose, 1) {
+		return prose
+	}
+
+	// A URL may be the only evidence. Keep the host and, for a path or
+	// query match, the highlighted token rather than the tracking string.
+	return snippetURL.ReplaceAllStringFunc(text, func(link string) string {
+		scheme, rest, _ := strings.Cut(link, "://")
+		i := strings.IndexAny(rest, "/?#")
+		if i < 0 {
+			return link
+		}
+		host := scheme + "://" + rest[:i]
+		if strings.ContainsRune(host, 1) {
+			return host + "/…"
+		}
+		_, after, matched := strings.Cut(rest[i:], "\x01")
+		if !matched {
+			return "…"
+		}
+		token, _, _ := strings.Cut(after, "\x02")
+		return host + "/…\x01" + token + "\x02…"
+	})
+}
+
 func boundedMatchSnippet(text string) string {
-	runes := []rune(text)
+	runes := []rune(preferSnippetProse(text))
 	start := 0
 	for i, r := range runes {
 		if r == 1 {

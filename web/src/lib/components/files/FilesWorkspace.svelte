@@ -38,6 +38,7 @@
   import {
     Button,
     Checkbox,
+    LoadError,
     MEDIA,
     overlayScrollbars,
     SearchInput,
@@ -52,6 +53,8 @@
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { sourceDisplayName } from '../../sources/labels';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { analyticalAuthority } from '../../explore/authority';
   import { FILE_FAMILY_LABELS, fileTypeLabel } from '../../explore/labels';
   import type {
@@ -190,6 +193,8 @@
   let loading = $state(true);
   let loadingMore = $state(false);
   let error = $state('');
+  // Set beside `error` when a request failed, not for client-side notices.
+  let loadFailure = $state<LoadFailure>();
   let rejectedImages = $state(0);
   $effect(() => { rejectedImages; if (error || pageError || unavailable && unavailable.readiness !== 'building') return reportError(() => client, () => predicate.query?.trim() || hostedVisualSearch ? 'search' : 'other'); });
   let pageError = $state('');
@@ -426,6 +431,7 @@
     pageAuthority = '';
     seenCursors = new Set<string>();
     error = '';
+    loadFailure = undefined;
     pageError = '';
     unavailable = undefined;
     pendingRestoration = undefined;
@@ -507,7 +513,10 @@
         // A network throw is transient: keep the cursor so a retry can
         // re-attempt the same page.
         if (cursor) pageError = message;
-        else error = message;
+        else {
+          error = message;
+          loadFailure = loadFailureFrom(cause);
+        }
         loading = false;
         loadingMore = false;
       }
@@ -538,8 +547,10 @@
             if (currentGeneration === generation && !signal.aborted) { submitted = searchSubmitted; reloadListing(); }
           }, 1000);
         }
-      } else if (response.status === 503) error = message;
-      else error = message;
+      } else {
+        error = message;
+        loadFailure = loadFailureFrom(new ExploreAPIError(response.status, responseError));
+      }
       return false;
     }
     const result = data as FileSearchResponse | PersonFileSearchResponse;
@@ -596,6 +607,7 @@
   }
   function failPaging(message: string): void {
     error = message;
+    loadFailure = undefined;
     nextCursor = undefined;
     loading = false;
     loadingMore = false;
@@ -800,6 +812,7 @@
     const selection = ++visualImageSelection;
     if (file.size > 20 * 1024 * 1024) {
       error = 'Visual query images must be 20 MiB or smaller.';
+      loadFailure = undefined;
       rejectedImages += 1;
       input.value = '';
       return;
@@ -990,7 +1003,12 @@
           {:else if error && rows.length === 0}
             <div role="row">
               <div role="gridcell" aria-colspan={columnCount}>
-                <InlineNotice message={error} actionLabel="Retry request" onaction={reloadListing} />
+                {#if loadFailure}
+                  <LoadError title={loadFailure.explained ? error : "Can't load files"} message={error} code={loadFailure.code}
+                    unreachable={loadFailure.unreachable} onretry={reloadListing} align="top" />
+                {:else}
+                  <InlineNotice message={error} actionLabel="Retry request" onaction={reloadListing} />
+                {/if}
               </div>
             </div>
           {:else if loading && rows.length === 0}

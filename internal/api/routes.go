@@ -380,6 +380,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	s.registerPersonAgendaRoutes(apiV1)
 	s.registerKataIssueRoutes(apiV1)
 	s.registerPersonBriefRoutes(apiV1)
+	s.registerPersonCardRoutes(apiV1)
 	s.registerPersonMergeRoutes(apiV1)
 	s.registerOrganizationRoutes(apiV1)
 	s.registerEmploymentRoutes(apiV1)
@@ -525,6 +526,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	s.registerCLIIdentityHumaRoutes(apiV1)
 	s.registerCLIIdentityDiscoveryRoute(apiV1)
 	s.registerCLIDedupHumaRoutes(apiV1)
+	s.registerCLIDeletionPurgeHumaRoutes(apiV1)
 	registerAPIV1RawHumaNDJSONRoute[cliRebuildFTSEvent](apiV1, "rebuildCLIFTS", http.MethodPost, "/cli/rebuild-fts", "Rebuild the CLI full-text search index", s.handleCLIRebuildFTS)
 
 	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", s.handleListMessages)
@@ -540,6 +542,9 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	s.registerCalendarControlRoute(apiV1)
 	registerAPIV1RawHumaJSONRoute[store.ChatDiscoveryPage](apiV1, "searchChats", http.MethodGet, "/conversations/search", "Find archived chats by ranked name tokens", s.handleSearchChats)
 	s.registerCalendarEventsRoute(apiV1)
+	s.registerTimelineRoute(apiV1)
+	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "listTelegramChats", http.MethodGet, "/telegram/chats", "List the Telegram chats known locally, without contacting Telegram", s.handleListTelegramChats, http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "refreshTelegramChats", http.MethodPost, strings.TrimPrefix(telegramChatsRefreshPath, "/api/v1"), "List the chats of Telegram accounts from Telegram", s.handleRefreshTelegramChats, http.StatusServiceUnavailable)
 	registerAPIV1RawHumaJSONRoute[ConversationResponse](apiV1, "getConversation", http.MethodGet, "/conversations/{id}", "Get a bounded containing conversation", s.handleGetConversation)
 	registerAPIV1RawHumaJSONRoute[AttachmentInfo](apiV1, "getAttachment", http.MethodGet, "/attachments/{id}", "Get attachment metadata", s.handleGetAttachment)
 	registerAPIV1RawHumaBinaryRoute(

@@ -258,7 +258,7 @@ func refreshDerivedDatasetsOnly(
 	}
 	exportDB := sourceSnapshot.DuckDB()
 	if recordsChanged {
-		if err := exportMailRecords(ctx, sourceSnapshot, staging.root); err != nil {
+		if err := exportMailRecords(ctx, sourceSnapshot, cacheExport{root: staging.root}); err != nil {
 			return nil, err
 		}
 	}
@@ -304,7 +304,7 @@ func refreshDerivedDatasetsOnly(
 		// it active pagination cursors — for no analytical difference.
 		return &buildResult{OutputDir: analyticsDir, IdentityOnly: true, Skipped: true}, nil
 	}
-	if repairRelated && !meetingGroupsChanged && !relatedKinds.recipients &&
+	if repairRelated && !meetingGroupsChanged && !relatedKinds.recipients && !relatedKinds.attachments &&
 		identityRevision == state.IdentityRevision &&
 		participantIdentifierRevision == state.ParticipantIdentifierRevision &&
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
@@ -312,11 +312,11 @@ func refreshDerivedDatasetsOnly(
 		conversationFingerprint == state.ConversationParticipantsFingerprint &&
 		typesFingerprint == state.ConversationTypesFingerprint &&
 		unsentFingerprint == state.UnsentFingerprint {
-		// Labels and attachment metadata do not enter relationship_activity.
+		// Labels do not enter relationship_activity or Explore group totals.
 		// Publish their child rows and marker directly, avoiding a scan of the
 		// expanded relationship population for a small metadata correction.
 		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
-			state.LastMessageID, staging.root, relatedExports); err != nil {
+			state.LastMessageID, cacheExport{root: staging.root}, relatedExports); err != nil {
 			return nil, err
 		}
 		if err := refreshRelatedCacheStats(ctx, exportDB, &state, relatedKinds); err != nil {
@@ -407,7 +407,7 @@ func refreshDerivedDatasetsOnly(
 		}
 	}
 	if repairRelated {
-		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot, state.LastMessageID, staging.root, relatedExports); err != nil {
+		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot, state.LastMessageID, cacheExport{root: staging.root}, relatedExports); err != nil {
 			return nil, err
 		}
 		if err := refreshRelatedCacheStats(ctx, exportDB, &state, relatedKinds); err != nil {
@@ -617,6 +617,8 @@ func derivedCachePublishPlan(
 		identityindex.DatasetActivity,
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
+		identityindex.DatasetExploreGroupTotals,
+		identityindex.DatasetDomainMembers,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetLogicalContributions,
 		identityindex.DatasetTemperatureContributions,

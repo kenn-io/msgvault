@@ -188,12 +188,12 @@ func (m Model) meetingListView() string {
 }
 
 func (m Model) meetingFooterView() string {
-	keys := []string{"↑/k", "↓/j", helpLabelEnter, "A source", "/ search", helpLabelMode, helpLabelHelp}
+	keys := []string{helpLabelUp, helpLabelDown, helpLabelEnter, "A source", "/ search", helpLabelMode, helpLabelHelp}
 	if m.width < 60 {
 		keys = []string{helpLabelVertical, helpLabelEnter, "/", "m", "?"}
 	}
 	if m.meetingState.level == meetingLevelDetail {
-		keys = []string{"↑/k", "↓/j", "←/h prev", "→/l next", "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
+		keys = []string{helpLabelUp, helpLabelDown, "←/h prev", "→/l next", "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
 		if m.width < 60 {
 			keys = []string{helpLabelVertical, "←/→", "/", helpLabelEsc, "?"}
 		}
@@ -225,6 +225,9 @@ func (m Model) meetingDetailLines() []string {
 	}
 	if detail.RelatedMessageID != nil {
 		lines = append(lines, fmt.Sprintf("Related message: %d", *detail.RelatedMessageID))
+	}
+	for _, id := range detail.LinkedMessageIDs {
+		lines = append(lines, fmt.Sprintf("Linked message: %d", id))
 	}
 	if len(detail.From) > 0 {
 		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(formatAddresses(detail.From)))

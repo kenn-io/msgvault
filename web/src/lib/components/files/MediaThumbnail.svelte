@@ -11,7 +11,10 @@
 
   interface Props {
     client: APIClient;
-    file: PersonFileSearchRow;
+    file: Pick<
+      PersonFileSearchRow,
+      'id' | 'filename' | 'mime_type' | 'mime_family' | 'size_bytes' | 'content_state' | 'content_available'
+    >;
   }
 
   let { client, file }: Props = $props();

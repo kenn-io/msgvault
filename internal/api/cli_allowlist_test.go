@@ -22,6 +22,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"source", "feeds", "remove", "https://example.com/feed.xml"},
 		{"source", "feeds", "sync", "--full"},
 		{"source", "github", "sync"},
+		{"source", "parcel", "sync"},
 		{"source", "caldav", "add", "work"},
 		{"source", "caldav", "sync"},
 		{"source", "caldav", "sync", "work"},
@@ -67,6 +68,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 	}
 
 	rejected := [][]string{
+		{"source", "parcel", "other"},
 		{"embeddings", "__optimize-worker", "/tmp/other.db", "1", "1"},
 		{"slack-not-a-command"},
 		// Person brief/track subcommands talk to /api/v1/people/{id}/brief* over

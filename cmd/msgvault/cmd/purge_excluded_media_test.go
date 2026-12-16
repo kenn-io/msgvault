@@ -228,6 +228,37 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	check.Equal(string(attachmentpolicy.SkipPolicyScope), reason)
 }
 
+func TestPurgeExcludedWhatsAppBridgeMedia(t *testing.T) {
+	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f.config.Matrix.Media = new(false)
+	_, err := f.store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'whatsapp', identifier = '+33600000001'`)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE attachments SET source_attachment_id = 'matrix:mxc://example.org/photo' WHERE id = ?`), f.excludedID)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(t.Context(), `UPDATE messages SET size_estimate = 100`)
+	require.NoError(t, err)
+	_, err = f.store.GetOrCreateSource(sourceTypeMatrix, "@archive:example.org")
+	require.NoError(t, err)
+	f.config.Matrix.AccountsConfig = map[string]config.MediaAccountConfig{"@archive:example.org": {Media: new(true)}}
+	run := func() {
+		command := newPurgeExcludedMediaLocalCmd(f.deps())
+		command.SetOut(&bytes.Buffer{})
+		command.SetErr(&bytes.Buffer{})
+		command.SetArgs([]string{"--yes"})
+		require.NoError(t, command.Execute())
+	}
+	run()
+	assert.Equal(t, attachmentpolicy.StateStored, f.state(t, f.excludedID), "an account override admits the file")
+	f.config.Matrix.AccountsConfig = nil
+	run()
+	assert.Equal(t, attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
+	assert.Equal(t, attachmentpolicy.StateStored, f.state(t, f.retainedID))
+	assert.FileExists(t, f.fullPath)
+	var size int64
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT m.size_estimate FROM messages m JOIN attachments a ON a.message_id = m.id WHERE a.id = ?`), f.excludedID).Scan(&size))
+	assert.Zero(t, size, "purged bridged media no longer counts toward the message size")
+}
+
 func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

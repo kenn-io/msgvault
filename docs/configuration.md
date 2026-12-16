@@ -1287,13 +1287,16 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Required when enabled: an explicit HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
-| `default_project` | `msgvault` | Existing active Kata project used for person agendas and evidence issues |
+| `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-Create the project in Kata, then configure its endpoint and credential on the
-machine running the msgvault daemon:
+On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
+running on the same computer. msgvault creates the default `msgvault` project
+when it first connects if it does not exist. Other projects must already exist.
+On Windows, enter the address and API key. For a configured address, create the
+project in Kata first, then configure the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1310,8 +1313,12 @@ replacement key in the same save. For containers on a trusted private network,
 set `endpoint = "http://kata:7777"` and `trust_private_network = true`; keep in
 mind that this sends traffic, including your API key, in plaintext over that
 network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
-Kata does not use local endpoint discovery, and `[integrations.tasks]` does not
-configure person agendas.
+Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
+environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
+`kata.db` in `KATA_HOME`. If Kata was launched with different environment
+variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
+and an API key if Kata uses auth tokens.
+`[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
 `msgvault.person` stores the person's canonical vCard UID rather than their
@@ -1340,7 +1347,7 @@ configured remote server.
 | `builder_memory_limit` | Adaptive | DuckDB buffer-manager budget for cache builds; an explicit value such as `16GiB` or `512MiB` replaces the adaptive default. Total process memory can exceed it |
 | `builder_threads` | min(CPUs, 2) | Maximum DuckDB threads for cache builds; SQLite scanner builds use one worker. Zero keeps the default |
 | `builder_temp_limit` | `32GB` | Maximum spill-to-disk size for cache builds |
-| `query_memory_limit` | `512MB` | DuckDB memory limit for daemon aggregate queries; raise it on a large archive |
+| `query_memory_limit` | Adaptive | DuckDB memory limit for daemon aggregate queries; an explicit value replaces the adaptive default |
 | `query_threads` | min(CPUs, 4) | DuckDB threads for daemon aggregate queries; zero keeps the default |
 | `query_temp_limit` | `2GB` | Maximum spill-to-disk size for daemon aggregate queries; a query that spills past it fails with a DuckDB out-of-memory error |
 
@@ -1363,6 +1370,12 @@ cgroup v2 ancestor limits. If host memory cannot be detected, it falls back to
 `2GB` while keeping any lower headroom already detected. The `256MiB` floor is
 an attempt budget and can exceed available memory on an exhausted host. Setting
 `builder_memory_limit` explicitly skips memory detection.
+
+Daemon aggregate queries size `query_memory_limit` the same way, from the
+memory available when the query engine opens, with the same Linux container
+rules and `2GB` fallback, but its floor is `512MB`. Setting
+`query_memory_limit` explicitly skips memory detection. Raw SQL requests that
+open their own engine stay at `512MB` unless `query_memory_limit` is set.
 
 Start with the builder defaults, including at most two threads. More threads can
 increase peak memory use. DuckDB's memory budget covers only its
@@ -1775,6 +1788,7 @@ media = true                      # download attachment bytes
 media_scope = "all"               # all, direct, or none
 media_max_participants = 20       # skip media from larger rooms; 0 = no cap
 max_media_mb = 250                # per-file download cap (MiB)
+whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 
 # [matrix.accounts_config."@archive:example.org"]
 # media = false
@@ -1792,6 +1806,7 @@ max_media_mb = 250                # per-file download cap (MiB)
 | `media_max_participants` | `20` | Skip media from rooms above this many joined members; `0` = no cap |
 | `max_media_mb` | `250` | Per-file download cap in MiB |
 | `accounts_config` | — | Per-user-ID `media` and `max_media_mb` overrides |
+| `whatsapp_bridge_db` | — | SQLite database of a local mautrix-whatsapp bridge; its portal rooms are archived into native `whatsapp` sources instead of as Matrix rooms (see [Matrix](/docs/usage/matrix/#whatsapp-through-mautrix-whatsapp)) |
 
 ### `[telegram]`
 
@@ -1806,7 +1821,7 @@ enabled = true              # gate for the daemon schedule
 schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
-channels = false    # also sync broadcast channels
+channels = false    # with empty chats, also sync broadcast channels
 ```
 
 | Key | Default | Description |
@@ -1815,9 +1830,10 @@ channels = false    # also sync broadcast channels
 | `schedule` | — | Cron expression used by `msgvault serve` |
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
-| `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
+| `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
 
-`msgvault list-telegram-chats` shows the keys.
+`msgvault list-telegram-chats` shows the keys. **Settings > Sources >
+Telegram** in the Web UI edits the same keys and lists the chats to choose.
 
 ### `[beeper]`
 
@@ -2223,6 +2239,18 @@ To also archive media where other accounts tag this account, set
 `instagram_mentions` source with the same identifier, and when the profile has
 a schedule, the scheduler job is `instagram_mentions:<source-identifier>`. See
 [Archive media that tags the account](usage/instagram-comments.md#archive-media-that-tags-the-account).
+
+### `[parcel]` {#parcel}
+
+Configure read-only delivery polling. See [Parcel deliveries](usage/parcel.md) for setup and limits.
+
+```toml
+[parcel]
+enabled = true
+account_email = "you@example.com"
+schedule = "0 * * * *"
+api_key_file = "parcel-key" # or api_key_env = "NAME"
+```
 
 ### `[github]` {#github}
 

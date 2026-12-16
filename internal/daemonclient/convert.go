@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -426,12 +427,22 @@ func queryAddressesFromGenerated(addresses []generated.Address) []query.Address 
 	return out
 }
 
+func importedRecordsFromGenerated(records []generated.ImportedRecord) []mailrecords.ImportedRecord {
+	var result []mailrecords.ImportedRecord
+	for _, record := range records {
+		result = append(result, mailrecords.ImportedRecord{Type: string(record.Type), Fields: record.Fields})
+	}
+	return result
+}
+
 func cliMessageDetailFromGenerated(resp *generated.GetCLIMessageResponse) *query.MessageDetail {
 	if resp == nil {
 		return &query.MessageDetail{}
 	}
 	return &query.MessageDetail{
 		RelatedMessageID:     resp.RelatedMessageID,
+		ImportedRecords:      importedRecordsFromGenerated(resp.ImportedRecords),
+		LinkedMessageIDs:     resp.LinkedMessageIds,
 		ID:                   resp.ID,
 		SenderAuth:           senderAuthFromGenerated(resp.SenderAuth),
 		Readout:              senderClassFromGenerated(resp.SenderClass, resp.SenderClassBasis, resp.SenderRelationship),
@@ -845,6 +856,66 @@ func cliDeleteDedupedExecuteFromGenerated(
 		Deleted:    resp.Deleted,
 		BatchCount: resp.BatchCount,
 		BackupPath: stringValue(resp.BackupPath),
+	}
+}
+
+func cliDeletionPurgePlanBodyFromRequest(req CLIDeletionPurgeRequest) *generated.PlanCLIDeletionPurgeBody {
+	body := &generated.PlanCLIDeletionPurgeBody{
+		Labels:     append([]string(nil), req.Labels...),
+		MessageIds: append([]int64(nil), req.MessageIDs...),
+	}
+	if req.SourceID > 0 {
+		sourceID := req.SourceID
+		body.SourceID = &sourceID
+	}
+	return body
+}
+
+func cliDeletionPurgeExecuteBodyFromRequest(req CLIDeletionPurgeRequest) *generated.ExecuteCLIDeletionPurgeBody {
+	includeSynced := req.IncludeSynced
+	noBackup := req.NoBackup
+	body := &generated.ExecuteCLIDeletionPurgeBody{
+		Labels:         append([]string(nil), req.Labels...),
+		MessageIds:     append([]int64(nil), req.MessageIDs...),
+		IncludeSynced:  &includeSynced,
+		NoBackup:       &noBackup,
+		ExpectedDigest: optionalString(req.ExpectedDigest),
+	}
+	if req.SourceID > 0 {
+		sourceID := req.SourceID
+		body.SourceID = &sourceID
+	}
+	if req.ExpectedTotal != nil {
+		total := *req.ExpectedTotal
+		body.ExpectedTotal = &total
+	}
+	return body
+}
+
+func cliDeletionPurgePlanFromGenerated(resp *generated.PlanCLIDeletionPurgeResponse) *CLIDeletionPurgePlan {
+	if resp == nil {
+		return &CLIDeletionPurgePlan{Sources: []CLIDeletionPurgeSource{}}
+	}
+	return &CLIDeletionPurgePlan{
+		Labels:            append([]string(nil), resp.Labels...),
+		Total:             resp.Total,
+		EstimatedBytes:    resp.EstimatedBytes,
+		MissingIDs:        int64Value(resp.MissingIds),
+		SyncedActiveCount: int64Value(resp.SyncedActiveCount),
+		Sources:           append([]CLIDeletionPurgeSource{}, resp.Sources...),
+		Digest:            resp.Digest,
+	}
+}
+
+func cliDeletionPurgeExecuteFromGenerated(resp *generated.ExecuteCLIDeletionPurgeResponse) *CLIDeletionPurgeExecute {
+	if resp == nil {
+		return &CLIDeletionPurgeExecute{}
+	}
+	return &CLIDeletionPurgeExecute{
+		Deleted:           resp.Deleted,
+		BackupPath:        stringValue(resp.BackupPath),
+		RemovedLooseBlobs: int(resp.RemovedLooseBlobs),
+		LooseSweepError:   stringValue(resp.LooseSweepError),
 	}
 }
 

@@ -12,25 +12,8 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/kit/backup"
+	"go.kenn.io/msgvault/internal/store"
 )
-
-// contentBearing and thumbBearing select attachment rows whose bytes live
-// in the local attachments tree. The archive names archived bytes by hash
-// and refuses a stored row or thumbnail path without one, so a hashless
-// storage_path is a source locator with no bytes to capture (see
-// store.enforceAttachmentBytesHash). Only genuine URL schemes are excluded — a
-// local namespaced path is free to start with "http" (an importer may use
-// an "http-cache/" namespace), so the patterns must match the "://"
-// separator, not the bare prefix.
-const contentBearing = `content_hash IS NOT NULL AND content_hash != ''
-	AND storage_path IS NOT NULL AND storage_path != ''
-	AND storage_path NOT LIKE 'http://%'
-	AND storage_path NOT LIKE 'https://%'`
-
-const thumbBearing = `thumbnail_hash IS NOT NULL AND thumbnail_hash != ''
-	AND thumbnail_path IS NOT NULL AND thumbnail_path != ''
-	AND thumbnail_path NOT LIKE 'http://%'
-	AND thumbnail_path NOT LIKE 'https://%'`
 
 // attachmentBlobsQuery counts the distinct content-bearing hashes reachable
 // from the archive with thumbnails included: exactly the population
@@ -38,9 +21,9 @@ const thumbBearing = `thumbnail_hash IS NOT NULL AND thumbnail_hash != ''
 // a thumbnail hash that also appears as a content hash, so this count always
 // equals len(ContentInfo.Refs) and the manifest's attachments.blobs.
 const attachmentBlobsQuery = `SELECT COUNT(*) FROM (
-	SELECT content_hash AS h FROM attachments WHERE ` + contentBearing + `
+	SELECT content_hash AS h FROM attachments WHERE ` + store.ContentBearingAttachmentPredicate + `
 	UNION
-	SELECT thumbnail_hash AS h FROM attachments WHERE ` + thumbBearing + `
+	SELECT thumbnail_hash AS h FROM attachments WHERE ` + store.ThumbnailBearingAttachmentPredicate + `
 )`
 
 // Stats is msgvault's manifest stats payload (moved from backup.ManifestStats;
@@ -138,7 +121,7 @@ type frozenView struct{ tx *sql.Tx }
 // namespace paths rather than use the plain "<aa>/<hash>" layout.
 func (v *frozenView) ContentInfo(ctx context.Context) (*backup.ContentInfo, error) {
 	rows, err := v.tx.QueryContext(ctx,
-		"SELECT content_hash, COALESCE(MAX(size), -1), MIN(storage_path) FROM attachments WHERE "+contentBearing+
+		"SELECT content_hash, COALESCE(MAX(size), -1), MIN(storage_path) FROM attachments WHERE "+store.ContentBearingAttachmentPredicate+
 			" GROUP BY content_hash ORDER BY MIN(id)")
 	if err != nil {
 		return nil, fmt.Errorf("backupapp: attachment locator query: %w", err)
@@ -159,7 +142,7 @@ func (v *frozenView) ContentInfo(ctx context.Context) (*backup.ContentInfo, erro
 	}
 
 	thumbRows, err := v.tx.QueryContext(ctx,
-		"SELECT thumbnail_hash, MIN(thumbnail_path) FROM attachments WHERE "+thumbBearing+
+		"SELECT thumbnail_hash, MIN(thumbnail_path) FROM attachments WHERE "+store.ThumbnailBearingAttachmentPredicate+
 			" GROUP BY thumbnail_hash ORDER BY MIN(id)")
 	if err != nil {
 		return nil, fmt.Errorf("backupapp: thumbnail locator query: %w", err)
@@ -203,10 +186,10 @@ func (v *frozenView) ContentInfo(ctx context.Context) (*backup.ContentInfo, erro
 func (v *frozenView) hasNonCanonicalAttachmentPaths(ctx context.Context) (bool, error) {
 	var found bool
 	err := v.tx.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM attachments WHERE `+contentBearing+`
+		SELECT 1 FROM attachments WHERE `+store.ContentBearingAttachmentPredicate+`
 		  AND storage_path != substr(content_hash, 1, 2) || '/' || content_hash
 		UNION ALL
-		SELECT 1 FROM attachments WHERE `+thumbBearing+`
+		SELECT 1 FROM attachments WHERE `+store.ThumbnailBearingAttachmentPredicate+`
 		  AND thumbnail_path != substr(thumbnail_hash, 1, 2) || '/' || thumbnail_hash
 	)`).Scan(&found)
 	if err != nil {
@@ -239,8 +222,8 @@ func (a *App) RestoredStats(ctx context.Context, db *sql.DB) (jsontext.Value, er
 func (a *App) RestoredContentPaths(ctx context.Context, db *sql.DB) (map[string][]string, error) {
 	// UNION deduplicates repeated (hash, path) rows across attachments.
 	rows, err := db.QueryContext(ctx,
-		"SELECT content_hash, storage_path FROM attachments WHERE "+contentBearing+
-			" UNION SELECT thumbnail_hash, thumbnail_path FROM attachments WHERE "+thumbBearing)
+		"SELECT content_hash, storage_path FROM attachments WHERE "+store.ContentBearingAttachmentPredicate+
+			" UNION SELECT thumbnail_hash, thumbnail_path FROM attachments WHERE "+store.ThumbnailBearingAttachmentPredicate)
 	if err != nil {
 		return nil, fmt.Errorf("backupapp: attachment path query: %w", err)
 	}

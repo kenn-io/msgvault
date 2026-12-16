@@ -197,6 +197,34 @@ func seededMutationService(t *testing.T, fixture *mutationFixture) (*Service, *s
 	return service, st, personID, book
 }
 
+func TestPublishedLegacyGroupRejectsWrites(t *testing.T) {
+	for _, operation := range []string{"update", "unpublish"} {
+		t.Run(operation, func(t *testing.T) {
+			fixture := &mutationFixture{}
+			service, st, personID, book := seededMutationService(t, fixture)
+			require.NoError(t, service.PublishPerson(t.Context(), personID))
+			group := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n")
+			fixture.body = group
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET remote_body = ? WHERE address_book_id = ?`), group, book.ID)
+			require.NoError(t, err)
+			puts, deletes := fixture.puts, fixture.deletes
+			if operation == "update" {
+				addProjectedEmail(t, st, personID)
+				err = service.PublishPerson(t.Context(), personID)
+			} else {
+				err = service.UnpublishPerson(t.Context(), personID)
+			}
+			require.ErrorIs(t, err, ErrGroupCard)
+			assert.Equal(t, puts, fixture.puts)
+			assert.Equal(t, deletes, fixture.deletes)
+			assert.Equal(t, group, fixture.body)
+			publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			require.NoError(t, err)
+			assert.Empty(t, publication.PendingOperation)
+		})
+	}
+}
+
 func TestPublishPersonCreatesConditionallyAndCommitsCanonicalCard(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

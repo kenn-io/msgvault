@@ -44,8 +44,10 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						saved.Vector.Backend = running.Vector.Backend
 						saved.Vector.SkipExtensionCreate = running.Vector.SkipExtensionCreate
 						published, ok := api.PublishedVectorConfig(cmd.Context())
-						// Adopt settings the daemon applied from the shared choice.
-						if ok && published.Enabled && !saved.Vector.TextProviderConfigured() {
+						// Adopt a migration candidate or settings applied from the shared choice.
+						if ok && api.ExplicitVectorConfig(cmd.Context()) {
+							saved.Vector = published
+						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}

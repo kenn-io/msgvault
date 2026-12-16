@@ -12,11 +12,14 @@
     filters,
     onChange,
     showSingleMailbox = false,
+    showLabel = true,
   }: {
     client: APIClient;
     filters: ExploreFilter[];
     onChange: (filters: ExploreFilter[]) => void;
     showSingleMailbox?: boolean;
+    /** False shows the bare picker, always, to stand in for a heading. */
+    showLabel?: boolean;
   } = $props();
   type Option = { value: string; label: string; sourceID: string };
 
@@ -36,6 +39,7 @@
   let requested = $state<number[]>([]);
   let repairError = $state('');
   let retryRepair: (id: number) => void = () => {};
+  let reread: () => void = () => {};
   let unavailable = $state(false);
   let retrying = $state(false);
   const selected = $derived(filters.find((f) => f.dimension === 'account')?.values[0] ?? '');
@@ -183,6 +187,7 @@
         }
       });
     };
+    reread = load;
     loading = true;
     error = '';
     load();
@@ -193,16 +198,27 @@
     };
   });
 
+  // A sync can add an account at any time, so opening the picker reads the
+  // catalog again.
+  function rereadOnOpen(event: Event): void {
+    const trigger = (event.target as Element).closest('[aria-haspopup="listbox"]');
+    if (!trigger) return;
+    // An open list owns its keys.
+    if (event.type !== 'pointerdown' && trigger.getAttribute('aria-expanded') === 'true') return;
+    if (event instanceof KeyboardEvent && !['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    reread();
+  }
+
   function select(value: string): void {
     const other = filters.filter((f) => f.dimension !== 'account');
     onChange(value ? [...other, { dimension: 'account', values: [value] }] : other);
   }
 </script>
 
-{#if options.length > 0 || selected || error || unavailable || pending.length > 0}
+{#if !showLabel || options.length > 0 || selected || error || unavailable || pending.length > 0}
   <div class="account-filter">
-    <label>
-      <span>Account:</span>
+    <label onpointerdown={rereadOnOpen} onkeydowncapture={rereadOnOpen}>
+      {#if showLabel}<span>Account:</span>{/if}
       <SelectDropdown title="Account" options={visibleOptions} value={selected} disabled={loading} onchange={select} />
     </label>
     {#if error}<span role="alert">{error}</span>{/if}

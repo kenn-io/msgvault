@@ -4,6 +4,7 @@
 import type { AttachmentInfo } from "./attachmentInfo";
 import type { CalendarProjection } from "./calendarProjection";
 import type { ConversationParticipant } from "./conversationParticipant";
+import type { ImportedRecord } from "./importedRecord";
 import type { MessageDetailSenderClass } from "./messageDetailSenderClass";
 import type { MessageDetailSenderClassBasis } from "./messageDetailSenderClassBasis";
 import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelationship";
@@ -34,8 +35,12 @@ export interface MessageDetail {
   has_attachments: boolean;
   hidden_text_present: boolean;
   id: number;
+  /** Explicit transactional claims supplied with an imported message */
+  imported_records?: ImportedRecord[];
   is_from_me?: boolean;
   labels: string[];
+  /** Visible messages explicitly linked from either side of an import */
+  linked_message_ids?: number[];
   message_type?: string;
   related_message_id?: number;
   sender_auth?: SenderAuthVerdict;

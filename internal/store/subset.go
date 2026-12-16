@@ -30,6 +30,7 @@ type CopyResult struct {
 	Employments               int64
 	PersonMergePackets        int64
 	OmittedPersonMergePackets int64
+	OmittedAttachmentFiles    int64
 	DBSize                    int64
 	Elapsed                   time.Duration
 }
@@ -48,9 +49,11 @@ type CopySubsetOptions struct {
 	IncludeVCardResources bool
 }
 
-// CopySubset copies rowCount most recent messages (and all referenced
-// data) from srcDBPath into a new database in dstDir. The destination
-// schema is initialized using the embedded store schema.
+// CopySubset copies rowCount most recent messages (and all referenced database
+// records) from srcDBPath into a new database in dstDir. The destination
+// schema is initialized using the embedded store schema. Attachment metadata
+// is copied, but files in the source attachment store are not; the result
+// reports the distinct local files referenced by the selected messages.
 //
 // Identity policy: subsets are documented for sharing, so by default the
 // participant boundary is message-derived — no participant, identifier,
@@ -330,6 +333,16 @@ func CopySubsetWithOptions(
 		cleanup()
 		return nil, fmt.Errorf("reconcile copied subset derived data: %w", err)
 	}
+	// InitSchemaContext runs the attachment migration that restores hashes for
+	// legacy content-addressed aliases. Count after that normalization so the
+	// summary covers every local file the destination now references.
+	if result.OmittedAttachmentFiles, err = countOmittedAttachmentFiles(
+		ctx, normalized.DB(),
+	); err != nil {
+		_ = normalized.Close()
+		cleanup()
+		return nil, fmt.Errorf("count omitted attachment files: %w", err)
+	}
 	// The copy bypassed UpsertMessage, which queues chats for the member
 	// projection, and schema creation ledgered the rebuild while empty.
 	if err := normalized.rebuildChatMembersContext(ctx); err != nil {
@@ -358,6 +371,20 @@ func CopySubsetWithOptions(
 
 	result.Elapsed = time.Since(start)
 	return result, nil
+}
+
+func countOmittedAttachmentFiles(ctx context.Context, db *sql.DB) (int64, error) {
+	var count int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+		SELECT content_hash AS h FROM attachments
+		WHERE `+ContentBearingAttachmentPredicate+`
+		UNION
+		SELECT thumbnail_hash AS h FROM attachments
+		WHERE `+ThumbnailBearingAttachmentPredicate+`
+	)`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // verifyForeignKeys runs PRAGMA foreign_key_check and returns an error
@@ -942,13 +969,15 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("copy message_raw: %w", err)
 	}
 
-	present, err := sourceTableExists(ctx, tx, "email_link_keys")
-	if err != nil {
-		return nil, fmt.Errorf("check email_link_keys: %w", err)
-	}
-	if present {
-		if _, err := copyByName(ctx, tx, "email_link_keys", `message_id IN (SELECT id FROM selected_messages)`); err != nil {
-			return nil, fmt.Errorf("copy email_link_keys: %w", err)
+	for _, table := range []string{"email_link_keys", "import_message_links"} {
+		present, err := sourceTableExists(ctx, tx, table)
+		if err != nil {
+			return nil, fmt.Errorf("check %s: %w", table, err)
+		}
+		if present {
+			if _, err := copyByName(ctx, tx, table, `message_id IN (SELECT id FROM selected_messages)`); err != nil {
+				return nil, fmt.Errorf("copy %s: %w", table, err)
+			}
 		}
 	}
 

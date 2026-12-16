@@ -185,17 +185,19 @@ GROUP BY canonical_id, event_date
 ORDER BY canonical_id, event_date`
 }
 
+// Daily rows can arrive in different orders after an append or a repair.
+// Sum floating-point terms in date order so rounding cannot break score ties.
 func relationshipTemperatureCTEs(effectiveAt time.Time) string {
 	effectiveDate := effectiveAt.UTC().Format(time.DateOnly)
 	return fmt.Sprintf(`
 , current_signals AS (
 	SELECT canonical_id,
 	       sum(exp(-%[1]g * date_diff('day', event_date, DATE '%[2]s'))
-	           * ln(1 + sent_count))::DOUBLE AS sent_signal,
+	           * ln(1 + sent_count) ORDER BY event_date)::DOUBLE AS sent_signal,
 	       sum(exp(-%[1]g * date_diff('day', event_date, DATE '%[2]s'))
-	           * received_count)::DOUBLE AS received_volume,
+	           * received_count ORDER BY event_date)::DOUBLE AS received_volume,
 	       sum(exp(-%[1]g * date_diff('day', event_date, DATE '%[2]s'))
-	           * meeting_count)::DOUBLE AS meeting_signal,
+	           * meeting_count ORDER BY event_date)::DOUBLE AS meeting_signal,
 	       bit_count(bit_or(modality_mask))::INTEGER AS modalities
 	FROM %[3]s
 	GROUP BY canonical_id
@@ -222,7 +224,7 @@ func relationshipTemperatureCTEs(effectiveAt time.Time) string {
 	FROM current_windowed w CROSS JOIN current_distinct d
 ), annual_signals AS (
 	SELECT canonical_id, year(event_date)::INTEGER AS score_year,
-	       sum(ln(1 + sent_count))::DOUBLE AS sent_signal,
+	       sum(ln(1 + sent_count) ORDER BY event_date)::DOUBLE AS sent_signal,
 	       sum(received_count)::DOUBLE AS received_volume,
 	       sum(meeting_count)::DOUBLE AS meeting_signal,
 	       bit_count(bit_or(modality_mask))::INTEGER AS modalities

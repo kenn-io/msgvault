@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
@@ -134,6 +136,7 @@ type SourceStatus struct {
 	LastSuccessfulSync    *SyncRunStatus `json:"last_successful_sync"`
 	CanSync               bool           `json:"can_sync"`
 	SyncUnavailableReason string         `json:"sync_unavailable_reason,omitempty"`
+	SyncUnavailableHint   string         `json:"sync_unavailable_hint,omitempty"`
 	Scheduled             bool           `json:"scheduled"`
 	Schedule              string         `json:"schedule,omitempty"`
 	NextSyncAt            *string        `json:"next_sync_at"`
@@ -271,10 +274,16 @@ type HealthResponse struct {
 	// /api/v1/health so remote CLI clients can refuse a major-version mismatch
 	// before issuing commands. Omitted on the public unauthenticated /health.
 	APISchemaVersion string `json:"api_schema_version,omitempty"`
-	// FailingSources lists sources whose last syncs all failed, with the
-	// last error. Only full API-key callers on /api/v1/health receive it;
+	// FailingSources lists scheduled sources whose last syncs all failed, with
+	// the last error. Only full API-key callers on /api/v1/health receive it;
 	// everyone else sees status "degraded" without source identifiers.
 	FailingSources []FailingSourceHealth `json:"failing_sources,omitempty"`
+	// AttentionSources lists active sources that cannot be scheduled and need
+	// operator action (such as re-anchoring or marking history-only). Only full
+	// API-key callers on /api/v1/health receive it; everyone else sees status
+	// "needs_attention" (or "degraded" when another source is failing) without
+	// source identifiers.
+	AttentionSources []AttentionSourceHealth `json:"attention_sources,omitempty"`
 }
 
 // FailingSourceHealth is one source that has failed its recent syncs in a row.
@@ -285,6 +294,20 @@ type FailingSourceHealth struct {
 	FailingSince        time.Time  `json:"failing_since"`
 	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
 	LastError           string     `json:"last_error"`
+}
+
+// AttentionSourceHealth is one active source that cannot be scheduled and
+// requires operator action.
+type AttentionSourceHealth struct {
+	SourceID            int64      `json:"source_id"`
+	SourceType          string     `json:"source_type"`
+	Identifier          string     `json:"identifier"`
+	Reason              string     `json:"reason"`
+	Hint                string     `json:"hint,omitempty"`
+	ConsecutiveFailures int        `json:"consecutive_failures,omitzero"`
+	FailingSince        *time.Time `json:"failing_since,omitempty"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error,omitempty"`
 }
 
 type MessageListResponse struct {
@@ -388,8 +411,10 @@ type MessageDetail struct {
 	MessageSummary
 	senderclass.Readout
 
-	SourceConversationID string                    `json:"source_conversation_id,omitempty"`
-	SourceProvenance     *SourceProvenanceResponse `json:"source_provenance,omitempty"`
+	SourceConversationID string                       `json:"source_conversation_id,omitempty"`
+	SourceProvenance     *SourceProvenanceResponse    `json:"source_provenance,omitempty"`
+	ImportedRecords      []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
+	LinkedMessageIDs     []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
@@ -672,9 +697,11 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	}
 
 	return MessageDetail{
-		RelatedMessageID:     qMsg.RelatedMessageID,
 		SourceConversationID: qMsg.SourceConversationID,
 		SourceProvenance:     sourceProvenanceResponse(qMsg.SourceProvenance),
+		ImportedRecords:      qMsg.ImportedRecords,
+		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		RelatedMessageID:     qMsg.RelatedMessageID,
 		ConversationTitle:    qMsg.ConversationTitle,
 		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
@@ -937,9 +964,11 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.maskStoreMessage(r, msg)
 	detail := MessageDetail{
-		RelatedMessageID:     msg.RelatedMessageID,
 		SourceConversationID: msg.SourceConversationID,
 		SourceProvenance:     sourceProvenanceResponse(msg.SourceProvenance),
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		RelatedMessageID:     msg.RelatedMessageID,
 		MessageSummary:       toMessageSummary(*msg),
 		ConversationTitle:    msg.ConversationTitle,
 		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
@@ -2212,7 +2241,7 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	failing := s.listFailingSources()
+	failing := s.syncAlertSnapshot().Failing
 	statuses := make([]SourceStatus, 0, len(sources))
 	for _, source := range sources {
 		if r.Context().Err() != nil {
@@ -2316,19 +2345,24 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		case sourceScheduleNonSchedulable:
 		}
 	}
+	configFilterReason := s.cfg.SourceFilterReason(source.SourceType, source.Identifier)
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
+	case source.MergedIntoSourceID != 0:
+		clearScheduledStatus(&status)
+		status.SyncUnavailableReason = "source_not_schedulable"
+	case source.HistoryOnly:
+		clearScheduledStatus(&status)
+		status.SyncUnavailableReason = "history_only"
 	case source.ReanchorRequired:
-		status.Scheduled = false
-		status.Schedule = ""
-		status.NextSyncAt = nil
-		status.SchedulerLastError = ""
-		status.SchedulerQueued = false
-		status.SchedulerQueuedAt = nil
-		status.SchedulerPending = false
-		status.SchedulerStartedAt = nil
-		status.SyncUnavailableReason = "reanchor_required"
+		clearScheduledStatus(&status)
+		status.SyncUnavailableReason = syncalert.AttentionReasonReanchorRequired
+		status.SyncUnavailableHint = syncalert.ReanchorHint(source.ID, source.Identifier)
+	case configFilterReason != "":
+		clearScheduledStatus(&status)
+		status.SyncUnavailableReason = configFilterReason
+		status.SyncUnavailableHint = syncalert.ConfigFilterHint(source.ID, source.SourceType, source.Identifier, configFilterReason)
 	case status.ActiveSync != nil:
 		status.SyncUnavailableReason = "sync_already_running"
 	case schedulerRunning || status.SchedulerQueued || status.SchedulerPending:
@@ -2401,6 +2435,17 @@ func applyFailingSource(status *SourceStatus, failing []syncalert.Source) {
 			return
 		}
 	}
+}
+
+func clearScheduledStatus(status *SourceStatus) {
+	status.Scheduled = false
+	status.Schedule = ""
+	status.NextSyncAt = nil
+	status.SchedulerLastError = ""
+	status.SchedulerQueued = false
+	status.SchedulerQueuedAt = nil
+	status.SchedulerPending = false
+	status.SchedulerStartedAt = nil
 }
 
 // applyGenericJobStatus populates status.Scheduled/Schedule/SchedulerLastError/
@@ -2543,9 +2588,19 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, src := range beeperSources {
 					if src.Identifier == account || (src.Alias != "" && strings.EqualFold(src.Alias, account)) {
+						if src.HistoryOnly {
+							writeError(w, http.StatusConflict, "history_only",
+								fmt.Sprintf("Beeper source %d is history-only; run 'msgvault update-account --source-id %d --history-only=false' to resume syncing", src.ID, src.ID))
+							return
+						}
 						if src.ReanchorRequired {
-							writeError(w, http.StatusConflict, "reanchor_required",
-								"Beeper source requires re-anchor; run 'msgvault sync-beeper reanchor --account "+src.Identifier+"'")
+							writeError(w, http.StatusConflict, syncalert.AttentionReasonReanchorRequired,
+								"Beeper source requires re-anchor. "+syncalert.ReanchorHint(src.ID, src.Identifier))
+							return
+						}
+						if filterReason := s.cfg.SourceFilterReason(src.SourceType, src.Identifier); filterReason != "" {
+							writeError(w, http.StatusConflict, filterReason,
+								syncalert.ConfigFilterHint(src.ID, src.SourceType, src.Identifier, filterReason))
 							return
 						}
 						break
@@ -2741,7 +2796,10 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_email", "Email is required")
 		return
 	}
-	if !strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".") {
+	// An IMAP account is registered under its server URL, whose host needs no dot.
+	imapConfig, imapErr := imapclient.ParseIdentifier(req.Email)
+	isIMAP := imapErr == nil && imapConfig.Host != "" && imapConfig.Username != ""
+	if !isIMAP && (!strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".")) {
 		writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
 		return
 	}

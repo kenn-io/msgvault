@@ -45,7 +45,7 @@ function isSearchMode(value: unknown): value is ArchiveSearchMode {
 }
 
 function isPresentation(value: unknown): value is ArchivePresentation {
-  return value === 'table' || value === 'timeline' || value === 'files';
+  return value === 'table' || value === 'timeline' || value === 'files' || value === 'conversations';
 }
 
 function stringOrNull(value: unknown, fallback: string | null): string | null {

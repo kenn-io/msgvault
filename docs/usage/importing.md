@@ -463,8 +463,8 @@ identical MIME copies; if an earlier release's interrupted ZIP import is
 followed by a changed ZIP, rerun once with `--no-resume`.
 Apple Mail (EMLX) imports always revisit every file and rely on file receipts
 rather than a checkpoint position to skip completed work. To discard saved
-progress and start fresh, pass `--no-resume`. You can also import `.mbox` and
-`.pst` files from the browser under **Sources → Add source… → Import a mail
+progress and start fresh, pass `--no-resume`. You can also import `.mbox`,
+`.pst`, and `.zip` files from the browser under **Sources → Add source… → Import a mail
 file** (including **Look in Downloads**); see
 [Web UI Sources](../web-ui.md#sources-and-sync-status).
 

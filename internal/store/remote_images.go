@@ -55,7 +55,7 @@ func (s *Store) MessageRemoteImagesContext(ctx context.Context, messageID int64)
 }
 
 // RecomputeRemoteImageAttachmentStatsContext retains expected MIME occurrences
-// while the acquisition ledger still requires them to be saved.
+// while repair is pending or the last MIME repair was inconclusive.
 func (s *Store) RecomputeRemoteImageAttachmentStatsContext(ctx context.Context, messageID int64) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.requireSyncMessageSourceTx(tx, messageID); err != nil {
@@ -70,12 +70,18 @@ func (s *Store) RecomputeRemoteImageAttachmentStatsContext(ctx context.Context, 
 			return err
 		}
 		// Use the same latest-outcome and completed-incremental boundary as
-		// ListUnresolvedSyncItemErrors. Image-only debt does not retain MIME counts.
+		// ListUnresolvedSyncItemErrors. Inconclusive MIME repair survives that
+		// boundary and is superseded only by a later attachment repair outcome.
 		var pending bool
 		if err := q.QueryRow(`SELECT EXISTS (
 			SELECT 1 FROM sync_run_items WHERE id = (`+latestSyncItemIDsQuery(true)+`)
 			AND status = 'error' AND error_kind IN ('attachment_error', 'attachment_remote_image_error')
-		)`, sourceID, sourceMessageID, sourceID, "incremental").Scan(&pending); err != nil {
+		) OR EXISTS (
+			SELECT 1 FROM messages m JOIN sync_run_items item ON item.id = (
+				`+latestMessageAttachmentRepairQuery+`
+			) WHERE m.id = ? AND item.status = ?
+		)`, sourceID, sourceMessageID, sourceID, "incremental",
+			messageID, SyncRunItemStatusSkipped).Scan(&pending); err != nil {
 			return err
 		}
 		if pending {

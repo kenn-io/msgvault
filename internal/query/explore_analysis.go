@@ -8,8 +8,52 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/civil"
+	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
 )
+
+type civilDayCorrection struct {
+	start, end time.Time
+	date       string
+}
+
+// exploreCivilDayCorrections identifies the portions of repeated local dates
+// that belong to the following civil day under Kit's half-open boundaries.
+func exploreCivilDayCorrections(loc *time.Location, first, last time.Time) []civilDayCorrection {
+	var result []civilDayCorrection
+	cursor := first
+	if start, _ := cursor.In(loc).ZoneBounds(); !start.IsZero() {
+		cursor = start.Add(-time.Nanosecond)
+	}
+	for !cursor.After(last) {
+		_, transition := cursor.In(loc).ZoneBounds()
+		if transition.IsZero() || !transition.After(cursor) || transition.After(last) {
+			break
+		}
+		before := civil.DateOf(transition.Add(-time.Nanosecond).In(loc))
+		after := civil.DateOf(transition.In(loc))
+		if after.Before(before) {
+			start, end, ok := civiltime.DayBounds(before, loc)
+			if ok {
+				result = append(result, civilDayCorrection{start.UTC(), end.UTC(), before.String()})
+			}
+		}
+		cursor = transition
+	}
+	return result
+}
+
+func civilDaySQL(rendered string, corrections []civilDayCorrection) string {
+	if len(corrections) == 0 {
+		return rendered
+	}
+	var cases strings.Builder
+	for _, c := range corrections {
+		fmt.Fprintf(&cases, " WHEN occurred_at >= TIMESTAMP '%s' AND occurred_at < TIMESTAMP '%s' THEN '%s'", c.start.Format("2006-01-02 15:04:05"), c.end.Format("2006-01-02 15:04:05"), c.date)
+	}
+	return "CASE" + cases.String() + " ELSE " + rendered + " END"
+}
 
 // analyticalGroupPageSQL resolves optional labels after grouping and pagination.
 func analyticalGroupPageSQL(pageLabel, order, extra string) string {
@@ -28,6 +72,10 @@ FROM counted ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 const maxExploreFilesLimit = 100
 
 func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRequest) (*ExploreGroupResponse, error) {
+	return e.exploreGroups(ctx, request, true)
+}
+
+func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRequest, narrowDomain bool) (*ExploreGroupResponse, error) {
 	if e.analyticsDir == "" {
 		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
 	}
@@ -38,22 +86,13 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 	if err != nil {
 		return nil, err
 	}
-	spec, err := exploreGroupExpressions(request.Dimension,
-		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(identityindex.DatasetActivity),
-		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames))
-	if err != nil {
-		return nil, err
-	}
 	timeGroup := request.Dimension == timeGranularityDay || request.Dimension == "year" || request.Dimension == timeGranularityMonth
 	var zone string
+	var location *time.Location
 	if timeGroup || request.GroupKey != "" {
-		if _, zone, err = validateRelationshipTimezone(request.Timezone); err != nil {
+		if location, zone, err = validateRelationshipTimezone(request.Timezone); err != nil {
 			return nil, err
 		}
-	}
-	var groupArgs []any
-	if timeGroup {
-		groupArgs = append(groupArgs, zone)
 	}
 	order, err := exploreGroupOrder(request.Sort)
 	if err != nil {
@@ -64,65 +103,118 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 		return nil, err
 	}
 	defer release()
+	day := "strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d')"
+	if (timeGroup || request.GroupKey != "") && location != time.UTC {
+		// Every analytical occurred_at comes directly from messages.sent_at.
+		// Reading only that Parquet-backed column avoids the classified joins;
+		// archive-wide bounds conservatively cover any filtered population.
+		var first, last *time.Time
+		if err := e.db.QueryRowContext(ctx, "SELECT MIN(sent_at), MAX(sent_at) FROM messages").Scan(&first, &last); err != nil {
+			return nil, fmt.Errorf("resolve explore time range: %w", err)
+		}
+		if first != nil && last != nil {
+			day = civilDaySQL(day, exploreCivilDayCorrections(location, *first, *last))
+		}
+	}
+	spec, err := exploreGroupExpressions(request.Dimension,
+		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(identityindex.DatasetActivity),
+		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames), day)
+	if err != nil {
+		return nil, err
+	}
 	state, err := ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
-	explore, err := e.expandParticipantFilterClusters(ctx, request.Explore)
-	if err != nil {
-		return nil, err
-	}
-	conditions, args := buildExploreConditions(explore)
-	args = append(args, groupArgs...)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
-	// GroupKey filters the already-rendered group_key projection, so the
-	// exact-key lookup works identically for every dimension's key expression.
-	keyFilter := ""
-	if request.GroupKey != "" {
-		keyFilter = " WHERE group_key = ?"
-	}
-	buildPopulation := buildExploreFilteredClassifiedCTE
-	if spec.noLists {
-		// The multiply-referenced filtered CTE otherwise materializes the
-		// wide view's participant lists before projection can discard them.
-		buildPopulation = buildExploreNarrowFilteredClassifiedCTE
-	}
-	queryText := buildPopulation(conditions, "NULL::BIGINT") +
-		exploreLogicalEntriesCTE(!spec.noLists)
-	byteExpression := "estimated_bytes"
-	if request.Dimension == timeGranularityDay {
-		byteExpression = exploreEstimatedBytesSQL
-	}
 	overview := request.GroupKey != "" && request.Dimension != timeGranularityDay
-	aggregateExtra, pageExtra := "", ", total_items"
-	if overview {
-		bucketFormat := "%Y-%m"
-		if request.Dimension == timeGranularityMonth {
-			bucketFormat = "%Y-%m-%d"
+	var queryText string
+	var args []any
+	if canUseExploreGroupTotals(request) {
+		label := "group_key"
+		if request.Dimension == "participant" {
+			label = spec.label
 		}
-		aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(strftime(timezone(?, timezone('UTC', occurred_at)), '" + bucketFormat + "'))), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
-		args = append(args, zone)
-		pageExtra += ", first_at, activity, (" + e.exploreGroupPeopleSQL(spec, request.Dimension) + ") AS people"
-	}
-	queryText += spec.cte + `
-), grouped AS (
-	SELECT ` + spec.key + ` AS group_key, ` + spec.label + ` AS group_label,
-		COUNT(*)::BIGINT AS group_count,
-		COALESCE(SUM(` + byteExpression + `), 0)::BIGINT AS estimated_bytes,
-		MAX(occurred_at) AS latest_at, SUM(COUNT(*)) OVER ()::BIGINT AS total_items` + aggregateExtra + `
-	FROM ` + spec.source + spec.fromSuffix + spec.whereSuffix + `
-	GROUP BY ` + spec.groupBy + `
+		queryText = `WITH grouped AS (
+ SELECT group_value AS group_key, TRY_CAST(group_value AS BIGINT) AS person_id,
+ group_count, estimated_bytes, latest_at
+ FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetExploreGroupTotals)) + `')
+ WHERE dimension = ?
 ), counted AS (
-	SELECT *, COUNT(*) OVER () AS total_count FROM grouped` + keyFilter + `
-`
-	queryText += analyticalGroupPageSQL(spec.pageLabel, order, pageExtra)
-	if request.GroupKey != "" {
-		args = append(args, request.GroupKey)
+ SELECT *, ` + label + ` AS group_label, COUNT(*) OVER () AS total_count,
+ SUM(group_count) OVER ()::BIGINT AS total_items FROM grouped
+` + analyticalGroupPageSQL(spec.pageLabel, order, ", total_items")
+		args = []any{request.Dimension, limit, request.Page.Offset}
+	} else {
+		explore, err := e.expandParticipantFilterClusters(ctx, request.Explore)
+		if err != nil {
+			return nil, err
+		}
+		conditions, legacyArgs := e.exploreConditions(explore)
+		args = legacyArgs
+		if narrowDomain && request.Dimension == "domain" && request.GroupKey != "" {
+			// Keep every selected fragment of a matching chat: its domain can
+			// come from a different speaker than the fragment being scanned.
+			path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
+			conditions += ` AND message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 1 AND domain = ?)`
+			args = append(args, request.GroupKey)
+		}
+		if timeGroup {
+			args = append(args, zone)
+		}
+		// GroupKey filters the already-rendered group_key projection, so the
+		// exact-key lookup works identically for every dimension's key expression.
+		keyFilter := ""
+		if request.GroupKey != "" {
+			keyFilter = " WHERE group_key = ?"
+		}
+		buildPopulation := buildExploreFilteredClassifiedCTE
+		if spec.noLists {
+			// The multiply-referenced filtered CTE otherwise materializes the
+			// wide view's participant lists before projection can discard them.
+			buildPopulation = buildExploreNarrowFilteredClassifiedCTE
+		}
+		queryText = buildPopulation(conditions, "NULL::BIGINT") +
+			exploreLogicalEntriesCTE(!spec.noLists)
+		byteExpression := "estimated_bytes"
+		if request.Dimension == timeGranularityDay {
+			byteExpression = exploreEstimatedBytesSQL
+		}
+		aggregateExtra, pageExtra := "", ", total_items"
+		if overview {
+			bucket := "substr(" + day + ", 1, 7)"
+			if timeGroup {
+				bucket = "strftime(local_at, '%Y-%m')"
+				if request.Dimension == timeGranularityMonth {
+					bucket = "strftime(local_at, '%Y-%m-%d')"
+				}
+			} else {
+				args = append(args, zone)
+			}
+			aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(" + bucket + ")), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
+			pageExtra += ", first_at, activity, (" + e.exploreGroupPeopleSQL(spec, request.Dimension) + ") AS people"
+		}
+
+		queryText += spec.cte + `
+	), grouped AS (
+		SELECT ` + spec.key + ` AS group_key, ` + spec.label + ` AS group_label,
+			COUNT(*)::BIGINT AS group_count,
+			COALESCE(SUM(` + byteExpression + `), 0)::BIGINT AS estimated_bytes,
+			MAX(occurred_at) AS latest_at, SUM(COUNT(*)) OVER ()::BIGINT AS total_items` + aggregateExtra + `
+		FROM ` + spec.source + spec.fromSuffix + spec.whereSuffix + `
+		GROUP BY ` + spec.groupBy + `
+	), counted AS (
+		SELECT *, COUNT(*) OVER () AS total_count FROM grouped` + keyFilter + `
+	`
+		queryText += analyticalGroupPageSQL(spec.pageLabel, order, pageExtra)
+		if request.GroupKey != "" {
+			args = append(args, request.GroupKey)
+		}
+		args = append(args, limit, request.Page.Offset)
 	}
-	args = append(args, limit, request.Page.Offset)
 	rows, err := e.db.QueryContext(ctx, queryText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("group analytical entries: %w", err)
@@ -162,6 +254,12 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 		return nil, fmt.Errorf("iterate analytical groups: %w", err)
 	}
 	return withDayHeatLevels(request, response), nil
+}
+
+func canUseExploreGroupTotals(request ExploreGroupRequest) bool {
+	return (request.Dimension == "participant" || request.Dimension == "domain") && request.GroupKey == "" &&
+		identityRequestIsUnfiltered(request.Explore) && len(request.Explore.Context.MailingLists) == 0 &&
+		len(request.Explore.Context.AdditionalMailingListGroups) == 0 && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
 }
 
 func (e *DuckDBEngine) exploreGroupPeopleSQL(spec groupExpressions, dimension string) string {
@@ -303,7 +401,7 @@ func sqlMessageTypeGroupExpr() string {
 // dimension groups by canonical identity-cluster IDs. Membership is deduplicated
 // before aggregation so entries listing several aliases of one person count once.
 func exploreGroupExpressions(
-	dimension, peopleGlob, activityGlob, clustersGlob, participantsGlob, personDisplayNamesGlob string,
+	dimension, peopleGlob, activityGlob, clustersGlob, participantsGlob, personDisplayNamesGlob, civilDay string,
 ) (groupExpressions, error) {
 	simple := func(key string) groupExpressions {
 		return groupExpressions{key: key, label: key, groupBy: key, source: "logical_entries"}
@@ -311,7 +409,7 @@ func exploreGroupExpressions(
 	timeGroup := func(format string) groupExpressions {
 		expr := "strftime(local_at, '" + format + "')"
 		return groupExpressions{key: expr, label: expr, groupBy: expr, source: "time_bucketed",
-			cte: `), time_bucketed AS (SELECT *, timezone(?, timezone('UTC', occurred_at)) AS local_at FROM logical_entries`}
+			cte: `), time_bucketed AS (SELECT *, CAST(` + civilDay + ` AS DATE) AS local_at FROM logical_entries`}
 	}
 	switch dimension {
 	case "source":
@@ -359,67 +457,17 @@ func exploreGroupExpressions(
 		return groupExpressions{
 			key: "local_day", label: "local_day", groupBy: "local_day", source: "day_bucketed", noLists: true,
 			cte: `), day_bucketed AS (
-	SELECT *, strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d') AS local_day FROM classified`,
+	SELECT *, ` + civilDay + ` AS local_day FROM classified`,
 		}, nil
 	default:
 		return groupExpressions{}, fmt.Errorf("%w: unknown group dimension %q", ErrInvalidExploreRequest, dimension)
 	}
 }
 
-// Deduplicate narrow numeric entry/group pairs before joining entry payload.
-// Sparse direct edges avoid expanding every message by its conversation roster;
-// roster membership is added once per logical entry instead. Chat speakers still
-// come only from messages selected by the analytical context.
-// Message IDs and negated globally unique conversation IDs keep entry keys numeric.
 func exploreGroupMembershipCTE(dimension, activityGlob, clustersGlob string) string {
-	domainCTE := ""
-	directJoin, resultJoin := "", ""
-	rosterJoin := ""
-	directValue := "a.canonical_id"
-	rosterValue := "p.canonical_id"
-	rosterFilter := "le.entry_kind = 'conversation'"
-	resultValue := "gm.group_value AS person_id"
-	if dimension == "domain" {
-		// The same compact key is used for direct and roster domains, even
-		// when several participants or linked aliases share a domain.
-		domainCTE = `
-), group_domains AS (
-	SELECT lower(domain) AS domain, MIN(id) AS domain_id
-	FROM participants WHERE domain <> '' GROUP BY lower(domain)`
-		directValue, rosterValue = "d.domain_id", "d.domain_id"
-		directJoin = " JOIN group_domains d ON d.domain = a.participant_domain"
-		rosterJoin = "\n\t\tJOIN group_domains d ON d.domain = p.participant_domain"
-		rosterFilter = "true"
-		resultJoin = " JOIN group_domains d ON d.domain_id = gm.group_value"
-		resultValue = "d.domain AS group_value"
-	}
-	return domainCTE + `
-), group_members AS (
-	SELECT entry_id, group_value FROM (
-		SELECT CASE WHEN f.is_chat THEN -f.conversation_id ELSE f.message_id END AS entry_id,
-			` + directValue + ` AS group_value
-		FROM classified f
-		JOIN read_parquet('` + quoteIdentitySQLPath(activityGlob) + `',
-			hive_partitioning=true, union_by_name=true) a
-			ON a.message_id = f.message_id` + directJoin + `
-		WHERE a.canonical_id IS NOT NULL AND a.is_direct
-		UNION ALL
-		SELECT CASE WHEN le.entry_kind = 'conversation'
-			THEN -le.conversation_id ELSE le.anchor_message_id END,
-			` + rosterValue + `
-		FROM logical_entries le
-		JOIN conversation_participants cp ON cp.conversation_id = le.conversation_id
-		JOIN (` + identityindex.CanonicalParticipantsSQL("participants", "read_parquet('"+quoteIdentitySQLPath(clustersGlob)+"')") + `) p ON p.participant_id = cp.participant_id` + rosterJoin + `
-		WHERE ` + rosterFilter + `
-	) members
-	WHERE group_value IS NOT NULL
-	GROUP BY entry_id, group_value
-), group_entries AS (
-	SELECT ` + resultValue + `, le.entry_key, le.occurred_at, le.estimated_bytes
-	FROM logical_entries le
-	JOIN group_members gm ON gm.entry_id =
-		CASE WHEN le.entry_kind = 'conversation'
-			THEN -le.conversation_id ELSE le.anchor_message_id END` + resultJoin
+	activity := "read_parquet('" + quoteIdentitySQLPath(activityGlob) + "', hive_partitioning=true, union_by_name=true)"
+	clusters := "read_parquet('" + quoteIdentitySQLPath(clustersGlob) + "')"
+	return identityindex.ExploreGroupMembershipSQL(dimension, activity, clusters)
 }
 
 // expandParticipantFilterClusters widens a request's participant filter
@@ -602,7 +650,7 @@ func (e *DuckDBEngine) ExploreSelectionStats(ctx context.Context, request Explor
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	selectionConditions := make([]string, 0, 2)
 	if request.IncludedKeys != nil {
 		if len(request.IncludedKeys) == 0 {
@@ -698,7 +746,7 @@ func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesReq
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = maxExploreFilesLimit
@@ -779,7 +827,7 @@ func (e *DuckDBEngine) ExploreMatchCounts(ctx context.Context, request ExploreMa
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	placeholders := make([]string, len(request.RowKeys))
 	for i, key := range request.RowKeys {
 		placeholders[i] = "?"

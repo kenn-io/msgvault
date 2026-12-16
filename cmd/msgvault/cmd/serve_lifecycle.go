@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/syncalert"
 )
 
 const statusValue = "status"
@@ -280,28 +281,57 @@ func operationStatusLines(op *api.OperationHealth) []string {
 		op.Label, time.Since(*op.StartedAt).Round(time.Second))}
 }
 
-// failingSourceStatusLines names each failing source and its last error. A
-// caller without the API key sees only that some source is failing.
+// failingSourceStatusLines names each failing source and any unschedulable
+// source that needs operator attention. A caller without the API key sees only
+// the summary line.
 func failingSourceStatusLines(health *api.HealthResponse) []string {
-	if health.Status != api.HealthStatusDegraded {
-		return nil
-	}
-	if len(health.FailingSources) == 0 {
-		return []string{"  sync:    sources are failing; details need the daemon API key"}
-	}
-	lines := make([]string, 0, 2*len(health.FailingSources))
-	for _, src := range health.FailingSources {
-		line := fmt.Sprintf("  failing: %s %s, %d failed syncs in a row since %s",
-			src.SourceType, src.Identifier, src.ConsecutiveFailures, src.FailingSince.Local().Format(time.DateTime))
-		if src.LastSuccessAt != nil {
-			line += ", last success " + src.LastSuccessAt.Local().Format(time.DateTime)
+	var lines []string
+	if health.Status == api.HealthStatusDegraded {
+		if len(health.FailingSources) == 0 {
+			lines = append(lines, "  sync:    sources are failing; details need the daemon API key")
+		} else {
+			for _, src := range health.FailingSources {
+				line := fmt.Sprintf("  failing: %s %s, %d failed syncs in a row since %s",
+					src.SourceType, src.Identifier, src.ConsecutiveFailures, src.FailingSince.Local().Format(time.DateTime))
+				if src.LastSuccessAt != nil {
+					line += ", last success " + src.LastSuccessAt.Local().Format(time.DateTime)
+				}
+				lines = append(lines, line)
+				if src.LastError != "" {
+					lines = append(lines, "           "+src.LastError)
+				}
+			}
 		}
-		lines = append(lines, line)
-		if src.LastError != "" {
-			lines = append(lines, "           "+src.LastError)
+	}
+	if len(health.AttentionSources) > 0 {
+		for _, src := range health.AttentionSources {
+			line := fmt.Sprintf("  attention: %s %s (source %d, %s)",
+				src.SourceType, src.Identifier, src.SourceID, attentionReasonLabel(src.Reason))
+			if src.ConsecutiveFailures > 0 {
+				line += fmt.Sprintf(", %d prior failed syncs", src.ConsecutiveFailures)
+			}
+			lines = append(lines, line)
+			if src.Hint != "" {
+				lines = append(lines, "             "+src.Hint)
+			}
 		}
+	} else if health.Status == api.HealthStatusNeedsAttention {
+		lines = append(lines, "  sync:    sources need attention; details need the daemon API key")
 	}
 	return lines
+}
+
+func attentionReasonLabel(reason string) string {
+	switch reason {
+	case syncalert.AttentionReasonReanchorRequired:
+		return "re-anchor required"
+	case syncalert.AttentionReasonExcludedByConfig:
+		return "excluded by config"
+	case syncalert.AttentionReasonNotInAllowlist:
+		return "not in allowlist"
+	default:
+		return reason
+	}
 }
 
 func daemonRunningLine(state string, rt *DaemonRuntime, pid int) string {

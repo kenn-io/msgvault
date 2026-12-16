@@ -25,6 +25,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"pgregory.net/rapid"
+
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestICloudPartitionOrigins(t *testing.T) {
@@ -291,6 +294,57 @@ func TestICloudBootstrapSelectsSingleCredentialOrigin(t *testing.T) {
 	assert.Equal("https://p42-contacts.icloud.com:443/synthetic/home/book/", discovery.Books[0].URL.String())
 	assert.Equal([]string{"contacts.icloud.com/", "contacts.icloud.com/synthetic/principal/", "p42-contacts.icloud.com/synthetic/home/"}, seen)
 	assert.Equal("contacts.icloud.com", client.origin.Host, "bootstrap never mutates caller credential origin")
+}
+
+func TestICloudBookDeletePrivileges(t *testing.T) {
+	var seen []string
+	var extra strings.Builder
+	for _, tc := range []struct{ book, privileges string }{
+		{"contacts", "<D:privilege><D:write/></D:privilege><D:privilege><D:bind/></D:privilege>"},
+		{"content", "<D:privilege><D:write-content/></D:privilege><D:privilege><D:bind/></D:privilege>"},
+		{"write", "<D:privilege><D:write/></D:privilege>"},
+	} {
+		fmt.Fprintf(&extra, `<D:response><D:href>/synthetic/home/%s/</D:href><D:propstat><D:prop>
+			<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+			<D:current-user-privilege-set>%s</D:current-user-privilege-set>
+		</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`, tc.book, tc.privileges)
+	}
+	client := newICloudTLSFixture(t, iCloudFixtureHandler(t, "https://p42-contacts.icloud.com/synthetic/home/", extra.String(), &seen))
+	service := NewICloudService(testutil.NewTestStore(t), client).ForConnection("personal", 0)
+	discovery, err := service.DiscoverConnection(t.Context(), ICloudDiscoveryURL)
+	require.NoError(t, err)
+	require.Len(t, discovery.Books, 4)
+	assert.Equal(t, BookCapabilities{}, discovery.Books[0].Capabilities)
+	assert.Equal(t, BookCapabilities{
+		Create: true, CreateKnown: true, Update: true, UpdateKnown: true, Delete: true, DeleteKnown: true,
+	}, discovery.Books[1].Capabilities)
+	assert.Equal(t, BookCapabilities{
+		Create: true, CreateKnown: true, Update: true, UpdateKnown: true, DeleteKnown: true,
+	}, discovery.Books[2].Capabilities, "write-content and bind")
+	assert.False(t, discovery.Books[3].Capabilities.Delete, "write alone")
+
+	// Reproduce a connection saved before discovery recognized iCloud deletes.
+	const partition = "https://p42-contacts.icloud.com"
+	const username = "synthetic@example.net"
+	discovery.Books[1].Capabilities.Delete = false
+	require.NoError(t, service.PersistDiscovery(t.Context(), partition, username, discovery, false))
+	books, err := service.ListBooks(t.Context())
+	require.NoError(t, err)
+	require.Len(t, books, 4)
+	id := books[1].ID
+	roles := BookRoles{WriteTarget: true, Subscribed: true, LookupSource: true}
+	require.ErrorIs(t, service.SetBookRoles(t.Context(), id, roles), store.ErrCardDAVReadOnlyAddressBook)
+
+	refreshed, err := service.DiscoverConnection(t.Context(), ICloudDiscoveryURL)
+	require.NoError(t, err)
+	require.NoError(t, service.PersistDiscovery(t.Context(), partition, username, refreshed, false))
+	books, err = service.ListBooks(t.Context())
+	require.NoError(t, err)
+	require.Len(t, books, 4)
+	assert.Equal(t, id, books[1].ID)
+	assert.Equal(t, new(true), books[1].CanDelete)
+	assert.False(t, books[1].IsWriteTarget)
+	require.NoError(t, service.SetBookRoles(t.Context(), id, roles))
 }
 
 func TestICloudBootstrapRefusesUntrustedHomeBeforeRequest(t *testing.T) {

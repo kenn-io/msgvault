@@ -16,11 +16,12 @@
     "test:e2e": "playwright test --project=e2e"
   },
   "dependencies": {
-    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#eedcc4803dadaf1a7d51425662bb725c5ae0292f",
+    "@kenn-io/kit-ui": "github:kenn-io/kit-ui#68cd231a6f23643e8860905d855f88771ad0e5b5",
     "@lucide/svelte": "1.26.0",
     "@tanstack/svelte-virtual": "3.13.32",
     "@videojs/html": "10.1.0",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
+    "linkify-it": "5.0.2",
     "marked": "18.0.7",
     "papaparse": "5.7.0",
     "pdfjs-dist": "5.4.296",
@@ -33,6 +34,7 @@
     "@sveltejs/vite-plugin-svelte": "7.1.2",
     "@testing-library/svelte": "5.4.2",
     "@tsconfig/svelte": "5.0.8",
+    "@types/linkify-it": "5.0.0",
     "@types/node": "24.10.1",
     "@types/papaparse": "5.5.2",
     "es-module-lexer": "2.3.1",
@@ -44,6 +46,6 @@
     "svelte-check": "4.6.0",
     "typescript": "5.9.3",
     "vite": "8.1.6",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   }
 }

@@ -336,8 +336,8 @@ func registerScheduledOmiJob(sched *scheduler.Scheduler, state *invocation, st *
 		Schedule:    source.Schedule,
 		Preemptible: true,
 		MaxRuntime:  omiPassRuntime,
-		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+		Run: projectionAfterScheduledSource(sched, invocationBoundJobRun(state, func(ctx context.Context) error {
 			return runConfiguredOmiSync(ctx, st, paceDir, source)
-		}),
+		})),
 	})
 }

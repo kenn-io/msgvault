@@ -72,7 +72,7 @@ func listMailFiles(downloads string) ([]mailFile, error) {
 				continue
 			}
 			ext := filepath.Ext(entry.Name())
-			if !strings.EqualFold(ext, ".mbox") && !strings.EqualFold(ext, ".pst") {
+			if !strings.EqualFold(ext, ".mbox") && !strings.EqualFold(ext, ".pst") && !strings.EqualFold(ext, ".zip") {
 				continue
 			}
 			info, err := os.Stat(path)

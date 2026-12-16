@@ -1,0 +1,3 @@
+### Improvements
+
+- Add `msgvault person create --github <login>` to create a person from a public GitHub profile. The person is bound to the lowercase `github` participant, and the profile's name, company, blog, and public email seed the card as unapproved values. The lookup uses the daemon's configured GitHub token (`[github] token_file`, `token_env`, or `MSGVAULT_GITHUB_TOKEN`). It works with GitHub sync disabled and leaves the sync setting unchanged. See [Create a person from a GitHub profile](usage/github.md#create-a-person-from-a-github-profile). A company that matches several organizations is left out. Add it with `msgvault employment add --person <id> --organization <id>`.

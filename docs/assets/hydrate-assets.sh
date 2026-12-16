@@ -20,6 +20,8 @@ static_assets=(
   "oauth-multi-account.svg"
   "og-image.png"
   "og-image.svg"
+  "og-image-square.png"
+  "og-image-square.svg"
 )
 
 generated_assets=(

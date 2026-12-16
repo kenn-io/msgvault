@@ -509,7 +509,9 @@ go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
 
 This fixture has 2,562,000 messages and 71,486 people. The query benchmark
 reports the first request and the median of later requests separately. It uses
-the default interactive memory limit; DuckDB can spill work to temporary disk.
+the default interactive memory limit, which follows available memory; DuckDB can
+spill work to temporary disk. Add `-relationship-bench-memory=512MB` for
+comparable runs.
 Add `-relationship-bench-memory=8GB` for diagnostic comparisons with older
 queries that exceed that limit. Add
 `-relationship-bench-profile` to write DuckDB operator profiles into the scratch

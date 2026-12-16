@@ -4732,6 +4732,7 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 		{"matrix", "matrix", "@archive:example.org", "matrix", true},
 		{"telegram sync", "telegram_sync", "user123", "telegram-sync", true},
 		{"github", "github", "123", "github", true},
+		{"parcel", "parcel", "user@example.test", "parcel", true},
 		{"telegram export", "telegram", "user123", "", false},
 		{"slack", "slack", "T01:U01", "slack", true},
 		{"account scheduler type", "gmail", "alice@example.com", "", false},
@@ -5475,7 +5476,8 @@ func TestHandleAddAccount(t *testing.T) {
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	body := `{"email": "new@gmail.com", "schedule": "0 3 * * *"}`
+	// An IMAP account's identifier is its server URL, and its host may have no dot.
+	body := `{"email": "imaps://alice@mailhost:993"}`
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -5483,14 +5485,14 @@ func TestHandleAddAccount(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
-
-	// Verify account was added to config
 	require.Len(cfg.Accounts, 1, "expected 1 account")
-	assert.Equal("new@gmail.com", cfg.Accounts[0].Email, "email")
-
-	// Verify scheduler was notified
-	require.Len(sched.addedAccts, 1, "scheduler.AddAccount not called, addedAccts = %v", sched.addedAccts)
-	assert.Equal("new@gmail.com", sched.addedAccts[0], "scheduler.AddAccount account")
+	assert.Equal([]string{"imaps://alice@mailhost:993"}, sched.addedAccts, "scheduler.AddAccount accounts")
+	var saved struct {
+		Accounts []config.AccountSchedule `toml:"accounts"`
+	}
+	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
+	require.NoError(err)
+	assert.Equal([]config.AccountSchedule{{Email: "imaps://alice@mailhost:993", Schedule: "0 2 * * *", Enabled: true}}, saved.Accounts)
 }
 
 func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
@@ -5608,6 +5610,7 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 		{"empty email", `{"email": ""}`, http.StatusBadRequest},
 		{"no at sign", `{"email": "nope"}`, http.StatusBadRequest},
 		{"no dot", `{"email": "nope@nope"}`, http.StatusBadRequest},
+		{"IMAP without username", `{"email": "imaps://mailhost"}`, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
@@ -9628,6 +9631,41 @@ func TestCLISearchIncludeSnippetBoolean(t *testing.T) {
 				assert.Empty(response.Results[0].AttachmentNames)
 			}
 		})
+	}
+}
+
+func TestCLISearchSnippetPrefersProse(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		t.Skip("match excerpts use SQLite FTS5")
+	}
+	req := require.New(t)
+	link := "<HTTPS://hello.needle.example.org/unsubscribe?token=" + strings.Repeat("x", 200) + ">"
+	body := link + "\n" + strings.Repeat("padding ", 25) + "The needle arrives tomorrow."
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.org", "message-1", "Plan", body)
+	req.NoError(err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	for _, tc := range []struct{ query, want string }{
+		{"needle", "needle arrives tomorrow"},
+		{"hello", "hello.needle.example.org"}, // Only the URL matches.
+		{"unsubscribe", "unsubscribe"},        // Path hits remain searchable.
+	} {
+		w := doGet(t.Context(), srv, "/api/v1/cli/search?q="+tc.query+"&include_snippet=true")
+		req.Equal(http.StatusOK, w.Code, w.Body.String())
+		var response struct {
+			Results []struct {
+				MatchSnippet string `json:"match_snippet"`
+			} `json:"results"`
+		}
+		req.NoError(json.Unmarshal(w.Body.Bytes(), &response))
+		req.Len(response.Results, 1)
+		snippet := response.Results[0].MatchSnippet
+		assert.Contains(t, snippet, tc.want)
+		assert.NotContains(t, snippet, "token=")
+		assert.NotContains(t, snippet, "\x01")
+		assert.NotContains(t, snippet, "\x02")
 	}
 }
 

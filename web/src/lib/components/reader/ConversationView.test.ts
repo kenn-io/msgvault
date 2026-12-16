@@ -10,7 +10,10 @@ import ConversationView from './ConversationView.svelte';
 const telemetryEvents: unknown[] = [];
 const telemetryRequests: Promise<void>[] = [];
 beforeEach(() => { telemetryEvents.length = 0; telemetryRequests.length = 0; });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+function mockOffsetTop(getter: (this: HTMLElement) => number) {
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(getter);
+}
 const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (input, init) => {
   const path = new URL((input as Request).url).pathname;
   if (path === '/api/v1/integrations/tasks/status') return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
@@ -42,6 +45,16 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
+  it.each([{ type: 'email', hasGap: true }, { type: 'calendar_event', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [message(1, type), message(2, type)],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    await screen.findByRole('article', { name: 'Message 1' });
+    expect(Boolean(screen.queryByText('1 day later'))).toBe(hasGap);
+  });
+
   it('loads the selected omitted message while it stays collapsed', async () => {
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const path = new URL((input as Request).url).pathname;
@@ -51,7 +64,7 @@ describe('ConversationView', () => {
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 1 });
     await screen.findByRole('article', { name: 'Message 2' });
     await waitFor(() => expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/messages/1')).toBe(true));
-    expect(screen.getByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 1/ })).toBeTruthy();
     expect(screen.queryByRole('article', { name: 'Message 1' })).toBeNull();
     expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/messages/3')).toBe(false);
   });
@@ -111,36 +124,157 @@ describe('ConversationView', () => {
     expect(anchorCard.getAttribute('aria-current')).toBe('true');
     expect(anchorCard.textContent).toContain('alice@example.com');
     expect(anchorCard.textContent).toContain('to bob@example.com');
-    expect(screen.getByRole('button', { name: /Expand message 1/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Expand message 3/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 3/ })).toBeTruthy();
     expect(screen.queryByRole('article', { name: 'Message 1' })).toBeNull();
     const url = new URL(requests[0]!.url);
     expect(url.pathname).toBe('/api/v1/conversations/7');
     expect(url.searchParams.get('anchor')).toBe('2');
   });
 
-  it('shows owner messages as plain You and participant affordances from API identities', async () => {
+  it('opens chat and mail participants from API identities', async () => {
     const onOpenPerson = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2,
       messages: [
-        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true },
-        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22, to: ['Chat recipient'], to_participants: [{ display: 'Chat recipient', participant_id: 33 }] }
+        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true, to: ['You', 'Chat recipient'], to_participants: [{ display: 'You', participant_id: 11 }, { display: 'Chat recipient', participant_id: 33 }] },
+        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22 }
       ],
       has_before: false, has_after: false, total: 2
     }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+    const chat = render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
-    const anchorCard = await screen.findByRole('article', { name: 'Message 2' });
-    expect(anchorCard.textContent).toContain('You');
-    expect(within(anchorCard).queryByRole('button', { name: 'You' })).toBeNull();
-    expect(anchorCard.textContent).not.toContain('Unknown sender');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
+    await screen.findByRole('article', { name: /^Message 2 from / });
+    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain('Body 3');
+    const header = screen.getByRole('banner');
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(22);
+    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat recipient' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(33);
+    chat.unmount();
+    onOpenPerson.mockClear();
+
+    const mailFetch = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2,
+      messages: [
+        { ...message(2), from: '', from_participant_id: 11, is_from_me: true },
+        { ...message(3), from: 'Mail sender', from_participant_id: 22, to: ['Mail recipient'], to_participants: [{ display: 'Mail recipient', participant_id: 33 }] }
+      ],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(mailFetch), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+
+    const ownCard = await screen.findByRole('article', { name: 'Message 2' });
+    expect(ownCard.textContent).toContain('You');
+    expect(within(ownCard).queryByRole('button', { name: 'You' })).toBeNull();
+    expect(ownCard.textContent).not.toContain('Unknown sender');
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 3/ }));
     const incomingCard = screen.getByRole('article', { name: 'Message 3' });
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat sender' }));
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail sender' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat recipient' }));
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail recipient' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(2, 33);
+  });
+
+  it.each([['mms', true], ['slack', false], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, second)], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    if (isChat) {
+      expect(await screen.findByRole('banner')).toBeTruthy();
+      expect(screen.getByRole('article', { name: /^Message 1 from / }).textContent).toContain('Body 1');
+      expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
+    } else {
+      expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+      expect(screen.queryByRole('banner')).toBeNull();
+    }
+  });
+
+  it('retries a failed chat bubble body load', async () => {
+    let bodyRequests = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        bodyRequests += 1;
+        if (bodyRequests === 1) return Response.json({ error: 'internal_error', message: 'Failed to retrieve message' }, { status: 500 });
+        return Response.json({ ...message(2, 'whatsapp'), body: 'Recovered body 2', body_html: '' });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [{ ...omittedMessage(2), message_type: 'whatsapp' }], has_before: false, has_after: false, total: 1 });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to retrieve message');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Recovered body 2');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the reading position when earlier messages join the first bubble run', async () => {
+    const chat = (id: number) => ({ ...message(id, 'whatsapp'), sent_at: `2026-01-05T12:0${id}:00Z` });
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.searchParams.get('before') === '25' && url.searchParams.get('after') === '0') {
+        return Response.json({ id: 7, anchor_id: 2, messages: [chat(1), chat(2)], has_before: false, has_after: false, total: 2 });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [chat(2)], has_before: true, has_after: false, total: 2 });
+    });
+    // Message 2 sits 50px lower once message 1 is above it; a detached element reports 0, as in a browser.
+    mockOffsetTop(function () {
+      if (!this.isConnected) return 0;
+      const id = Number(this.getAttribute('data-message-id') ?? 0);
+      return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await screen.findByRole('article', { name: /^Message 2 from / });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    scroller.scrollTop = 70;
+    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await screen.findByRole('article', { name: /^Message 1 from / });
+    await waitFor(() => expect(scroller.scrollTop).toBe(120));
+  });
+
+  it('leaves the thread where it is when a clicked bubble becomes the anchor', async () => {
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp'), message(3, 'whatsapp')],
+      has_before: false, has_after: false, total: 3
+    }));
+    const props = { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 };
+    const onAnchorChange = vi.fn();
+    const rendered = render(ConversationView, { ...props, onAnchorChange });
+    const bubble = await screen.findByRole('article', { name: /^Message 3 from / });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+
+    scroller.scrollTop = 70;
+    await fireEvent.click(bubble);
+    expect(onAnchorChange).toHaveBeenCalledWith(3);
+    await rendered.rerender({ ...props, anchorId: 3, onAnchorChange });
+    await tick();
+    expect(scroller.scrollTop).toBe(70);
+  });
+
+  it('passes linked message IDs from the window to the card', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [{ ...message(1), linked_message_ids: [8] }],
+      has_before: false, has_after: false, total: 1
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    const link = await screen.findByRole('link', { name: 'Linked message 8' });
+    expect(link.getAttribute('href')).toBe('/messages/8');
+  });
+
+  it('shows linked message IDs on an active imported chat message', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [{ ...message(1, 'whatsapp'), linked_message_ids: [8] }],
+      has_before: false, has_after: false, total: 1
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    const link = await screen.findByRole('link', { name: 'Linked message 8' });
+    expect(link.getAttribute('href')).toBe('/messages/8');
   });
 
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {
@@ -185,7 +319,7 @@ describe('ConversationView', () => {
     const onAnchorChange = vi.fn();
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onAnchorChange });
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     expect(await screen.findByRole('article', { name: 'Message 1' })).toBeTruthy();
     expect(screen.getByRole('article', { name: 'Message 2' })).toBeTruthy();
     expect(onAnchorChange).toHaveBeenCalledWith(1);
@@ -219,7 +353,7 @@ describe('ConversationView', () => {
     });
 
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     releaseStatus();
 
     await waitFor(() => expect(lookedUp.sort()).toEqual([1, 2]));
@@ -249,7 +383,7 @@ describe('ConversationView', () => {
     }, telemetryEvents, telemetryRequests);
     render(ConversationView, { client, conversationId: 7, anchorId: 1, titleAnchorId: 1 });
     await screen.findByText('Cached task 1');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 2/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 2/ }));
     expect(await screen.findByText('Cached task 2')).toBeDefined();
     expect(screen.getByText('Cached task 1')).toBeDefined();
     expect(statusCalls).toBe(2);
@@ -279,48 +413,38 @@ describe('ConversationView', () => {
     await screen.findByRole('article', { name: 'Message 2' });
     await fireEvent.click(screen.getByRole('button', { name: /Collapse message 2/ }));
     expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
-    expect(screen.getByRole('button', { name: /Expand message 2/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 2/ })).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it('scrolls the requested anchor into view on an anchor change within the loaded window', async () => {
     // jsdom reports offsetTop as 0 everywhere; derive it from the message id
     // so revealAnchor's scroll target is observable per card.
-    const offsetTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return Number(this.getAttribute('data-message-id') ?? 0) * 100;
-      }
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
+      return Response.json({
+        id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
+        has_before: false, has_after: false, total: 3
+      });
     });
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async input => {
-        if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
-        return Response.json({
-          id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
-          has_before: false, has_after: false, total: 3
-        });
-      });
-      const client = createAPIClient(fetchFn);
-      const rendered = render(ConversationView, {
-        props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
-      });
-      await screen.findByRole('article', { name: 'Message 2' });
-      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    const client = createAPIClient(fetchFn);
+    const rendered = render(ConversationView, {
+      props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
+    });
+    await screen.findByRole('article', { name: 'Message 2' });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
 
-      scroller.scrollTop = 0;
-      await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
+    scroller.scrollTop = 0;
+    await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
 
-      expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
-      await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
-      await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
-        '/api/v1/conversations/7',
-        '/api/v1/messages/3'
-      ]));
-    } finally {
-      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTopDescriptor);
-    }
+    expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
+    await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
+    await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
+      '/api/v1/conversations/7',
+      '/api/v1/messages/3'
+    ]));
   });
 
   it('refetches only when the requested anchor falls outside the loaded window', async () => {
@@ -372,7 +496,7 @@ describe('ConversationView', () => {
 
     // The stale thread disappears immediately; loading is shown while B pends.
     expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Loading conversation');
 
     pending.get(8)!(Response.json({
@@ -464,7 +588,7 @@ describe('ConversationView', () => {
       props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Conversation network error');
+    expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeDefined();
     await waitFor(() => expect(telemetryEvents).toEqual([{ event: 'error_shown', properties: { surface: 'web', kind: 'message' } }]));
   });
 
@@ -491,10 +615,12 @@ describe('ConversationView', () => {
       props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Conversation details are unavailable');
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Error code: 503')).toBeDefined();
+    expect(screen.getAllByText('Conversation details are unavailable')).not.toHaveLength(0);
+    expect(screen.queryByText("Can't load conversation")).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('article', { name: 'Message 2' })).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText("Can't load conversation")).toBeNull();
   });
 
   it('reports each failed body while earlier errors stay expanded', async () => {
@@ -506,7 +632,7 @@ describe('ConversationView', () => {
     render(ConversationView, { props: { client, conversationId: 7, anchorId: 1, titleAnchorId: 1 } });
     await screen.findByRole('alert');
     await waitFor(() => expect(telemetryEvents).toHaveLength(1));
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 2/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 2/ }));
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
     await waitFor(() => expect(telemetryEvents).toEqual([
       { event: 'error_shown', properties: { surface: 'web', kind: 'message' } },
@@ -539,7 +665,7 @@ describe('ConversationView', () => {
         if (action === 'collapse' || action === 'retry') {
           await fireEvent.click(screen.getByRole('button', { name: /Collapse message 1/ }));
           if (action === 'retry') {
-            await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+            await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
             await screen.findByText('Loading message…');
           }
         } else if (action === 'navigate') {
@@ -652,11 +778,11 @@ describe('ConversationView', () => {
     });
 
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('Failed to retrieve message');
 
     await fireEvent.click(screen.getByRole('button', { name: /Collapse message 1/ }));
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     await waitFor(() => expect(bodyRequests).toBe(2));
     await fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     const card = await screen.findByRole('article', { name: 'Message 1' });
@@ -691,7 +817,7 @@ describe('ConversationView', () => {
       props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     await waitFor(() => expect(resolveBody).toBeDefined());
 
     await rendered.rerender({ client, conversationId: 8, anchorId: 80, titleAnchorId: 80 });
@@ -727,7 +853,7 @@ describe('ConversationView', () => {
     Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
     scroller.scrollTop = 70;
     await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    await screen.findByRole('button', { name: /Expand message 1/ });
+    await screen.findByRole('button', { name: /Preview 1/ });
     await waitFor(() => expect(scroller.scrollTop).toBe(190));
     expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
     expect(screen.getAllByRole('article', { name: 'Message 2' })).toHaveLength(1);
@@ -735,7 +861,7 @@ describe('ConversationView', () => {
     let url = new URL(requests.at(-1)!.url);
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
-    await screen.findByRole('button', { name: /Expand message 3/ });
+    await screen.findByRole('button', { name: /Preview 3/ });
     expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
     url = new URL(requests.at(-1)!.url);
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after'), url.searchParams.get('start'), url.searchParams.get('end')]).toEqual(['2', '0', '25', '2026-01-01', '2026-01-05']);
@@ -763,7 +889,7 @@ describe('ConversationView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
     expect(fetchFn).toHaveBeenCalledTimes(3);
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: true, total: 3 }));
-    await screen.findByRole('button', { name: /Expand message 1/ });
+    await screen.findByRole('button', { name: /Preview 1/ });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBeNull());
   });
 
@@ -782,7 +908,7 @@ describe('ConversationView', () => {
     await screen.findByRole('article', { name: 'Message 3' });
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
   });
 });

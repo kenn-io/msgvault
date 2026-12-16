@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourceprovenance"
@@ -484,9 +485,9 @@ func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind re
 }
 
 // getMessageRawShared retrieves and decompresses raw MIME data for a message.
-// Returns nil, nil if no raw data is stored or if the message is an internal
-// deduplication loser (deleted_at). Source-deleted rows remain archive data and
-// are available to raw MIME consumers.
+// Returns nil, nil if no original MIME is stored or if the message is an
+// internal deduplication loser (deleted_at). Source-deleted rows remain archive
+// data and are available to raw MIME consumers.
 func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messageID int64) ([]byte, error) {
 	var compressed []byte
 	var compression sql.NullString
@@ -498,7 +499,7 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 		SELECT %s, mr.compression, %s
 		FROM %smessage_raw mr
 		JOIN %smessages m ON m.id = mr.message_id
-		WHERE mr.message_id = ? AND %s
+		WHERE mr.message_id = ? AND mr.raw_format = 'mime' AND %s
 	`, rawColumn, rawSize, tablePrefix, tablePrefix, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -582,12 +583,14 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	}
 
 	msg.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(metadata.String))
+	msg.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	msg.RelatedMessageID = store.RelatedMessageCandidate(msg.ID, msg.MessageType, metadata.String)
-	related := []store.APIMessage{{SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}
+	related := []store.APIMessage{{ID: msg.ID, SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}
 	if err := store.PopulateRelatedMessagesContext(ctx, db, rebind, lower, tablePrefix, related); err != nil {
 		return nil, err
 	}
 	msg.RelatedMessageID = related[0].RelatedMessageID
+	msg.LinkedMessageIDs = related[0].LinkedMessageIDs
 	if msg.MessageType == messageTypeCalendar {
 		msg.Calendar = store.ParseCalendarProjection(metadata.String)
 	}

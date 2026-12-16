@@ -19,7 +19,8 @@ const SEARCH_MODES: Record<ExploreSearchMode, string> = {
 const PRESENTATIONS: Record<ExploreURLState['presentation'], string> = {
   table: 'Table',
   timeline: 'Timeline',
-  files: 'Files'
+  files: 'Files',
+  conversations: 'Conversations'
 };
 
 // Canonical column order: the table renders visible columns in this order.

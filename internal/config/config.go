@@ -72,7 +72,7 @@ type AnalyticsConfig struct {
 	BuilderMemoryLimit string        `toml:"builder_memory_limit"` // Empty: quarter of available memory, 256MiB–16GiB; 2GB fallback
 	BuilderThreads     int           `toml:"builder_threads"`      // Optional DuckDB cache-builder threads; zero uses the default
 	BuilderTempLimit   string        `toml:"builder_temp_limit"`   // Optional DuckDB cache-builder temp-directory limit
-	QueryMemoryLimit   string        `toml:"query_memory_limit"`   // Optional DuckDB daemon-query memory limit; empty uses the default
+	QueryMemoryLimit   string        `toml:"query_memory_limit"`   // Empty: quarter of available memory, 512MB–16GiB; 2GB fallback
 	QueryThreads       int           `toml:"query_threads"`        // Optional DuckDB daemon-query threads; zero uses the default
 	QueryTempLimit     string        `toml:"query_temp_limit"`     // Optional DuckDB daemon-query temp-directory limit; empty uses the default
 }
@@ -202,9 +202,6 @@ func (t *TaskIntegrationConfig) Validate(section string) error {
 	}
 	endpoint := strings.TrimSpace(t.Endpoint)
 	if endpoint == "" {
-		if section == "kata" && t.Enabled {
-			return errors.New("[integrations.kata] endpoint is required when enabled")
-		}
 		return nil
 	}
 	if err := taskclient.ValidateEndpoint(endpoint, section == "kata" && t.TrustPrivateNetwork); err != nil {
@@ -716,6 +713,7 @@ type Config struct {
 	Slack              SlackConfig               `toml:"slack"`
 	Inline             InlineConfig              `toml:"inline"`
 	Feeds              FeedsConfig               `toml:"feeds"`
+	Parcel             ParcelConfig              `toml:"parcel"`
 	GitHub             GitHubConfig              `toml:"github"`
 	Omi                []OmiSource               `toml:"omi"`
 	Granola            []GranolaSource           `toml:"granola"`
@@ -1342,6 +1340,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.Vector.DBPath = expandPath(cfg.Vector.DBPath)
 	cfg.Vector.Multimodal.CapabilitiesFile = expandPath(cfg.Vector.Multimodal.CapabilitiesFile)
 	cfg.IMessage.DBPath = expandPath(cfg.IMessage.DBPath)
+	cfg.Matrix.WhatsAppBridgeDB = expandPath(cfg.Matrix.WhatsAppBridgeDB)
 	for i := range cfg.WhatsAppApple {
 		cfg.WhatsAppApple[i].Path = expandPath(cfg.WhatsAppApple[i].Path)
 		if !cfg.WhatsAppApple[i].Enabled {
@@ -1376,6 +1375,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Vector.DBPath = resolveRelative(cfg.Vector.DBPath, cfg.HomeDir)
 		cfg.Vector.Multimodal.CapabilitiesFile = resolveRelative(cfg.Vector.Multimodal.CapabilitiesFile, cfg.HomeDir)
 		cfg.IMessage.DBPath = resolveRelative(cfg.IMessage.DBPath, cfg.HomeDir)
+		cfg.Matrix.WhatsAppBridgeDB = resolveRelative(cfg.Matrix.WhatsAppBridgeDB, cfg.HomeDir)
 		for i := range cfg.WhatsAppApple {
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
@@ -1480,6 +1480,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.applySynctechSMSDefaults()
 	cfg.applyGCalDefaults()
 	if err := cfg.validateChatwootSources(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Parcel.normalize(); err != nil {
 		return nil, err
 	}
 	if err := cfg.GitHub.validate(); err != nil {
@@ -1979,6 +1982,11 @@ type MatrixConfig struct {
 	MediaScope           string                        `toml:"media_scope"`
 	MediaMaxParticipants int                           `toml:"media_max_participants"`
 	AccountsConfig       map[string]MediaAccountConfig `toml:"accounts_config"`
+	// WhatsAppBridgeDB is the SQLite database of a mautrix-whatsapp bridge
+	// that the Matrix account uses. Its portal rooms are archived into
+	// native whatsapp sources, one per bridge login, instead of as Matrix
+	// rooms. Empty disables it.
+	WhatsAppBridgeDB string `toml:"whatsapp_bridge_db"`
 }
 
 type TelegramConfig struct {
@@ -2232,16 +2240,72 @@ func discordGuildMaximums(guilds map[string]DiscordGuildConfig) map[string]int {
 	return maximums
 }
 
+// Source exclusion reasons returned by SourceFilterReason.
+const (
+	SourceFilterExcludedByConfig = "excluded_by_config"
+	SourceFilterNotInAllowlist   = "not_in_allowlist"
+)
+
+// AccountFilterReason reports why Beeper config excludes accountID from
+// scheduled syncing ("excluded_by_config" or "not_in_allowlist"), or ""
+// when accountID is included.
+func (b BeeperConfig) AccountFilterReason(accountID string) string {
+	if slices.Contains(b.ExcludeAccounts, accountID) {
+		return SourceFilterExcludedByConfig
+	}
+	if len(b.Accounts) > 0 && !slices.Contains(b.Accounts, accountID) {
+		return SourceFilterNotInAllowlist
+	}
+	return ""
+}
+
 // AccountIncluded reports whether a Beeper accountID passes the
 // include/exclude filters.
 func (b BeeperConfig) AccountIncluded(accountID string) bool {
-	if slices.Contains(b.ExcludeAccounts, accountID) {
-		return false
+	return b.AccountFilterReason(accountID) == ""
+}
+
+// SourceFilterReason reports why config excludes an active source from
+// scheduled syncing ("excluded_by_config" or "not_in_allowlist"), or ""
+// when config does not filter the source out.
+func (c *Config) SourceFilterReason(sourceType, identifier string) string {
+	if c == nil {
+		return ""
 	}
-	if len(b.Accounts) == 0 {
-		return true
+	switch sourceType {
+	case "beeper":
+		return c.Beeper.AccountFilterReason(identifier)
+	case "chatwoot":
+		return c.chatwootInboxFilterReason(identifier)
+	case "gcal":
+		return c.gcalCalendarFilterReason(identifier)
+	default:
+		return ""
 	}
-	return slices.Contains(b.Accounts, accountID)
+}
+
+func (c *Config) gcalCalendarFilterReason(identifier string) string {
+	email, calendarID, found := strings.Cut(identifier, "/")
+	if !found || email == "" || calendarID == "" {
+		return ""
+	}
+	var active *GCalSource
+	for i := range c.GCal {
+		src := &c.GCal[i]
+		if !src.Enabled || src.Schedule == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(src.Email), email) {
+			active = src
+		}
+	}
+	if active == nil {
+		return ""
+	}
+	if len(active.Calendars) > 0 && !slices.Contains(active.Calendars, calendarID) {
+		return SourceFilterNotInAllowlist
+	}
+	return ""
 }
 
 // GCalSource is one configured Google Calendar sync target. Each entry is a
@@ -3042,6 +3106,12 @@ func expandPath(path string) string {
 			(path[0] == '"' && path[len(path)-1] == '"')) {
 		path = path[1 : len(path)-1]
 	}
+	return ExpandTilde(path)
+}
+
+// ExpandTilde replaces a leading "~" with the user's home directory. Unlike
+// expandPath it keeps quotes, which can be part of a file name.
+func ExpandTilde(path string) string {
 	if path == "~" || strings.HasPrefix(path, "~"+string(os.PathSeparator)) || strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {

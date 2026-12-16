@@ -48,6 +48,7 @@ const (
 	sourceTypeGmail        = "gmail"
 	sourceTypeMatrix       = "matrix"
 	sourceTypeSlack        = "slack"
+	sourceTypeTelegram     = "telegram"
 	sourceTypeTelegramSync = "telegram_sync"
 	sourceTypeInline       = "inline"
 )
@@ -75,6 +76,9 @@ const FeedsJobName = "feeds"
 
 // GitHubJobName drives the GitHub source.
 const GitHubJobName = "github"
+
+// ParcelJobName identifies the scheduled Parcel sync.
+const ParcelJobName = "parcel"
 
 // IMessageJobName drives the selected Apple Messages source.
 const IMessageJobName = "apple-messages"
@@ -208,6 +212,8 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 		return InlineJobName, true
 	case "github":
 		return GitHubJobName, true
+	case "parcel":
+		return ParcelJobName, true
 	case feeds.SourceType:
 		return FeedsJobName, true
 	case sourceTypeMatrix:

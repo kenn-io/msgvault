@@ -19,9 +19,6 @@ import (
 // ErrNotSupported is returned for operations not available through the daemon API.
 var ErrNotSupported = errors.New("operation not supported through daemon API")
 
-// ErrMessageRawNotFound means the daemon holds the message but no raw data.
-var ErrMessageRawNotFound = errors.New("message raw data not found")
-
 const (
 	apiValueCount   = "count"
 	apiValueLabels  = "labels"
@@ -802,6 +799,8 @@ func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
 		return nil
 	}
 	detail := &query.MessageDetail{
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
 		IsFromMe:             msg.IsFromMe,

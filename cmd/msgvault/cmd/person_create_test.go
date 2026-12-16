@@ -8,12 +8,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -244,4 +249,174 @@ func TestPersonCreateCLIIfExistsRejectsInvalid(t *testing.T) {
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"--name", "Alex Example", "--if-exists", "bogus"})
 	require.ErrorContains(t, cmd.Execute(), "if_exists must be error or return")
+}
+
+func TestPersonCreateGitHubForwardsToDaemon(t *testing.T) {
+	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
+		assert.Equal(t, []string{"person", "create", "--github=Octo-Cat", "--if-exists=return"}, req.Args)
+	}, `{"type":"complete"}`)
+	root := &cobra.Command{Use: "msgvault"}
+	parent := &cobra.Command{Use: "person"}
+	command := newPersonCreateCommand()
+	root.AddCommand(parent)
+	parent.AddCommand(command)
+	root.SetArgs([]string{"person", "create", "--github", "Octo-Cat", "--if-exists", "return"})
+	require.NoError(t, root.ExecuteContext(configureRemoteDaemonForTest(t, server.URL)))
+	assert.Equal(t, 1, int(requests.Load()))
+}
+
+func TestPersonCreateGitHubRejectsOtherContentFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"name", []string{"--github", "octo-cat", "--name", "Alex Example"}, "name"},
+		{"email", []string{"--github", "octo-cat", "--email", "alex@example.com"}, "email"},
+		{"phone", []string{"--github", "octo-cat", "--phone", "+12025550123"}, "phone"},
+		{"org", []string{"--github", "octo-cat", "--org", "Example Org"}, "org"},
+		{"title", []string{"--github", "octo-cat", "--title", "Engineer"}, "title"},
+		{"address", []string{"--github", "octo-cat", "--address", "1 Example Way"}, "address"},
+		{"note", []string{"--github", "octo-cat", "--note", "note"}, "note"},
+		{"publish", []string{"--github", "octo-cat", "--publish"}, "publish"},
+		{"invalid login", []string{"--github", "../octo"}, "invalid GitHub login"},
+		{"invalid if-exists", []string{"--github", "octo-cat", "--if-exists", "bogus"}, "if_exists must be error or return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, requests := newDaemonCLIRunnerTestServer(t, nil)
+			command := newPersonCreateCommand()
+			command.SetContext(configureRemoteDaemonForTest(t, server.URL))
+			command.SetErr(io.Discard)
+			command.SetArgs(tc.args)
+			err := command.Execute()
+			require.ErrorContains(t, err, tc.want)
+			if tc.name != "invalid login" && tc.name != "invalid if-exists" {
+				assert.Contains(t, err.Error(), "github")
+			}
+			assert.Zero(t, requests.Load())
+		})
+	}
+}
+
+// githubPersonCreate runs `person create --github` the way the daemon does,
+// against a fake GitHub API and a temporary archive.
+func githubPersonCreate(t *testing.T, cfg *config.Config, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	command := newPersonCreateCommand()
+	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	var out bytes.Buffer
+	command.SetOut(&out)
+	command.SetErr(&out)
+	command.SetArgs(args)
+	err := command.Execute()
+	return out.String(), err
+}
+
+// fakeGitHubProfiles answers GET /users/<login> in process by replacing
+// http.DefaultTransport, which go-github uses when it is given no client. It
+// never dials: a request to any other host fails the test, so nothing can fall
+// through to a live provider. Callers must not run in parallel.
+func fakeGitHubProfiles(t *testing.T, users map[string]string) (requests *int) {
+	t.Helper()
+	requests = new(int)
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		if !assert.Equal(t, "api.github.com", req.URL.Host, "unexpected request to %s", req.URL) {
+			return nil, fmt.Errorf("blocked request to %s", req.URL.Host)
+		}
+		*requests++
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Content-Type", "application/json")
+		user, ok := users[strings.TrimPrefix(req.URL.Path, "/users/")]
+		if !ok {
+			recorder.WriteHeader(http.StatusNotFound)
+			user = `{"message":"Not Found"}`
+		}
+		_, _ = recorder.WriteString(user)
+		response := recorder.Result()
+		response.Request = req
+		return response, nil
+	})
+	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
+	return requests
+}
+
+func githubPersonConfig(t *testing.T) *config.Config {
+	t.Helper()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Analytics.AutoBuildCache = false
+	return cfg
+}
+
+func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
+	const profile = `{"login":"Octo-Cat","type":"User","name":"Octo Cat","company":"@Example Org","blog":"cat.example.test","email":"shared@example.test"}`
+	requests := fakeGitHubProfiles(t, map[string]string{
+		"Octo-Cat":  profile,
+		"octo-org":  `{"login":"octo-org","type":"Organization"}`,
+		"octo-dog":  `{"login":"octo-dog","type":"User","email":"shared@example.test"}`,
+		"octo-bird": fmt.Sprintf(`{"login":"octo-bird","type":"User","company":%q}`, strings.Repeat("x", store.MaxPersonCreateOrgLength+1)),
+	})
+	cfg := githubPersonConfig(t)
+	t.Setenv(config.DefaultGitHubTokenEnv, "")
+	_, err := githubPersonCreate(t, cfg, "--github", "Octo-Cat")
+	require.ErrorContains(t, err, "GitHub token")
+	assert.Zero(t, *requests, "no request goes out without a token")
+	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
+
+	out, err := githubPersonCreate(t, cfg, "--github", "Octo-Cat")
+	require.NoError(t, err)
+	assert.Equal(t, "Created person 1: Octo Cat\n", out)
+
+	// The login is stored lower-cased and the profile's company and blog reach the card.
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var login string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		`SELECT identifier_value FROM participant_identifiers WHERE identifier_type = 'github'`).Scan(&login))
+	assert.Equal(t, "octo-cat", login)
+	employments, err := st.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: 1})
+	require.NoError(t, err)
+	require.Len(t, employments, 1)
+	org, err := st.GetOrganizationContext(t.Context(), employments[0].OrganizationID)
+	require.NoError(t, err)
+	assert.Equal(t, "Example Org", org.Name)
+	points, err := st.ListPersonContactPointsContext(t.Context(), 1, true)
+	require.NoError(t, err)
+	require.Len(t, points, 3)
+	assert.ElementsMatch(t, []string{"https://github.com/Octo-Cat", "https://cat.example.test", "shared@example.test"}, []string{points[0].OriginalValue, points[1].OriginalValue, points[2].OriginalValue})
+
+	// A second run finds the same person, whatever the login's case.
+	beforeLookup := *requests
+	t.Setenv(config.DefaultGitHubTokenEnv, "")
+	_, err = githubPersonCreate(t, cfg, "--github", "Octo-Cat")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already belongs to person 1")
+	assert.Contains(t, err.Error(), "--if-exists return")
+	out, err = githubPersonCreate(t, cfg, "--github", "Octo-Cat", "--json")
+	require.Error(t, err)
+	assert.Contains(t, out, `"error":"person_contact_exists"`)
+
+	out, err = githubPersonCreate(t, cfg, "--github", "Octo-Cat", "--if-exists", "return")
+	require.NoError(t, err)
+	assert.Equal(t, "Matched person 1 (Octo Cat)\n", out)
+
+	out, err = githubPersonCreate(t, cfg, "--github", "Octo-Cat", "--if-exists", "return", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"matched_existing"`)
+	assert.Equal(t, beforeLookup, *requests, "existing logins do not require GitHub")
+
+	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
+	_, err = githubPersonCreate(t, cfg, "--github", "octo-org")
+	require.ErrorContains(t, err, "not a person")
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-dog")
+	require.NoError(t, err)
+	assert.Equal(t, "Created person 2: octo-dog\nLeft out email shared@example.test: another person or participant already holds it\n", out)
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-bird")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Left out company "+strings.Repeat("x", store.MaxPersonCreateOrgLength+1))
 }

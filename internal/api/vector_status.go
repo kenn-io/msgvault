@@ -459,6 +459,7 @@ func (s *Server) vectorHealthPublic() *VectorHealth {
 }
 
 type publishedVectorConfigKey struct{}
+type explicitVectorConfigKey struct{}
 
 // WithPublishedVectorConfig carries the running text vector recipe into store
 // calls, which otherwise see the daemon's startup configuration.
@@ -468,6 +469,44 @@ func (s *Server) WithPublishedVectorConfig(ctx context.Context) context.Context 
 		return ctx
 	}
 	return context.WithValue(ctx, publishedVectorConfigKey{}, cfg)
+}
+
+// WithVectorConfig supplies an explicit text vector recipe to a managed command.
+func WithVectorConfig(ctx context.Context, cfg vector.Config) context.Context {
+	ctx = context.WithValue(ctx, publishedVectorConfigKey{}, cfg)
+	return context.WithValue(ctx, explicitVectorConfigKey{}, true)
+}
+
+type beforeActivationKey struct{}
+type beforeGenerationKey struct{}
+
+// WithBeforeGeneration checks a managed build after it acquires exclusive access.
+func WithBeforeGeneration(ctx context.Context, before func(context.Context, vector.Backend) error) context.Context {
+	return context.WithValue(ctx, beforeGenerationKey{}, before)
+}
+
+// BeforeGeneration returns the check registered for generation selection.
+func BeforeGeneration(ctx context.Context) func(context.Context, vector.Backend) error {
+	before, _ := ctx.Value(beforeGenerationKey{}).(func(context.Context, vector.Backend) error)
+	return before
+}
+
+// WithBeforeActivation registers a step a managed build runs just before it
+// activates its index. An error from it stops the activation.
+func WithBeforeActivation(ctx context.Context, before func(context.Context) error) context.Context {
+	return context.WithValue(ctx, beforeActivationKey{}, before)
+}
+
+// BeforeActivation returns the step registered by WithBeforeActivation, if any.
+func BeforeActivation(ctx context.Context) func(context.Context) error {
+	before, _ := ctx.Value(beforeActivationKey{}).(func(context.Context) error)
+	return before
+}
+
+// ExplicitVectorConfig reports whether a managed command supplied a candidate recipe.
+func ExplicitVectorConfig(ctx context.Context) bool {
+	explicit, _ := ctx.Value(explicitVectorConfigKey{}).(bool)
+	return explicit
 }
 
 // PublishedVectorConfig reports the text vector recipe the serving daemon

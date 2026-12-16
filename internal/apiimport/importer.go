@@ -206,19 +206,17 @@ func (i *Importer) Import(ctx context.Context, item Item) (result Result, retErr
 		*checkpoint = *write.Counts
 	}
 	label := src.Type + ":" + src.Identifier
-	if writeErr != nil {
-		if write.Changed {
-			// The item is stored; keep the cache in step even though the run failed.
+	defer func() {
+		if retErr != nil && write.Changed {
+			// A committed item still needs a refresh after a failed or canceled import.
 			i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
 		}
+	}()
+	if writeErr != nil {
 		return result, writeErr
 	}
 	if dirty {
 		if err := st.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
-			if write.Changed {
-				// The committed item must reach analytics even if repair is canceled.
-				i.refreshCache(context.WithoutCancel(ctx), label, source.ID, item.SourceMessageID)
-			}
 			return result, fmt.Errorf("repair %s conversation stats: %w", i.kind, err)
 		}
 	}

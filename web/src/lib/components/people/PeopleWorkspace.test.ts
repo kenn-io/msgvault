@@ -336,6 +336,33 @@ it.each(['list', 'deep link'])('opens a saved person from %s in its person page'
   } finally { release(Response.json(saved)); view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
 });
 
+it('keeps checked People on history restoration but clears them for a different filter', async () => {
+  const client = clientFor({
+    '/api/v1/people/directory': () => Response.json({ people: [directoryPerson(7, { display_name: 'Bob Example' })] }),
+  });
+  const controller = new RelationshipsController(client, () => 'UTC');
+  const directory = new DirectoryController(client);
+  const state = new ExploreState(null);
+  const urlState = { ...state.current, relationshipSaved: true, directoryCategory: 'friends' };
+  const view = render(PeopleWorkspace, { props: {
+    client, controller, directory, reviews: new DirectoryReviewController(client), onDuplicatesChanged: vi.fn(),
+    urlState, target: null, filesOpen: false, predicate: {}, onNavigate: vi.fn(), onReplaceNavigation: vi.fn(),
+    onDraftNavigation: vi.fn(), onShowAllChange: vi.fn(), onFilesToggle: vi.fn(), onFiltersChange: vi.fn(),
+  } });
+  try {
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select Bob Example' });
+    await fireEvent.pointerDown(checkbox);
+    await fireEvent.click(checkbox);
+    expect(screen.getByRole('checkbox', { name: 'Unselect Bob Example' })).toBeDefined();
+
+    // Back and Forward replace the URL state and advance the restoration epoch.
+    await view.rerender({ urlState: { ...urlState }, restorationEpoch: 1, predicate: {} });
+    expect(await screen.findByRole('checkbox', { name: 'Unselect Bob Example' })).toBeDefined();
+    await view.rerender({ urlState: { ...urlState, directoryCategory: 'team' }, restorationEpoch: 2 });
+    expect(await screen.findByRole('checkbox', { name: 'Select Bob Example' })).toBeDefined();
+  } finally { view.unmount(); controller.destroy(); directory.destroy(); state.destroy(); }
+});
+
 it('opens the checkbox-clicked person when Enter follows the selection', async () => {
   const client = clientFor({ '/api/v1/relationships': () => Response.json({ rows: ['Alice Example', 'Bob Example'].map((display_label, index) => ({ canonical_id: index + 1, display_label, last_at: when, member_ids: [index + 1], score: 2, signals: { last_interaction_at: when, meeting_count: 0, meetings_together: 0, modalities: 2, received_from_them: 1, sent_count: 3, sent_to_them: 1 } })) }) });
   const controller = new RelationshipsController(client, () => 'UTC'); const directory = new DirectoryController(client); const state = new ExploreState(null);

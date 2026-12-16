@@ -171,9 +171,11 @@
   const mediaSearchSupported = $derived(exploreState.current.searchMode === 'full_text'
     && (exploreState.current.filters.length === 0 || mediaParticipantID !== undefined)
     && exploreState.current.groupingChain.length === 0);
+  // Table and Conversations show the same rows, one per line or one per card.
+  const rowPresentation = $derived(exploreState.current.presentation === 'table' || exploreState.current.presentation === 'conversations');
   const mediaSearchVisible = $derived.by(() => {
     const query = exploreState.current.query.trim();
-    return Boolean(enabled && readiness?.ready && query && exploreState.current.presentation === 'table');
+    return Boolean(enabled && readiness?.ready && query && rowPresentation);
   });
 
   $effect(() => {
@@ -197,7 +199,10 @@
   });
 
   const canPreviewRight = $derived(resultsWidth >= 960);
-  const previewRight = $derived(canPreviewRight && readerPosition.value === 'right');
+  // Conversation cards are a narrow column, so the reader always opens beside them.
+  const previewRight = $derived(canPreviewRight &&
+    (readerPosition.value === 'right' || exploreState.current.presentation === 'conversations'));
+  const cardsBeside = $derived(previewRight && exploreState.current.presentation === 'conversations');
 
   // coverage, coveragePollAttempts/coveragePollKey, visibleLexicalRowKeys,
   // lexicalCountCache/canonicalQueryHashes, and readingGroupDetail/
@@ -223,7 +228,7 @@
   const allMatchingSelection = $derived.by((): AllMatchingExploreSelection | undefined => {
     if (!loader.result || loader.loading || loader.loadingMore) return undefined;
     const predicate = exploreState.predicate();
-    if (exploreState.current.presentation !== 'table' || exploreState.current.groupingChain.length > 0)
+    if (!rowPresentation || exploreState.current.groupingChain.length > 0)
       return undefined;
     if (loader.resultFingerprint !== predicateFingerprint(predicate)) return undefined;
     // requestGeneration and resultGeneration are always equal while this
@@ -763,14 +768,15 @@
   {#if loader.result?.candidatePoolSaturated}
     <div class="search-limit" role="status">
       <p>
-        <span class="search-limit__title">More results may match.</span>
+        <span class="search-limit__title">{exploreState.current.searchMode === 'full_text' ? 'Searched only the 10,000 most recent matches.' : 'More results may match.'}</span>
         Narrow with from:alice@example.com, after:2025-01-01, or label:important.
       </p>
       <Button label="Refine search" size="sm" surface="soft" onclick={() => searchInput?.focus()} />
     </div>
   {/if}
 
-  {#if session.coverage}
+  <!-- The failed search already says that search by meaning is off. -->
+  {#if session.coverage && !(session.coverage.status === 'disabled' && loader.error && loader.errorCode === 'vector_not_enabled')}
     <SearchCoverage
       requestedMode={exploreState.current.searchMode}
       coverage={session.coverage}
@@ -801,9 +807,9 @@
   >
     <SplitPane
       ariaLabel="Resize reading pane"
-      storageKey={previewRight ? 'msgvault.reading-pane.right-size' : 'msgvault.reading-pane.size'}
+      storageKey={cardsBeside ? 'msgvault.reading-pane.cards-size' : previewRight ? 'msgvault.reading-pane.right-size' : 'msgvault.reading-pane.size'}
       orientation={previewRight ? 'horizontal' : 'vertical'}
-      initialFraction={previewRight ? 0.45 : 0.55}
+      initialFraction={cardsBeside ? 0.3 : previewRight ? 0.45 : 0.55}
       minPrimary={previewRight ? 360 : stackedListMin}
       minSecondary={previewRight ? 400 : stackedReaderMin}
       collapsed={!readingTargetKey}
@@ -832,6 +838,7 @@
               totalCount={loader.result?.totalCount}
               generation={loader.resultGeneration}
               error={loader.error && (searchMessage ?? loader.error)}
+              loadFailure={loader.loadFailure}
               errorAction={searchErrorAction}
               pageError={loader.pageError && (searchMessage ?? loader.pageError)}
               unavailable={loader.unavailable}
@@ -861,6 +868,7 @@
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
+                loadFailure={loader.loadFailure}
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 focusedKey={exploreState.current.activeRow}
@@ -881,6 +889,7 @@
               <EverythingTable
                 rows={loader.rows}
                 filters={exploreState.current.filters}
+                layout={exploreState.current.presentation === 'conversations' ? 'cards' : 'table'}
                 selection={scope ? undefined : selection}
                 columns={exploreState.current.columns}
                 columnWidths={exploreState.current.columnWidths}
@@ -895,6 +904,7 @@
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
+                loadFailure={loader.loadFailure}
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 onOpen={openRow}

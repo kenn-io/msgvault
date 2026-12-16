@@ -241,6 +241,112 @@ func TestAgentVerificationDetailAlternatives(t *testing.T) {
 	}
 }
 
+func TestAgentVerificationImportedRecords(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "seed", "Seed", "")
+	requirements.NoError(err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	_, token, _, err := srv.agentGrants.Issue("masked", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionSearchRead},
+		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	requirements.NoError(err)
+	_, allowedToken, _, err := srv.agentGrants.Issue("allowed", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionSearchRead, agentgrant.PermissionVerificationRead},
+		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	requirements.NoError(err)
+	// A nil engine reads through the store.
+	engines := map[string]query.Engine{"store": nil, "sql": query.NewEngine(st.DB(), st.IsPostgreSQL())}
+	requestCount := 0
+	for _, tc := range []struct{ name, subject, body, field, value string }{
+		{"code subject", "Your sign-in code", "", "order_number", "482913"},
+		{"sign-in link", "Delivery", "", "order_number", "https://example.test/reset?token=abcDEF1234567890"},
+		{"record cue with body code", "Notice", "482913", "merchant", "Your sign-in code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, tc.body)
+			requirements.NoError(err)
+			if tc.body != "" {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ? WHERE id = ?`), tc.body, id)
+				requirements.NoError(err)
+			}
+			metadata := fmt.Sprintf(`{"imported_records":[{"type":"Order","fields":{%q:%q}}]}`, tc.field, tc.value)
+			requirements.NoError(st.SetMessageMetadataContext(t.Context(), id, sql.NullString{String: metadata, Valid: true}))
+			for name, engine := range engines {
+				mode := AnalyticsModeSQL
+				paths := []string{fmt.Sprintf("/cli/message?id=%d", id), fmt.Sprintf("/messages/%d", id)}
+				if engine == nil {
+					mode, paths = "", paths[1:]
+				}
+				srv.SetAnalyticsEngine(engine, mode)
+				for _, path := range paths {
+					for _, caller := range []struct {
+						name    string
+						allowed bool
+						header  string
+						value   string
+					}{
+						{"owner", true, "X-Api-Key", "owner"},
+						{"authorized", true, apiprotocol.AgentTokenHeader, allowedToken},
+						{"masked", false, apiprotocol.AgentTokenHeader, token},
+					} {
+						req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path, nil)
+						requestCount++
+						req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", requestCount)
+						req.Header.Set(caller.header, caller.value)
+						w := httptest.NewRecorder()
+						srv.Router().ServeHTTP(w, req)
+						requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+						if caller.allowed {
+							assertions.Contains(w.Body.String(), tc.subject, "%s %s %s", caller.name, name, path)
+							assertions.Contains(w.Body.String(), "imported_records", "%s %s %s", caller.name, name, path)
+							if tc.body != "" {
+								assertions.Contains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, path)
+							}
+						} else {
+							assertions.Contains(w.Body.String(), verification.Masked, "%s %s %s", caller.name, name, path)
+							assertions.NotContains(w.Body.String(), "imported_records", "%s %s %s", caller.name, name, path)
+							assertions.NotContains(w.Body.String(), tc.value, "%s %s %s", caller.name, name, path)
+							if tc.body != "" {
+								assertions.NotContains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, path)
+							}
+						}
+					}
+				}
+				if tc.body != "" {
+					for _, listPath := range []string{"/messages", "/search?q=" + tc.subject} {
+						for _, caller := range []struct {
+							name    string
+							allowed bool
+							header  string
+							value   string
+						}{
+							{"owner", true, "X-Api-Key", "owner"},
+							{"authorized", true, apiprotocol.AgentTokenHeader, allowedToken},
+							{"masked", false, apiprotocol.AgentTokenHeader, token},
+						} {
+							req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+listPath, nil)
+							requestCount++
+							req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", requestCount)
+							req.Header.Set(caller.header, caller.value)
+							w := httptest.NewRecorder()
+							srv.Router().ServeHTTP(w, req)
+							requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+							if caller.allowed {
+								assertions.Contains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, listPath)
+							} else {
+								assertions.NotContains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, listPath)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestAgentVerificationModifierGrantsNoRead(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

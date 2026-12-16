@@ -148,6 +148,17 @@ func TestRequestNormalizeValidates(t *testing.T) {
 		{"nul in body", func(r *Request) { r.Message.BodyMarkdown = "a\x00b" }, "message.body_markdown must not contain NUL characters"},
 		{"nul in external id", func(r *Request) { r.Message.ExternalID = "a\x00b" }, "message.external_id must not contain NUL characters"},
 		{"nul in sender name", func(r *Request) { r.Message.Sender.Name = "a\x00b" }, "message.sender.name must not contain NUL characters"},
+		{"reference missing source", func(r *Request) { r.Message.Related = []MessageReference{{ExternalID: "id"}} }, "message.related.source_identifier"},
+		{"reference missing id", func(r *Request) { r.Message.Related = []MessageReference{{SourceIdentifier: "source"}} }, "message.related.external_id"},
+		{"reference mixed", func(r *Request) {
+			r.Message.Related = []MessageReference{{RFCMessageID: "abc", SourceIdentifier: "source"}}
+		}, "message.related[0]"},
+		{"reference source length", func(r *Request) {
+			r.Message.Related = []MessageReference{{SourceIdentifier: strings.Repeat("a", 129), ExternalID: "id"}}
+		}, "message.related.source_identifier"},
+		{"reference malformed", func(r *Request) { r.Message.Related = []MessageReference{{RFCMessageID: "<>"}} }, "message.related[0]"},
+		{"reference control", func(r *Request) { r.Message.Related = []MessageReference{{RFCMessageID: "id\n"}} }, "message.related[0]"},
+		{"reference length", func(r *Request) { r.Message.Related = []MessageReference{{RFCMessageID: strings.Repeat("a", 513)}} }, "message.related.rfc822_message_id"},
 		{"nul in metadata", func(r *Request) {
 			r.Message.Metadata = map[string]any{"tags": []any{"ok", "a\x00b"}}
 		}, "message.metadata must not contain NUL characters"},

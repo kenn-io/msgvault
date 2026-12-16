@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/identityindex"
 )
 
 type domainPopulationProfile struct {
@@ -271,4 +274,103 @@ func (p domainPopulationProfile) maxCardinality() int {
 		count = max(count, child.maxCardinality())
 	}
 	return count
+}
+
+func TestDomainMembersMatchLivePredicate(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("owner@example.test")
+	sender := b.AddParticipant("sender@sender.test", "sender.test", "Sender")
+	mixed := b.AddParticipant("member@mixed.test", "Mixed.Test", "Member")
+	recipient := b.AddParticipant("recipient@recipient.test", "recipient.test", "Recipient")
+	relay := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender})
+	b.AddRecipientWithEnvelope(relay, sender, "from", "Sender", "via@relay.test")
+	b.recipients[len(b.recipients)-1].IsRelayed = true
+	b.AddTo(relay, recipient, "Recipient")
+	b.AddCc(relay, mixed, "Member")
+	const conversation = int64(900)
+	firstFragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	fragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &recipient, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	roster := b.AddParticipant("roster@roster.test", "roster.test", "Roster")
+	b.AddConversationParticipant(conversation, mixed)
+	b.AddConversationParticipant(conversation, roster)
+	engine := b.BuildEngine()
+	rows, err := engine.db.QueryContext(t.Context(), "SELECT id FROM read_parquet(?) WHERE domain = 'roster.test' AND kind = 0 ORDER BY id", engine.parquetPath(identityindex.DatasetDomainMembers))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var rosterIDs []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		rosterIDs = append(rosterIDs, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []int64{firstFragment, fragment}, rosterIDs)
+	ids := func(condition string, args ...any) []int64 {
+		rows, err := engine.db.QueryContext(t.Context(), "SELECT message_id FROM analytical_entries WHERE "+condition+" ORDER BY message_id", args...)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		var result []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			result = append(result, id)
+		}
+		require.NoError(t, rows.Err())
+		return result
+	}
+	requests := []ExploreRequest{
+		{Context: Context{Domains: []string{"sender.test"}}},
+		{Context: Context{Domains: []string{"recipient.test"}}},
+		{Context: Context{Domains: []string{"mixed.test"}}},
+		{Context: Context{Domains: []string{"missing.test"}}},
+		{Context: Context{Domains: []string{"roster.test"}}},
+		{Context: Context{Domains: []string{"relay.test", "sender.test"}, AdditionalDomainGroups: [][]string{{"recipient.test", "mixed.test"}}}},
+	}
+	for _, request := range requests {
+		cached, cachedArgs := engine.exploreConditions(request)
+		live, liveArgs := buildExploreConditions(request)
+		assert.Equal(t, ids(live, liveArgs...), ids(cached, cachedArgs...), "%+v", request.Context)
+	}
+	activity := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetActivity))
+	members := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetDomainMembers))
+	for _, domain := range []string{"sender.test", "recipient.test", "mixed.test", "Mixed.Test", "roster.test", "missing.test"} {
+		live := `message_id IN (SELECT message_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
+			OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
+			OR conversation_id IN (SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id WHERE lower(p.domain) = ?)`
+		cached := `message_id IN (SELECT id FROM read_parquet('` + members + `') WHERE kind = 1 AND domain = ?)`
+		assert.Equal(t, ids(live, domain, domain, domain), ids(cached, domain), "%s", domain)
+	}
+}
+
+func TestDomainQueriesReadMembership(t *testing.T) {
+	engine, _ := buildFastPathEquivalenceEngine(t)
+	explore := ExploreRequest{Context: Context{Domains: []string{"example.com"}}, Page: PageSpec{Limit: 50}}
+	cases := []struct {
+		name  string
+		query func() error
+	}{
+		{"explore", func() error { _, err := engine.Explore(t.Context(), explore); return err }},
+		{"calendar", func() error {
+			_, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Explore: explore, Dimension: "day", Timezone: "UTC"})
+			return err
+		}},
+		{"overview", func() error {
+			_, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "domain", GroupKey: "example.com"})
+			return err
+		}},
+	}
+	var readsMembers func(domainPopulationProfile) bool
+	readsMembers = func(p domainPopulationProfile) bool {
+		if strings.Contains(fmt.Sprint(p.ExtraInfo["Filename(s)"]), "explore_domain_members") {
+			return true
+		}
+		return slices.ContainsFunc(p.Children, readsMembers)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, err := profileQuery(t, engine, tc.query)
+			require.NoError(t, err)
+			assert.True(t, readsMembers(profile))
+		})
+	}
 }

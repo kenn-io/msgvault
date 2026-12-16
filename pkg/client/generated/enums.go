@@ -958,13 +958,14 @@ func (e ExploreGroupSortField) Validate() error {
 type ExploreGroupsHTTPRequestPresentation string
 
 const (
+	Conversations                             ExploreGroupsHTTPRequestPresentation = "conversations"
 	ExploreGroupsHTTPRequestPresentationTable ExploreGroupsHTTPRequestPresentation = "table"
 )
 
 // Validate checks if the ExploreGroupsHTTPRequestPresentation value is valid
 func (e ExploreGroupsHTTPRequestPresentation) Validate() error {
 	switch e {
-	case ExploreGroupsHTTPRequestPresentationTable:
+	case Conversations, ExploreGroupsHTTPRequestPresentationTable:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreGroupsHTTPRequestPresentation value, got: %v", e))
@@ -993,15 +994,16 @@ func (e ExploreGroupsHTTPRequestSearchMode) Validate() error {
 type ExploreHTTPRequestPresentation string
 
 const (
-	ExploreHTTPRequestPresentationFiles    ExploreHTTPRequestPresentation = "files"
-	ExploreHTTPRequestPresentationTable    ExploreHTTPRequestPresentation = "table"
-	ExploreHTTPRequestPresentationTimeline ExploreHTTPRequestPresentation = "timeline"
+	ExploreHTTPRequestPresentationConversations ExploreHTTPRequestPresentation = "conversations"
+	ExploreHTTPRequestPresentationFiles         ExploreHTTPRequestPresentation = "files"
+	ExploreHTTPRequestPresentationTable         ExploreHTTPRequestPresentation = "table"
+	ExploreHTTPRequestPresentationTimeline      ExploreHTTPRequestPresentation = "timeline"
 )
 
 // Validate checks if the ExploreHTTPRequestPresentation value is valid
 func (e ExploreHTTPRequestPresentation) Validate() error {
 	switch e {
-	case ExploreHTTPRequestPresentationFiles, ExploreHTTPRequestPresentationTable, ExploreHTTPRequestPresentationTimeline:
+	case ExploreHTTPRequestPresentationConversations, ExploreHTTPRequestPresentationFiles, ExploreHTTPRequestPresentationTable, ExploreHTTPRequestPresentationTimeline:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreHTTPRequestPresentation value, got: %v", e))
@@ -1342,6 +1344,27 @@ func (i ImportJobResponseStatus) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ImportJobResponseStatus value, got: %v", i))
+	}
+}
+
+type ImportedRecordType string
+
+const (
+	EventReservation   ImportedRecordType = "EventReservation"
+	FlightReservation  ImportedRecordType = "FlightReservation"
+	Invoice            ImportedRecordType = "Invoice"
+	LodgingReservation ImportedRecordType = "LodgingReservation"
+	Order              ImportedRecordType = "Order"
+	ParcelDelivery     ImportedRecordType = "ParcelDelivery"
+)
+
+// Validate checks if the ImportedRecordType value is valid
+func (i ImportedRecordType) Validate() error {
+	switch i {
+	case EventReservation, FlightReservation, Invoice, LodgingReservation, Order, ParcelDelivery:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ImportedRecordType value, got: %v", i))
 	}
 }
 
@@ -3183,15 +3206,16 @@ func (s SavedViewSortField) Validate() error {
 type SavedViewStateEnvelopePresentation string
 
 const (
-	Files    SavedViewStateEnvelopePresentation = "files"
-	Table    SavedViewStateEnvelopePresentation = "table"
-	Timeline SavedViewStateEnvelopePresentation = "timeline"
+	Files                                           SavedViewStateEnvelopePresentation = "files"
+	SavedViewStateEnvelopePresentationConversations SavedViewStateEnvelopePresentation = "conversations"
+	Table                                           SavedViewStateEnvelopePresentation = "table"
+	Timeline                                        SavedViewStateEnvelopePresentation = "timeline"
 )
 
 // Validate checks if the SavedViewStateEnvelopePresentation value is valid
 func (s SavedViewStateEnvelopePresentation) Validate() error {
 	switch s {
-	case Files, Table, Timeline:
+	case Files, SavedViewStateEnvelopePresentationConversations, Table, Timeline:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewStateEnvelopePresentation value, got: %v", s))
@@ -3522,6 +3546,45 @@ func (t TaskIntegrationStatusResponseState) Validate() error {
 	}
 }
 
+type TelegramChatType string
+
+const (
+	Bot                   TelegramChatType = "bot"
+	Channel               TelegramChatType = "channel"
+	Private               TelegramChatType = "private"
+	TelegramChatTypeGroup TelegramChatType = "group"
+	TelegramChatTypeSaved TelegramChatType = "saved"
+)
+
+// Validate checks if the TelegramChatType value is valid
+func (t TelegramChatType) Validate() error {
+	switch t {
+	case Bot, Channel, Private, TelegramChatTypeGroup, TelegramChatTypeSaved:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TelegramChatType value, got: %v", t))
+	}
+}
+
+// TelegramChatsAccountErrorCode busy: a sync or another command holds the session; timeout: the refresh ran out of time; unavailable: Telegram or the session failed
+type TelegramChatsAccountErrorCode string
+
+const (
+	Busy                                     TelegramChatsAccountErrorCode = "busy"
+	TelegramChatsAccountErrorCodeTimeout     TelegramChatsAccountErrorCode = "timeout"
+	TelegramChatsAccountErrorCodeUnavailable TelegramChatsAccountErrorCode = "unavailable"
+)
+
+// Validate checks if the TelegramChatsAccountErrorCode value is valid
+func (t TelegramChatsAccountErrorCode) Validate() error {
+	switch t {
+	case Busy, TelegramChatsAccountErrorCodeTimeout, TelegramChatsAccountErrorCodeUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TelegramChatsAccountErrorCode value, got: %v", t))
+	}
+}
+
 // TelemetryEventResponseStatus queued when accepted; disabled otherwise
 type TelemetryEventResponseStatus string
 
@@ -3654,6 +3717,23 @@ func (s SetPersonFactPinPathKind) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SetPersonFactPinPathKind value, got: %v", s))
+	}
+}
+
+type GetPersonCardQueryFormat string
+
+const (
+	GetPersonCardQueryFormatJSON     GetPersonCardQueryFormat = "json"
+	GetPersonCardQueryFormatMarkdown GetPersonCardQueryFormat = "markdown"
+)
+
+// Validate checks if the GetPersonCardQueryFormat value is valid
+func (g GetPersonCardQueryFormat) Validate() error {
+	switch g {
+	case GetPersonCardQueryFormatJSON, GetPersonCardQueryFormatMarkdown:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetPersonCardQueryFormat value, got: %v", g))
 	}
 }
 

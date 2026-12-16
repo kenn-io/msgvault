@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -333,6 +334,19 @@ func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	assert.Equal(msg.RelatedMessageID, got.RelatedMessageID)
 }
 
+func TestOutputMessageImportedRecords(t *testing.T) {
+	msg := &query.MessageDetail{ImportedRecords: []mailrecords.ImportedRecord{
+		{Type: "ParcelDelivery", Fields: map[string]string{"tracking_number": "00123"}},
+	}}
+	var out bytes.Buffer
+	require.NoError(t, outputMessageJSON(&out, msg))
+	var decoded struct {
+		ImportedRecords []mailrecords.ImportedRecord `json:"imported_records"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, msg.ImportedRecords, decoded.ImportedRecords)
+}
+
 func TestShowMessageJSONPreservesRFCMessageIDFromDaemon(t *testing.T) {
 	cfg := testConfigValue()
 	useLocal := false
@@ -412,4 +426,19 @@ func TestMessageJSONValueSenderAuth(t *testing.T) {
 	var got map[string]json.RawMessage
 	require.NoError(json.Unmarshal(out.Bytes(), &got))
 	assert.JSONEq(`{"verified":true,"domain":"example.test","authserv_id":"mx.google.com","dmarc":"pass"}`, string(got["sender_auth"]))
+}
+
+func TestOutputMessageShowsLinkedMessages(t *testing.T) {
+	msg := &query.MessageDetail{LinkedMessageIDs: []int64{7, 9}}
+	var out bytes.Buffer
+	require.NoError(t, outputMessageText(&out, msg))
+	assert.Contains(t, out.String(), "Linked message: 7")
+	assert.Contains(t, out.String(), "Linked message: 9")
+	out.Reset()
+	require.NoError(t, outputMessageJSON(&out, msg))
+	var decoded struct {
+		LinkedMessageIDs []int64 `json:"linked_message_ids"`
+	}
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, msg.LinkedMessageIDs, decoded.LinkedMessageIDs)
 }

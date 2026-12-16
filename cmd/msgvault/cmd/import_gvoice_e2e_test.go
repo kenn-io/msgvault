@@ -141,7 +141,7 @@ func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
 	assert.Equal(revisionBefore, revisionAfter)
 }
 
-func writeGvoiceCLIExport(t *testing.T) string {
+func writeGvoiceCLIExportBase(t *testing.T) string {
 	t.Helper()
 	require := require.New(t)
 	fixtureDir, err := filepath.Abs("../../../internal/gvoice/testdata/voicemail")
@@ -152,6 +152,16 @@ func writeGvoiceCLIExport(t *testing.T) string {
 	phones, err := os.ReadFile(filepath.Join(fixtureDir, "phones.vcf"))
 	require.NoError(err)
 	require.NoError(os.WriteFile(filepath.Join(voice, "Phones.vcf"), phones, 0o600))
+
+	return voice
+}
+
+func writeGvoiceCLIExport(t *testing.T) string {
+	t.Helper()
+	require := require.New(t)
+	voice := writeGvoiceCLIExportBase(t)
+	calls := filepath.Join(voice, "Calls")
+	fixtureDir := "../../../internal/gvoice/testdata/voicemail"
 
 	withAudio, err := os.ReadFile(filepath.Join(fixtureDir, "with-audio.html"))
 	require.NoError(err)

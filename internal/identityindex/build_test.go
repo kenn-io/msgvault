@@ -363,7 +363,7 @@ func assertIncrementalDatasetsMatchFullBuild(
 	})
 	require.NoError(t, err)
 	for _, dataset := range []string{
-		DatasetPeople, DatasetDomains, DatasetRelationshipDaily,
+		DatasetPeople, DatasetDomains, DatasetExploreGroupTotals, DatasetDomainMembers, DatasetRelationshipDaily,
 		DatasetLogicalContributions, DatasetTemperatureContributions,
 	} {
 		t.Run(dataset+" matches full build", func(t *testing.T) {
@@ -1129,4 +1129,55 @@ func TestCollectCacheStatsRelayedSenderEnvelope(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, stats.UniqueSenders)
 	assert.EqualValues(t, 3, stats.UniqueDomains)
+}
+
+func TestValidateRejectsDomainMembersMissingColumn(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+	require.NoError(t, err)
+	oldRoot := moveRelationshipDatasetAside(t, root, DatasetDomainMembers)
+	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetDomainMembers))
+	writeRelationshipParquet(t, db, root, DatasetDomainMembers, "SELECT domain, kind, id AS missing_id FROM read_parquet('"+source+"')")
+	err = Validate(t.Context(), db, ValidationOptions{OutputRoot: root, RequiredOutputDatasets: RequiredDatasets})
+	require.ErrorContains(t, err, "validate explore_domain_members schema: column 3 expected id BIGINT, got missing_id BIGINT")
+}
+
+func TestBuildDomainMembersDistinctRows(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+	require.NoError(t, err)
+	rows, err := db.QueryContext(t.Context(), "SELECT domain, kind, id FROM read_parquet(?) ORDER BY domain, kind, id", relationshipParquetGlob(root, DatasetDomainMembers))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	type member struct {
+		domain string
+		kind   int
+		id     int64
+	}
+	var got []member
+	for rows.Next() {
+		var row member
+		require.NoError(t, rows.Scan(&row.domain, &row.kind, &row.id))
+		got = append(got, row)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []member{
+		{"community.test", 0, 100}, {"community.test", 1, 100},
+		{"example.com", 0, 100}, {"example.com", 1, 100},
+		{"example.net", 0, 100}, {"example.net", 1, 100},
+	}, got)
+}
+
+func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
+	committedRoot, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})
+	require.NoError(t, err)
+	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
+	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 20)
+	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE repair_roster AS SELECT * FROM read_parquet(?) UNION SELECT * FROM read_parquet(?)`, relationshipParquetGlob(committedRoot, "conversation_participants"), relationshipParquetGlob(stagedRoot, "conversation_participants"))
+	require.NoError(t, err)
+	replaceRelationshipParquet(t, db, stagedRoot, "conversation_participants", "SELECT * FROM repair_roster")
+	_, err = Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
+	require.NoError(t, err)
+	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
 }

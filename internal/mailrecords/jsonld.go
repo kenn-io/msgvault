@@ -13,10 +13,19 @@ import (
 	"golang.org/x/net/html"
 )
 
-// Extract parses schema.org JSON-LD without network access or side effects.
+// Extract projects explicit imported records or parses schema.org JSON-LD
+// without network access or side effects. Use one basis per message so that
+// an HTML copy of an imported record does not count the same claim twice.
 // Oversized or excessively nested HTML yields an empty result. A malformed
 // JSON-LD block is ignored; other well-formed blocks can still contribute.
 func Extract(input Input) Result {
+	if len(input.Imported) != 0 {
+		result, err := ProjectImported(input.Imported)
+		if err != nil {
+			return emptyResult()
+		}
+		return result
+	}
 	result := emptyResult()
 	if len(input.HTML) > MaxHTMLBytes || !strings.Contains(strings.ToLower(input.HTML), "application/ld+json") {
 		return result

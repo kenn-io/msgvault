@@ -18,6 +18,7 @@
     messageId,
     html,
     title,
+    mail = false,
     onEscapeContent = undefined,
     onShowPlainText = undefined
   }: {
@@ -25,6 +26,7 @@
     messageId: number;
     html: string;
     title: string;
+    mail?: boolean;
     /** Called when Escape is pressed while focus is inside the archived
      * frame — the keyboard path out of the content. Defaults to focusing
      * the nearest scrollable ancestor. */
@@ -80,7 +82,7 @@
     untrack(invalidateDocument);
     const generation = documentGeneration;
     const buildNonce = createFrameNonce();
-    const sanitized = sanitizeArchivedHTML(currentHTML, { messageId: currentMessageID });
+    const sanitized = sanitizeArchivedHTML(currentHTML, { messageId: currentMessageID, mail });
     remoteImageCount = sanitized.remoteImages.length;
     const mode = (originalColors && currentScheme === 'dark') || (sanitized.designed && currentScheme === 'light')
       ? 'canvas' as const : 'themed' as const;

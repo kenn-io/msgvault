@@ -43,6 +43,7 @@ func TestAutomaticEmbeddingPassRetriesTimeoutAndSavesProgress(t *testing.T) {
 	bodies := []string{"body zero", "body one", "body two", "body three", "body four", "body five", "body six", "body seven"}
 	st, backend, gen := newIndexingGateFixture(t, "mail@example.com", bodies)
 	synctest.Test(t, func(t *testing.T) {
+		var callsMu sync.Mutex
 		var calls []int
 		server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var request struct {
@@ -51,7 +52,9 @@ func TestAutomaticEmbeddingPassRetriesTimeoutAndSavesProgress(t *testing.T) {
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
 				return
 			}
+			callsMu.Lock()
 			calls = append(calls, len(request.Input))
+			callsMu.Unlock()
 			if len(request.Input) > 1 {
 				<-r.Context().Done()
 				return
@@ -73,7 +76,9 @@ func TestAutomaticEmbeddingPassRetriesTimeoutAndSavesProgress(t *testing.T) {
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(t, s.SetEmbedJob(job, "", false))
 		require.NoError(t, s.TriggerJob(jobctx.ScheduledEmbeddingLabel))
+		callsMu.Lock()
 		assert.Equal(t, []int{8, 4, 2, 1, 1, 2, 1, 1, 4, 2, 1, 1, 2, 1, 1}, calls)
+		callsMu.Unlock()
 		missing, err := st.ScanForEmbedding(t.Context(), int64(gen), 0, 10)
 		require.NoError(t, err)
 		assert.Empty(t, missing)

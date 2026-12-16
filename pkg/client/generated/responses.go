@@ -607,6 +607,30 @@ type CreateCLIDeletionManifestResponse = CLIDeletionManifestResponse
 
 type CreateCLIDeletionManifestErrorResponse = ErrorResponse
 
+type ExecuteCLIDeletionPurgeResponse = CliDeletionPurgeExecuteResponse
+
+type ExecuteCLIDeletionPurgeErrorResponse = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
+type PlanCLIDeletionPurgeResponse = CliDeletionPurgePlanResponse
+
+type PlanCLIDeletionPurgeErrorResponse = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
 type PlanCLIEmbeddingsErrorResponse = ErrorResponse
@@ -3489,6 +3513,22 @@ type SetPersonTrackingErrorResponseJSON503 = ErrorResponse
 
 type SetPersonTrackingErrorResponseJSONDefault = ErrorResponse
 
+type GetPersonCardResponse = PersonCardResult
+
+type GetPersonCardErrorResponse = ErrorResponse
+
+type GetPersonCardErrorResponseJSON = ErrorResponse
+
+type GetPersonCardErrorResponseJSON403 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON404 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON500 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON503 = ErrorResponse
+
+type GetPersonCardErrorResponseJSONDefault = ErrorResponse
+
 type ListPersonFactTargetsResponse = Catalog
 
 type ListPersonFactTargetsErrorResponse = ErrorResponse
@@ -4367,6 +4407,18 @@ type TriggerSyncResponseJSON = TriggerSyncResponse
 
 type TriggerSyncErrorResponse = ErrorResponse
 
+type ListTelegramChatsResponse = TelegramChatsResponse
+
+type ListTelegramChatsErrorResponse = ErrorResponse
+
+type ListTelegramChatsErrorResponseJSON = ErrorResponse
+
+type RefreshTelegramChatsResponse = TelegramChatsResponse
+
+type RefreshTelegramChatsErrorResponse = ErrorResponse
+
+type RefreshTelegramChatsErrorResponseJSON = ErrorResponse
+
 type CaptureTelemetryEventResponse = TelemetryEventResponse
 
 type GetTextAggregatesResponse = AggregateResponse
@@ -4388,6 +4440,22 @@ type SearchTextMessagesErrorResponse = ErrorResponse
 type GetTextStatsResponse = TotalStatsResponse
 
 type GetTextStatsErrorResponse = ErrorResponse
+
+type GetTimelineResponse = TimelineResult
+
+type GetTimelineErrorResponse = ErrorResponse
+
+type GetTimelineErrorResponseJSON = ErrorResponse
+
+type GetTimelineErrorResponseJSON403 = ErrorResponse
+
+type GetTimelineErrorResponseJSON409 = TimelineAmbiguityResponse
+
+type GetTimelineErrorResponseJSON500 = ErrorResponse
+
+type GetTimelineErrorResponseJSON503 = ErrorResponse
+
+type GetTimelineErrorResponseJSONDefault = ErrorResponse
 
 type HealthResponseJSON = HealthResponse
 
@@ -5209,6 +5277,30 @@ type CreateCLIDeletionManifestResp struct {
 	StatusCode   int
 	JSON200      *CreateCLIDeletionManifestResponse
 	JSONDefault  *CreateCLIDeletionManifestErrorResponse
+}
+
+type ExecuteCLIDeletionPurgeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ExecuteCLIDeletionPurgeResponse
+	JSON400      *ExecuteCLIDeletionPurgeErrorResponse
+	JSON409      *ExecuteCLIDeletionPurgeErrorResponseJSON
+	JSON422      *ExecuteCLIDeletionPurgeErrorResponseJSON422
+	JSON500      *ExecuteCLIDeletionPurgeErrorResponseJSON500
+	JSON503      *ExecuteCLIDeletionPurgeErrorResponseJSON503
+}
+
+type PlanCLIDeletionPurgeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *PlanCLIDeletionPurgeResponse
+	JSON400      *PlanCLIDeletionPurgeErrorResponse
+	JSON409      *PlanCLIDeletionPurgeErrorResponseJSON
+	JSON422      *PlanCLIDeletionPurgeErrorResponseJSON422
+	JSON500      *PlanCLIDeletionPurgeErrorResponseJSON500
+	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
 }
 
 type PlanCLIEmbeddingsResp struct {
@@ -7615,6 +7707,20 @@ type SetPersonTrackingResp struct {
 	JSONDefault  *SetPersonTrackingErrorResponseJSONDefault
 }
 
+type GetPersonCardResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetPersonCardResponse
+	JSON400      *GetPersonCardErrorResponse
+	JSON401      *GetPersonCardErrorResponseJSON
+	JSON403      *GetPersonCardErrorResponseJSON403
+	JSON404      *GetPersonCardErrorResponseJSON404
+	JSON500      *GetPersonCardErrorResponseJSON500
+	JSON503      *GetPersonCardErrorResponseJSON503
+	JSONDefault  *GetPersonCardErrorResponseJSONDefault
+}
+
 type ListPersonFactTargetsResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
@@ -8456,6 +8562,24 @@ type TriggerSyncResp struct {
 	JSONDefault  *TriggerSyncErrorResponse
 }
 
+type ListTelegramChatsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListTelegramChatsResponse
+	JSON503      *ListTelegramChatsErrorResponse
+	JSONDefault  *ListTelegramChatsErrorResponseJSON
+}
+
+type RefreshTelegramChatsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RefreshTelegramChatsResponse
+	JSON503      *RefreshTelegramChatsErrorResponse
+	JSONDefault  *RefreshTelegramChatsErrorResponseJSON
+}
+
 type CaptureTelemetryEventResp struct {
 	HTTPResponse *http.Response
 	Body         []byte
@@ -8501,6 +8625,20 @@ type GetTextStatsResp struct {
 	StatusCode   int
 	JSON200      *GetTextStatsResponse
 	JSONDefault  *GetTextStatsErrorResponse
+}
+
+type GetTimelineResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetTimelineResponse
+	JSON400      *GetTimelineErrorResponse
+	JSON401      *GetTimelineErrorResponseJSON
+	JSON403      *GetTimelineErrorResponseJSON403
+	JSON409      *GetTimelineErrorResponseJSON409
+	JSON500      *GetTimelineErrorResponseJSON500
+	JSON503      *GetTimelineErrorResponseJSON503
+	JSONDefault  *GetTimelineErrorResponseJSONDefault
 }
 
 type HealthResp struct {

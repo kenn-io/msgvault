@@ -6,6 +6,7 @@ import { prohibitedRemoteHost } from './url-safety';
 
 export interface ArchivedHTMLSanitizeOptions {
   messageId: number;
+  mail?: boolean;
   /** Tightens the direct data:-image caps below their hard limits — a test
    * seam mirroring the resolvers' publicationLimits. Values are clamped by
    * hardBoundedLimit and can never raise the hard caps. */
@@ -326,7 +327,7 @@ export function sanitizeArchivedHTML(
     element.removeAttribute('src');
   }
 
-  collapseQuoteChains(template.content);
+  collapseQuoteChains(template.content, options.mail ?? false);
 
   return {
     html: template.innerHTML,
@@ -337,16 +338,48 @@ export function sanitizeArchivedHTML(
 }
 
 /**
+ * Outlook marks where the quoted history starts (an empty #appendonsend, then
+ * a rule and the #divRplyFwdMsg header) but leaves the history as siblings
+ * that run to the end of the body. Gathers the marker and everything after it
+ * into one container, so it folds like a Gmail quote.
+ */
+function wrapOutlookHistory(content: DocumentFragment): void {
+  // DOMPurify prefixes ids (SANITIZE_NAMED_PROPS), so match on the end.
+  const marker = Array.from(content.querySelectorAll<HTMLElement>('[id$="appendonsend"], [id*="divRplyFwdMsg"]'))
+    .find((element) => !element.closest(QUOTE_ROOT_SELECTOR));
+  const parent = marker?.parentNode;
+  if (!marker || !parent) return;
+  const before = document.createRange();
+  before.selectNodeContents(content);
+  before.setEndBefore(marker);
+  const fresh = before.cloneContents();
+  for (const element of fresh.querySelectorAll<HTMLElement>(`${QUOTE_ROOT_SELECTOR}, [style]`)) {
+    if (element.matches(QUOTE_ROOT_SELECTOR) || element.style.display === 'none') element.remove();
+  }
+  if (!(fresh.textContent ?? '').trim() && !fresh.querySelector('img')) return;
+  const range = document.createRange();
+  range.selectNodeContents(content);
+  range.setStartBefore(marker);
+  const history = document.createElement('div');
+  history.className = 'gmail_quote';
+  history.setAttribute('data-archived-outlook-history', '');
+  history.append(range.extractContents());
+  range.insertNode(history);
+}
+
+/**
  * Marks top-level quote blocks (blockquote and Gmail quote containers) for
  * muted styling and folds long chains behind a native details/summary toggle
  * so the frame needs no additional script for Show/Hide quoted text.
  */
-function collapseQuoteChains(content: DocumentFragment): void {
+function collapseQuoteChains(content: DocumentFragment, mail: boolean): void {
+  if (mail) wrapOutlookHistory(content);
   for (const root of content.querySelectorAll<HTMLElement>(QUOTE_ROOT_SELECTOR)) {
     if (root.parentElement?.closest(QUOTE_ROOT_SELECTOR)) continue;
     root.setAttribute('data-archived-quote', '');
     const long = (root.textContent ?? '').trim().length > QUOTE_COLLAPSE_THRESHOLD ||
-      root.querySelector(QUOTE_ROOT_SELECTOR) !== null;
+      root.querySelector(QUOTE_ROOT_SELECTOR) !== null ||
+      root.hasAttribute('data-archived-outlook-history');
     if (!long || root.closest('details') !== null) continue;
     const details = document.createElement('details');
     details.setAttribute('data-archived-quote-toggle', '');

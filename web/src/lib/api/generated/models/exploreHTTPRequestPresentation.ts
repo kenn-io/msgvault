@@ -9,4 +9,5 @@ export const ExploreHTTPRequestPresentation = {
   table: "table",
   timeline: "timeline",
   files: "files",
+  conversations: "conversations",
 } as const;

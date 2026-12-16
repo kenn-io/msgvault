@@ -663,7 +663,8 @@ The MCP server exposes these tools to connected AI clients:
 | `delete_saved_view` | Delete a Saved View definition, not archive messages. Write-class and destructive. | `id` (int, required), `revision` (int, required) |
 | `list_deletions` | List staged deletion batches, optionally by status. | Optional `status`: `pending`, `in_progress`, `completed`, `failed`, or `cancelled` |
 | `get_deletion` | Read a staged batch lifecycle receipt. | Required `batch_id` |
-| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string) |
+| `explore_deletion_selection` | Browse native rows and get the predicate, revisions, and row keys for a `stage_deletion` selection. Owner sessions with writes enabled, when the daemon supports selection staging. | Native explore fields: `query`, `search_mode`, `filters`, `sort`, `limit`, `cursor` |
+| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string); OR only `selection` (object) when the daemon supports selection staging |
 | `find_contact_candidates` | Find durable people by saved or observed names; returns stable UIDs and explicit ambiguity. Available with daemon API schema 3.20.0 or newer. | `query` (required), `limit` (1–100, default 20), `after_id` |
 | `get_email_family` | Read the other archived copies, replies and forwards of an email across accounts, with each copy's direction and the header evidence connecting it. Owner-only and read-only. Available with daemon API schema 5.12.0 or newer. | `message_id` (int, required) |
 | `get_person_messaging_routes` | Resolve a selected UID to curated points, bound observations, unreviewed suggestions and exact archived routes, with status and evidence. | `person_uid` (required), `network`, `source_id`, `limit` (1–100 per section, default 20), `after_conversation_id`, `after_contact_point_id`, `after_observation_id`, `after_suggestion_id` |
@@ -1259,9 +1260,9 @@ To act on a loop:
    listed questions are marked; any question that arrived after the list stays
    open.
 3. For `snooze_open_loop`, pass `until` as an RFC3339 timestamp or a
-   `YYYY-MM-DD` date (midnight in the MCP server's time zone). Relative
-   durations such as `24h` are rejected so the deadline cannot shift between
-   approval and saving.
+   `YYYY-MM-DD` date (the start of the date in the MCP server's time zone).
+   Relative durations such as `24h` are rejected so the deadline cannot shift
+   between approval and saving.
 4. To undo a decision, call `reopen_open_loop` with the question's
    `message_id` from an earlier list or receipt.
 
@@ -1321,6 +1322,19 @@ For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; 
 
 Each run requires `provider_fingerprint` from status and a `limit` from 1 to `work_batch_size`; `person_id` and `backstop` are optional. A run naming `person_id` processes only that tracked person. Without it, the run first queues due work for every tracked person, and `backstop` makes that work due now; later scheduled sweeps continue it. The approval shows the provider, its fingerprint, the limit, and the batch size. If the daemon's provider no longer has that fingerprint, the run is refused with `provider_changed` before any work, so read status again. The run uses the provider's existing consent. Environment-backed provider credentials come from the daemon's environment; providers can also use stored credentials or no credentials. MCP does not forward credentials. `provider_changed`, `invalid_limit`, `person_not_tracked`, and `people_sweep_disabled` mean the run did not start. A response with `operation_may_have_completed: true` leaves the outcome uncertain.
 
+## Person facts
+
+On unreleased `main`, an owner-connected assistant can read fact claims and pins, and change pins and tracking. Delegated sessions get none of these tools. A tool appears only when the daemon offers its route.
+
+Use `list_person_fact_claims`, `list_person_fact_pins`, `set_person_fact_pin`, and `set_person_tracking` for these operations.
+
+- Build `target` as `kind:key:revision` from a claim's `target`. Evidence and decisions require a target. If there are no claims, use `msgvault person facts catalog` to find target keys and revisions.
+- Use `msgvault person facts evidence-status <person-id>` to inspect evidence support history.
+- If a read that accepts `limit` returns `operation_response_limit_exceeded`, retry with a smaller `limit`.
+- Claims, evidence, and decisions for sensitive attributes are omitted, as are rows for targets no longer in the active catalog and evidence shared with such a claim. A claim's `evidence_ids` may list IDs missing from `evidence`. Use `msgvault person facts claims`, `msgvault person facts evidence`, and `msgvault person facts decisions` in the CLI to see them. Each included list is a separate page with the same filters and may not cover every claim reference. `next_offset` is present when any returned list was full; call again with that offset until it is absent.
+- Pins for sensitive or retired targets are hidden from MCP. Use `msgvault person facts unpin <person-id> <kind> <key>` to unpin them in the CLI.
+- Writes require `--allow-person-fact-writes` and explicit client confirmation for each call; the client is responsible for user approval. The person must be tracked to set a pin. If a write reports `operation_may_have_completed: true`, call `list_person_fact_pins` or `get_person_profile` before retrying.
+
 ## Write controls
 
 On unreleased `main`, owner sessions can read person attributes and definitions
@@ -1348,6 +1362,7 @@ Enable only the write categories your assistant session needs:
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
 | Person brief enrollment | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
+| Person fact pins and tracking | `--allow-person-fact-writes` | `--http-allow-writes --allow-person-fact-writes` |
 | Open-loop done, snooze, and reopen | `--allow-loop-writes` | `--http-allow-writes --allow-loop-writes` |
 | Historical imports | `--allow-import-writes` | `--http-allow-writes --allow-import-writes`, protocol `2026-07-28` or newer |
 | Source sync and Slack selection | `--allow-source-writes` | `--http-allow-writes --allow-source-writes` |
@@ -1431,10 +1446,25 @@ metadata first and fall back to full-text search only when metadata finds
 nothing and the query includes text terms. The CLI `stage-delete` command
 refuses candidate sets above 10,000 messages.
 
+To stage exactly the messages you reviewed, call `explore_deletion_selection`
+first. Build a `selection` from its response: the returned `predicate`
+unchanged, `cache_revision`, `search_provenance`, any `candidate_snapshot_id`,
+and either `mode: "all_matching"` with optional `exclusions` or
+`mode: "explicit"` with `row_keys`. Pass only that `selection` to
+`stage_deletion`. The daemon runs a dry run first, and your client must confirm
+a prompt that shows the account, mode, query, filters, selected rows,
+exclusions, matched, staged, and skipped counts, and up to 10 sample message
+IDs. If the archive or search index changed since you explored, or the search
+matched more candidates than the daemon can evaluate exactly, staging refuses
+with a fixed code such as `archive_revision_changed` or
+`candidate_pool_saturated`; explore again or narrow the query. These tools
+appear only in owner sessions with writes enabled, over stdio or HTTP protocol
+`2026-07-28` or newer, when the daemon advertises selection staging.
+
 Calling `stage_deletion` writes a pending deletion manifest through your
 selected daemon (on the remote host if one is configured, or on the local
 daemon otherwise). It does **not** delete any messages. To run the deletion,
-execute `msgvault delete-staged` from the CLI. See
+execute `msgvault deletion execute <batch_id>` from the CLI. See
 [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 The tool returns the batch ID, message count, and next steps:
@@ -1444,7 +1474,7 @@ The tool returns the batch ID, message count, and next steps:
   "batch_id": "20260224-095132-from-linkedin",
   "message_count": 150,
   "status": "pending",
-  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault delete-staged'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged'. Run 'msgvault cancel-deletion 20260224-095132-from-linkedin' to cancel"
+  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute 20260224-095132-from-linkedin'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute 20260224-095132-from-linkedin'. Run 'msgvault deletion cancel 20260224-095132-from-linkedin' to cancel"
 }
 ```
 
@@ -1481,6 +1511,7 @@ msgvault mcp --http 8080
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved edits to existing enrichment provider enabled state and numeric limits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
