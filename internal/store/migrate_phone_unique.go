@@ -9,6 +9,9 @@ import (
 const (
 	migrationPhoneUniqueIndex = "participants_phone_unique_index"
 
+	sqliteCardDAVChatHandlesMigration   = `ALTER TABLE carddav_address_books ADD COLUMN chat_handles BOOLEAN NOT NULL DEFAULT FALSE`
+	postgresCardDAVChatHandlesMigration = `ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS chat_handles BOOLEAN NOT NULL DEFAULT FALSE`
+
 	identityMatchObservationConflictOriginMigrationDesc     = "identity_match_candidates.observation_conflict_origin"
 	sqliteParticipantLinkIdentityMatchCandidateMigration    = `ALTER TABLE participant_links ADD COLUMN identity_match_candidate_id INTEGER`
 	postgresParticipantLinkIdentityMatchCandidateMigration  = `ALTER TABLE participant_links ADD COLUMN IF NOT EXISTS identity_match_candidate_id BIGINT`
@@ -79,13 +82,10 @@ func (s *Store) ensureParticipantsPhoneUniqueIndex(ctx context.Context) error {
 	if applied {
 		return nil
 	}
-	// Candidate reconciliation below uses the final merge implementation,
-	// which reads and preserves the participant-link owner and candidate merge
-	// state. The normal legacy column loop runs after this older phone-index
-	// migration, so install every merge prerequisite early.
-	// This matters only for a resumed or manually replayed upgrade that already
-	// has identity-match rows or link edges.
-	if err := s.ensureIdentityMatchCandidateMergeColumns(ctx); err != nil {
+	// The legacy column loop runs later. On a resumed upgrade, merging
+	// duplicates already needs link and candidate state, and checks CardDAV
+	// chat handle sharing before bumping vCard projection revisions.
+	if err := s.ensurePhoneMergeColumns(ctx); err != nil {
 		return err
 	}
 
@@ -120,8 +120,9 @@ func (s *Store) ensureParticipantsPhoneUniqueIndex(ctx context.Context) error {
 	return s.MarkMigrationAppliedContext(ctx, migrationPhoneUniqueIndex, 1)
 }
 
-func (s *Store) ensureIdentityMatchCandidateMergeColumns(ctx context.Context) error {
+func (s *Store) ensurePhoneMergeColumns(ctx context.Context) error {
 	migrations := []string{
+		sqliteCardDAVChatHandlesMigration,
 		sqliteParticipantLinkIdentityMatchCandidateMigration,
 		sqliteIdentityMatchObservationConflictOriginMigration,
 		sqliteIdentityMatchPreConflictStateMigration,
@@ -133,6 +134,7 @@ func (s *Store) ensureIdentityMatchCandidateMergeColumns(ctx context.Context) er
 	}
 	if s.IsPostgreSQL() {
 		migrations = []string{
+			postgresCardDAVChatHandlesMigration,
 			postgresParticipantLinkIdentityMatchCandidateMigration,
 			postgresIdentityMatchObservationConflictOriginMigration,
 			postgresIdentityMatchPreConflictStateMigration,
@@ -146,7 +148,7 @@ func (s *Store) ensureIdentityMatchCandidateMergeColumns(ctx context.Context) er
 	for _, migrationSQL := range migrations {
 		if _, err := s.db.ExecContext(ctx, migrationSQL); err != nil &&
 			!s.dialect.IsDuplicateColumnError(err) {
-			return fmt.Errorf("prepare identity match merge columns: %w", err)
+			return fmt.Errorf("prepare phone merge columns: %w", err)
 		}
 	}
 	return nil
