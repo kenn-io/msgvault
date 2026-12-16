@@ -112,10 +112,7 @@ func (s syncState) marshal() (string, error) {
 }
 
 func (s syncState) validate() error {
-	if s.Version == 1 {
-		return fmt.Errorf("unsupported Notion sync cursor version 1; run a Notion sync with msgvault v0.27.0 on a compatible archive, then upgrade again; if needed, restore a compatible backup first (this loses newer archive changes)")
-	}
-	if s.Version != syncStateVersion {
+	if s.Version != 1 && s.Version != syncStateVersion {
 		return fmt.Errorf("unsupported Notion sync cursor version %d", s.Version)
 	}
 	seen := make(map[string]struct{}, len(s.Pending))
@@ -630,6 +627,10 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
+	if pending.Version == 1 {
+		pending.Version = syncStateVersion
+		return pending.marshal()
+	}
 	return page, nil
 }
 
