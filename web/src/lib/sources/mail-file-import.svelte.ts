@@ -36,7 +36,7 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      if (err instanceof CLIRunError && err.interrupted) { this.state = 'stopped'; this.error = ''; }
+      if (err instanceof CLIRunError && err.interrupted) this.state = 'stopped';
       else {
         const message = err instanceof Error ? err.message : String(err);
         this.error = mailFileNotFound(message) ?? message;

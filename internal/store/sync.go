@@ -429,8 +429,8 @@ type SyncRun struct {
 
 // WasAbandoned reports whether a worker or daemon exited before finishing the run.
 func (r *SyncRun) WasAbandoned() bool {
-	return r.Status == SyncStatusRunning || (r.Status == SyncStatusFailed &&
-		(r.ErrorMessage.String == syncWorkerExitedMessage || r.ErrorMessage.String == syncRunRestartedError))
+	return r.Status == SyncStatusFailed &&
+		(r.ErrorMessage.String == syncWorkerExitedMessage || r.ErrorMessage.String == syncRunRestartedError)
 }
 
 // RecoverSyncRunsContext terminalizes source runs whose owning daemon ended.

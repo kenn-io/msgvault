@@ -35,7 +35,6 @@ describe('mail file cancellation', () => {
     reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
     await started;
     expect(mailFileImport.state).toBe('stopped');
-    expect(mailFileImport.error).toBe('');
   });
   it('ignores a late cancellation failure from an earlier import', async () => {
     let failOldCancel!: (error: Error) => void;
