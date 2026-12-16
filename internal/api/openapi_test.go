@@ -1568,6 +1568,12 @@ func TestOpenAPIClientCardDAVEnumsDoNotRenameExistingConstants(t *testing.T) {
 		schema, property string
 		want             []any
 	}{
+		{schema: "CardDAVBookResponse", property: "publish_policy", want: []any{
+			"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll",
+		}},
+		{schema: "CardDAVBookRolesRequest", property: "publish_policy", want: []any{
+			"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll",
+		}},
 		{schema: "CardDAVPublicationResponse", property: "state", want: []any{
 			"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished",
 			"CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict",

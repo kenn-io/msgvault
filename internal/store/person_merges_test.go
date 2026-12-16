@@ -166,6 +166,16 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		survivor := mustPromotedPerson(t.Context(), t, st, "carddav-merge-survivor@example.com", "Survivor")
 		absorbed := mustPromotedPerson(t.Context(), t, st, "carddav-merge-absorbed@example.com", "Absorbed")
 
+		_, err := st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO carddav_publication_optouts
+			(address_book_id, person_id) VALUES (?, ?)`), book.ID, absorbed.ID)
+		require.NoError(err)
+		checkOptOut := func(id int64) {
+			t.Helper()
+			var count int
+			require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM carddav_publication_optouts
+				WHERE address_book_id = ? AND person_id = ?`), book.ID, id).Scan(&count))
+			assert.Equal(1, count)
+		}
 		var resourceID int64
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`INSERT INTO carddav_resources (
 			address_book_id, href, remote_etag, remote_body, remote_semantic_hash,
@@ -186,6 +196,7 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		var ownsDisplayName bool
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
 			`SELECT person_id, owns_display_name FROM carddav_resources WHERE id = ?`), resourceID).Scan(&ownerID, &ownsDisplayName))
+		checkOptOut(survivor.ID)
 		assert.Equal(survivor.ID, ownerID)
 		assert.False(ownsDisplayName)
 
@@ -198,6 +209,8 @@ func TestMergePersons_CardDAVState(t *testing.T) {
 		require.NoError(err)
 		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(
 			`SELECT person_id, owns_display_name FROM carddav_resources WHERE id = ?`), resourceID).Scan(&ownerID, &ownsDisplayName))
+		checkOptOut(survivor.ID)
+		checkOptOut(split.NewPerson.ID)
 		assert.Equal(split.NewPerson.ID, ownerID)
 		assert.True(ownsDisplayName)
 	})

@@ -16,11 +16,13 @@ import (
 )
 
 type Mutation struct {
-	PersonID int64
-	Desired  bool
-	// ExpectedAddressBookID, when nonzero, refuses an unpublication with
+	// autoPublishBookID pins new automatic publications to the book just pulled.
+	autoPublishBookID int64
+	PersonID          int64
+	Desired           bool
+	// ExpectedAddressBookID, when nonzero, refuses a mutation with
 	// ErrCardDAVPublicationChanged unless the publication and the book it
-	// would delete from are both that book.
+	// would write to are both that book.
 	ExpectedAddressBookID int64
 }
 
@@ -106,6 +108,33 @@ func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool
 	return errors.Join(failures...)
 }
 
+func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook) error {
+	ids, err := s.store.ListCardDAVAutoPublishPersonIDsContext(ctx, book.AccountID)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, id := range ids {
+		// Leave room for a final write and canonical read. The next sync
+		// picks up anyone who still has no publication.
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < time.Minute {
+			break
+		}
+		err := s.mutate(ctx, Mutation{PersonID: id, Desired: true, autoPublishBookID: book.ID})
+		switch {
+		case isGlobalSyncFailure(ctx, err), retryStatus(err) != nil:
+			return err
+		case errors.Is(err, ErrCardDAVConflictPending), errors.Is(err, store.ErrCardDAVInferenceReviewRequired),
+			errors.Is(err, ErrGroupCard), errors.Is(err, store.ErrCardDAVResourceAmbiguous),
+			errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound):
+			continue
+		case err != nil:
+			failures = append(failures, fmt.Errorf("publish CardDAV person %d: %w", id, err))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
 	release, err := s.store.AcquireCardDAVPersonOperation(ctx, personID)
 	if err != nil {
@@ -122,7 +151,9 @@ func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64
 	if pendingOnly && publication.PendingOperation == "" {
 		return false, nil
 	}
-	return true, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	return true, s.mutateUnlocked(ctx, Mutation{
+		PersonID: personID, Desired: publication.Desired, ExpectedAddressBookID: publication.AddressBookID,
+	})
 }
 
 func (s *Service) mutate(ctx context.Context, mutation Mutation) error {
@@ -143,6 +174,17 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout())
 	defer cancel()
+	if bookID := mutation.autoPublishBookID; bookID != 0 {
+		// Never recover or replace an intent created since the candidate scan.
+		eligible, err := s.store.CardDAVAutoPublishEligibleContext(operationCtx, bookID, mutation.PersonID)
+		if err != nil || !eligible {
+			return err
+		}
+		if err := s.checkRetry(operationCtx); err != nil {
+			return err
+		}
+		return s.publishCurrentUnlocked(operationCtx, mutation, "")
+	}
 	existing, publicationErr := s.store.GetCardDAVPublicationContext(operationCtx, mutation.PersonID)
 	if publicationErr == nil && existing.AddressBookID > 0 {
 		if err := s.requireOwnBook(operationCtx, existing.AddressBookID); err != nil {
@@ -178,12 +220,21 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		return publicationErr
 	}
 	if !mutation.Desired && errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
-		_, err := s.store.GetPersonContext(operationCtx, mutation.PersonID)
+		// A person queued for automatic publication may have no intent yet.
+		// Leave any imported source card intact.
+		books, err := s.scopedBooks(operationCtx)
+		if err != nil {
+			return err
+		}
+		if book, ok := writeTarget(books); ok {
+			return s.store.OptOutUnpublishedCardDAVPersonContext(operationCtx, book.ID, mutation.PersonID)
+		}
+		_, err = s.store.GetPersonContext(operationCtx, mutation.PersonID)
 		return err
 	}
 
 	if mutation.Desired {
-		return s.publishCurrentUnlocked(operationCtx, mutation.PersonID, "")
+		return s.publishCurrentUnlocked(operationCtx, mutation, "")
 	}
 
 	account, err := s.scopedAccount(operationCtx)

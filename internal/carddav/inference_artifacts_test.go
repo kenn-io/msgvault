@@ -179,9 +179,12 @@ func TestUnpublishCancelsAbsentPendingCreate(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := &mutationFixture{putFailures: 1}
-	service, st, personID, _ := seededMutationService(t, fixture)
+	service, st, personID, book := seededMutationService(t, fixture)
 	require.Error(service.PublishPerson(t.Context(), personID))
 	require.NoError(service.UnpublishPerson(t.Context(), personID))
+	setPublishPolicy(t, service, book.ID, "all")
+	_, syncErr := service.Sync(t.Context(), SyncOptions{})
+	require.NoError(syncErr)
 	assert.Equal(1, fixture.puts)
 	assert.Zero(fixture.deletes)
 	_, err := st.GetCardDAVPublicationContext(t.Context(), personID)

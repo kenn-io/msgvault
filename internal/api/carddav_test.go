@@ -1774,3 +1774,41 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
+
+func TestCardDAVBookPublishPolicy(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/dav", Username: "alice",
+		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: newStubIdentityCacheStore(st), Logger: testLogger(),
+		CardDAV: &CardDAVController{store: st, cfg: cfg}})
+	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+	for _, tc := range []struct {
+		target      bool
+		field, want string
+	}{
+		{true, "", "manual"},
+		{true, `,"publish_policy":"all"`, "all"},
+		{true, "", "all"},
+		{true, `,"publish_policy":"curated"`, ""},
+		{true, `,"publish_policy":""`, ""},
+		{true, `,"publish_policy":null`, ""},
+		{false, `,"publish_policy":"all"`, ""},
+		{true, `,"publish_policy":"manual"`, "manual"},
+	} {
+		body := fmt.Sprintf(`{"write_target":%t,"subscribed":true,"lookup_source":true%s}`, tc.target, tc.field)
+		resp := personRequest(t, srv, http.MethodPatch, path, []byte(body), "")
+		if tc.want == "" {
+			assert.Equal(t, http.StatusBadRequest, resp.Code, body)
+			assert.Contains(t, resp.Body.String(), "bad_request")
+			continue
+		}
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), `"publish_policy":"`+tc.want+`"`)
+	}
+}

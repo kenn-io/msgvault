@@ -156,6 +156,9 @@ func (s *Store) CancelAbsentCardDAVCreateContext(ctx context.Context, pending Ca
 		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, current.PersonID); err != nil {
 			return err
 		}
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, current.AddressBookID, current.PersonID); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM carddav_publications WHERE person_id=? AND mutation_revision=?`, current.PersonID, current.MutationRevision)
 		return err
 	})

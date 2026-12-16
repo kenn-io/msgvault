@@ -105,7 +105,7 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	if source.Conflict != nil {
 		return s.approveConflictPublicationUnlocked(operationCtx, source.Conflict.ID, token)
 	}
-	return s.publishCurrentUnlocked(operationCtx, personID, token)
+	return s.publishCurrentUnlocked(operationCtx, Mutation{PersonID: personID, Desired: true}, token)
 }
 
 func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
@@ -154,13 +154,27 @@ func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*
 	return source, plan, nil
 }
 
-func (s *Service) publishCurrentUnlocked(ctx context.Context, personID int64, token string) error {
-	source, plan, err := s.currentPublicationPlan(ctx, personID)
+func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation, token string) error {
+	source, plan, err := s.currentPublicationPlan(ctx, mutation.PersonID)
 	if err != nil {
 		if token != "" && (errors.Is(err, store.ErrCardDAVNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVPublicationPending)) {
 			return store.ErrCardDAVReviewStale
 		}
 		return err
+	}
+	plan.ExpectedAddressBookID = mutation.ExpectedAddressBookID
+	if autoPublishBookID := mutation.autoPublishBookID; autoPublishBookID != 0 {
+		if plan.AddressBookID != autoPublishBookID {
+			return nil
+		}
+		// Skip legacy group mappings before preparation can adopt the card
+		// or leave a desired update behind after a rejected write.
+		if r := source.Resource; r != nil {
+			if _, err := parseRemoteResource(r.Href, r.RemoteETag, r.RemoteBody); errors.Is(err, ErrGroupCard) {
+				return err
+			}
+		}
+		plan.AutoPublish = true
 	}
 	var prepared *store.CardDAVPublication
 	if token == "" {

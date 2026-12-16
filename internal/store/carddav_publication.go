@@ -38,6 +38,8 @@ func (e *CardDAVRetryAfterError) Error() string { return ErrCardDAVRetryAfter.Er
 func (e *CardDAVRetryAfterError) Unwrap() error { return ErrCardDAVRetryAfter }
 
 type CardDAVPublicationPlan struct {
+	// AutoPublish only enrolls a still-eligible person in AddressBookID.
+	AutoPublish              bool
 	SourceFence              *CardDAVReviewArtifactFence
 	OutgoingEnvelopeMetadata []byte
 	PersonID                 int64
@@ -110,7 +112,7 @@ type CardDAVCanonicalMutation struct {
 func (s *Store) PrepareCardDAVPublicationContext(
 	ctx context.Context, plan CardDAVPublicationPlan,
 ) (*CardDAVPublication, error) {
-	if plan.PersonID <= 0 || plan.AddressBookID <= 0 || strings.TrimSpace(plan.Href) == "" {
+	if (plan.AutoPublish && !plan.Desired) || plan.PersonID <= 0 || plan.AddressBookID <= 0 || strings.TrimSpace(plan.Href) == "" {
 		return nil, ErrCardDAVInvalidPlan
 	}
 	if plan.Desired && (len(plan.OutgoingBody) == 0 || plan.OutgoingSemanticHash == "" || plan.LocalHash == "") {
@@ -187,6 +189,17 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		if err := s.lockPersonVCardProjectionTx(ctx, tx, plan.PersonID, plan.LocalHash); err != nil {
 			return err
 		}
+		// The candidate list and render both predate these book and person locks.
+		if plan.AutoPublish {
+			eligible, err := cardDAVAutoPublishEligible(ctx, tx, plan.AddressBookID, plan.PersonID)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				prepared = &CardDAVPublication{PersonID: plan.PersonID, Noop: true}
+				return nil
+			}
+		}
 		inference, err := s.getCardDAVInferenceExportStateTx(ctx, tx, plan.PersonID)
 		if err != nil {
 			return err
@@ -260,6 +273,12 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		} else if plan.Desired && inference.ReviewRequired(generation, plan.AddressBookID) {
 			return ErrCardDAVInferenceReviewRequired
 		}
+		if plan.Desired && !plan.AutoPublish && plan.ExpectedAddressBookID == 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publication_optouts
+				WHERE address_book_id = ? AND person_id = ?`, plan.AddressBookID, plan.PersonID); err != nil {
+				return fmt.Errorf("clear CardDAV publication opt-out: %w", err)
+			}
+		}
 		if plan.Desired && resource == nil {
 			_, hrefErr := s.findCardDAVResourceTx(ctx, tx, plan.AddressBookID, plan.Href)
 			if hrefErr == nil {
@@ -270,6 +289,9 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			}
 		}
 		if !plan.Desired && errors.Is(err, ErrCardDAVResourceNotFound) {
+			if err := recordCardDAVPublishOptOutTx(ctx, tx, plan.AddressBookID, plan.PersonID); err != nil {
+				return err
+			}
 			if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, plan.PersonID); err != nil {
 				return err
 			}
@@ -657,6 +679,9 @@ func (s *Store) CommitCardDAVPublicationContext(
 			if !input.Tombstone {
 				return ErrCardDAVPublicationMismatch
 			}
+			if err := recordCardDAVPublishOptOutTx(ctx, tx, current.AddressBookID, current.PersonID); err != nil {
+				return err
+			}
 			if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, current.PersonID); err != nil {
 				return err
 			}
@@ -966,6 +991,63 @@ func (s *Store) setCardDAVRetryAfterFrom(
 	return err
 }
 
+// OptOutUnpublishedCardDAVPersonContext handles explicit removal before a
+// first publication. A concurrent publication must go through normal deletion.
+func (s *Store) OptOutUnpublishedCardDAVPersonContext(ctx context.Context, bookID, personID int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		_, err := s.lockCardDAVPublicationOperationTx(ctx, tx, personID, bookID)
+		if err == nil {
+			return ErrCardDAVPublicationChanged
+		}
+		if !errors.Is(err, ErrCardDAVPublicationNotFound) {
+			return err
+		}
+		var target bool
+		if err := tx.QueryRowContext(ctx, `SELECT is_write_target FROM carddav_address_books WHERE id = ?`, bookID).Scan(&target); err != nil {
+			return err
+		}
+		if !target {
+			return ErrCardDAVNoWriteTarget
+		}
+		return recordCardDAVPublishOptOutTx(ctx, tx, bookID, personID)
+	})
+}
+
+// A remote deletion can also remove the imported person. Only retained
+// people need an opt-out, whether or not they had a publication.
+func recordCardDAVPublishOptOutTx(ctx context.Context, tx *loggedTx, bookID, personID int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id)
+		SELECT ?, id FROM persons WHERE id = ? ON CONFLICT DO NOTHING`, bookID, personID)
+	return err
+}
+
+func copyCardDAVPublishOptOutsTx(ctx context.Context, tx *loggedTx, fromID, toID int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id, created_at)
+		SELECT address_book_id, ?, created_at FROM carddav_publication_optouts
+		WHERE person_id = ? ON CONFLICT DO NOTHING`, toID, fromID)
+	return err
+}
+
+const cardDAVAutoPublishCandidates = `SELECT p.id FROM persons p CROSS JOIN carddav_address_books b
+	WHERE b.is_write_target = TRUE AND b.is_subscribed = TRUE AND b.publish_policy = 'all'
+	AND NOT EXISTS (SELECT 1 FROM carddav_publications WHERE person_id = p.id)
+	AND NOT EXISTS (SELECT 1 FROM carddav_publication_optouts WHERE address_book_id = b.id AND person_id = p.id)`
+
+func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
+	return s.listCardDAVPersonIDs(ctx, cardDAVAutoPublishCandidates+` AND b.account_id = ? ORDER BY p.id`, accountID)
+}
+
+func (s *Store) CardDAVAutoPublishEligibleContext(ctx context.Context, bookID, personID int64) (bool, error) {
+	return cardDAVAutoPublishEligible(ctx, s.db, bookID, personID)
+}
+
+func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
+	var eligible bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (`+cardDAVAutoPublishCandidates+`
+		AND b.id = ? AND p.id = ?)`, bookID, personID).Scan(&eligible)
+	return eligible, err
+}
+
 func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
 	query := `SELECT person_id FROM carddav_publications`
 	var args []any
@@ -978,7 +1060,11 @@ func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, acco
     SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
 		args = append(args, accountID, accountID)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY person_id`, args...)
+	return s.listCardDAVPersonIDs(ctx, query+` ORDER BY person_id`, args...)
+}
+
+func (s *Store) listCardDAVPersonIDs(ctx context.Context, query string, args ...any) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -148,6 +148,7 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	if err != nil {
 		return total, err
 	}
+	var pulledTarget store.CardDAVAddressBook
 	for _, initial := range books {
 		if !initial.IsSubscribed && !initial.IsLookupSource {
 			continue
@@ -164,6 +165,9 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		if applied == nil {
 			continue
 		}
+		if initial.IsWriteTarget && initial.IsSubscribed && initial.PublishPolicy == "all" {
+			pulledTarget = initial
+		}
 		total.Books++
 		total.Created += applied.Created
 		total.Updated += applied.Updated
@@ -173,6 +177,14 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		failures = append(failures, err)
 		if isGlobalSyncFailure(operationCtx, err) {
 			return total, errors.Join(failures...)
+		}
+	}
+	if pulledTarget.ID != 0 {
+		if err := s.publishByPolicy(operationCtx, pulledTarget); err != nil {
+			failures = append(failures, err)
+			if isGlobalSyncFailure(operationCtx, err) {
+				return total, errors.Join(failures...)
+			}
 		}
 	}
 	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {

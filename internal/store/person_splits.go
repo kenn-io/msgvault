@@ -193,6 +193,10 @@ func (s *Store) splitPersonMergeOnce(
 		).Scan(&newPersonID); err != nil {
 			return fmt.Errorf("create split person: %w", err)
 		}
+		// A split cannot tell which identity the user removed. Keep both off that book.
+		if err := copyCardDAVPublishOptOutsTx(ctx, tx, request.SourcePersonID, newPersonID); err != nil {
+			return err
+		}
 		var splitID int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO person_splits (
 			merge_id, idempotency_key, request_hash, source_person_id, new_person_id,

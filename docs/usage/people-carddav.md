@@ -1,12 +1,12 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-15"
 title: CardDAV Contacts
-description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
+description: Bring address-book contacts into msgvault, publish profiles, and resolve competing edits.
 ---
 
 Connect msgvault profiles to an external address book with CardDAV.
 You can import contacts, keep subscribed books in sync, and publish selected
-saved people so their contact details appear in your usual contacts app.
+people or [everyone on sync](#publish-everyone-on-sync) to your usual contacts app.
 
 msgvault acts as a CardDAV **client**. Each connection uses one account and can
 hold several address books, and you can configure multiple independent
@@ -288,7 +288,7 @@ Review these roles before your first sync:
 
 | Role | Effect |
 |---|---|
-| **Write target** / “Publish here” | The one book that receives explicitly published profiles. It must also be subscribed. |
+| **Write target** / “Publish here” | The one book that receives published profiles. It must also be subscribed. |
 | **Subscribed** / “Sync contacts” | Import unbound cards as profiles and synchronize later contact changes. |
 | **Lookup source** | Retain cards for identity lookup without importing every unbound card as a profile. |
 
@@ -310,6 +310,39 @@ An API client can send `expected` with
 is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
 5.59.0 or newer.
+
+### Publish everyone on sync
+
+Books start with the `manual` policy. To publish every saved person to one
+book, check its ID and roles with `msgvault carddav books`, then repeat the
+roles you want to keep. For example, for a subscribed write target that
+also provides identity lookup, run
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all
+```
+
+**Review what you are sharing first.** The next scheduled or manual sync
+can send hundreds of profiles, including supported fields previously kept
+only in the archive and Private Notes. It adopts existing cards in this book
+without rewriting unchanged ones. Unpublishing can then delete those cards.
+People imported from another book can appear twice on devices showing both.
+
+After a successful pull of the target, sync publishes eligible people,
+including anyone created or promoted since the last run. Large directories
+can take several runs. People waiting for inferred-fact review or conflict
+resolution stay on hold. Sync also skips groups and ambiguous mappings.
+
+Unpublishing someone or accepting a remote deletion in a conflict keeps
+them off that book until you explicitly publish them again. This applies
+even under `manual`. Earlier versions kept no record of removals. A remote
+deletion without a conflict can be recreated on sync.
+
+To stop adding people automatically, repeat the command with
+`--publish-policy manual`. Existing publications keep syncing. Remove them
+individually with `msgvault person unpublish <person-id>`. Omitting the policy
+preserves it on the current target. Moving the target resets the old book
+to `manual`.
 
 ## Connect cards to archived identities
 
@@ -461,7 +494,7 @@ This command saves the person locally first, then follows the same publication
 path as `person publish`. If publication fails, the local person stays saved
 and the command reports their ID. Retry with
 `msgvault person publish <person-id>`, or use the preview and approval steps
-below when review is required. Omitting `--publish` keeps creation local. See
+below when review is required. Omitting `--publish` skips immediate publication. The `all` policy still applies on sync. See
 [Create a person](people.md#create-a-person) for contact types, duplicate
 refusal, and the API and MCP contracts.
 
@@ -643,5 +676,7 @@ follows:
 Typed local profile names remain protected.
 
 You cannot merge a saved person who has an active CardDAV publication with
-another profile. Remove the publication and settle pending work first, then
-follow the [profile merge workflow](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+another profile. Unpublish both people and settle pending work before the
+[merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+The survivor inherits both people's opt-outs. Splitting a merge keeps
+those opt-outs on both profiles. Publish each person you want back in the book.
