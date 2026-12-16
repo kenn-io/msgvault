@@ -21,16 +21,18 @@ extraction stays unchanged. The message's `From` address must match the
 archived sender's address. The receiver verifies only the domain, so another
 sender on a shared domain could pass the check using the same address.
 
-Email is off by default. Mail from unpinned sources stays out. Messages that
-fail verification can use up the candidate limit, leaving a shorter brief or
-no eligible evidence.
+Email is off by default. Mail from unpinned sources stays out. A message can
+show a verified sender and still be ineligible if its headers are malformed
+or MIME parsing replaced its body with an error message. Rejected messages
+can use up the candidate limit, leaving a shorter brief or no eligible evidence.
 
 Restart the daemon after removing or replacing a pin or turning off verified
-email. When you read a brief or its history, citations that need a missing
-pin or a disabled setting appear unsupported. The next sweep rechecks the
-current brief locally and retires it if a citation has lost support, even
-when the provider profile blocks generation. A change confined to history
-does not trigger generation.
+email. When you read a brief or its history, msgvault checks only whether
+verified email is enabled and the cited message still names a pinned receiver.
+If either check fails, the citation appears unsupported. The next sweep
+fully rechecks the current brief locally and retires it if a citation has
+lost support, even when the provider profile blocks generation. A change
+confined to history does not trigger generation.
 
 Enabling `verified_email` or adding a pin takes effect after a restart. An
 existing chat-only brief picks up eligible email on its next qualifying

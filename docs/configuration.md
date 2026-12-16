@@ -368,6 +368,10 @@ Briefs ignore differences in letter case but keep plus tags distinct.
 pass this check while using the person's address. Only enable this option if
 you trust other senders on those domains.
 
+Even if a single-message read reports `sender_auth.verified` as `true`,
+briefs exclude email with malformed headers or a MIME error placeholder
+in place of the body.
+
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
 Restart the daemon after changing them.

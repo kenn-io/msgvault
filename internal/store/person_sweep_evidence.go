@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -430,6 +431,9 @@ func (s *Store) hydratePersonSweepMessageSet(
 		versionPrefix := "message/v1:"
 		if trusted := pins[row.sourceID]; !authenticated && len(trusted) > 0 && row.from != "" &&
 			slices.Contains(prov.ParticipantIDs, row.senderID) {
+			if mime.IsRecoveryPlaceholder(row.body) {
+				continue
+			}
 			block, err := s.MessageHeaderBlockContext(ctx, id)
 			// Corrupt MIME cannot authenticate this row. A failed database
 			// read must still abort revalidation rather than withdraw trust.

@@ -4,6 +4,7 @@ package senderauth
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"net/textproto"
 	"strings"
 
@@ -50,7 +51,11 @@ func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool 
 }
 
 func readHeaders(block []byte) (textproto.MIMEHeader, error) {
-	return textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+	headers, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(block))).ReadMIMEHeader()
+	if err != nil {
+		return headers, fmt.Errorf("read sender authentication headers: %w", err)
+	}
+	return headers, nil
 }
 
 func evaluate(headers textproto.MIMEHeader, trusted []string, displayedFrom string) (*Verdict, string) {

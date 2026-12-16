@@ -141,15 +141,6 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	missing := insert("missing", "")
 	noReceiver := insert("no receiver", "dmarc=pass header.from=example.test")
 	otherReceiver := insert("wrong receiver", "other.example.test; dmarc=pass header.from=example.test")
-	const broken = "From: " + bob + "\r\nAuthentication-Results: " + briefDMARCPass + "\r\n" +
-		"Content-Type: multipart mixed; boundary=outer\r\nBroken header\r\n\r\nbody"
-	parsed, err := mime.ParseWithRecovery([]byte(broken), "")
-	require.Error(t, err)
-	require.True(t, parsed.Incomplete)
-	recovered := pinned.PersistEmail(storetest.EmailSpec{
-		From: parsed.GetFirstFrom().Email, To: []string{storetest.OwnerAddress},
-		Body: parsed.BodyText, Raw: broken, SentAt: f.now,
-	})
 	persistBriefEmail(briefMailbox(t, st, "unpinned"), bob, "unpinned", briefDMARCPass, f.now)
 	pinned.PersistEmail(storetest.EmailSpec{
 		From: storetest.OwnerAddress, To: []string{bob}, Body: "reply", SentAt: f.now,
@@ -182,7 +173,7 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.People, 1)
 	require.Equal(t, 1, result.People[0].BriefVersion)
-	assert.Equal(t, []int64{quoted, corrupt, relayed, recovered, otherReceiver, noReceiver, missing, failed, verified}, archive.candidates)
+	assert.Equal(t, []int64{quoted, corrupt, relayed, otherReceiver, noReceiver, missing, failed, verified}, archive.candidates)
 	require.Len(t, f.runner.briefPackets, 1)
 	assert.Len(t, briefPacketSeedIDs(t, f.runner.briefPackets[0]), 1)
 	packet, err := json.Marshal(f.runner.briefPackets[0])
@@ -190,7 +181,6 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	assert.Contains(t, string(packet), "I start the new role")
 	assert.NotContains(t, string(packet), "private plans")
 	assert.NotContains(t, string(packet), "owner's words")
-	assert.NotContains(t, string(packet), "MIME parsing failed")
 	assert.Zero(t, f.runner.extractionRequests, "verified mail cannot seed profile extraction")
 	current, err := st.GetPersonBriefContext(ctx, person, 0)
 	require.NoError(t, err)
@@ -249,6 +239,43 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	assert.Equal(t, 2, f.runner.briefRequests)
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	assert.ErrorIs(t, err, store.ErrPersonBriefNotFound)
+}
+
+func TestPersonSweepBriefVerifiedEmailMIME(t *testing.T) {
+	const from = "alice@example.test"
+	const headers = "From: " + from + "\r\nAuthentication-Results: " + briefDMARCPass + "\r\n"
+	checkExcluded := func(t *testing.T, raw, body, marker string, validHeaders bool) {
+		t.Helper()
+		f, mail := newVerifiedEmailFixture(t)
+		f.worker.Config.Brief.VerifiedEmail = true
+		id := mail.PersistEmail(storetest.EmailSpec{
+			From: from, To: []string{storetest.OwnerAddress}, Body: body, Raw: raw, SentAt: f.now,
+		})
+		block, err := f.journal.store.MessageHeaderBlockContext(t.Context(), id)
+		require.NoError(t, err)
+		pins := f.worker.SenderAuthPins[mail.Source.ID]
+		require.True(t, senderauth.Evaluate(block, pins, from).Verified)
+		require.Equal(t, validHeaders, senderauth.VerifiedMailbox(block, pins, from))
+
+		runStoreEvent(t, f, peoplesweep.BriefModeForce)
+		require.Len(t, f.runner.briefPackets, 1)
+		packet, err := json.Marshal(f.runner.briefPackets[0])
+		require.NoError(t, err)
+		assert.NotContains(t, string(packet), marker)
+	}
+	t.Run("malformed headers", func(t *testing.T) {
+		const body = "Ordinary message text"
+		checkExcluded(t, headers+"Broken header\r\n\r\n"+body, body, body, false)
+	})
+	t.Run("recovered body", func(t *testing.T) {
+		const raw = headers + "Content-Type: multipart/mixed; boundary=outer\r\n\r\n" +
+			"--outer\r\nContent-Type: multipart mixed; boundary=inner\r\n\r\nbody\r\n--outer--\r\n"
+		parsed, err := mime.ParseWithRecovery([]byte(raw), "")
+		require.Error(t, err)
+		require.True(t, parsed.Incomplete)
+		require.Contains(t, parsed.BodyText, "MIME parsing failed")
+		checkExcluded(t, raw, parsed.BodyText, "MIME parsing failed", true)
+	})
 }
 
 func TestPersonSweepBriefVerifiedEmailRevalidation(t *testing.T) {
