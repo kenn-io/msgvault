@@ -223,7 +223,7 @@ func TestReimportRemoteDeletedMessage(t *testing.T) {
 }
 
 func TestRemoteDeletionMissingDeletedBy(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
+	require := require.New(t)
 	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
 	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
 	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 12`)
@@ -239,7 +239,7 @@ func TestRemoteDeletionMissingDeletedBy(t *testing.T) {
 	opts := DefaultOptions()
 	opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, storage
 	_, err := NewImporter(st, nil).Import(t.Context(), path, opts)
-	assert.ErrorIs(err, ErrUnsupportedDatabase)
+	require.ErrorIs(err, ErrUnsupportedDatabase)
 	assertSignalMessageState(t, st, id, true, "")
 }
 

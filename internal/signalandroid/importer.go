@@ -779,8 +779,8 @@ func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, 
 		_, _, _ = r.participant(ctx, p.senderID)
 		return archivedID, true
 	}
-	_, token, _, _ := parseGroupMessageID(p.id)
-	if strings.HasPrefix(token, "tel:") || (strings.HasPrefix(token, "pni:") && r.recipients[p.senderID].ACI != "") {
+	_, token, _, ok := parseGroupMessageID(p.id)
+	if ok && (strings.HasPrefix(token, "tel:") || (strings.HasPrefix(token, "pni:") && r.recipients[p.senderID].ACI != "")) {
 		p.rekeyFrom, p.id = p.id, preferredID
 	}
 	return archivedID, true
