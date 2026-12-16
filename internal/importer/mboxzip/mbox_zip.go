@@ -40,6 +40,12 @@ func ResolveMboxExport(exportPath string, importsDir string, log *slog.Logger) (
 		return nil, fmt.Errorf("export file: %w", err)
 	}
 	if !st.Mode().IsRegular() {
+		if st.IsDir() {
+			inner := filepath.Join(exportPath, "mbox")
+			if file, err := os.Stat(inner); err == nil && file.Mode().IsRegular() {
+				return nil, fmt.Errorf("this is a mailbox folder; enter the path to the mbox file inside: %s", inner)
+			}
+		}
 		return nil, fmt.Errorf("export file %q is not a regular file", exportPath)
 	}
 	abs, err := filepath.Abs(exportPath)
