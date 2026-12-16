@@ -254,9 +254,6 @@ func newCardDAVCmd() *cobra.Command {
 		body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
 		if cmd.Flags().Changed("publish-policy") {
 			policy := generated.CardDAVBookRolesRequestPublishPolicy(publishPolicy)
-			if policy.Validate() != nil {
-				return errors.New("--publish-policy must be manual or all")
-			}
 			body.PublishPolicy = &policy
 		}
 		client, _, err := OpenHTTPStore(cmd.Context())

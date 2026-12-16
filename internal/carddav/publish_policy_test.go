@@ -257,9 +257,9 @@ func TestPublishPolicyStaleCandidate(t *testing.T) {
 				assert.True(t, prepared.Noop)
 			}
 			if change == "unpublish" || change == "before first publish" {
-				eligible, err := svc.store.CardDAVAutoPublishEligibleContext(t.Context(), book.ID, person.ID)
+				ids, _, err := svc.store.ListCardDAVAutoPublishPersonIDsContext(t.Context(), book.AccountID)
 				require.NoError(t, err)
-				assert.False(t, eligible)
+				assert.NotContains(t, ids, person.ID)
 			}
 		})
 	}

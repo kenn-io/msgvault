@@ -314,45 +314,35 @@ without applying the request.
 
 ### Publish everyone on sync
 
-Books start with the `manual` policy. To publish every saved person to one
-book, check its ID and roles with `msgvault carddav books`, then repeat the
-roles you want to keep. For example, for a subscribed write target that
-also provides identity lookup, run
+Books start with the `manual` policy. To publish every saved person to the
+write target, repeat its current roles and add `--publish-policy all`, for example
 
 ```bash
 msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all
 ```
 
-**Review what you are sharing first.** The next scheduled or manual sync
-can send hundreds of profiles, including supported fields previously kept
-only in the archive and Private Notes. It adopts existing cards in this book
-without rewriting unchanged ones. Unpublishing can then delete those cards.
-People imported from another book can appear twice on devices showing both.
+**Review what you are sharing first.** The next sync can send hundreds of
+profiles, including fields kept only in the archive and Private Notes. Cards
+already in this book are adopted without rewriting unchanged ones, so a later
+unpublish can delete them. People imported from another book can appear twice.
 
-After a successful pull of the target, sync publishes eligible people,
-including anyone created or promoted since the last run. Large directories
-can take several runs. If the sync window runs short, the run reports
-`partial` with `safety_limit`. The next sync continues with the remaining people.
-People waiting for inferred-fact review or conflict
-resolution stay on hold. This includes unresolved edits in another book
-and people who might match the same card. Sync also skips groups and
-ambiguous mappings. `msgvault sync-carddav` reports how many people it
-newly published or adopted and how many it held for review. These counts
-appear in the live sync response only. Run history keeps the status and
-error code.
+After a successful pull of the target, each sync publishes eligible people,
+including anyone created or promoted since the last run. If the sync window
+runs short, the run reports `partial` with `safety_limit` and the next sync
+continues. Sync holds people waiting for inferred-fact review or a conflict in
+any book, people who might match the same card, groups, and ambiguous
+mappings. `msgvault sync-carddav` prints how many it published or adopted and
+how many it held. Run history keeps only the status and error code.
 
-Unpublishing someone or accepting a remote deletion in a conflict keeps
-them off that book until you explicitly publish them again. This applies
-even under `manual`. Earlier versions kept no record of removals, so enabling
-`all` can bring those people back. A remote deletion without a conflict
-can be recreated on sync.
+Unpublishing someone, or accepting a remote deletion in a conflict, keeps them
+off that book until you publish them again, even under `manual`. Removals made
+before this version left no record, so `all` can bring those people back. A
+remote deletion without a conflict is recreated on sync.
 
-To stop adding people automatically, repeat the command with
-`--publish-policy manual`. Existing publications keep syncing. Remove them
-individually with `msgvault person unpublish <person-id>`. Omitting the policy
-preserves it on the current target. Moving the target resets the old book
-to `manual`. Use the CLI to check or change the policy. Web settings
-show only the three roles.
+Returning to `manual` stops new publications. Existing ones keep syncing until
+you run `msgvault person unpublish <person-id>`. Moving the target resets the
+old book to `manual`. Web settings show only the three roles. Use
+`msgvault carddav books` to see the policy.
 
 ## Connect cards to archived identities
 

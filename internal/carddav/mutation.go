@@ -124,7 +124,8 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 			return err
 		case publicationNeedsReview(err), publicationMappingBlocked(err):
 			result.PublicationHeld++
-		case errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound), errors.Is(err, store.ErrCardDAVPublicationChanged):
+		case errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound),
+			errors.Is(err, store.ErrCardDAVPublicationChanged), errors.Is(err, store.ErrCardDAVPublicationPending):
 			continue
 		default:
 			failures = append(failures, fmt.Errorf("publish CardDAV person %d: %w", id, err))
@@ -179,15 +180,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout())
 	defer cancel()
-	if bookID := mutation.autoPublishBookID; bookID != 0 {
-		// Never recover or replace an intent created since the candidate scan.
-		eligible, err := s.store.CardDAVAutoPublishEligibleContext(operationCtx, bookID, mutation.PersonID)
-		if err != nil {
-			return err
-		}
-		if !eligible {
-			return store.ErrCardDAVPublicationChanged
-		}
+	if mutation.autoPublishBookID != 0 {
 		if err := s.checkRetry(operationCtx); err != nil {
 			return err
 		}

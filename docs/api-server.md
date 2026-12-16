@@ -235,14 +235,11 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.129.0**.
 
-Schema 5.129.0 adds `publish_policy` to CardDAV book responses and accepts it
-on `PATCH /api/v1/carddav/books/{id}`. Send `manual` (the default) or `all`
-with the three required role booleans. Only a subscribed write target can use
-`all`. Omitting the policy preserves it on the current target. A book that
-loses the target role returns to `manual`. Set `expected.write_target_publish_policy`
-to the current target's policy when approving a role change. It defaults to
-`manual`. Sync responses report nonzero counts in `auto_published` and
-`publication_held`. See [automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+Schema 5.129.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}`, adds
+`expected.write_target_publish_policy` to that request, and adds
+`auto_published` and `publication_held` to sync responses. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to

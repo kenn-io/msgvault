@@ -1306,8 +1306,8 @@ func addCardDAVRetryAfterHeader(responses map[string]*huma.Response) {
 	}
 }
 
-func decodeCardDAV(w http.ResponseWriter, r *http.Request, dst any, opts ...json.Options) bool {
-	dec := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), append(opts, json.RejectUnknownMembers(true))...)
+func decodeCardDAV(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := jsontext.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20), json.RejectUnknownMembers(true))
 
 	if err := json.UnmarshalDecode(dec, dst); err != nil {
 		writeError(w, 400, "bad_request", "Invalid JSON request")
@@ -1611,14 +1611,7 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	// Omission preserves the current policy, but an explicit null is invalid.
-	policyPresence := json.UnmarshalFromFunc(func(dec *jsontext.Decoder, _ **string) error {
-		if dec.PeekKind() == 'n' {
-			return store.ErrCardDAVInvalidPublishPolicy
-		}
-		return errors.ErrUnsupported
-	})
-	if !decodeCardDAV(w, r, &req, json.WithUnmarshalers(policyPresence)) {
+	if !decodeCardDAV(w, r, &req) {
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {

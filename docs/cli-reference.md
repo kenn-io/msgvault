@@ -4950,10 +4950,9 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |
 | `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote>` | Choose the local or remote side explicitly |
 
-The default policy is `manual`. To [publish everyone on sync](usage/people-carddav.md#publish-everyone-on-sync),
-repeat all desired roles, for example
-`msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all`.
-This can export Private Notes. Returning to `manual` leaves existing publications in place.
+The default policy is `manual`. Read
+[publish everyone on sync](usage/people-carddav.md#publish-everyone-on-sync)
+before choosing `all`, which can export Private Notes.
 
 Running `add-carddav` without `--connection` saves the connection as `default`.
 Passing `--connection` to `sync-carddav` syncs that single connection, including

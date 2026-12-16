@@ -115,7 +115,7 @@ type CardDAVCanonicalMutation struct {
 func (s *Store) PrepareCardDAVPublicationContext(
 	ctx context.Context, plan CardDAVPublicationPlan,
 ) (*CardDAVPublication, error) {
-	if (plan.AutoPublish && !plan.Desired) || plan.PersonID <= 0 || plan.AddressBookID <= 0 || strings.TrimSpace(plan.Href) == "" {
+	if plan.PersonID <= 0 || plan.AddressBookID <= 0 || strings.TrimSpace(plan.Href) == "" {
 		return nil, ErrCardDAVInvalidPlan
 	}
 	if plan.Desired && (len(plan.OutgoingBody) == 0 || plan.OutgoingSemanticHash == "" || plan.LocalHash == "") {
@@ -1081,10 +1081,6 @@ func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, acco
 		}
 	}
 	return ids, held, rows.Err()
-}
-
-func (s *Store) CardDAVAutoPublishEligibleContext(ctx context.Context, bookID, personID int64) (bool, error) {
-	return cardDAVAutoPublishEligible(ctx, s.db, bookID, personID)
 }
 
 func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
