@@ -7,7 +7,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,6 +192,22 @@ func TestIncrementalCLIRevisionWithoutNewEditDate(t *testing.T) {
 			assert.Zero(t, again.MessagesProcessed)
 		})
 	}
+}
+
+func TestIncrementalCLIRecordsMissingRevisionOnce(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	client.messages[1] = []Message{syntheticMessage(1, 1, "unchanged")}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+
+	client.messages[1][0].Revision = 3
+	opts.Limit = 1
+	upgrade, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, upgrade.MessagesUpdated)
+	again, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, again.MessagesProcessed)
 }
 
 func TestLimitedCatalogCheckUsesHeadReadTime(t *testing.T) {
@@ -394,6 +413,38 @@ func TestLimitedScanResumesEditAfterArrival(t *testing.T) {
 	assert.Equal(t, int64(6), chat.Head)
 }
 
+func TestLegacyInlineScanWithArrivalsKeepsOldEditWindow(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	client.messages[1] = []Message{syntheticMessage(1, 71, "original"), syntheticMessage(1, 120, "head")}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	client.messages[1] = append(client.messages[1], syntheticMessage(1, 121, "arrival"), syntheticMessage(1, 122, "new head"))
+	opts.Limit = 1
+	limited, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.Equal(t, 1, limited.MessagesAdded)
+	// A downgraded importer still needs a bound on the interrupted scan.
+	require.Equal(t, int64(70), storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1).ScanFloor)
+
+	// The old importer stopped at 120. Once the head advances to 122,
+	// message 71 will be outside the next scan's window.
+	blob := fmt.Sprintf(`{"account":%q,"chats":{"chat:1":{"initialized":true,"head":120,"history_done":true,"scan_active":true,"scan_before":122,"scan_head":122,"scan_floor":120}}}`, opts.Account.Identifier())
+	runID, err := imp.store.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, imp.store.CompleteSyncAndPreserveSourceCursorContext(t.Context(), runID, first.SourceID, blob))
+	client.messages[1][0].Text = "edited"
+	client.messages[1][0].EditedAt = time.Unix(1700001000, 0).UTC()
+	opts.Limit = 0
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.MessagesAdded)
+	assert.Equal(t, 1, sum.MessagesUpdated)
+	assertArchivedEdit(t, imp.store, archivedMessage(t, imp.store, first.SourceID, 1, 71), "edited", true)
+	chat := storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1)
+	assert.False(t, chat.ScanActive)
+	assert.Equal(t, int64(122), chat.Head)
+}
+
 func TestLegacyInlineCheckpointRechecksQuietChat(t *testing.T) {
 	for _, active := range []bool{false, true} {
 		t.Run(fmt.Sprintf("active_scan_%t", active), func(t *testing.T) {
@@ -419,11 +470,6 @@ func TestLegacyInlineCheckpointRechecksQuietChat(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, imp.store.CompleteSyncAndPreserveSourceCursorContext(t.Context(), runID, first.SourceID, blob))
 			client.messages[1][0].EditedAt = time.Unix(1700001000, 0).UTC()
-			if active {
-				finished, err := imp.Import(t.Context(), opts)
-				require.NoError(t, err)
-				assert.Zero(t, finished.MessagesProcessed)
-			}
 			client.requests = nil
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
@@ -439,8 +485,14 @@ func TestLegacyInlineCheckpointRechecksQuietChat(t *testing.T) {
 func TestIncrementalEditCanceledAfterCommit(t *testing.T) {
 	imp, client, opts := importerFixture(t)
 	client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
+	client.messages[1][0].Media = []Media{{ID: "document:1", ChatID: 1, MessageID: 1, Role: "document", Size: 40, URL: "https://api.inline.chat/file"}}
+	const content = "downloaded"
+	imp.mediaTransport = mediaRoundTripper(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(content)), Body: io.NopCloser(strings.NewReader(content)), Request: request}, nil
+	})
 	first, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
+	require.Equal(t, 1, first.AttachmentsDownloaded)
 	id := archivedMessage(t, imp.store, first.SourceID, 1, 1)
 	message := &client.messages[1][0]
 	message.Text = "edited"
@@ -464,6 +516,7 @@ func TestIncrementalEditCanceledAfterCommit(t *testing.T) {
 	retry, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Zero(t, retry.MessagesProcessed)
+	assertInlineMessageSize(t, imp, id, int64(len(message.Text)+len(content)))
 }
 
 func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *testing.T) {
@@ -923,8 +976,6 @@ func TestLoadSyncStateRejectsForeignAccountAndMalformedCursor(t *testing.T) {
 	assertions.Zero(legacy.NextChatID)
 	for _, id := range []int64{-1, MaxID + 1} {
 		_, err = LoadSyncState(fmt.Sprintf(`{"account":"api.inline.chat:user:99","next_chat_id":%d,"chats":{}}`, id), "api.inline.chat:user:99")
-		requires.Error(err)
-		_, err = LoadSyncState(fmt.Sprintf(`{"account":"api.inline.chat:user:99","chats":{"chat:1":{"edit_checked_at":%d}}}`, id), "api.inline.chat:user:99")
 		requires.Error(err)
 	}
 

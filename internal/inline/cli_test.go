@@ -43,7 +43,7 @@ func TestCLIConversationPreservesSharedMediaScope(t *testing.T) {
 }
 
 func cliMessageFixture(id int64) string {
-	return fmt.Sprintf(`{"id":%d,"chat_id":123,"from_id":9007199254740991,"date":1700000000,"message":" hello 🚀 ","out":true,"edit_date":1700000010,"reply_to_msg_id":1,"reactions":{"reactions":[{"user_id":77,"emoji":"👍"}]},"media":{"media":{"Document":{"document":{"id":55,"file_name":"report.txt","mime_type":"text/plain","size":7,"cdn_url":"https://cdn.example.test/report?signature=private"}}}},"entities":{"entities":[]}}`, id)
+	return fmt.Sprintf(`{"id":%d,"chat_id":123,"from_id":9007199254740991,"date":1700000000,"message":" hello 🚀 ","out":true,"edit_date":1700000010,"rev":3,"reply_to_msg_id":1,"reactions":{"reactions":[{"user_id":77,"emoji":"👍"}]},"media":{"media":{"Document":{"document":{"id":55,"file_name":"report.txt","mime_type":"text/plain","size":7,"cdn_url":"https://cdn.example.test/report?signature=private"}}}},"entities":{"entities":[]}}`, id)
 }
 
 func TestCLIPageUsesNativeJSONAndPreservesRawMessage(t *testing.T) {
@@ -60,6 +60,7 @@ func TestCLIPageUsesNativeJSONAndPreservesRawMessage(t *testing.T) {
 	assertions.Equal(rawMessage, string(message.Raw))
 	assertions.Equal(RawCLIFormat, message.RawFormat)
 	assertions.Equal(time.Unix(1700000010, 0).UTC(), message.EditedAt)
+	assertions.Equal(int64(3), message.Revision)
 	assertions.Equal(int64(1), message.ReplyToMessageID)
 	assertions.Equal([]Reaction{{UserID: 77, Emoji: "👍", Count: 1}}, message.Reactions)
 	assertions.Equal([]Media{{ID: "document:55", ChatID: 123, MessageID: 7, Filename: "report.txt", MIMEType: "text/plain", URL: "https://cdn.example.test/report?signature=private", Size: 7, Role: "document"}}, message.Media)

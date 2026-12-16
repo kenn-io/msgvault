@@ -16,6 +16,7 @@ type ChatState struct {
 	ScanActive    bool  `json:"scan_active,omitempty"`
 	ScanBefore    int64 `json:"scan_before,omitempty"`
 	ScanHead      int64 `json:"scan_head,omitempty"`
+	// Older binaries resume to the start of history if this bound is absent.
 	ScanFloor     int64 `json:"scan_floor,omitempty"`
 	EditCheckedAt int64 `json:"edit_checked_at,omitzero"`
 	RepairActive  bool  `json:"repair_active,omitempty"`
@@ -73,9 +74,6 @@ func LoadSyncState(blob, account string) (*SyncState, error) {
 		}
 		if chat.ScanActive && (!chat.Initialized || (chat.ScanHead > 0 && chat.ScanHead < chat.ScanFloor)) {
 			return nil, errors.New("invalid Inline scan bounds")
-		}
-		if chat.EditCheckedAt < 0 || chat.EditCheckedAt > 253402300799 { // Last Unix second in year 9999.
-			return nil, errors.New("invalid Inline edit check time")
 		}
 	}
 	return state, nil

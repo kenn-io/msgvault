@@ -123,9 +123,12 @@ func refsSlice(refs map[string]store.AttachmentRef) []store.AttachmentRef {
 	return result
 }
 
-func messageSizeEstimate(body string, media []Media) int64 {
+func messageSizeEstimate(body string, media []Media, refs map[string]store.AttachmentRef) int64 {
 	size := int64(len(body))
 	for _, item := range media {
+		if ref, ok := refs["inline:"+item.ID]; ok && ref.ContentHash != "" {
+			item.Size = int64(ref.Size)
+		}
 		if item.Size > 0 && item.Size <= math.MaxInt64-size {
 			size += item.Size
 		}
@@ -159,6 +162,10 @@ func (imp *Importer) persistMedia(ctx context.Context, messageID int64, body str
 	if err != nil {
 		return err
 	}
+	return imp.persistMediaWithRefs(ctx, messageID, body, conversation, media, refs, opts, sum)
+}
+
+func (imp *Importer) persistMediaWithRefs(ctx context.Context, messageID int64, body string, conversation Conversation, media []Media, refs map[string]store.AttachmentRef, opts ImportOptions, sum *ImportSummary) error {
 	if len(media) == 0 {
 		return imp.persistMediaReferences(ctx, messageID, body, refs)
 	}
@@ -220,7 +227,7 @@ func (imp *Importer) persistMedia(ctx context.Context, messageID int64, body str
 	}
 	// Metadata-only markers are durable before refresh/download, so a crash or
 	// transient provider failure can always be repaired by media backfill.
-	if err = imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
+	if err := imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
 		return err
 	}
 	if len(eligible) == 0 {
@@ -261,11 +268,11 @@ func (imp *Importer) persistMedia(ctx context.Context, messageID int64, body str
 			refs[key] = ref
 		}
 	}
-	if err = imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
+	if err := imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
 		return err
 	}
 	for key := range eligible {
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		ref := refs[key]
@@ -323,7 +330,7 @@ func (imp *Importer) persistMedia(ctx context.Context, messageID int64, body str
 		ref.SkipReason = ""
 		refs[key] = ref
 		sum.AttachmentsDownloaded++
-		if err = imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
+		if err := imp.persistMediaReferences(ctx, messageID, body, refs); err != nil {
 			return err
 		}
 	}

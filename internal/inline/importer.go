@@ -277,9 +277,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 			canScan := opts.Limit == 0 || (chat.HistoryDone && sum.MessagesProcessed < opts.Limit)
 			if err == nil && wasInitialized && canScan {
+				// Head stays pinned until completion. Recompute even on resume:
+				// older scans stopped at Head, before checking any edits.
+				chat.ScanFloor = max(chat.Head-editRescanSpan, 0)
 				if !chat.ScanActive {
 					chat.ScanActive = true
-					chat.ScanFloor = max(chat.Head-editRescanSpan, 0)
 					chat.ScanBefore = 0
 					chat.ScanHead = 0
 					if err = scoped.checkpoint(ctx, runID, state, sum); err != nil {
@@ -425,9 +427,8 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 		if err = validatePage(page, conversation.ID, before); err != nil {
 			return err
 		}
-		// Resuming older pages can take days. Only a head read starts the
-		// clock, and a legacy scan pinned at the old head skips the window.
-		if before == 0 && (phase != "scan" || chat.ScanFloor <= max(chat.Head-editRescanSpan, 0)) {
+		// Only a head read starts the clock. Resuming older pages can take days.
+		if before == 0 {
 			chat.EditCheckedAt = imp.now().Unix()
 		}
 		if len(page.Messages) > 0 {
@@ -461,7 +462,8 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 		}
 		for i, message := range page.Messages {
 			var prior *messageMetadata
-			if record, ok := archived[keys[i]]; ok {
+			record, ok := archived[keys[i]]
+			if ok {
 				prior = &messageMetadata{}
 				if record.Metadata.Valid {
 					if err := json.Unmarshal([]byte(record.Metadata.String), prior); err != nil {
@@ -477,7 +479,8 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 			if opts.Limit > 0 && sum.MessagesProcessed >= opts.Limit {
 				return nil
 			}
-			if err = imp.persistMessage(ctx, sourceID, conversationID, conversation, message, prior, opts, sum); err != nil {
+			stored := &store.Message{ID: record.ID, SourceID: sourceID, ConversationID: conversationID, SourceMessageID: keys[i]}
+			if err = imp.persistMessage(ctx, stored, conversation, message, prior, opts, sum); err != nil {
 				return err
 			}
 			switch phase {
@@ -526,7 +529,7 @@ func (imp *Importer) finishWalk(ctx context.Context, runID int64, chat *ChatStat
 	return imp.checkpoint(ctx, runID, state, sum)
 }
 
-func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationID int64, conversation Conversation, message Message, prior *messageMetadata, opts ImportOptions, sum *ImportSummary) error {
+func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, conversation Conversation, message Message, prior *messageMetadata, opts ImportOptions, sum *ImportSummary) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -538,7 +541,6 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 			return errors.New("inline message media belongs to another message")
 		}
 	}
-	key := messageKey(message.ChatID, message.ID)
 	senderID, err := imp.store.EnsureParticipantByIdentifierContext(ctx, SourceType, fmt.Sprintf("%s:user:%d", ProductionOrigin, message.SenderID), message.SenderName)
 	if err != nil {
 		return err
@@ -548,7 +550,14 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 		metadata.ReferencedMessageID = messageKey(message.ChatID, message.ReplyToMessageID)
 	}
 	raw := []byte(message.Raw)
+	attachments := make(map[string]store.AttachmentRef)
 	if prior != nil {
+		// Commit the retained byte counts with the edit. A retry after
+		// cancellation skips a revision that has already been archived.
+		attachments, err = imp.store.MessageInlineProviderAttachments(ctx, stored.ID)
+		if err != nil {
+			return err
+		}
 		metadata.Revision = max(metadata.Revision, prior.Revision)
 		if prior.RawFormat == RawCLIFormat && message.RawFormat == RawMCPFormat {
 			metadata.RawFormat = prior.RawFormat
@@ -578,10 +587,17 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 	if len(preview) > 100 {
 		preview = preview[:100]
 	}
-	stored := store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: key, MessageType: SourceType, SentAt: sql.NullTime{Time: message.SentAt, Valid: true}, ReceivedAt: sql.NullTime{Time: message.SentAt, Valid: true}, SenderID: sql.NullInt64{Int64: senderID, Valid: true}, IsFromMe: message.SenderID == opts.Account.UserID, Snippet: sql.NullString{String: string(preview), Valid: body != ""}, SizeEstimate: messageSizeEstimate(body, metadata.Media), PreserveAttachmentStats: true}
+	stored.MessageType = SourceType
+	stored.SentAt = sql.NullTime{Time: message.SentAt, Valid: true}
+	stored.ReceivedAt = stored.SentAt
+	stored.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
+	stored.IsFromMe = message.SenderID == opts.Account.UserID
+	stored.Snippet = sql.NullString{String: string(preview), Valid: body != ""}
+	stored.SizeEstimate = messageSizeEstimate(body, metadata.Media, attachments)
+	stored.PreserveAttachmentStats = true
 	metaValue := sql.NullString{String: string(encoded), Valid: true}
 	data := &store.MessagePersistData{
-		Message:        &stored,
+		Message:        stored,
 		Metadata:       &metaValue,
 		BodyText:       sql.NullString{String: body, Valid: body != ""},
 		RawMIME:        raw,
@@ -609,13 +625,13 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 	if err != nil {
 		return err
 	}
-	if err = imp.store.EnsureConversationParticipantContext(ctx, conversationID, senderID, "member"); err != nil {
+	if err = imp.store.EnsureConversationParticipantContext(ctx, stored.ConversationID, senderID, "member"); err != nil {
 		return err
 	}
-	if err = imp.persistMedia(ctx, messageID, body, conversation, message.Media, opts, sum); err != nil {
+	if err = imp.persistMediaWithRefs(ctx, messageID, body, conversation, message.Media, attachments, opts, sum); err != nil {
 		return err
 	}
-	if err = imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, key); err != nil {
+	if err = imp.store.ClearMessageDeletedFromSourceContext(ctx, stored.SourceID, stored.SourceMessageID); err != nil {
 		return err
 	}
 	sum.MessagesProcessed++
