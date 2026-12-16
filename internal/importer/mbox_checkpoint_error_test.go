@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -57,4 +58,44 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT subject) FROM messages WHERE subject IN ('One', 'Two', 'Four')`).Scan(&count, &subjects))
 	assert.Equal(t, 3, count)
 	assert.Equal(t, 3, subjects)
+}
+
+func TestImportMbox_CancelCheckpointWriteFailureReturnsError(t *testing.T) {
+	st, tmp := openTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_cancel BEFORE UPDATE OF status ON sync_runs WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(FAIL, 'cancel write failed'); END`)
+	require.NoError(t, err)
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	_, err = ImportMbox(ctx, st, path, MboxImportOptions{
+		Identifier: "owner@example.test",
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			cancel()
+			return context.Canceled
+		},
+	})
+	require.ErrorContains(t, err, "cancel write failed")
+}
+
+func TestImportMbox_CancelDuringFinalFlush(t *testing.T) {
+	st, tmp := openTestStore(t)
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	summary, err := ImportMbox(ctx, st, path, MboxImportOptions{
+		Identifier: "owner@example.test", CheckpointInterval: 200,
+		IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+			err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+			cancel()
+			return err
+		},
+	})
+	require.NoError(t, err)
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	require.Equal(t, store.SyncStatusCancelled, run.Status)
+	require.EqualValues(t, 1, run.MessagesProcessed)
+	require.Zero(t, summary.Errors)
 }

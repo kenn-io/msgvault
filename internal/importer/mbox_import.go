@@ -212,7 +212,7 @@ func ImportMbox(
 			return fmt.Errorf("start sync: %w", err)
 		}
 		st = st.ScopedToSync(src.ID, syncID)
-		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &initialCheckpoint, false); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &initialCheckpoint); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save initial checkpoint", "error", err)
@@ -344,11 +344,16 @@ func ImportMbox(
 				return
 			}
 		}
-		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, true); err != nil {
-			runErr = fmt.Errorf("save cancellation checkpoint: %w", err)
-			cp.ErrorsCount++
-			summary.Errors++
-			log.Warn("failed to save checkpoint", "error", err)
+		if syncID != 0 {
+			var err error
+			cp.PageToken, err = mboxCheckpointToken(cpFile, ident, true)
+			if err != nil {
+				runErr = errors.Join(runErr, err)
+				return
+			}
+			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
+				runErr = errors.Join(runErr, fmt.Errorf("cancel mbox sync: %w", err))
+			}
 		}
 	}
 
@@ -370,6 +375,10 @@ func ImportMbox(
 		}
 
 		existingWithRaw, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			stopCancelled()
+			return true
+		}
 		batchOK := err == nil
 		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
@@ -382,6 +391,10 @@ func ImportMbox(
 		}
 
 		existingAny, err := st.MessageExistsBatchContext(ctx, src.ID, ids)
+		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+			stopCancelled()
+			return true
+		}
 		anyOK := err == nil
 		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
@@ -425,6 +438,11 @@ func ImportMbox(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
+			undoProcessed := func() {
+				cp.MessagesProcessed--
+				summary.MessagesProcessed--
+				summary.BytesProcessed -= int64(len(p.Msg.Raw))
+			}
 
 			messageLabelIDs := append([]int64(nil), labelIDs...)
 			var labelErr error
@@ -443,6 +461,7 @@ func ImportMbox(
 			}
 			if labelErr != nil {
 				if errors.Is(labelErr, context.Canceled) && ctx.Err() != nil {
+					undoProcessed()
 					stopCancelled()
 					return true
 				}
@@ -463,6 +482,11 @@ func ImportMbox(
 				_, exists = existingWithRaw[p.SourceMsg]
 			} else {
 				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					undoProcessed()
+					stopCancelled()
+					return true
+				}
 				if err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -491,6 +515,7 @@ func ImportMbox(
 								// A cancelled label write must not move the offset
 								// past this message; the next run retries it.
 								if ctx.Err() != nil {
+									undoProcessed()
 									stopCancelled()
 									return true
 								}
@@ -516,7 +541,7 @@ func ImportMbox(
 					lastCheckpointOffset = p.NextOffset
 				}
 				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, false); err != nil {
+					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 						cp.ErrorsCount++
 						summary.Errors++
 						log.Warn("failed to save checkpoint", "error", err)
@@ -530,6 +555,11 @@ func ImportMbox(
 				_, alreadyExists = existingAny[p.SourceMsg]
 			} else {
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					undoProcessed()
+					stopCancelled()
+					return true
+				}
 				if err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -562,6 +592,7 @@ func ImportMbox(
 						}
 						checkpointBlocked = true
 					}
+					undoProcessed()
 					stopCancelled()
 					return true
 				}
@@ -590,7 +621,7 @@ func ImportMbox(
 			}
 
 			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, false); err != nil {
+				if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("failed to save checkpoint", "error", err)
@@ -686,6 +717,10 @@ func ImportMbox(
 	if flushPending() {
 		return summary, runErr
 	}
+	if ctx.Err() != nil {
+		stopCancelled()
+		return summary, runErr
+	}
 	// A read of the whole file with no errors settles its earlier failures,
 	// once the storage their missing content needs is on.
 	if summary.Errors == 0 {
@@ -717,7 +752,7 @@ func ImportMbox(
 	}
 
 	// Final checkpoint and mark sync complete.
-	if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, false); err != nil {
+	if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
 		cp.ErrorsCount++
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
@@ -777,20 +812,28 @@ func sameMboxExport(checkpoint mboxCheckpoint, ident, member string) bool {
 	return checkpoint.Export == ident || filepath.Dir(checkpoint.File) == filepath.Dir(member)
 }
 
-func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *store.Checkpoint, cancelled bool) error {
+func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *store.Checkpoint) error {
 	if syncID == 0 {
 		return nil
 	}
+	token, err := mboxCheckpointToken(file, export, false)
+	if err != nil {
+		return err
+	}
+	cp.PageToken = token
+	return st.UpdateSyncCheckpoint(syncID, cp)
+}
+
+func mboxCheckpointToken(file, export string, cancelled bool) (string, error) {
 	mcp := mboxCheckpoint{File: file, Cancelled: cancelled}
 	if export != file {
 		mcp.Export = export
 	}
 	b, err := json.Marshal(mcp, json.Deterministic(true))
 	if err != nil {
-		return fmt.Errorf("marshal checkpoint: %w", err)
+		return "", fmt.Errorf("marshal checkpoint: %w", err)
 	}
-	cp.PageToken = string(b)
-	return st.UpdateSyncCheckpoint(syncID, cp)
+	return string(b), nil
 }
 
 func parseFromLineDate(fromLine string) (time.Time, bool) {

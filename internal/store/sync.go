@@ -1660,7 +1660,7 @@ func (s *Store) FailSyncWithCheckpoint(syncID int64, errMsg string, cp *Checkpoi
 
 // FailSyncWithCheckpointContext honors cancellation during FailSyncWithCheckpoint.
 func (s *Store) FailSyncWithCheckpointContext(ctx context.Context, syncID int64, errMsg string, cp *Checkpoint) error {
-	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusFailed, errMsg, cp)
+	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusFailed, errMsg, cp, false)
 }
 
 // InterruptSyncWithCheckpoint preserves progress when an importer exits early.
@@ -1671,21 +1671,30 @@ func (s *Store) InterruptSyncWithCheckpoint(ctx context.Context, syncID int64, s
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if jobctx.YieldedToWaiter(ctx) && jobctx.ErrorAfterYield(ctx, syncErr) == nil && cp != nil && cp.ErrorsCount == 0 {
-		return s.finishSyncWithCheckpoint(cleanupCtx, syncID, SyncStatusCancelled, "", cp)
+		return s.finishSyncWithCheckpoint(cleanupCtx, syncID, SyncStatusCancelled, "", cp, false)
 	}
 	return s.FailSyncWithCheckpointContext(cleanupCtx, syncID, syncErr.Error(), cp)
 }
 
 // PauseSyncWithCheckpoint finishes a resumable pass without recording a failure.
 func (s *Store) PauseSyncWithCheckpoint(ctx context.Context, syncID int64, cp *Checkpoint) error {
-	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusPaused, "", cp)
+	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusPaused, "", cp, false)
 }
 
-func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, status, errMsg string, cp *Checkpoint) error {
+// CancelSyncWithCheckpoint finishes a run while keeping it resumable.
+func (s *Store) CancelSyncWithCheckpoint(ctx context.Context, syncID int64, cp *Checkpoint) error {
+	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusCancelled, "", cp, true)
+}
+
+func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, status, errMsg string, cp *Checkpoint, requireRunning bool) error {
 	if cp == nil {
 		return s.FailSyncContext(ctx, syncID, errMsg)
 	}
-	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+	where := "id = ?"
+	if requireRunning {
+		where += " AND status = 'running'"
+	}
+	result, err := s.db.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sync_runs
 		SET status = ?,
 		    completed_at = %s,
@@ -1695,9 +1704,16 @@ func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, stat
 		    messages_added = ?,
 		    messages_updated = ?,
 		    errors_count = ?
-		WHERE id = ?
-	`, s.dialect.Now()), status, errMsg, cp.PageToken, cp.MessagesProcessed,
+		WHERE %s
+	`, s.dialect.Now(), where), status, errMsg, cp.PageToken, cp.MessagesProcessed,
 		cp.MessagesAdded, cp.MessagesUpdated, cp.ErrorsCount, syncID)
+	if err == nil && requireRunning {
+		var rows int64
+		rows, err = result.RowsAffected()
+		if err == nil && rows == 0 {
+			err = ErrSyncRunSuperseded
+		}
+	}
 	if err == nil && cp.PageToken != "" {
 		s.withoutSyncScope().clearSupersededSyncCursors(ctx, syncID, true)
 	}

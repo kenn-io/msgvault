@@ -1351,6 +1351,24 @@ func TestStore_HasAnyActiveSync(t *testing.T) {
 	_ = syncID
 }
 
+func TestStore_CancelSyncWithCheckpoint(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id, err := f.Store.StartSync(f.Source.ID, "import-pst")
+	require.NoError(err)
+	cp := &store.Checkpoint{PageToken: "cursor", MessagesProcessed: 7, MessagesAdded: 3, ErrorsCount: 1}
+	require.NoError(f.Store.CancelSyncWithCheckpoint(t.Context(), id, cp))
+	run, err := f.Store.GetLatestSync(f.Source.ID)
+	require.NoError(err)
+	require.Equal(store.SyncStatusCancelled, run.Status)
+	require.True(run.CompletedAt.Valid)
+	require.Equal("cursor", run.CursorBefore.String)
+	require.EqualValues(7, run.MessagesProcessed)
+	require.EqualValues(3, run.MessagesAdded)
+	require.EqualValues(1, run.ErrorsCount)
+	require.ErrorIs(f.Store.CancelSyncWithCheckpoint(t.Context(), id, cp), store.ErrSyncRunSuperseded)
+}
+
 func TestStore_InterruptSyncWithCheckpoint(t *testing.T) {
 	providerErr := errors.New("provider unavailable")
 	for _, tc := range []struct {
