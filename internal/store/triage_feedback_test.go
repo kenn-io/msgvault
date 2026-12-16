@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -96,6 +97,68 @@ func TestTriageExactContactOwners(t *testing.T) {
 	assert.Equal(t, other.VCardUID, row.PersonUID)
 }
 
+func TestTriageIdentifierNamespaces(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	bind := func(kind, value string) string {
+		t.Helper()
+		id, err := st.EnsureParticipantByIdentifierContext(ctx, kind, value, "Ann")
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, id)
+		require.NoError(t, err)
+		return person.VCardUID
+	}
+	const address = "ann@example.com"
+	bind("relay", address)
+	row, err := st.RecordTriageFeedbackContext(ctx, correction(address))
+	require.NoError(t, err)
+	assert.Empty(t, row.PersonUID)
+	assert.Empty(t, triageLookup(t, st, "relay", address))
+
+	for _, kind := range []string{"reddit", "github"} {
+		uid := bind(kind, "ann")
+		row, err := st.RecordTriageFeedbackContext(ctx, store.TriageFeedbackInput{
+			Source: "human", IdentifierType: kind, Identifier: " Ann ", Category: "newsletters",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, uid, row.PersonUID)
+		assert.Equal(t, "ann", row.Identifier)
+		for _, login := range []string{"ann", "@ANN"} {
+			got := triageLookup(t, st, kind, login)
+			require.Len(t, got, 1)
+			assert.Equal(t, row.ID, got[0].ID)
+		}
+	}
+}
+
+func TestTriageRequiresFullEvidence(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	src, err := st.GetOrCreateSourceContext(ctx, "slack", "workspace@example.test")
+	require.NoError(t, err)
+	room, err := st.EnsureConversation(ctx, src.ID, "room", "Room")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "room", conversationpolicy.Full))
+	const address = "room-only@example.test"
+	const handle = "T1:U1"
+	member, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: handle, Email: address,
+	})
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, member.ParticipantID)
+	require.NoError(t, err)
+	row, err := st.RecordTriageFeedbackContext(ctx, correction(address))
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+	assert.Len(t, triageLookup(t, st, "slack", handle), 1)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "room", conversationpolicy.Cold))
+	assert.Empty(t, triageLookup(t, st, "slack", handle))
+	assert.Empty(t, triageLookup(t, st, "email", address))
+	row, err = st.RecordTriageFeedbackContext(ctx, correction(address))
+	require.NoError(t, err)
+	assert.Empty(t, row.PersonUID, "a Cold-only address can only exclude the exact handle")
+}
+
 func TestTriageUsernameAndDeletedPerson(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
@@ -123,6 +186,10 @@ func TestTriageUsernameAndDeletedPerson(t *testing.T) {
 	list, err := f.Store.TriageExclusionsContext(ctx, store.TriageFilter{IncludeRolledBack: true})
 	require.NoError(t, err)
 	assert.Empty(t, list.Exclusions)
+	var retained string
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx,
+		f.Store.Rebind(`SELECT identifier_value FROM triage_feedback WHERE id=?`), row.ID).Scan(&retained))
+	assert.Equal(t, row.Identifier, retained)
 
 	row, err = f.Store.RecordTriageFeedbackContext(ctx, in)
 	require.NoError(t, err)
@@ -328,6 +395,91 @@ func TestTriageSweepRollbackAndReconfirm(t *testing.T) {
 		assert.Equal(t, row.Identifier, reconfirmed.Identifier)
 		assert.Len(t, triageLookup(t, f.Store, "email", row.Identifier), 1)
 	}
+}
+
+func TestTriageReconfirmReplacesOrdinaryAdd(t *testing.T) {
+	f := storetest.New(t)
+	st := f.Store
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	record := func(in store.TriageFeedbackInput) *store.TriageFeedback {
+		t.Helper()
+		row, err := st.RecordTriageFeedbackAt(t.Context(), in, at)
+		require.NoError(t, err)
+		return row
+	}
+	in := correction("repeat@example.test")
+	first := record(in)
+	for range 9 {
+		record(in)
+	}
+	assert.Empty(t, triageLookup(t, st, "", ""))
+	at = at.Add(16 * time.Minute)
+	add := record(in)
+	require.Equal(t, "excluded", add.Outcome)
+	// Binding the handle after both corrections must not widen their scope.
+	id := f.EnsureParticipant(in.Identifier, "Ann", "example.test")
+	person, _, err := st.CreatePersonFromParticipantContext(t.Context(), id)
+	require.NoError(t, err)
+	reconfirm := store.TriageFeedbackInput{Source: "human", ReconfirmID: &first.ID}
+	protected := record(reconfirm)
+	assert.Equal(t, "excluded", protected.Outcome)
+	assert.Empty(t, protected.PersonUID)
+	assert.Equal(t, &first.ID, protected.ReconfirmsID)
+	assert.Equal(t, "existing", record(reconfirm).Outcome)
+	assert.ErrorIs(t, st.RemoveTriageExclusionContext(t.Context(), add.ID), store.ErrTriageExclusionNotFound)
+	profile := record(in)
+	assert.Equal(t, "excluded", profile.Outcome)
+	assert.Equal(t, person.VCardUID, profile.PersonUID)
+	for range 7 {
+		assert.Equal(t, "existing", record(in).Outcome)
+	}
+	assert.Equal(t, "sweep", record(in).Outcome, "the replaced add still counts")
+	active := triageLookup(t, st, "", "")
+	require.Len(t, active, 1)
+	assert.Equal(t, protected.ID, active[0].ID)
+}
+
+func TestTriageCardDAVCleanup(t *testing.T) {
+	ctx := t.Context()
+	st, account, book := newCardDAVResourceStore(t)
+	plan := store.CardDAVSyncPlan{
+		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+		SyncRevision: book.SyncRevision, ReplaceAll: true,
+	}
+	for _, name := range []string{"active", "rolled", "removed"} {
+		plan.Upserts = append(plan.Upserts, remoteResource(book.CanonicalURL+name+".vcf", "remote-"+name, name, name+"@example.test", `"one"`))
+	}
+	_, err := st.ApplyCardDAVSyncPlanContext(ctx, plan)
+	require.NoError(t, err)
+	record := func(name, category string) *store.TriageFeedback {
+		t.Helper()
+		in := correction(name + "@example.test")
+		in.Category = category
+		row, err := st.RecordTriageFeedbackContext(ctx, in)
+		require.NoError(t, err)
+		require.NotEmpty(t, row.PersonUID)
+		return row
+	}
+	active := record("active", "updates")
+	removed := record("removed", "updates")
+	require.NoError(t, st.RemoveTriageExclusionContext(ctx, removed.ID))
+	rolled := record("rolled", "newsletters")
+	for range 9 {
+		record("rolled", "newsletters")
+	}
+	plan.SyncRevision++
+	plan.Upserts = nil
+	_, err = st.ApplyCardDAVSyncPlanContext(ctx, plan)
+	require.NoError(t, err)
+	list, err := st.TriageExclusionsContext(ctx, store.TriageFilter{})
+	require.NoError(t, err)
+	require.Len(t, list.Exclusions, 1)
+	assert.Equal(t, active.ID, list.Exclusions[0].ID)
+	restored, err := st.RecordTriageFeedbackContext(ctx, store.TriageFeedbackInput{Source: "human", ReconfirmID: &rolled.ID})
+	require.NoError(t, err)
+	assert.Equal(t, rolled.PersonUID, restored.PersonUID)
+	_, err = st.GetPersonByUIDContext(ctx, removed.PersonUID)
+	assert.ErrorIs(t, err, store.ErrPersonNotFound, "removed exclusions do not block remote cleanup")
 }
 
 func TestTriageSweepBoundaryAndBatch(t *testing.T) {

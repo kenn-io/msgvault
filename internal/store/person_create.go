@@ -87,9 +87,6 @@ type personCreateContactPoint struct {
 	value      string
 	normalized string
 	typeToken  string
-	// Typed handle lookups restrict identifiers to the given namespace.
-	// Person creation checks for duplicates across all identifier types.
-	identifierType string
 }
 
 // ValidatePersonCreateInput checks creation fields before any archive mutation.
@@ -552,7 +549,7 @@ func (s *Store) findObservedContactParticipantTx(
 	ctx context.Context, tx *loggedTx, kind ContactAddressKind, value string,
 	match *PersonContactExistsError,
 ) (bool, error) {
-	observed, observedArgs := personCreateObservedMatches(personCreateContactPoint{kind: kind, normalized: value})
+	observed, observedArgs := personCreateObservedMatches(kind, value)
 	err := tx.QueryRowContext(ctx, `
 		SELECT p.id, COALESCE(p.display_name, '') FROM participants p
 		WHERE p.id IN (SELECT participant_id FROM (`+observed+`) observed)

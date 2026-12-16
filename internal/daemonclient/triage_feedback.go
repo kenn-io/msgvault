@@ -2,7 +2,6 @@ package daemonclient
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -22,9 +21,6 @@ func (c *Client) RecordTriageFeedback(ctx context.Context, in store.TriageFeedba
 	})
 	if err != nil {
 		return nil, err
-	}
-	if resp.JSON200 == nil || len(resp.Body) == 0 {
-		return nil, errors.New("triage feedback response was empty")
 	}
 	result := triageFeedback(*resp.JSON200)
 	return &result, nil
@@ -51,9 +47,6 @@ func (c *Client) ListTriageExclusions(ctx context.Context, filter store.TriageFi
 	})
 	if err != nil {
 		return nil, err
-	}
-	if resp.JSON200 == nil || len(resp.Body) == 0 {
-		return nil, errors.New("triage exclusions response was empty")
 	}
 	result := &store.TriageExclusions{Exclusions: make([]store.TriageFeedback, len(resp.JSON200.Exclusions))}
 	for i, row := range resp.JSON200.Exclusions {

@@ -78,7 +78,11 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 		addressKind = ContactAddressKind(kind)
 	}
 	var service *CommunicationService
-	if addressKind == ContactAddressProviderIdentity && strings.HasPrefix(strings.TrimSpace(raw), "@") {
+	// Reddit and GitHub import logins as lowercase participant identifiers.
+	// Telegram stores @usernames separately from opaque peer IDs.
+	if kind == "reddit" || kind == "github" {
+		raw = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	} else if addressKind == ContactAddressProviderIdentity && strings.HasPrefix(strings.TrimSpace(raw), "@") {
 		svc, err := getCommunicationServiceBySlugTx(ctx, tx, kind)
 		if err != nil && !errors.Is(err, ErrServiceNotFound) {
 			return TriageFeedback{}, nil, err
@@ -96,23 +100,18 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 	var id int64
 	if addressKind == ContactAddressProviderIdentity {
 		err := tx.QueryRowContext(ctx, `SELECT person_id FROM person_participants
-			WHERE participant_id = (SELECT participant_id FROM participant_identifiers
-				WHERE identifier_type=? AND identifier_value=?)`, kind, value).Scan(&id)
+			WHERE participant_id = (SELECT i.participant_id FROM participant_identifiers i
+				WHERE i.identifier_type=? AND i.identifier_value=? AND `+s.fullParticipantIdentifierWhere("i")+`)`, kind, value).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return f, nil, err
 		}
 	} else {
-		// Keep @user123 distinct from the opaque Telegram peer ID user123.
 		if addressKind == ContactAddressUsername {
 			f.Identifier = "@" + value
 		}
-		point := personCreateContactPoint{kind: addressKind, normalized: value, identifierType: kind}
-		people, participants, err := s.resolveContactMatchesTx(ctx, tx, point)
+		id, err = s.triageContactOwner(ctx, tx, addressKind, kind, value)
 		if err != nil {
 			return f, nil, err
-		}
-		if len(people) == 1 && len(participants) == 0 {
-			id = people[0]
 		}
 	}
 	keys := []string{"handle:" + kind + ":" + f.Identifier}
@@ -125,6 +124,75 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 	}
 	f.PersonUID = uid
 	return f, append(keys, personKeys...), nil
+}
+
+// Resolve only direct bindings of eligible matches. A curated contact can
+// account for an unbound observation, but never overrides a conflicting owner.
+func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind ContactAddressKind, service, value string) (int64, error) {
+	contact := `address_kind=? AND active_until IS NULL AND superseded_at IS NULL AND `
+	args := []any{kind, value}
+	switch kind {
+	case ContactAddressUsername:
+		contact += `normalized_value=? AND service_id=(SELECT id FROM communication_services WHERE slug=?)`
+		args = append(args, service)
+	case ContactAddressEmail:
+		// Matrix preserves case. SQLite LOWER only folds ASCII.
+		contact += `(normalized_value=? OR (normalization='none' AND
+			(LOWER(normalized_value)=? OR LENGTH(normalized_value)<>OCTET_LENGTH(normalized_value))))`
+		args = append(args, value)
+	case ContactAddressPhone:
+		// Services such as Telegram can keep a phone as typed.
+		contact += `(normalized_value=? OR normalization NOT IN ('phone_e164','by_address_kind'))`
+	}
+	observed := `SELECT o.participant_id, o.normalized_value FROM participant_contact_observations o
+		WHERE ` + contact + ` AND ` + FullObservationWhere("o")
+	args = append(args, args...)
+	if kind != ContactAddressUsername {
+		primary := `LOWER(p.email_address)=? AND ` + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
+		identifier := `i.identifier_type='email' AND LOWER(i.identifier_value)=?`
+		if kind == ContactAddressPhone {
+			primary = `p.phone_number=? AND ` + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
+			identifier = `i.identifier_type IN ('phone',` + nativePhoneIdentifierTypes + `) AND i.identifier_value=?`
+		}
+		observed += ` UNION ALL SELECT p.id, NULL FROM participants p WHERE ` + primary + `
+			UNION ALL SELECT i.participant_id, NULL FROM participant_identifiers i
+			WHERE ` + identifier + ` AND ` + s.fullParticipantIdentifierWhere("i")
+		args = append(args, value, value)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, TRUE, normalized_value FROM person_contact_points WHERE `+contact+`
+		UNION ALL SELECT pp.person_id, FALSE, matches.normalized_value FROM (`+observed+`) matches
+		LEFT JOIN person_participants pp ON pp.participant_id=matches.participant_id`, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var owner int64
+	var curated, unbound bool
+	for rows.Next() {
+		var person sql.NullInt64
+		var saved bool
+		var stored sql.NullString
+		if err := rows.Scan(&person, &saved, &stored); err != nil {
+			return 0, err
+		}
+		if stored.Valid && stored.String != value {
+			if canonical, err := NormalizeServiceValue(nil, kind, stored.String); err != nil || canonical != value {
+				continue
+			}
+		}
+		curated = curated || saved
+		if !person.Valid {
+			unbound = true
+		} else if owner != 0 && owner != person.Int64 {
+			return 0, nil
+		} else {
+			owner = person.Int64
+		}
+	}
+	if unbound && !curated {
+		owner = 0
+	}
+	return owner, rows.Err()
 }
 
 func triagePersonKeys(ctx context.Context, tx *loggedTx, id int64) (string, []string, error) {
@@ -278,13 +346,27 @@ func triageOutcome(ctx context.Context, tx *loggedTx, f TriageFeedback, keys []s
 		}
 	}
 	clause, args := messageExportInClause("subject_key", keys)
+	active := `outcome='excluded' AND removed_at IS NULL AND ` + clause + ` AND category=?`
+	args = append(args, f.Category)
+	duplicate := active
+	if f.ReconfirmsID != nil {
+		duplicate += ` AND reconfirms_id IS NOT NULL`
+	}
 	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM triage_feedback WHERE outcome='excluded' AND removed_at IS NULL AND `+clause+` AND category=?)`, append(args, f.Category)...).Scan(&exists)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM triage_feedback WHERE `+duplicate+`)`, args...).Scan(&exists)
 	if err != nil {
 		return "", err
 	}
 	if exists {
 		return "existing", nil
+	}
+	if f.ReconfirmsID != nil {
+		// Replace ordinary adds in the same transaction as the protected
+		// exclusion. Their original events still count toward the sweep.
+		if _, err := tx.ExecContext(ctx, `UPDATE triage_feedback SET removed_at=? WHERE `+active,
+			append([]any{f.CreatedAt}, args...)...); err != nil {
+			return "", err
+		}
 	}
 	return "excluded", nil
 }

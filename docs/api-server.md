@@ -995,17 +995,22 @@ for exact matching, the ten-correction sweep and how to undo a decision.
 - `POST /api/v1/triage-feedback` takes `identifier_type`, `identifier`, `category`
   and `source` (`human`, `agent` or `rule`). Optional fields are `conversation_id`,
   `batch` and, for agents, `instructed`. Rules and uninstructed agents only
-  log feedback. Only removals by humans or instructed agents count toward
-  a sweep. A batch entry from either source can trigger rollback but never
-  creates an exclusion. The reply includes `id`, `outcome` and any
-  `rolled_back_ids`. To restore a non-batch correction, send its ID as
+  log feedback. Ten removals by humans or instructed agents from the same
+  category within 15 minutes trigger a sweep. Repeated corrections and
+  batch entries count even if you later remove or replace an exclusion.
+  A batch entry never creates an exclusion. The reply includes `id`,
+  `outcome` and any `rolled_back_ids`. To restore a non-batch correction, send its ID as
   `reconfirm_id` with a human or instructed agent source in place of the
-  handle and category.
-- `GET /api/v1/triage-exclusions` returns `exclusions` with `state` set to
-  `active` or `rolled_back`. Optional filters are `category` and the pair
-  `identifier_type` and `identifier`. Only active rows apply. The fields
-  `rolled_back_by` and `rolled_back_at` identify the triggering correction and time.
-  The trigger itself has `outcome=sweep` and `state=rolled_back`.
+  handle and category. Reconfirmation preserves the original person or
+  handle scope, replaces an ordinary active exclusion and survives later
+  sweeps. It does not count as another removal.
+- `GET /api/v1/triage-exclusions` lists active exclusions and sweep history.
+  Optional filters are `category` and the pair `identifier_type` and `identifier`.
+  For a decision, use only entries in `exclusions` with `state=active`. The
+  store lookup returns only active rows by default. The API, CLI and MCP
+  lists also include `state=rolled_back` rows with `rolled_back_by` and
+  `rolled_back_at`. A row with `outcome=sweep` was suppressed immediately
+  and never became active.
 - `DELETE /api/v1/triage-exclusions/{id}` removes an active exclusion and
   returns 204. A missing or inactive ID returns 404.
 

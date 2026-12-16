@@ -631,12 +631,17 @@ msgvault triage-feedback reconfirm 14
 ```
 
 Use an exact handle and its archive identifier type. msgvault trims and
-lowercases email addresses and category names. Use `phone` for a phone number
-and `telegram` with `@Ann` for a case-insensitive Telegram username. Opaque
-provider IDs keep their case. If the saved contacts and current archive
-evidence identify one person, the exclusion follows that profile across
-channels. Ambiguous or unbound handles keep their own exclusion, even if
-you later bind them to a person.
+lowercases email addresses, GitHub and Reddit logins, and category names.
+Use `phone` for a phone number and `telegram` with `@Ann` for a case-insensitive
+Telegram username. Opaque provider IDs keep their case.
+
+When saved contacts and eligible archive evidence identify one person, the
+exclusion follows that profile across channels. A value seen only in a Cold
+room cannot establish that connection. An ambiguous or unbound handle gets
+an exclusion for that exact handle alone. Binding it later or reconfirming
+the original correction keeps that scope. To cover the whole profile after
+binding, use `add` again. Deleting a profile hides its exclusions and retains
+the feedback history, including the original handle.
 
 Pass `--conversation-id` to record the archive thread or chat. Use `--batch`
 to log a bulk correction without creating an exclusion. Ten deliberate
@@ -647,11 +652,14 @@ repeats, batch entries and corrections whose exclusions you later removed.
 The tenth correction undoes exclusions learned in that window and reports
 their IDs. Earlier exclusions survive. Use `list` to inspect the rolled-back
 entries, including the triggering correction. Use `reconfirm` with any
-non-batch rolled-back ID to restore it, even during a sweep. Reconfirmations
-stay active through later sweeps and do not count toward the threshold.
+non-batch rolled-back ID to restore it, even during a sweep. If you already
+added the exclusion again, reconfirming replaces that ordinary add with a
+new active ID. Reconfirmations survive later sweeps and do not count toward
+the threshold. The ordinary add still counts.
 Use `remove` on an active ID to stop excluding it and keep its history.
 
-Filter `list` by category, by `--identifier-type` and `--identifier` together,
+Only `active` rows apply. The `list` command also shows sweep history.
+Filter it by category, by `--identifier-type` and `--identifier` together,
 or by both. All four commands accept `--json`.
 
 ## message send
