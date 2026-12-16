@@ -1,6 +1,7 @@
 package imessage
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -16,11 +17,9 @@ type revisions struct {
 		Location *int `plist:"lo"`
 		Length   *int `plist:"le"`
 	} `plist:"otr"`
-	Edits map[string][]struct {
-		// Validate only the latest surviving edit so bad history can't hide a retraction.
-		Text any `plist:"t"`
-	} `plist:"ec"`
-	RetractedParts []int `plist:"rp"`
+	// Decode only the latest surviving event so bad history can't hide a retraction.
+	Edits          map[string]any `plist:"ec"`
+	RetractedParts []int          `plist:"rp"`
 
 	hasEdits  bool
 	retracted map[int]bool
@@ -34,8 +33,8 @@ func parseRevisions(blob []byte) revisions {
 	if _, err := plist.Unmarshal(blob, &r); err != nil || len(r.Parts) == 0 {
 		return revisions{}
 	}
-	for _, events := range r.Edits {
-		if len(events) > 0 {
+	for _, history := range r.Edits {
+		if hasEdit(history) {
 			r.hasEdits = true
 			break
 		}
@@ -49,6 +48,12 @@ func parseRevisions(blob []byte) revisions {
 	return r
 }
 
+// Only an empty event list confirms that a part has no edits.
+func hasEdit(history any) bool {
+	events, ok := history.([]any)
+	return !ok || len(events) > 0
+}
+
 func (r revisions) changed() bool {
 	return r.hasEdits || len(r.retracted) > 0
 }
@@ -60,8 +65,8 @@ func (r revisions) fullyRetracted() bool {
 // current rebuilds the plain text column, whose offsets still refer to the
 // original message even when a replacement changes the length of a part.
 func (r revisions) current(original string) (string, bool) {
-	for key, events := range r.Edits {
-		if _, ok := r.Parts[key]; !ok && len(events) > 0 {
+	for key, history := range r.Edits {
+		if _, ok := r.Parts[key]; !ok && hasEdit(history) {
 			return "", false
 		}
 	}
@@ -71,8 +76,10 @@ func (r revisions) current(original string) (string, bool) {
 		return i < len(units) && units[i] >= 0xDC00 && units[i] <= 0xDFFF
 	}
 	var body strings.Builder
+	end := 0
 	for i := range len(r.Parts) {
-		if r.retracted[i] {
+		// Without original text, complete replacements need no withdrawn ranges.
+		if original == "" && r.retracted[i] {
 			continue
 		}
 		key := strconv.Itoa(i)
@@ -81,14 +88,21 @@ func (r revisions) current(original string) (string, bool) {
 			return "", false
 		}
 		start, length := *part.Location, *part.Length
-		if start < 0 || length < 0 {
+		// Include withdrawn ranges so a surviving slice can't overlap them.
+		if start < end || length < 0 || length > math.MaxInt-start {
 			return "", false
 		}
-		if events, edited := r.Edits[key]; edited {
-			if len(events) == 0 {
+		end = start + length
+		if r.retracted[i] {
+			continue
+		}
+		if history, edited := r.Edits[key]; edited {
+			events, ok := history.([]any)
+			if !ok || len(events) == 0 {
 				return "", false
 			}
-			data, ok := events[len(events)-1].Text.([]byte)
+			event, _ := events[len(events)-1].(map[string]any)
+			data, ok := event["t"].([]byte)
 			if !ok {
 				return "", false
 			}
@@ -99,13 +113,10 @@ func (r revisions) current(original string) (string, bool) {
 			body.WriteString(text)
 			continue
 		}
-		if start > len(units) || length > len(units)-start {
+		if end > len(units) || splitsPair(start) || splitsPair(end) {
 			return "", false
 		}
-		if splitsPair(start) || splitsPair(start+length) {
-			return "", false
-		}
-		body.WriteString(string(utf16.Decode(units[start : start+length])))
+		body.WriteString(string(utf16.Decode(units[start:end])))
 	}
 	return body.String(), true
 }

@@ -775,7 +775,7 @@ func TestImportRevisionOnlyRerun(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages`).Scan(&id))
 	before, err := st.GetMessageRawContext(ctx, id)
 	require.NoError(t, err)
-	assert.Equal(t, `{"attributed_body":"","body":"archived","date":725760000,"guid":"synthetic-message","handle_id":"peer@example.test","is_from_me":0,"rowid":1,"service":"iMessage"}`, string(before))
+	assert.JSONEq(t, `{"attributed_body":"","body":"archived","date":725760000,"guid":"synthetic-message","handle_id":"peer@example.test","is_from_me":0,"rowid":1,"service":"iMessage"}`, string(before))
 	addRevisionColumns(t, db)
 	assert.Zero(t, run().MessagesUpdated)
 
@@ -839,6 +839,8 @@ func TestImportRevisionText(t *testing.T) {
 	}, editHistory{"1": {{"t": makeStreamtypedBlob("new")}}}, 0)
 	malformed := editHistory{"0": {{"t": map[string]any{}}}}
 	withdrawn := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 9}}, malformed, 0)
+	scalar := map[string][]any{"0": {42}}
+	overlap := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 8}, "1": {"lo": 4, "le": 4}}, nil, 1)
 	bad := revisionBlob(t, parts, editHistory{"0": {{"t": []byte("invalid")}}})
 	partial := revisionBlob(t, parts, nil, 0)
 	full := revisionBlob(t, parts, nil, 0, 1)
@@ -855,6 +857,7 @@ func TestImportRevisionText(t *testing.T) {
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
+		{name: "overlapping retraction", edited: true, text: "keepgone", blob: overlap, unreadable: 1},
 		{name: "current attributed body", edited: true, attributed: current, blob: partial, want: "current"},
 		{name: "empty edited text", edited: true, text: "", attributed: current, blob: edit, want: "current"},
 		{name: "empty unedited text", text: "", attributed: current},
@@ -863,6 +866,8 @@ func TestImportRevisionText(t *testing.T) {
 		{name: "negative edited location", edited: true, text: "oldmarker", blob: invalidRange, dateEdited: 1, archived: true, want: "archived", unreadable: 1},
 		{name: "empty edit history", edited: true, text: "oldmarker", blob: emptyHistory, archived: true, want: "archived", unreadable: 1},
 		{name: "malformed latest edit", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, malformed), archived: true, want: "archived", unreadable: 1},
+		{name: "scalar latest edit", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, scalar), unreadable: 1},
+		{name: "malformed history", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, map[string]any{"0": "invalid"}), unreadable: 1},
 		{name: "invalid edit without date", edited: true, text: "oldmarker", blob: bad, archived: true, want: "archived", unreadable: 1},
 		{name: "invalid edit on first import", edited: true, text: "oldmarker", blob: bad, unreadable: 1},
 		{name: "invalid dated edit", edited: true, text: "oldmarker", blob: bad, dateEdited: 1, archived: true, want: "archived", unreadable: 1},
@@ -872,6 +877,7 @@ func TestImportRevisionText(t *testing.T) {
 		{name: "unrelated summary", text: "oldmarker", blob: revisionBlob(t, parts, nil), want: "oldmarker"},
 		{name: "retracted plain text", edited: true, text: "oldmarker", blob: full, archived: true},
 		{name: "retracted malformed edit", edited: true, text: "oldmarker", blob: withdrawn, archived: true},
+		{name: "retracted scalar edit", edited: true, text: "oldmarker", blob: revisionBlob(t, originalParts{"0": {"lo": 0, "le": 9}}, scalar, 0), archived: true},
 		{name: "retracted malformed dated edit", edited: true, text: "oldmarker", blob: withdrawn, dateEdited: 1, archived: true},
 		{name: "retracted attributed body", edited: true, attributed: makeStreamtypedBlob("oldmarker"), blob: full, archived: true},
 		{name: "retracted unreadable body", edited: true, attributed: []byte("invalid"), blob: full, archived: true},

@@ -12,7 +12,7 @@ import (
 type originalParts map[string]map[string]int
 type editHistory map[string][]map[string]any
 
-func revisionBlob(t *testing.T, parts originalParts, edits editHistory, retracted ...int) []byte {
+func revisionBlob(t *testing.T, parts originalParts, edits any, retracted ...int) []byte {
 	t.Helper()
 	root := map[string]any{"otr": parts}
 	if edits != nil {
@@ -28,7 +28,12 @@ func revisionBlob(t *testing.T, parts originalParts, edits editHistory, retracte
 
 func TestParseRevisions(t *testing.T) {
 	parts := originalParts{"0": {"lo": 0, "le": 2}, "1": {"lo": 2, "le": 3}}
-	latest := editHistory{"1": {{"t": makeStreamtypedBlob("first")}, {"t": map[string]any{}}, {"t": makeAttributedBodyBlob("last")}}}
+	latest := map[string][]any{"1": {
+		map[string]any{"t": makeStreamtypedBlob("first")},
+		map[string]any{"t": map[string]any{}},
+		42,
+		map[string]any{"t": makeAttributedBodyBlob("last")},
+	}}
 	broken := editHistory{"0": {{"t": []byte("invalid")}}}
 	for _, tc := range []struct {
 		name                   string
@@ -41,6 +46,7 @@ func TestParseRevisions(t *testing.T) {
 		{"same length", revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("Hi")}}}), "Hiabc", true, false, false},
 		{"partial retraction", revisionBlob(t, parts, nil, -1, 0, 0, 2), "abc", false, true, false},
 		{"retracted edit", revisionBlob(t, parts, broken, 0), "abc", true, true, false},
+		{"retracted malformed history", revisionBlob(t, parts, map[string]any{"0": "invalid"}, 0), "abc", true, true, false},
 		{"full retraction", revisionBlob(t, parts, nil, 1, 0), "", false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,6 +87,7 @@ func TestCurrentTextRejectsInvalidParts(t *testing.T) {
 		"missing edited location": revisionBlob(t, originalParts{"0": {"le": 1}}, edit),
 		"missing edited length":   revisionBlob(t, originalParts{"0": {"lo": 0}}, edit),
 		"negative edited length":  revisionBlob(t, originalParts{"0": {"lo": 0, "le": -1}}, edit),
+		"edited range overflow":   revisionBlob(t, originalParts{"0": {"lo": 1, "le": math.MaxInt}}, edit),
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, ok := parseRevisions(blob).current("ab")
