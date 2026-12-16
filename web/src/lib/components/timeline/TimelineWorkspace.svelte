@@ -481,7 +481,8 @@
   .heading { --page-header-gap: 0px; display: grid; gap: var(--field-gap); padding: var(--space-5) var(--page-gutter) 0; }
   .controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-height: var(--control-h); padding: var(--space-group) var(--page-gutter); border-bottom: 1px solid var(--border-muted); }
   .person-search { width: min(100%, 24rem); }
-  .around { display: flex; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-width: 0; }
+  /* The picker's width is a percentage, so the row takes the controls' width itself and the three fields stay on one line. */
+  .around { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-width: 0; }
   .field { display: grid; gap: var(--space-1); color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   /* The anchor gives up width first, so all three fields stay on one line on a phone. */
   .anchor-field { flex: 1 1 9rem; max-width: 14rem; }
