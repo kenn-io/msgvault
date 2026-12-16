@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +67,36 @@ func TestTriageFeedbackExactHandle(t *testing.T) {
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx,
 		f.Store.Rebind(`SELECT identifier_value FROM triage_feedback WHERE id=? AND removed_at IS NOT NULL`), removedID).Scan(&retained))
 	assert.Equal(t, "ann@example.com", retained)
+}
+
+func TestTriageSyntheticMailboxesDoNotCountTowardSweep(t *testing.T) {
+	for _, domain := range []string{"facebook.messenger", "instagram.messages"} {
+		t.Run(domain, func(t *testing.T) {
+			f := storetest.New(t)
+			ctx := t.Context()
+			address := "ann@" + domain
+			id := f.EnsureParticipant(address, "Ann", domain)
+			_, _, err := f.Store.CreatePersonFromParticipantContext(ctx, id)
+			require.NoError(t, err)
+			for i := range 8 {
+				row, err := f.Store.RecordTriageFeedbackContext(ctx, correction(fmt.Sprintf("sender%d@example.com", i)))
+				require.NoError(t, err)
+				assert.Equal(t, "excluded", row.Outcome)
+			}
+			_, err = f.Store.RecordTriageFeedbackContext(ctx, correction(" "+strings.ToUpper(address)+" "))
+			require.ErrorIs(t, err, store.ErrInvalidTriageFeedback)
+			_, err = f.Store.TriageExclusionsContext(ctx, store.TriageFilter{IdentifierType: "email", Identifier: address})
+			require.ErrorIs(t, err, store.ErrInvalidTriageFeedback)
+			var count int
+			require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM triage_feedback").Scan(&count))
+			assert.Equal(t, 8, count)
+
+			ninth, err := f.Store.RecordTriageFeedbackContext(ctx, correction(address+".example.com"))
+			require.NoError(t, err)
+			assert.Equal(t, "excluded", ninth.Outcome)
+			assert.Len(t, triageLookup(t, f.Store, "", ""), 9)
+		})
+	}
 }
 
 func TestTriageIPv6Mailbox(t *testing.T) {
@@ -148,6 +180,42 @@ func TestTriageSavedPhoneEvidence(t *testing.T) {
 			} else {
 				assert.Equal(t, person.VCardUID, row.PersonUID)
 				assert.Len(t, triageLookup(t, st, "email", email), 1)
+			}
+		})
+	}
+}
+
+func TestTriageCardDAVPhoneOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		tel, number string
+		matches     bool
+	}{
+		{"tel:+12025550100;ext=42", "+12025550100", false},
+		{"tel:555-0100;phone-context=+1-202;ext=42", "+12025550100", false},
+		{"tel:555-0100;phone-context=+1-202", "+12025550100", true},
+		{"0012025550100", "+12025550100", true},
+		{"+44 (0)20 7946 0100", "+442079460100", true},
+	} {
+		t.Run(tc.tel, func(t *testing.T) {
+			st, account, book := newCardDAVResourceStore(t)
+			const email = "ann@example.test"
+			card := remoteResource(book.CanonicalURL+"ann.vcf", "ann", "Ann Example", email, "one")
+			card.RemoteBody = bytes.Replace(card.RemoteBody, []byte("END:VCARD"), []byte("TEL:"+tc.tel+"\r\nEND:VCARD"), 1)
+			card.Phones = []string{tc.tel}
+			applyParticipantBindingCards(t, st, account, book, card)
+			person := bindingCardPerson(t, st, book, card.Href)
+
+			in := correction(tc.number)
+			in.IdentifierType = "phone"
+			row, err := st.RecordTriageFeedbackContext(t.Context(), in)
+			require.NoError(t, err)
+			assert.Len(t, triageLookup(t, st, "phone", tc.number), 1)
+			if tc.matches {
+				assert.Equal(t, person.VCardUID, row.PersonUID)
+				assert.Len(t, triageLookup(t, st, "email", email), 1)
+			} else {
+				assert.Empty(t, row.PersonUID)
+				assert.Empty(t, triageLookup(t, st, "email", email))
 			}
 		})
 	}

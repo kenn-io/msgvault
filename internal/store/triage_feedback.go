@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"go.kenn.io/msgvault/internal/textimport"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 const (
@@ -113,6 +114,12 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 		if err != nil {
 			return "", "", fmt.Errorf("%w: %s %s", ErrInvalidTriageFeedback, kind, err.Error())
 		}
+		// fbmessenger imports store and derives these mailboxes from display names.
+		const facebookDomain = "facebook.messenger"
+		const instagramDomain = "instagram.messages"
+		if kind == "email" && (strings.HasSuffix(value, "@"+facebookDomain) || strings.HasSuffix(value, "@"+instagramDomain)) {
+			return "", "", invalid
+		}
 		return ContactAddressKind(kind), value, nil
 	case "github":
 		login := strings.TrimPrefix(raw, "@")
@@ -206,7 +213,7 @@ func (s *Store) triageContactOwnerQuery(kind ContactAddressKind, service, value 
 			AND scope_kind IS NULL AND scope_value IS NULL`
 		args = append(args, service)
 	}
-	const saved = `SELECT person_id, TRUE, original_value FROM person_contact_points WHERE `
+	const saved = `SELECT person_id, TRUE, original_value, uri FROM person_contact_points WHERE `
 	const observation = `SELECT o.participant_id, o.original_value FROM participant_contact_observations o WHERE `
 	eligible := ` AND ` + FullObservationWhere("o")
 	curatedSQL := saved + contact
@@ -236,7 +243,7 @@ func (s *Store) triageContactOwnerQuery(kind ContactAddressKind, service, value 
 		args = append(args, service, value)
 	}
 	return curatedSQL + `
-		UNION ALL SELECT pp.person_id, FALSE, matches.original_value FROM (` + observed + `) matches
+		UNION ALL SELECT pp.person_id, FALSE, matches.original_value, NULL FROM (` + observed + `) matches
 		LEFT JOIN person_participants pp ON pp.participant_id=matches.participant_id`, args
 }
 
@@ -254,9 +261,13 @@ func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind Conta
 	for rows.Next() {
 		var person sql.NullInt64
 		var saved bool
-		var stored sql.NullString
-		if err := rows.Scan(&person, &saved, &stored); err != nil {
+		var stored, uri sql.NullString
+		if err := rows.Scan(&person, &saved, &stored, &uri); err != nil {
 			return 0, err
+		}
+		// CardDAV keeps extensions in the URI even when original_value is the bare number.
+		if kind == ContactAddressPhone && uri.Valid && len(vcard.TelephoneParameters(uri.String)) != 0 {
+			continue
 		}
 		if kind != ContactAddressUsername && stored.Valid && stored.String != value {
 			canonical, err := triageAddress(kind, stored.String)

@@ -41,7 +41,7 @@ func newTriageFeedbackCommand() *cobra.Command {
 				_ = command.MarkFlagRequired("identifier-type")
 				_ = command.MarkFlagRequired("identifier")
 				_ = command.MarkFlagRequired("category")
-				flags.BoolVar(&batch, "batch", false, "Log a bulk correction without learning an exclusion")
+				flags.BoolVar(&batch, "batch", false, "Log without learning an exclusion. Counts toward the ten-correction threshold and can undo same-category exclusions learned in the last 15 minutes.")
 				flags.Int64Var(&conversationID, "conversation-id", 0, "Archive thread or chat ID")
 			}
 		default:
