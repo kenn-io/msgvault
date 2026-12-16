@@ -2,6 +2,7 @@ package pst
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"testing"
 
@@ -79,4 +80,68 @@ func TestReadPropertyBytes_ErrorsAndBounds(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, entry.BodyHTML)
 	})
+	t.Run("unsupported HTML property type returns error with metadata", func(t *testing.T) {
+		msg := &pstlib.Message{
+			Identifier:      7,
+			Properties:      &properties.Message{},
+			PropertyContext: &pstlib.PropertyContext{Properties: []pstlib.Property{{ID: propIDHTML, Type: pstlib.PropertyTypeString8, Data: []byte("<p>hi</p>")}}},
+		}
+		entry, err := ExtractMessage(msg, "Inbox", 0)
+		require.Error(t, err)
+		require.NotNil(t, entry)
+		assert.Equal(t, "7", entry.EntryID)
+	})
+	t.Run("empty Unicode HTML property is empty body", func(t *testing.T) {
+		msg := &pstlib.Message{
+			Identifier:      8,
+			Properties:      &properties.Message{},
+			PropertyContext: &pstlib.PropertyContext{Properties: []pstlib.Property{{ID: propIDHTML, Type: pstlib.PropertyTypeString, Data: []byte{0, 0}}}},
+		}
+		entry, err := ExtractMessage(msg, "Inbox", 0)
+		require.NoError(t, err)
+		assert.Empty(t, entry.BodyHTML)
+	})
+}
+
+func TestHTMLCodepage_MessageFallback(t *testing.T) {
+	cpProp := func(id uint16, cp int32) pstlib.Property {
+		return pstlib.Property{
+			ID:   id,
+			Type: pstlib.PropertyTypeInteger32,
+			Data: binary.LittleEndian.AppendUint32(nil, uint32(cp)),
+		}
+	}
+	msgWith := func(internetCP, messageCP int32) *pstlib.Message {
+		var props []pstlib.Property
+		if internetCP != 0 {
+			props = append(props, cpProp(propIDInternetCodepage, internetCP))
+		}
+		if messageCP != 0 {
+			props = append(props, cpProp(propIDMessageCodepage, messageCP))
+		}
+		return &pstlib.Message{PropertyContext: &pstlib.PropertyContext{Properties: props}}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		internetCP int32
+		messageCP  int32
+		data       string
+		want       string
+	}{
+		{"message CP ISO-2022-JP", 0, 50220, "<p>\x1b$BF|K\\\x1b(B</p>", "<p>日本</p>"},
+		{"message CP HZ-GB-2312", 0, 52936, "<p>~{VPND~}</p>", "<p>中文</p>"},
+		{"message CP UTF-16LE without BOM", 0, 1200, "<\x00p\x00>\x00\xe9\x00", "<p>é"},
+		{"message CP UTF-16BE without BOM", 0, 1201, "\x00<\x00p\x00>\x4e\x00", "<p>\u4e00"},
+		{"message CP 1252 preserves valid UTF-8", 0, 1252, "<p>café</p>", "<p>café</p>"},
+		{"message CP 1252 decodes invalid UTF-8", 0, 1252, "<p>caf\xe9</p>", "<p>café</p>"},
+		{"internet CP beats message CP", 65001, 50220, "<p>\x1b$BF|K\\\x1b(B</p>", "<p>\x1b$BF|K\\\x1b(B</p>"},
+		{"UTF-8 BOM beats message CP", 0, 1200, "\xef\xbb\xbf<p>café</p>", "<p>café</p>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.data)
+			got := decodeHTMLBody(data, htmlCodepage(msgWith(tc.internetCP, tc.messageCP), data))
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

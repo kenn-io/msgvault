@@ -33,14 +33,10 @@ var ErrBodyTooLarge = errors.New("message body exceeds size limit")
 // readHTMLBody returns the message's HTML body decoded to UTF-8. Outlook
 // typically stores PidTagHtml (0x1013) as PtypBinary, which go-pst drops during
 // MessagePack hydration. When maxBytes > 0, binary size is checked before
-// allocation and decoded output is checked against maxBytes.
+// allocation; ExtractMessage checks the combined decoded body size afterward.
 func readHTMLBody(msg *pstlib.Message, hydrated string, maxBytes int64) (string, error) {
 	if hydrated != "" {
-		body := trimBody(hydrated)
-		if maxBytes > 0 && int64(len(body)) > maxBytes {
-			return "", ErrBodyTooLarge
-		}
-		return body, nil
+		return trimBody(hydrated), nil
 	}
 	if msg.PropertyContext == nil {
 		return "", nil
@@ -53,8 +49,12 @@ func readHTMLBody(msg *pstlib.Message, hydrated string, maxBytes int64) (string,
 	if err != nil {
 		return "", fmt.Errorf("read html body property: %w", err)
 	}
-	if reader.Property.Type != pstlib.PropertyTypeBinary {
+	switch reader.Property.Type {
+	case pstlib.PropertyTypeBinary:
+	case pstlib.PropertyTypeString:
 		return "", nil
+	default:
+		return "", fmt.Errorf("unsupported html body property type 0x%x", reader.Property.Type)
 	}
 
 	data, err := readPropertyBytes(reader, maxBytes)
@@ -62,15 +62,22 @@ func readHTMLBody(msg *pstlib.Message, hydrated string, maxBytes int64) (string,
 		return "", err
 	}
 
-	cp := readCodepage(msg, propIDInternetCodepage)
-	if cp == 0 && !utf8.Valid(bytes.TrimRight(data, "\x00")) {
-		cp = readCodepage(msg, propIDMessageCodepage)
+	return decodeHTMLBody(data, htmlCodepage(msg, data)), nil
+}
+
+func htmlCodepage(msg *pstlib.Message, data []byte) int32 {
+	if cp := readCodepage(msg, propIDInternetCodepage); cp != 0 {
+		return cp
 	}
-	body := decodeHTMLBody(data, cp)
-	if maxBytes > 0 && int64(len(body)) > maxBytes {
-		return "", ErrBodyTooLarge
+	msgCP := readCodepage(msg, propIDMessageCodepage)
+	switch msgCP {
+	case 1200, 1201, 50220, 50221, 50222, 52936:
+		return msgCP
 	}
-	return body, nil
+	if !utf8.Valid(bytes.TrimRight(data, "\x00")) {
+		return msgCP
+	}
+	return 0
 }
 
 func readPropertyBytes(reader pstlib.PropertyReader, maxBytes int64) ([]byte, error) {
@@ -110,14 +117,9 @@ func readCodepage(msg *pstlib.Message, propID uint16) int32 {
 // the message's Windows code page, or heuristic UTF-8 recovery.
 func decodeHTMLBody(data []byte, codepage int32) string {
 	switch {
-	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
-		if decoded, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewDecoder().Bytes(data); err == nil {
-			return trimBody(string(decoded))
-		}
-	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
-		if decoded, err := unicode.UTF16(unicode.BigEndian, unicode.UseBOM).NewDecoder().Bytes(data); err == nil {
-			return trimBody(string(decoded))
-		}
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}), bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		// codepageEncodings[1200] uses UseBOM, which selects and strips either UTF-16 BOM.
+		codepage = 1200
 	case bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}):
 		if trimmed := bytes.TrimRight(data[3:], "\x00"); utf8.Valid(trimmed) {
 			return string(trimmed)
