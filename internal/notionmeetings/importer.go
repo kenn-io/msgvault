@@ -194,9 +194,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	rescan = rescan || checkpointRescan
 	if rescan {
-		opts.Full = true
-		opts.Limit = 0
-		opts.CreatedAfter = time.Time{}
+		opts = rescanOptions(opts)
 	}
 
 	syncID, err := imp.store.StartSync(source.ID, SourceType)
@@ -618,6 +616,26 @@ func (s *ImportSummary) checkpoint(pageToken string) *store.Checkpoint {
 func cannotPreserveIncomplete(archived archivedMeetingState, hydrated *HydratedMeeting) bool {
 	return archived.MessageID != 0 && !archived.HasEvidence &&
 		(slices.Contains(hydrated.Incomplete, "summary") || slices.Contains(hydrated.Incomplete, "notes"))
+}
+
+// rescanOptions widens opts to the full visible window and reports through
+// opts.Progress each filter it overrides.
+func rescanOptions(opts ImportOptions) ImportOptions {
+	notice := func(flag string) {
+		if opts.Progress != nil {
+			opts.Progress("Notion rescan is incomplete; ignoring " + flag + " to cover every visible meeting")
+		}
+	}
+	if opts.Limit > 0 {
+		notice("--limit")
+	}
+	if !opts.CreatedAfter.IsZero() {
+		notice("--after")
+	}
+	opts.Full = true
+	opts.Limit = 0
+	opts.CreatedAfter = time.Time{}
+	return opts
 }
 
 // loadPendingState restores retry state from the latest checkpointed sync and
