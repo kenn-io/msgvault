@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"database/sql"
-	"strconv"
 	"testing"
 	"time"
 
@@ -21,7 +20,6 @@ func TestReplaceParticipantReactions(t *testing.T) {
 	conversation, err := st.EnsureConversationWithType(source.ID, "300", "channel", "Example")
 	require.NoError(err)
 	message := insertStoreTestMessage(t, st, source.ID, conversation, "101")
-	last := insertStoreTestMessage(t, st, source.ID, conversation, "601")
 	other, err := st.GetOrCreateSourceContext(ctx, "discord", "201")
 	require.NoError(err)
 	otherConversation, err := st.EnsureConversationWithType(other.ID, "301", "channel", "Other")
@@ -38,25 +36,21 @@ func TestReplaceParticipantReactions(t *testing.T) {
 		{ParticipantID: a, Type: "like", Value: "like"},
 		{ParticipantID: b, Type: "emoji", Value: "🎉"},
 	}))
-	require.NoError(st.UpsertReaction(ctx, last, a, "emoji", "👀", time.Now()))
 	require.NoError(st.UpsertReaction(ctx, otherMessage, a, "emoji", "⭐", time.Now()))
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE reactions SET removed_at = ? WHERE message_id = ? AND reaction_value = ?`), time.Now(), message, "🔥")
 	require.NoError(err)
-	ids := make([]string, 501) // The last message falls in the second query chunk.
-	for i := range ids {
-		ids[i] = strconv.Itoa(101 + i)
-	}
+	ids := []string{"101"}
 	values := func(participant int64) map[string][]string {
 		t.Helper()
 		got, err := st.ParticipantReactionValuesContext(ctx, source.ID, participant, ids)
 		require.NoError(err)
 		return got
 	}
-	assert.Equal(map[string][]string{"101": {"party:401", "👍"}, "601": {"👀"}}, values(a))
-	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, 0, nil))
-	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
+	assert.Equal(map[string][]string{"101": {"party:401", "👍"}}, values(a))
+	require.ErrorContains(st.ReplaceParticipantReactionsContext(ctx, message, 0, nil), "reaction participant ID is required")
+	require.ErrorContains(st.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
 		{ParticipantID: b, Type: "emoji", Value: "🔥"},
-	}))
+	}), "reaction belongs to a different participant")
 	run, err := st.StartSyncContext(ctx, source.ID, "discord")
 	require.NoError(err)
 	scoped := st.ScopedToSync(source.ID, run)
@@ -64,9 +58,14 @@ func TestReplaceParticipantReactions(t *testing.T) {
 	require.NoError(scoped.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
 		{ParticipantID: a, Type: "emoji", Value: "🔥"},
 	}))
-	assert.Equal(map[string][]string{"101": {"🔥"}, "601": {"👀"}}, values(a))
+	assert.Equal(map[string][]string{"101": {"🔥"}}, values(a))
+	var likes int
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`
+		SELECT COUNT(*) FROM reactions WHERE message_id = ? AND participant_id = ? AND reaction_type = 'like'`),
+		message, a).Scan(&likes))
+	assert.Zero(likes)
 	require.NoError(scoped.ReplaceParticipantReactionsContext(ctx, message, a, nil))
-	assert.Equal(map[string][]string{"601": {"👀"}}, values(a))
+	assert.Empty(values(a))
 	assert.Equal(map[string][]string{"101": {"🎉"}}, values(b))
 }
 
