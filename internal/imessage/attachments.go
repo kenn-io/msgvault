@@ -34,7 +34,6 @@ func WithAttachments(directory, root string, policy attachmentpolicy.Policy) Cli
 	}
 }
 
-// Columns are fixed identifiers, never names supplied by chat.db.
 func (c *Client) sourceColumns(ctx context.Context, table string) (map[string]bool, error) {
 	rows, err := c.db.QueryContext(ctx, "SELECT name FROM pragma_table_info(?)", table)
 	if err != nil {
@@ -50,6 +49,14 @@ func (c *Client) sourceColumns(ctx context.Context, table string) (map[string]bo
 		columns[strings.ToLower(name)] = true
 	}
 	return columns, rows.Err()
+}
+
+// Columns are fixed identifiers, never names supplied by chat.db.
+func optionalColumn(columns map[string]bool, alias, name, fallback string) string {
+	if columns[name] {
+		return "COALESCE(" + alias + "." + name + "," + fallback + ")"
+	}
+	return fallback
 }
 
 func (c *Client) prepareAttachments(ctx context.Context) error {
@@ -68,17 +75,11 @@ func (c *Client) prepareAttachments(ctx context.Context) error {
 	if !a["filename"] || !j["message_id"] || !j["attachment_id"] {
 		return c.schemaMismatch()
 	}
-	column := func(columns map[string]bool, alias, name, fallback string) string {
-		if columns[name] {
-			return "COALESCE(" + alias + "." + name + "," + fallback + ")"
-		}
-		return fallback
-	}
 	fields := []string{"a.ROWID"}
 	for _, name := range []string{"guid", "filename", "transfer_name", "mime_type", "uti"} {
-		fields = append(fields, column(a, "a", name, "''"))
+		fields = append(fields, optionalColumn(a, "a", name, "''"))
 	}
-	fields = append(fields, column(a, "a", "total_bytes", "0"), column(a, "a", "is_sticker", "0"))
+	fields = append(fields, optionalColumn(a, "a", "total_bytes", "0"), optionalColumn(a, "a", "is_sticker", "0"))
 	c.attachmentQuery = "SELECT " + strings.Join(fields, ",") + ` FROM attachment a WHERE a.ROWID IN (
 		SELECT j.attachment_id FROM message_attachment_join j WHERE j.message_id = ?)
 		ORDER BY a.ROWID`

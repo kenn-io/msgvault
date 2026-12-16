@@ -338,15 +338,17 @@ previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
 
 Each full read updates archived messages to match `chat.db`.
-Edited text replaces the archived text. When a message no longer has text in
-`chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
-later), the next full read clears its archived text and snippet, and keyword
+msgvault marks edited messages, replaces the archived text with the current
+version, and removes any parts the sender unsent. When the sender unsends a
+whole message (iOS 16, macOS 13, or later) or it no longer has text in
+`chat.db`, the next full read clears its archived text and snippet. Keyword
 search no longer matches that text. The message itself stays in the archive
 with its date and participants. Messages deleted from `chat.db` also stay in
 the archive.
 
-If msgvault cannot decode a message's text in `chat.db`, it keeps the archived
-text and counts the message under `Unreadable text` in the import summary.
+If msgvault cannot decode a message's text or verify the current wording after
+an edit, it keeps any archived text and counts the message under
+`Unreadable text` in the import summary.
 Each unreadable message counts as one run error. Sources lists up to 10 unreadable messages, and each run reports them until
 their text can be read.
 

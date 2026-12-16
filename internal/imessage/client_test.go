@@ -737,6 +737,161 @@ func TestImportRerunWritesOnlyChanges(t *testing.T) {
 	assert.Equal("edited", body)
 }
 
+func addRevisionColumns(t *testing.T, db *sql.DB) {
+	t.Helper()
+	_, err := db.ExecContext(t.Context(), `
+		ALTER TABLE message ADD COLUMN date_edited INTEGER;
+		ALTER TABLE message ADD COLUMN date_retracted INTEGER;
+		ALTER TABLE message ADD COLUMN message_summary_info BLOB`)
+	require.NoError(t, err)
+}
+
+func revisionFixture(t *testing.T) (*sql.DB, *store.Store, func() *ImportSummary) {
+	t.Helper()
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO message (date, service, text) VALUES (725760000, 'iMessage', 'archived')`)
+	require.NoError(t, err)
+	client, err := NewClient(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	return db, st, func() *ImportSummary {
+		t.Helper()
+		summary, err := client.Import(ctx, st, src.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.MessagesImported)
+		return summary
+	}
+}
+
+func TestImportRevisionOnlyRerun(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	require.Equal(t, 1, run().MessagesAdded)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages`).Scan(&id))
+	before, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, `{"attributed_body":"","body":"archived","date":725760000,"guid":"synthetic-message","handle_id":"peer@example.test","is_from_me":0,"rowid":1,"service":"iMessage"}`, string(before))
+	addRevisionColumns(t, db)
+	assert.Zero(t, run().MessagesUpdated)
+
+	blob := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 8}}, editHistory{"0": {{"t": makeStreamtypedBlob("archived")}}})
+	_, err = db.ExecContext(ctx, `UPDATE message SET message_summary_info = ?`, blob)
+	require.NoError(t, err)
+	updated := run()
+	assert.Equal(t, 1, updated.MessagesUpdated)
+	assert.Zero(t, updated.BodiesUndecoded)
+	var edited bool
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT is_edited FROM messages`).Scan(&edited))
+	assert.True(t, edited)
+	assert.Zero(t, run().MessagesUpdated)
+
+	_, err = db.ExecContext(ctx, `UPDATE message SET date_edited = 123, date_retracted = 456`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, run().MessagesUpdated)
+	raw, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	var evidence struct {
+		Edited    int64  `json:"date_edited"`
+		Retracted int64  `json:"date_retracted"`
+		Summary   []byte `json:"message_summary_info"`
+		Body      string `json:"body"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &evidence))
+	assert.Equal(t, int64(123), evidence.Edited)
+	assert.Equal(t, int64(456), evidence.Retracted)
+	assert.Equal(t, blob, evidence.Summary)
+	assert.Equal(t, "archived", evidence.Body)
+}
+
+func TestImportRetractionDateAlone(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	require.Equal(t, 1, run().MessagesAdded)
+	_, err := db.ExecContext(ctx, `ALTER TABLE message ADD COLUMN date_retracted INTEGER;
+		UPDATE message SET date_retracted = 456`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, run().MessagesUpdated)
+	var id int64
+	var edited bool
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, is_edited FROM messages`).Scan(&id, &edited))
+	assert.False(t, edited)
+	body, err := st.GetMessageBodyText(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "archived", body)
+}
+
+func TestImportRevisionText(t *testing.T) {
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	edit := revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("new")}}})
+	bad := revisionBlob(t, parts, editHistory{"0": {{"t": []byte("invalid")}}})
+	partial := revisionBlob(t, parts, nil, 0)
+	full := revisionBlob(t, parts, nil, 0, 1)
+	current := makeAttributedBodyBlob("current")
+	for _, tc := range []struct {
+		name             string
+		text             any
+		attributed, blob []byte
+		dateEdited       int64
+		archived, edited bool
+		want             string
+		unreadable       int
+	}{
+		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
+		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
+		{name: "current attributed body", edited: true, attributed: current, blob: partial, want: "current"},
+		{name: "empty edited text", edited: true, text: "", attributed: current, blob: edit, want: "current"},
+		{name: "empty unedited text", text: "", attributed: current},
+		{name: "invalid edit without date", edited: true, text: "oldmarker", blob: bad, archived: true, want: "archived", unreadable: 1},
+		{name: "invalid edit on first import", edited: true, text: "oldmarker", blob: bad, unreadable: 1},
+		{name: "invalid dated edit", edited: true, text: "oldmarker", blob: bad, dateEdited: 1, archived: true, want: "archived", unreadable: 1},
+		{name: "dated without revisions", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, nil), dateEdited: 1, archived: true, want: "archived", unreadable: 1},
+		{name: "dated malformed summary", edited: true, text: "oldmarker", blob: []byte("invalid"), dateEdited: 1, unreadable: 1},
+		{name: "date only", edited: true, text: "oldmarker", dateEdited: 1, unreadable: 1},
+		{name: "unrelated summary", text: "oldmarker", blob: revisionBlob(t, parts, nil), want: "oldmarker"},
+		{name: "retracted plain text", edited: true, text: "oldmarker", blob: full, archived: true},
+		{name: "retracted attributed body", edited: true, attributed: makeStreamtypedBlob("oldmarker"), blob: full, archived: true},
+		{name: "retracted unreadable body", edited: true, attributed: []byte("invalid"), blob: full, archived: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, st, run := revisionFixture(t)
+			addRevisionColumns(t, db)
+			if tc.archived {
+				require.Equal(t, 1, run().MessagesAdded)
+			}
+			_, err := db.ExecContext(ctx, `UPDATE message SET text = ?, attributedBody = ?, message_summary_info = ?, date_edited = ?`,
+				tc.text, tc.attributed, tc.blob, tc.dateEdited)
+			require.NoError(t, err)
+			summary := run()
+			assert.Equal(t, tc.unreadable, summary.BodiesUndecoded)
+			assert.Len(t, summary.Unreadable, tc.unreadable)
+			var id int64
+			var edited bool
+			var snippet sql.NullString
+			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, is_edited, snippet FROM messages`).Scan(&id, &edited, &snippet))
+			assert.Equal(t, tc.edited, edited)
+			assert.Equal(t, tc.want, snippet.String)
+			body, err := st.GetMessageBodyText(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, body)
+			if tc.archived && st.FTS5Available() {
+				_, total, err := st.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{"archived"}}, 10)
+				require.NoError(t, err)
+				if tc.want == "archived" {
+					assert.Equal(t, int64(1), total)
+				} else {
+					assert.Zero(t, total)
+				}
+			}
+		})
+	}
+}
+
 func TestImportRepairsMissingProviderLabel(t *testing.T) {
 	for _, service := range []string{"iMessage", "SMS"} {
 		t.Run(service, func(t *testing.T) {
