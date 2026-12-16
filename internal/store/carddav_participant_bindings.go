@@ -93,41 +93,49 @@ func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *log
 // were absent, without changing the graph or applying unrelated matches.
 func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool, released map[int64][]int64) (*cardDAVParticipantBindingPlan, error) {
 	plan := &cardDAVParticipantBindingPlan{result: CardDAVParticipantBindingResult{ConflictDetails: []CardDAVParticipantBindingConflict{}}}
+	bindings := map[int64]cardDAVParticipantBinding{}
+	var wantedAddresses map[cardDAVParticipantAddress]bool
 	if released != nil {
-		possible, err := s.hasCardDAVParticipantAddressTx(ctx, tx, slices.Sorted(maps.Keys(released)))
-		if err != nil || !possible {
+		if len(released) == 0 {
+			return plan, nil
+		}
+		// Most ghosts have no address. A possible match still needs Full
+		// evidence and all competing cards and holders of the address.
+		wantedAddresses = map[cardDAVParticipantAddress]bool{}
+		ids := slices.Sorted(maps.Keys(released))
+		err := s.visitCardDAVParticipantAddressesTx(ctx, tx, false, ids, func(_ int64, key cardDAVParticipantAddress) {
+			wantedAddresses[key] = true
+		})
+		if err != nil || len(wantedAddresses) == 0 {
 			return plan, err
 		}
-	}
-	bindings := map[int64]cardDAVParticipantBinding{}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
-	if err != nil {
-		return nil, fmt.Errorf("read CardDAV membership ownership: %w", err)
-	}
-	for rows.Next() {
-		var binding cardDAVParticipantBinding
-		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
-			_ = rows.Close()
+	} else {
+		rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
+		if err != nil {
+			return nil, fmt.Errorf("read CardDAV membership ownership: %w", err)
+		}
+		for rows.Next() {
+			var binding cardDAVParticipantBinding
+			if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			bindings[binding.participantID] = binding
+			if undo && binding.owned {
+				plan.remove = append(plan.remove, binding)
+			}
+		}
+		err = rows.Err()
+		_ = rows.Close()
+		if err != nil {
 			return nil, err
 		}
-		if released[binding.participantID] != nil {
-			continue
-		}
-		bindings[binding.participantID] = binding
-		if undo && binding.owned {
-			plan.remove = append(plan.remove, binding)
+		if undo {
+			plan.result.ParticipantsUnbound = len(plan.remove)
+			return plan, nil
 		}
 	}
-	err = rows.Err()
-	_ = rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	if undo {
-		plan.result.ParticipantsUnbound = len(plan.remove)
-		return plan, nil
-	}
-	claims, conflicted, common, uncertain, scanned, err := s.cardDAVParticipantClaimsTx(ctx, tx)
+	claims, conflicted, common, uncertain, scanned, err := s.cardDAVParticipantClaimsTx(ctx, tx, wantedAddresses)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +143,7 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	if released != nil && len(claims) == 0 {
 		return plan, nil
 	}
-	matched, disputed, retained, shadowed, participantKinds, err := s.cardDAVParticipantMatchesTx(ctx, tx, claims, conflicted, common, released != nil)
+	matched, disputed, retained, shadowed, participantKinds, err := s.cardDAVParticipantMatchesTx(ctx, tx, claims, conflicted, common, wantedAddresses)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +219,11 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 				if err != nil {
 					return nil, err
 				}
+				if released != nil {
+					if err := loadCardDAVHolderOwnersTx(ctx, tx, bindings, peers, released); err != nil {
+						return nil, err
+					}
+				}
 				for owner := range cardDAVManualOwners(bindings, peers) {
 					owners[owner] = struct{}{}
 				}
@@ -267,6 +280,23 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	plan.result.ParticipantsBound, plan.result.ParticipantsUnbound = len(plan.add), len(plan.remove)
 	plan.result.Conflicts = len(plan.result.ConflictDetails)
 	return plan, nil
+}
+
+// During withdrawal only a competing address holder's component can
+// supply a manual owner. Exclude memberships under review in the preview
+// as well as on apply, when the physical links have already been split.
+func loadCardDAVHolderOwnersTx(ctx context.Context, tx *loggedTx, bindings map[int64]cardDAVParticipantBinding, peers []int64, released map[int64][]int64) error {
+	return queryInChunksContext(ctx, tx, peers, nil, `SELECT participant_id, person_id FROM person_participants
+		WHERE NOT carddav_owned AND participant_id IN (%s)`, func(rows *loggedRows) error {
+		var binding cardDAVParticipantBinding
+		if err := rows.Scan(&binding.participantID, &binding.personID); err != nil {
+			return err
+		}
+		if released[binding.participantID] == nil {
+			bindings[binding.participantID] = binding
+		}
+		return nil
+	})
 }
 
 // cardDAVManualOwners collects the people manually holding component members.

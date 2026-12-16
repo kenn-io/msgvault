@@ -236,6 +236,23 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	return err
 }
 
+// Manual unlink preserves assignments. Once a resulting component has no
+// batch links, later batches must treat those assignments as independent.
+func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, component map[int64]struct{}) error {
+	ids := slices.Sorted(maps.Keys(component))
+	var pending bool
+	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT 1 FROM participant_links l
+		JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
+		WHERE l.participant_a IN (%s) LIMIT 1`, func(*loggedRows) error {
+		pending = true
+		return nil
+	})
+	if err != nil || pending {
+		return err
+	}
+	return execInChunksContext(ctx, tx, ids, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)")
+}
+
 func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split map[int64]bool, dryRun bool) error {
 	if len(split) == 0 {
 		return nil
@@ -251,45 +268,39 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	anchored := map[int64]bool{}
 	pending := map[int64]bool{}
 	groups := map[int64][]int64{}
-	dependents := map[int64]int64{}
-	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(affected)), 500) {
-		marks, args := sortedIDPlaceholders(chunk)
-		rows, err := tx.QueryContext(ctx, `SELECT member.id,COALESCE(p.person_id,0),m.participant_id IS NOT NULL,
+	dependents := map[int64]cardDAVParticipantBinding{}
+	// A CardDAV-only assignment can outlive its original exact match while
+	// the component stays joined. Recheck both sides against current cards.
+	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(affected)), []any{result.BatchID},
+		`SELECT member.id,COALESCE(p.person_id,0),m.participant_id IS NOT NULL,COALESCE(p.carddav_owned,FALSE),
 			EXISTS (SELECT 1 FROM participant_links l JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
 				WHERE l.participant_a=member.id AND e.batch_id<>?)
 			FROM participants member
 			LEFT JOIN person_participants p ON p.participant_id=member.id
 			LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id
-			WHERE member.id IN (`+marks+`) ORDER BY member.id`, append([]any{result.BatchID}, args...)...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id, person int64
-			var dependent, live bool
-			if err := rows.Scan(&id, &person, &dependent, &live); err != nil {
-				_ = rows.Close()
+			WHERE member.id IN (%s) ORDER BY member.id`, func(rows *loggedRows) error {
+			var binding cardDAVParticipantBinding
+			var live bool
+			if err := rows.Scan(&binding.participantID, &binding.personID, &binding.dependent, &binding.owned, &live); err != nil {
 				return err
 			}
+			id, person := binding.participantID, binding.personID
 			root := ghostComponent(remaining, id)
 			pending[root] = pending[root] || live
 			if person == 0 {
-				continue
+				return nil
 			}
 			people[person] = struct{}{}
-			if dependent {
+			if binding.dependent || binding.owned {
 				groups[root] = append(groups[root], id)
-				dependents[id] = person
+				dependents[id] = binding
 			} else {
 				anchored[root] = true
 			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
+			return nil
+		})
+	if err != nil {
+		return err
 	}
 	// A surviving link can still be withdrawn by a later batch. Keep tracking
 	// its dependents until their component loses its last independent binding.
@@ -310,7 +321,7 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	// another person or run a general reconciliation.
 	supported := map[int64]bool{}
 	for _, binding := range plan.add {
-		if dependents[binding.participantID] == binding.personID {
+		if dependents[binding.participantID].personID == binding.personID {
 			supported[binding.participantID] = true
 		}
 	}
@@ -320,9 +331,10 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	}
 	changed := cardDAVPersonSet{}
 	for _, id := range slices.Sorted(maps.Keys(dependents)) {
+		binding := dependents[id]
 		root := ghostComponent(remaining, id)
 		// An anchor or exact card may support just one peer after a later split.
-		if !pending[root] && (anchored[root] || supported[id]) {
+		if binding.dependent && !pending[root] && (anchored[root] || supported[id]) {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE participant_id=?", id); err != nil {
 				return err
 			}
@@ -331,21 +343,26 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			continue
 		}
 		if supported[id] {
-			if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=? AND person_id=?", id, dependents[id]); err != nil {
-				return err
+			if !binding.owned {
+				if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=? AND person_id=?", id, binding.personID); err != nil {
+					return err
+				}
 			}
 		} else {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, dependents[id]); err != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, binding.personID); err != nil {
 				return err
 			}
-			changed[dependents[id]] = struct{}{}
+			changed[binding.personID] = struct{}{}
+		}
+		if !binding.dependent {
+			continue
 		}
 		// The batch extended the active merge lineage when it bound this
 		// previously unbound participant. Preserve completed splits.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_participants
 			WHERE participant_id=? AND split_id IS NULL AND merge_id IN (
 				SELECT id FROM person_merges WHERE current_person_id=?
-			)`, id, dependents[id]); err != nil {
+			)`, id, binding.personID); err != nil {
 			return err
 		}
 	}

@@ -960,33 +960,23 @@ func (s *Store) reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 // Only assertions within the original component can reconnect a split.
 // Restrict the indexed left endpoint in chunks to stay below parameter limits.
 func visitAcceptedParticipantMatchesTx(ctx context.Context, tx *loggedTx, clusters map[int64]int64, visit func(int64, linkEdge, bool)) error {
-	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(clusters)), 500) {
-		args := []any{IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
-		rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
-			FROM identity_match_candidates
-			WHERE state = ? AND left_kind = ? AND right_kind = ?
-			  AND left_id IN (`+placeholders(len(chunk))+`)`, append(args, int64sToAny(chunk)...)...)
-		if err != nil {
-			return fmt.Errorf("list accepted identity matches: %w", err)
+	args := []any{IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
+	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(clusters)), args, `SELECT id, left_id, right_id, decided_by
+		FROM identity_match_candidates
+		WHERE state = ? AND left_kind = ? AND right_kind = ?
+		  AND left_id IN (%s)`, func(rows *loggedRows) error {
+		var id, left, right int64
+		var decidedBy sql.NullString
+		if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
+			return fmt.Errorf("scan accepted identity match: %w", err)
 		}
-		for rows.Next() {
-			var id, left, right int64
-			var decidedBy sql.NullString
-			if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("scan accepted identity match: %w", err)
-			}
-			if clusters[left] == clusters[right] {
-				visit(id, linkEdge{left, right}, decidedBy.String == string(ProvenanceUser))
-			}
+		if clusters[left] == clusters[right] {
+			visit(id, linkEdge{left, right}, decidedBy.String == string(ProvenanceUser))
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("iterate accepted identity matches: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("list accepted identity matches: %w", err)
 	}
 	return nil
 }

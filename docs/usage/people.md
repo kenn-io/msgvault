@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-16"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -288,14 +288,17 @@ msgvault identity matches link-beeper --undo --batch <id>
 ```
 
 Undo records your rejection of each system match the batch still owns.
-A later participant with the same provider ID cannot reconnect the separated
-groups, even indirectly. If you deliberately relink the groups, a new preview
-can propose that participant. You can also inspect and accept the rejected
-match with its current review token.
+`link-beeper` skips proposals that would reconnect the separated groups,
+even through another participant. Other importers can link them through
+separate matches. You can inspect and accept the rejected match with its
+current review token. Once you relink the groups, a new preview can propose
+additional participants.
 
-Undo preserves confirmed memberships, other accepted evidence and later
-edits. If two batches support a membership, undoing the last one releases
-it unless another binding still supports it. Repeating undo has no effect.
+After a split, undo immediately releases memberships that lost their
+support, even if another batch still links some of those participants.
+It keeps independent assignments and memberships supported by the group's
+current exact CardDAV matches. Manually unlinking participants keeps their
+assignments. Repeating undo has no effect.
 
 ## Optional identity scoring
 

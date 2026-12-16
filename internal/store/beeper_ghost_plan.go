@@ -398,28 +398,18 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 
 func countGhostMessages(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, ids []int64) error {
 	counts := map[int64]int64{}
-	for chunk := range slices.Chunk(ids, 500) {
-		marks, args := sortedIDPlaceholders(chunk)
-		rows, err := tx.QueryContext(ctx, `SELECT m.sender_id,COUNT(*) FROM messages m
-			WHERE m.sender_id IN (`+marks+`) AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+`
-			GROUP BY m.sender_id`, args...)
-		if err != nil {
+	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT m.sender_id,COUNT(*) FROM messages m
+		WHERE m.sender_id IN (%s) AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+`
+		GROUP BY m.sender_id`, func(rows *loggedRows) error {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
 			return err
 		}
-		for rows.Next() {
-			var id, n int64
-			if err := rows.Scan(&id, &n); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			counts[id] = n
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
+		counts[id] = n
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	for _, cluster := range result.Clusters {
 		for i, p := range cluster.Participants {
