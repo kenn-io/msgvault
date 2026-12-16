@@ -2338,11 +2338,6 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 			err = errors.Join(err, imp.recordUnfinished(context.WithoutCancel(ctx), cc, m, sum))
 		}
 	}()
-	if existed {
-		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, m.ID); err != nil {
-			return fmt.Errorf("clear Beeper message tombstone: %w", err)
-		}
-	}
 	bodyHTML := MessageHTML(m)
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, sql.NullString{String: bodyHTML, Valid: bodyHTML != ""}); err != nil {
 		return err
@@ -2400,6 +2395,11 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 	}
 	if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, rawArchiveFormat); err != nil {
 		return fmt.Errorf("archive beeper message raw: %w", err)
+	}
+	if existed {
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, m.ID); err != nil {
+			return fmt.Errorf("clear Beeper message tombstone: %w", err)
+		}
 	}
 	if !unfinished {
 		delete(cc.cs.Unfinished, m.ID)
