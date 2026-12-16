@@ -1155,6 +1155,57 @@ func TestBeeperGhostLinksUndoPreservesIndependentCardDAVBinding(t *testing.T) {
 	}
 }
 
+func TestBeeperGhostLinksUndoUnreadableCardWithCompetingClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		owned bool
+	}{
+		{name: "CardDAV owned", owned: true},
+		{name: "batch only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, account, book := newCardDAVResourceStore(t)
+			a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+			b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
+			recordGhostEmail(t, s, a, "old@example.test")
+			card := remoteResource(book.CanonicalURL+"old.vcf", "old", "Old", "old@example.test", "one")
+			other := remoteResource(book.CanonicalURL+"other.vcf", "other", "Other", "new@example.test", "one")
+			applyParticipantBindingCards(t, s, account, book, card, other)
+			person := bindingCardPerson(t, s, book, card.Href)
+			require.NotEqual(t, person.ID, bindingCardPerson(t, s, book, other.Href).ID)
+			if !tc.owned {
+				// Confirm A manually so B inherits only the batch assignment.
+				_, _, err := s.CreatePersonFromParticipantContext(t.Context(), a.id)
+				require.NoError(t, err)
+			}
+			batch := ghostApply(t, s)
+			require.Equal(t, 1, batch.Memberships)
+
+			recordGhostEmail(t, s, b, "new@example.test")
+			card.RemoteETag, card.SemanticHash = "two", "unreadable"
+			card.Emails = append(card.Emails, "new@example.test")
+			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:old\r\nFN:Old\r\nEMAIL:old@example.test\r\nEMAIL;CHARSET=NO-SUCH-CHARSET:new@example.test\r\nEND:VCARD\r\n")
+			applyParticipantBindingCards(t, s, account, book, card)
+			require.Equal(t, tc.owned, bindingOwned(t, s, b.id))
+			require.Equal(t, 1, tableRowCount(t, s, "beeper_ghost_link_members"))
+
+			undo := ghostUndo(t, s, batch)
+			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			got, err := s.PersonForParticipantsContext(t.Context(), []int64{b.id})
+			require.NoError(t, err)
+			if tc.owned {
+				assert.Zero(t, undo.Memberships)
+				require.NotNil(t, got)
+				assert.Equal(t, person.ID, got.ID)
+				assert.True(t, bindingOwned(t, s, b.id))
+			} else {
+				assert.Equal(t, 1, undo.Memberships)
+				assert.Nil(t, got)
+			}
+		})
+	}
+}
+
 func TestBeeperGhostLinksUndoMovedCard(t *testing.T) {
 	for _, tc := range []struct {
 		name                            string

@@ -351,7 +351,9 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	}
 	// A card may have moved to the other side of the split. Only CardDAV
 	// can withdraw an existing automatic binding outside the batch ledger.
+	removed := map[int64]bool{}
 	for _, binding := range plan.remove {
+		removed[binding.participantID] = true
 		if _, tracked := dependents[binding.participantID]; !tracked {
 			dependents[binding.participantID] = binding
 		}
@@ -364,7 +366,11 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			supported[binding.participantID] = true
 		}
 	}
-	for id := range dependents {
+	for id, binding := range dependents {
+		// Unreadable evidence can retain an owned binding without a new claim.
+		if binding.owned {
+			supported[id] = !removed[id]
+		}
 		if released[id] != nil && !supported[id] {
 			result.Memberships++
 		}
