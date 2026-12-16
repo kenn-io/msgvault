@@ -2,6 +2,9 @@ import { stubOperationStatus } from './kit-ui';
 import { expect, test } from '@playwright/test';
 import { messagesScroller } from './messages-grid';
 
+// bun run bench:messages exercises the same paths with full 500-row responses.
+const benchmark = process.env.MSGVAULT_BENCH_MESSAGES === '1';
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/v1/saved-views', route => route.fulfill({ json: { saved_views: [] } }));
   await stubOperationStatus(page);
@@ -31,10 +34,15 @@ function syntheticRow(index: number) {
   };
 }
 
-test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page }) => {
-  const total = 50_000;
-  const pageSize = 500;
+test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag: '@messages-scale' }, async ({ page }) => {
+  // The first two pages must scroll. After that End only needs cursor progress.
+  const pageSize = benchmark ? 500 : 48;
+  const endPageSize = benchmark ? 500 : 2;
+  const pauseRow = 2 * pageSize + 20 * endPageSize;
+  const total = benchmark ? 50_000 : pauseRow + endPageSize;
   const requests: Array<{ cursor?: string; limit?: number }> = [];
+  let releaseEnd!: () => void;
+  const firstEndPage = new Promise<void>(resolve => { releaseEnd = resolve; });
 
   await page.route('**/api/session', (route) =>
     route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } })
@@ -43,7 +51,8 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
     const body = route.request().postDataJSON() as { cursor?: string; limit?: number };
     requests.push(body);
     const offset = body.cursor ? Number(body.cursor.slice('page:'.length)) : 0;
-    const count = Math.min(pageSize, total - offset);
+    if (offset === 2 * pageSize) await firstEndPage;
+    const count = Math.min(offset < 2 * pageSize ? pageSize : endPageSize, total - offset);
     const rows = Array.from({ length: count }, (_, pageIndex) => {
       const index = offset + pageIndex + 1;
       return {
@@ -67,8 +76,6 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
         match: {}
       };
     });
-    expect(rows.length).toBeLessThanOrEqual(pageSize);
-    await new Promise((resolve) => setTimeout(resolve, 5));
     await route.fulfill({
       json: {
         rows,
@@ -111,32 +118,34 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
   const grid = page.getByRole('grid', { name: 'Messages results' });
   await expect(grid).toBeVisible();
   await expect.poll(async () => grid.getByRole('row').count()).toBeGreaterThan(1);
-  expect(await grid.getByRole('row').count()).toBeLessThan(80);
+  expect(await grid.getByRole('row').count()).toBeLessThan(Math.min(pageSize, 80));
   expect(requests).toHaveLength(1);
-  expect(requests[0]?.limit).toBeLessThanOrEqual(pageSize);
+  expect(requests[0]?.limit).toBeLessThanOrEqual(500);
 
-  await messagesScroller(grid).evaluate((element) => {
-    element.scrollTop = (500 - 10) * 36;
+  await messagesScroller(grid).evaluate((element, size) => {
+    element.scrollTop = (size - 10) * 36;
     element.dispatchEvent(new Event('scroll'));
-  });
+  }, pageSize);
   await expect.poll(() => requests.length).toBe(2);
-  await expect(grid.getByText('Synthetic subject 501')).toBeVisible();
+  await expect(grid.getByText(`Synthetic subject ${pageSize + 1}`, { exact: true })).toBeVisible();
   await grid.focus();
   await page.keyboard.press('PageDown');
   await page.keyboard.press('PageDown');
   await expect.poll(async () => {
     const active = await grid.getAttribute('aria-activedescendant');
     return Number(active?.match(/message-3a-(\d+)/)?.[1] ?? 0);
-  }).toBeGreaterThan(500);
+  }).toBeGreaterThan(pageSize);
 
   await page.keyboard.press('End');
   await expect(grid).toHaveAttribute('aria-busy', 'true');
   await expect(page.getByText(/^Loading more…/)).toBeVisible();
   await expect(grid).toBeFocused();
+  releaseEnd();
   // End drains at most 20 pages (LOAD_THROUGH_END_MAX_PAGES) per press, then
   // pauses on the last loaded row and announces how to continue so a huge
   // view cannot spiral into unbounded sequential round-trips.
-  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-11000$/, { timeout: 15_000 });
+  await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${pauseRow}$`), { timeout: 15_000 });
+  expect(requests).toHaveLength(22);
   await expect(page.getByRole('status', { name: 'Sort status' }))
     .toContainText('press End again to continue');
   const activeRowNumber = async () => {
@@ -148,10 +157,10 @@ test('50,000 rows keep a bounded keyed DOM and stable grid focus', async ({ page
     await page.keyboard.press('End');
     await expect.poll(activeRowNumber, { timeout: 15_000 }).toBeGreaterThan(previous);
   }
-  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-50000$/);
-  await expect(grid.getByText('Synthetic subject 50000')).toBeVisible();
-  expect(requests).toHaveLength(100);
-  expect(requests.every(({ limit }) => (limit ?? 0) <= pageSize)).toBe(true);
+  await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${total}$`));
+  await expect(grid.getByText(`Synthetic subject ${total}`, { exact: true })).toBeVisible();
+  expect(requests).toHaveLength(benchmark ? 100 : 23);
+  expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
   expect(await grid.getByRole('row').count()).toBeLessThan(80);
   const activeId = await grid.getAttribute('aria-activedescendant');
   expect(await page.locator(`#${activeId}`).count()).toBe(1);
@@ -227,8 +236,11 @@ test('End stops safely when a cursor repeats without progress', async ({ page })
   await expect(grid).toHaveAttribute('aria-busy', 'false');
 });
 
-test('deep durable focus and scroll restore through real back and reload with 500-row pages', async ({ page }) => {
-  const total = 6_000;
+test('paged focus and scroll restore through real back and reload', { tag: '@messages-scale' }, async ({ page }) => {
+  const pageSize = benchmark ? 500 : 32;
+  const targetPage = benchmark ? 11 : 4;
+  const target = targetPage * pageSize;
+  const total = target + pageSize;
   const requests: Array<{ cursor?: string; limit?: number }> = [];
   await page.route('**/api/session', (route) =>
     route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } })
@@ -237,7 +249,7 @@ test('deep durable focus and scroll restore through real back and reload with 50
     const body = route.request().postDataJSON() as { cursor?: string; limit?: number };
     requests.push(body);
     const offset = body.cursor ? Number(body.cursor.slice('page:'.length)) : 0;
-    const count = Math.min(500, total - offset);
+    const count = Math.min(pageSize, total - offset);
     await route.fulfill({
       json: {
         rows: Array.from({ length: count }, (_, index) => syntheticRow(offset + index + 1)),
@@ -259,32 +271,31 @@ test('deep durable focus and scroll restore through real back and reload with 50
     sort: [{ field: 'occurred_at', direction: 'desc' }],
     columns: ['kind', 'people', 'title', 'excerpt', 'time', 'attachments'],
     columnWidths: { title: 340 },
-    activeRow: 'message:5500',
+    activeRow: `message:${target}`,
     selectedRow: null,
     inspectorPinned: false,
     conversationAnchor: null,
-    scrollAnchor: { key: 'message:5490', offset: 7 }
+    scrollAnchor: { key: `message:${target - 10}`, offset: 7 }
   };
   const url = `/?feature=preview&explore=${encodeURIComponent(JSON.stringify(state))}`;
 
   await page.goto(url);
   const grid = page.getByRole('grid', { name: 'Messages results' });
-  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-5500/);
-  await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
-  expect(requests).toHaveLength(11);
-  expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.getByRole('row').count()).toBeLessThan(80);
+  const expectRestored = async () => {
+    await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${target}$`));
+    await expect(grid.getByText(`Synthetic subject ${target}`, { exact: true })).toBeInViewport();
+    expect(await grid.getByRole('row').count()).toBeLessThan(80);
+  };
+  await expectRestored();
+  expect(requests).toHaveLength(targetPage);
 
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.goBack();
-  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-5500/);
-  await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
+  await expectRestored();
 
   await page.reload();
-  await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-5500/);
-  await expect(grid.getByText('Synthetic subject 5500')).toBeVisible();
+  await expectRestored();
   expect(requests.every(({ limit }) => (limit ?? 0) <= 500)).toBe(true);
-  expect(await grid.getByRole('row').count()).toBeLessThan(80);
 });
 
 test('a keyboard move saves the scroll position that reload restores', async ({ page }) => {
