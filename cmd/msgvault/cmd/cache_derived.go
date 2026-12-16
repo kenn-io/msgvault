@@ -169,10 +169,14 @@ func refreshDerivedDatasetsOnly(
 		return nil, fmt.Errorf("%w: conversation policy changed during refresh", ErrDerivedRefreshRequiresFullBuild)
 	}
 	state.ConversationPolicyRevision = snapshotPolicyRevision
+	grouping, err := store.ConversationGroupingRevision(ctx, sourceSnapshot)
+	if err != nil {
+		return nil, err
+	}
 
 	datasets := []string{
 		"cache_unsent_messages",
-		"conversation_policy", "sources",
+		"conversation_policy", "sources", "conversation_replacements",
 		tableMessages,
 		"message_recipients",
 		tableConversations,
@@ -291,12 +295,16 @@ func refreshDerivedDatasetsOnly(
 		return nil, err
 	}
 
+	// Applying and undoing links between builds can restore identical
+	// metadata. Publish the new navigation revision in that case too.
+	typesChanged := typesFingerprint != state.ConversationTypesFingerprint || grouping != state.ConversationGroupingRevision
+	state.ConversationGroupingRevision = grouping
 	if !repairRelated && !recordsChanged && !meetingGroupsChanged && identityRevision == state.IdentityRevision &&
 		participantIdentifierRevision == state.ParticipantIdentifierRevision &&
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
 		personDisplayNameRevision == state.PersonDisplayNameRevision &&
 		conversationFingerprint == state.ConversationParticipantsFingerprint &&
-		typesFingerprint == state.ConversationTypesFingerprint &&
+		!typesChanged &&
 		unsentFingerprint == state.UnsentFingerprint {
 		// Nothing the derived datasets read has changed (the account-identity
 		// revision was already verified equal above). Republishing would only
@@ -310,7 +318,7 @@ func refreshDerivedDatasetsOnly(
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
 		personDisplayNameRevision == state.PersonDisplayNameRevision &&
 		conversationFingerprint == state.ConversationParticipantsFingerprint &&
-		typesFingerprint == state.ConversationTypesFingerprint &&
+		!typesChanged &&
 		unsentFingerprint == state.UnsentFingerprint {
 		// Labels do not enter relationship_activity or Explore group totals.
 		// Publish their child rows and marker directly, avoiding a scan of the
@@ -396,7 +404,6 @@ func refreshDerivedDatasetsOnly(
 			return nil, fmt.Errorf("export derived person_display_names: %w", err)
 		}
 	}
-	typesChanged := typesFingerprint != state.ConversationTypesFingerprint
 	if typesChanged {
 		// The index rebuild reads conversation_type from the conversations
 		// base dataset, and the analytical view joins it live — both must
@@ -482,18 +489,7 @@ func fingerprintConversationParticipantsFromSnapshot(
 	db sqlRunner,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT cp.conversation_id::BIGINT, cp.participant_id::BIGINT
-		FROM sqlite_db.conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM sqlite_db.messages m
-			WHERE m.conversation_id = cp.conversation_id
-			  AND %s
-			  AND TRY_CAST(m.id AS BIGINT) <= ?
-		)
-		ORDER BY cp.conversation_id, cp.participant_id
-	`, exportableMessageWhere("m")), lastMessageID)
+	rows, err := db.QueryContext(ctx, conversationParticipantsSelectSQL(lastMessageID)+" ORDER BY 1, 2")
 	if err != nil {
 		return "", fmt.Errorf("query conversation participants from source snapshot: %w", err)
 	}
@@ -519,7 +515,8 @@ func fingerprintConversationTypesFromSnapshot(
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT c.id::BIGINT,
 		       COALESCE(TRY_CAST(c.conversation_type AS VARCHAR), 'email_thread'),
-		       COALESCE(TRY_CAST(c.title AS VARCHAR), '')
+		       COALESCE(TRY_CAST(c.title AS VARCHAR), ''),
+		       `+query.ScannerPolicySQL(store.ConversationGroupSQL("c.id"))+`, `+query.ScannerPolicySQL(store.GroupRoomVisibleSQL("c"))+`
 		FROM sqlite_db.conversations c
 		WHERE EXISTS (
 			SELECT 1
@@ -527,7 +524,7 @@ func fingerprintConversationTypesFromSnapshot(
 			WHERE m.conversation_id = c.id
 			  AND %s
 			  AND TRY_CAST(m.id AS BIGINT) <= ?
-		)
+		) OR EXISTS (SELECT 1 FROM sqlite_db.conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)
 		ORDER BY c.id
 	`, exportableMessageWhere("m")), lastMessageID)
 	if err != nil {
@@ -578,15 +575,21 @@ const participantClustersSelectSQL = `SELECT participant_id, canonical_id FROM t
 const participantClusterMaxBatchRows = 1024
 
 func conversationParticipantsSelectSQL(maxMessageID int64) string {
+	return query.ScannerPolicySQL(conversationParticipantsSQL(maxMessageID, "TRY_CAST(m.id AS BIGINT)"))
+}
+
+// Keep each eligible room's own roster for file provenance. Conversation
+// reads resolve the group from the conversations dataset.
+func conversationParticipantsSQL(maxMessageID int64, messageID string) string {
 	return fmt.Sprintf(`SELECT cp.conversation_id, cp.participant_id
-		FROM sqlite_db.conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM sqlite_db.messages m
-			WHERE m.conversation_id = cp.conversation_id
+		FROM conversations c
+		JOIN conversation_participants cp ON c.id=cp.conversation_id
+		WHERE `+store.GroupRoomVisibleSQL("c")+` AND (EXISTS (
+			SELECT 1 FROM messages m
+			WHERE m.conversation_id = c.id
 			  AND %s
-			  AND TRY_CAST(m.id AS BIGINT) <= %d
-		)`, exportableMessageWhere("m"), maxMessageID)
+			  AND %s <= %d
+		) OR EXISTS (SELECT 1 FROM conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id))`, exportableMessageWhere("m"), messageID, maxMessageID)
 }
 
 // copyParquet writes selectSQL to dir/file as zstd Parquet, creating dir.

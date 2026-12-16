@@ -72,22 +72,23 @@ func FingerprintConversationTypes(rows FingerprintRows) (string, error) {
 }
 
 // FingerprintConversationMetadata hashes ordered
-// (conversation_id, type, title) rows. Length-prefixing both strings keeps the
+// (conversation_id, type, title, group_id, group_visible) rows. Length-prefixing both strings keeps the
 // variable-width values unambiguous, including when either contains a value
 // that could otherwise act as a separator. Normalize invalid UTF-8 before
 // hashing so raw SQLite rows and repaired cache snapshots agree.
 func FingerprintConversationMetadata(rows FingerprintRows) (string, error) {
 	var encoded [16]byte
 	return fingerprintRows(rows, "conversation metadata", func(h hash.Hash) error {
-		var conversationID int64
+		var conversationID, groupID int64
+		var visible bool
 		var conversationType, title string
-		if err := rows.Scan(&conversationID, &conversationType, &title); err != nil {
+		if err := rows.Scan(&conversationID, &conversationType, &title, &groupID, &visible); err != nil {
 			return fmt.Errorf("scan conversation metadata fingerprint: %w", err)
 		}
-		if conversationID < 0 {
+		if conversationID < 0 || groupID < 0 {
 			return fmt.Errorf(
-				"fingerprint conversation metadata: negative ID %d",
-				conversationID,
+				"fingerprint conversation metadata: negative IDs (%d, %d)",
+				conversationID, groupID,
 			)
 		}
 		if !utf8.ValidString(conversationType) {
@@ -103,6 +104,12 @@ func FingerprintConversationMetadata(rows FingerprintRows) (string, error) {
 		binary.BigEndian.PutUint64(encoded[:8], uint64(len(title)))
 		_, _ = h.Write(encoded[:8])
 		_, _ = h.Write([]byte(title))
+		binary.BigEndian.PutUint64(encoded[:8], uint64(groupID))
+		encoded[8] = 0
+		if visible {
+			encoded[8] = 1
+		}
+		_, _ = h.Write(encoded[:9])
 
 		return nil
 	})

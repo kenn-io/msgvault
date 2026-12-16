@@ -104,7 +104,7 @@ Examples:
 	cmd.Flags().BoolVar(&syncBeeperFull, "full", false, "ignore stored cursors and re-fetch every message (repairs/backfills existing rows in place)")
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
-	cmd.AddCommand(newSyncBeeperReanchorCmd())
+	cmd.AddCommand(newSyncBeeperReanchorCmd(), newSyncBeeperReplacementsCmd())
 	return cmd
 }
 

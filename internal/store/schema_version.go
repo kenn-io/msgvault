@@ -14,7 +14,7 @@ import (
 // Runtime-only consumers require an exact match and never run migrations.
 // TestSchemaVersionContract catches most missed bumps. API, cache and optional
 // vector backend versions are independent.
-const SchemaVersion = 71
+const SchemaVersion = 74
 
 // SchemaVersionContext reads the stored completion marker without migrating.
 // A missing marker identifies a legacy archive and returns zero.
@@ -30,8 +30,12 @@ func (s *Store) SchemaVersionContext(ctx context.Context) (int, error) {
 	if !exists {
 		return 0, nil
 	}
+	return readSchemaVersion(s.db.QueryRowContext(ctx, "SELECT value FROM archive_metadata WHERE key = 'schema_version'"))
+}
+
+func readSchemaVersion(row *sql.Row) (int, error) {
 	var value string
-	err := s.db.QueryRowContext(ctx, "SELECT value FROM archive_metadata WHERE key = 'schema_version'").Scan(&value)
+	err := row.Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

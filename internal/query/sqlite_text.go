@@ -62,13 +62,12 @@ func (e *SQLiteEngine) ListConversationMessagesSnapshot(
 	return readSQLiteTimelineSnapshot(ctx, e, scope, true)
 }
 
-const sqliteTimelineSnapshotProbe = `SELECT
-	COUNT(*), MAX(content_changed_at),
-	COALESCE(julianday(MAX(content_changed_at)) BETWEEN julianday('now', '-0.002 seconds') AND julianday('now'), 0) AS recent,
-	COALESCE((SELECT updated_at FROM conversations WHERE id = ?), ''),
-	COALESCE((SELECT title FROM conversations WHERE id = ?), ''),
-	COALESCE((SELECT source_conversation_id FROM conversations WHERE id = ?), '')
-FROM messages WHERE conversation_id = ?`
+var sqliteTimelineSnapshotProbe = `SELECT c.id, COUNT(m.id), MAX(m.content_changed_at),
+ COALESCE(julianday(MAX(m.content_changed_at)) BETWEEN julianday('now', '-0.002 seconds') AND julianday('now'), 0),
+ COALESCE(c.updated_at, ''), COALESCE(c.title, ''), COALESCE(c.source_conversation_id, '')
+ FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id
+ WHERE c.id IN (` + store.ConversationMembersSQL("?") + `)
+ GROUP BY c.id ORDER BY c.id`
 
 func readSQLiteTimelineSnapshot(
 	ctx context.Context, e *SQLiteEngine, scope TextSnapshotScope, collectPage bool,
@@ -78,17 +77,34 @@ func readSQLiteTimelineSnapshot(
 	}
 	return withSQLiteTextSnapshot(ctx, e, scope, func(tx *sql.Tx, hasher hash.Hash) ([]MessageSummary, error) {
 		conversationID := *scope.ConversationID
-		var count int64
-		var recent bool
-		var changedAt sql.NullString
-		var conversationUpdatedAt, conversationTitle, sourceConversationID string
-		if err := tx.QueryRowContext(ctx, e.dialect.Rebind(sqliteTimelineSnapshotProbe), conversationID, conversationID, conversationID, conversationID).Scan(
-			&count, &changedAt, &recent, &conversationUpdatedAt, &conversationTitle, &sourceConversationID,
-		); err != nil {
+		rooms, err := tx.QueryContext(ctx, e.dialect.Rebind(sqliteTimelineSnapshotProbe), conversationID)
+		if err != nil {
 			return nil, fmt.Errorf("probe text timeline snapshot: %w", err)
 		}
-		for _, field := range []any{conversationID, count, changedAt.String, conversationUpdatedAt, conversationTitle, sourceConversationID} {
-			writeSnapshotField(hasher, snapshotFieldBytes(field))
+		defer func() { _ = rooms.Close() }()
+		for rooms.Next() {
+			var count, roomID int64
+			var recent bool
+			var changedAt sql.NullString
+			var conversationUpdatedAt, conversationTitle, sourceConversationID string
+			if err := rooms.Scan(&roomID, &count, &changedAt, &recent, &conversationUpdatedAt, &conversationTitle, &sourceConversationID); err != nil {
+				return nil, err
+			}
+			for _, field := range []any{roomID, count, changedAt.String, conversationUpdatedAt, conversationTitle, sourceConversationID} {
+				writeSnapshotField(hasher, snapshotFieldBytes(field))
+			}
+			// A second edit can share a fresh millisecond stamp, so fence reads
+			// within two milliseconds after that stamp.
+			if recent {
+				var nonce [16]byte
+				if _, err := rand.Read(nonce[:]); err != nil {
+					return nil, fmt.Errorf("generate text timeline revision nonce: %w", err)
+				}
+				writeSnapshotField(hasher, nonce[:])
+			}
+		}
+		if err := errors.Join(rooms.Err(), rooms.Close()); err != nil {
+			return nil, err
 		}
 		if len(scope.Filter.ParticipantIDs) > 0 {
 			condition, args := sqliteTextParticipantCondition("c.id", scope.Filter.ParticipantIDs)
@@ -100,16 +116,6 @@ func readSQLiteTimelineSnapshot(
 			}
 			writeSnapshotField(hasher, snapshotFieldBytes(matches))
 		}
-		// A second edit can share a fresh millisecond stamp, so fence reads
-		// within two milliseconds after that stamp.
-		if recent {
-			var nonce [16]byte
-			if _, err := rand.Read(nonce[:]); err != nil {
-				return nil, fmt.Errorf("generate text timeline revision nonce: %w", err)
-			}
-			writeSnapshotField(hasher, nonce[:])
-		}
-
 		if collectPage {
 			query, args := e.sqliteConversationMessagesQuery(conversationID, scope.Filter)
 			rows, err := tx.QueryContext(ctx, e.dialect.Rebind(query), args...)
@@ -344,7 +350,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		where += " AND " + store.FullMessageWhere("m")
 	}
 	if scope.ConversationID != nil {
-		where += " AND m.conversation_id = ?"
+		where += " AND m.conversation_id IN (" + store.ConversationMembersSQL("?") + ")"
 		args = append(args, *scope.ConversationID)
 		direction := sqliteDirection(scope.Filter.SortDirection)
 		return fmt.Sprintf(`
@@ -384,30 +390,32 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		orderBy = "last_message_at"
 	}
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
-	args = append(slices.Clone(args), args...)
+
+	latest := `
+		FROM messages m
+		WHERE m.conversation_id IN (` + store.ConversationMembersSQL("c.id") + `)
+		  AND ` + where + `
+		ORDER BY m.sent_at DESC, m.id DESC LIMIT 1`
+	args = slices.Concat(args, args, args)
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			COALESCE(c.title, '') AS title,
+			COALESCE(CASE WHEN `+store.FullConversationWhere("c")+` THEN c.title ELSE
+				(SELECT (SELECT title FROM conversations WHERE id=m.conversation_id) %s)
+			END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
 			COALESCE(CAST(MAX(m.sent_at) AS TEXT), '') AS last_message_at,
-			COALESCE(
-				(SELECT m.snippet FROM messages m
-				 WHERE m.conversation_id = c.id
-				   AND %s
-				 ORDER BY m.sent_at DESC, m.id DESC LIMIT 1),
-				''
-			) AS last_preview,
+			COALESCE((SELECT m.snippet %s), '') AS last_preview,
 			COALESCE(SUM(m.size_estimate), 0) AS total_size
 		FROM conversations c
-		JOIN messages m ON m.conversation_id = c.id
+		JOIN messages m ON `+store.ConversationGroupSQL("m.conversation_id")+` = c.id
 		LEFT JOIN sources s ON s.id = m.source_id
 		WHERE %s
 		GROUP BY c.id, c.title, s.source_type
 		ORDER BY %s
-	`, where, where, orderBy), args
+	`, latest, latest, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
@@ -453,15 +461,17 @@ func sqliteDirection(d SortDirection) string {
 
 func sqliteTextParticipantCondition(conversation string, participantIDs []int64) (string, []any) {
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(participantIDs)), ",")
-	condition := fmt.Sprintf(`(
-			EXISTS (
+	condition := fmt.Sprintf(`EXISTS (
+            SELECT 1 FROM conversations member_room
+            WHERE member_room.id IN (`+store.ConversationMembersSQL(conversation)+`) AND (
+            EXISTS (
 				SELECT 1 FROM conversation_participants cp
-				WHERE cp.conversation_id = %s
+				WHERE cp.conversation_id = member_room.id
 				  AND cp.participant_id IN (%s)
 			)
 			OR EXISTS (
 				SELECT 1 FROM messages m_participant
-				WHERE m_participant.conversation_id = %s
+				WHERE m_participant.conversation_id = member_room.id
 				  AND (
 					m_participant.sender_id IN (%s)
 					OR EXISTS (
@@ -471,7 +481,7 @@ func sqliteTextParticipantCondition(conversation string, participantIDs []int64)
 					)
 				  )
 			)
-		)`, conversation, placeholders, conversation, placeholders, placeholders)
+		))`, placeholders, placeholders, placeholders)
 	args := make([]any, 0, 3*len(participantIDs))
 	for range 3 {
 		for _, id := range participantIDs {
@@ -772,7 +782,7 @@ func (e *SQLiteEngine) ListConversationMessages(
 
 func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter TextFilter) (string, []any) {
 	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
-	where += " AND m.conversation_id = ?"
+	where += " AND m.conversation_id IN (" + store.ConversationMembersSQL("?") + ")"
 	args = append(args, convID)
 
 	limit := filter.Pagination.Limit

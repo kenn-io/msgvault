@@ -63,6 +63,13 @@ func (s *Store) sourceMergeRecorded(ctx context.Context, req MergeSourcesRequest
 	return result, true, nil
 }
 
+func sourceSyncBusy(ctx context.Context, tx *loggedTx, id int64) (bool, error) {
+	var busy bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_runs WHERE source_id = ? AND status = 'running')
+    OR EXISTS(SELECT 1 FROM sync_operations WHERE source_id = ? AND status IN ('pending', 'running'))`, id, id).Scan(&busy)
+	return busy, err
+}
+
 // MergeSourcesContext owns both sources' execution locks without abandoned-run
 // recovery. All archive changes and retirement commit together; a failed or
 // canceled call can be retried, and a committed retry returns the saved report.
@@ -120,9 +127,8 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 			if err := s.lockSyncSourceTx(ctx, tx, id); err != nil {
 				return err
 			}
-			var busy bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sync_runs WHERE source_id = ? AND status = 'running')
-    OR EXISTS(SELECT 1 FROM sync_operations WHERE source_id = ? AND status IN ('pending', 'running'))`, id, id).Scan(&busy); err != nil {
+			busy, err := sourceSyncBusy(ctx, tx, id)
+			if err != nil {
 				return err
 			}
 			if busy {

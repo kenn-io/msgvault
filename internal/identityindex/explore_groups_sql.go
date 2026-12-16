@@ -72,10 +72,10 @@ func (b builder) buildExploreGroupTotalsSQL() string {
 	}
 	activity := readParquetRelation(activityPaths, true)
 	prefix := `WITH participants AS (SELECT * FROM ` + stats.participants + `),
-conversation_participants AS (SELECT * FROM ` + base("conversation_participants") + `),
+conversation_participants AS ` + conversationRoster(b.base) + `,
 attachment_totals AS (SELECT message_id, COALESCE(SUM(TRY_CAST(size AS BIGINT)), 0) AS attachment_size FROM ` + stats.attachments + ` GROUP BY message_id),
 classified AS (
- SELECT m.id AS message_id, m.source_id, TRY_CAST(m.conversation_id AS BIGINT) AS conversation_id, m.sent_at AS occurred_at,
+ SELECT m.id AS message_id, m.source_id, COALESCE(c.group_id, TRY_CAST(m.conversation_id AS BIGINT)) AS conversation_id, m.sent_at AS occurred_at,
  COALESCE(s.source_type, '') AS source_type, TRY_CAST(m.size_estimate AS BIGINT) AS size_estimate, COALESCE(a.attachment_size, 0) AS attachment_size,
  ` + IsChatSQL("COALESCE(m.message_type, '')", "COALESCE(CAST(c.conversation_type AS VARCHAR), '')") + ` AS is_chat,
  ` + EntryKindSQL("COALESCE(m.message_type, '')") + ` AS entry_kind
@@ -118,13 +118,15 @@ func (b builder) buildDomainMembersSQL() string {
 	senderDomain := "lower(" + RelaySenderDomainExpr(relay, "p.domain") + ")"
 	return `WITH roster_domains AS (
  SELECT COALESCE(p.domain, '') AS domain, cp.conversation_id
- FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ FROM ` + conversationRoster(b.base) + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
  GROUP BY domain, cp.conversation_id
 ), activity_domains AS (
  SELECT participant_domain AS domain, conversation_id FROM ` + activity + ` WHERE is_direct
  GROUP BY domain, conversation_id
+), room_messages AS (
+ SELECT m.id, c.group_id FROM ` + stats.messages + ` m JOIN ` + base("conversations") + ` c ON c.id = m.conversation_id
 ), roster_messages AS (
- SELECT r.domain, m.id FROM roster_domains r JOIN ` + stats.messages + ` m ON m.conversation_id = r.conversation_id
+ SELECT r.domain, m.id FROM roster_domains r JOIN room_messages m ON m.group_id = r.conversation_id
 ), members AS (
  SELECT ` + senderDomain + ` AS domain, 0::UTINYINT AS kind, m.id::BIGINT AS id
  FROM ` + stats.messages + ` m LEFT JOIN ` + stats.participants + ` p ON p.id = m.sender_id
@@ -136,7 +138,7 @@ func (b builder) buildDomainMembersSQL() string {
  UNION ALL
  SELECT participant_domain, 1::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
  UNION ALL
- SELECT a.domain, 1::UTINYINT, m.id::BIGINT FROM activity_domains a JOIN ` + stats.messages + ` m ON m.conversation_id = a.conversation_id
+ SELECT a.domain, 1::UTINYINT, m.id::BIGINT FROM activity_domains a JOIN room_messages m ON m.group_id = a.conversation_id
  UNION ALL
  SELECT lower(domain), 1::UTINYINT, id::BIGINT FROM roster_messages
  ) SELECT domain::VARCHAR AS domain, kind::UTINYINT AS kind, id::BIGINT AS id

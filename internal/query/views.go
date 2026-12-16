@@ -377,6 +377,16 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 				},
 				optionalCols: []optionalCol{
 					{
+						name:        "group_visible",
+						replaceExpr: "CAST(group_visible AS BOOLEAN) AS group_visible",
+						defaultExpr: "TRUE AS group_visible",
+					},
+					{
+						name:        "group_id",
+						replaceExpr: "CAST(group_id AS BIGINT) AS group_id",
+						defaultExpr: "CAST(id AS BIGINT) AS group_id",
+					},
+					{
 						name:        "title",
 						replaceExpr: "COALESCE(CAST(title AS VARCHAR), '') AS title",
 						defaultExpr: "'' AS title",
@@ -392,7 +402,7 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		},
 		{
 			def: viewDef{
-				name:        datasetConversationParticipants,
+				name:        "physical_conversation_participants",
 				pathPattern: tablePath(datasetConversationParticipants),
 				replaceCols: []string{
 					"CAST(conversation_id AS BIGINT) AS conversation_id",
@@ -442,6 +452,10 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 			return fmt.Errorf("create view %s: %w", d.def.name, err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, "CREATE OR REPLACE VIEW conversation_participants AS "+
+		identityindex.ConversationRosterSQL("physical_conversation_participants", datasetConversations)); err != nil {
+		return fmt.Errorf("create conversation roster view: %w", err)
+	}
 	return nil
 }
 
@@ -472,7 +486,7 @@ func createRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 		}
 		relation := identityindex.ExpandedActivityRelation(
 			parquet(identityindex.DatasetActivity, true),
-			parquet(datasetConversationParticipants, false),
+			identityindex.ConversationRosterSQL(parquet(datasetConversationParticipants, false), parquet(datasetConversations, false)),
 			parquet(datasetParticipants, false),
 			parquet(datasetParticipantClusters, false),
 			parquet(datasetOwnerParticipants, false),
@@ -551,7 +565,7 @@ func createConvenienceViews(ctx context.Context, db *sql.DB) error {
 		{"v_domains", sqlVDomains},
 		{"v_labels", sqlVLabels},
 		{"v_threads", sqlVThreads},
-		{"analytical_entries", sqlAnalyticalEntries},
+		{"analytical_entries", "CREATE OR REPLACE VIEW analytical_entries AS " + sqlAnalyticalEntries("conversation_participants", "room.group_id")},
 	}
 	for _, v := range views {
 		if _, err := db.ExecContext(ctx, v.sql); err != nil {
@@ -592,7 +606,16 @@ func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary, incl
 // A non-empty where filters the message rows. Cache datasets already exclude
 // Cold rooms, so only live SQLite reads pass the policy predicate.
 func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary, includeSenderFacts bool, sourceIdentifier, archiveOnly, where string) string {
+	groupID := "COALESCE(room.group_id,m.conversation_id)"
+	roomJoin := "LEFT JOIN conversations room ON room.id=m.conversation_id"
+	visible := "c.group_visible"
+	title := "COALESCE(c.title, room.title, '')"
 	if where != "" {
+		// Live Explore materializes eligible physical room IDs before grouping.
+		roomJoin = "LEFT JOIN full_conversations room ON room.id=m.conversation_id"
+		visible = "c.id IN (SELECT id FROM full_conversations)"
+		// Live Explore fetches display titles only for the selected page.
+		title = "COALESCE(c.title, '')"
 		where = `
 	WHERE ` + where
 	}
@@ -625,10 +648,11 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
 		COALESCE(mailbox.read_state, 'unknown') AS read_state,
 		m.source_message_id,
-		m.conversation_id,
-		COALESCE(c.source_conversation_id, '') AS source_conversation_id,
-		COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
-		COALESCE(c.title, '') AS conversation_title,
+		m.conversation_id AS physical_conversation_id,
+		` + groupID + ` AS conversation_id,
+        COALESCE(c.source_conversation_id, '') AS source_conversation_id,
+		COALESCE(CAST(c.conversation_type AS VARCHAR), room.conversation_type, '') AS conversation_type,
+		` + title + ` AS conversation_title,
 		COALESCE(m.message_type, '') AS message_type,
 		m.list_id,
 		m.sender_id,
@@ -645,16 +669,17 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 	FROM messages m
 	JOIN sources s ON s.id = m.source_id
 	LEFT JOIN mailbox_state mailbox ON mailbox.message_id = m.id
-	LEFT JOIN conversations c ON c.id = m.conversation_id
-	LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + where + `
+	` + roomJoin + `
+    LEFT JOIN conversations c ON c.id = ` + groupID + ` AND ` + visible + `
+    LEFT JOIN participants sender ON sender.id = m.sender_id` + attachmentJoin + where + `
 )`
 }
 
 // sqlAnalyticalEntries normalizes every durable message-shaped source row.
 // Logical row-unit selection deliberately remains in Explore so Context can be
 // applied before chat conversations are aggregated.
-var sqlAnalyticalEntries = `
-CREATE OR REPLACE VIEW analytical_entries AS
+func sqlAnalyticalEntries(roster, rosterID string) string {
+	return `
 WITH message_participant_links AS (
     SELECT message_id, participant_id
     FROM message_recipients
@@ -677,7 +702,7 @@ WITH message_participant_links AS (
         list_sort(list_distinct(list(cp.participant_id))) AS participant_ids,
         list_sort(list_distinct(list(` + sqlAnalyticalEntriesParticipantLabel("p") + `))) AS participant_labels,
         list_sort(list_distinct(list(COALESCE(p.domain, '')))) AS participant_domains
-    FROM conversation_participants cp
+    FROM ` + roster + ` cp
     JOIN participants p ON p.id = cp.participant_id
     GROUP BY cp.conversation_id
 )
@@ -689,10 +714,11 @@ SELECT
     COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
     COALESCE(mailbox.read_state, 'unknown') AS read_state,
     m.source_message_id,
-    m.conversation_id,
+    m.conversation_id AS physical_conversation_id,
+    COALESCE(room.group_id,m.conversation_id) AS conversation_id,
     COALESCE(c.source_conversation_id, '') AS source_conversation_id,
-    COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
-    COALESCE(c.title, '') AS conversation_title,
+    COALESCE(CAST(c.conversation_type AS VARCHAR), room.conversation_type, '') AS conversation_type,
+    COALESCE(c.title, room.title, '') AS conversation_title,
     COALESCE(m.message_type, '') AS message_type,
     m.list_id,
     m.sender_id,
@@ -719,16 +745,18 @@ SELECT
 FROM messages m
 JOIN sources s ON s.id = m.source_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = m.id
-LEFT JOIN conversations c ON c.id = m.conversation_id
+LEFT JOIN conversations room ON room.id=m.conversation_id
+LEFT JOIN conversations c ON c.id=room.group_id AND c.group_visible
 LEFT JOIN participants sender ON sender.id = m.sender_id
 LEFT JOIN message_participant_facts recip ON recip.message_id = m.id
-LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = m.conversation_id
+LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = ` + rosterID + `
 LEFT JOIN (
     SELECT message_id, COUNT(*) AS attachment_count, COALESCE(SUM(size), 0) AS attachment_size
     FROM attachments
     GROUP BY message_id
 ) att ON att.message_id = m.id
 `
+}
 
 // sqlVMessages: messages with sender resolved via dual-path
 // (message_recipients for email, messages.sender_id for chat)
@@ -834,10 +862,10 @@ GROUP BY l.name
 const sqlVThreads = `
 CREATE OR REPLACE VIEW v_threads AS
 SELECT
-    c.id AS conversation_id,
+    room.group_id AS conversation_id,
     c.source_conversation_id,
-    c.title AS conversation_title,
-    c.conversation_type,
+    COALESCE(c.title, arg_max(room.title, struct_pack(sent_at := m.sent_at, id := m.id))) AS conversation_title,
+    COALESCE(c.conversation_type, arg_max(room.conversation_type, struct_pack(sent_at := m.sent_at, id := m.id))) AS conversation_type,
     COUNT(DISTINCT m.id) AS message_count,
     MIN(m.sent_at) AS first_message_at,
     MAX(m.sent_at) AS last_message_at,
@@ -847,11 +875,12 @@ SELECT
             '[]'
         ) AS VARCHAR
     ) AS participant_emails
-FROM conversations c
-JOIN messages m ON m.conversation_id = c.id
+FROM conversations room
+JOIN messages m ON m.conversation_id = room.id
+LEFT JOIN conversations c ON c.id = room.group_id AND c.group_visible
 LEFT JOIN message_recipients mr ON mr.message_id = m.id
 LEFT JOIN participants p ON p.id = mr.participant_id
-GROUP BY c.id, c.source_conversation_id, c.title, c.conversation_type
+GROUP BY room.group_id, c.source_conversation_id, c.title, c.conversation_type
 `
 
 // sqlMessageSenderJoins resolves a message's From recipient before its direct

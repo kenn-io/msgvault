@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -64,7 +65,7 @@ func manualSyncCLICommand(args []string) bool {
 		return true
 	case "sync-slack", "sync-teams", "sync-beeper", "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
 		"sync-pocket", "sync-notion-meetings", "sync-twenty", "sync-muesli", "sync-hex", "sync-granola", "sync-omi", "sync-calendar", "sync-synctech-sms", "sync-twilio", "sync-bland":
-		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "reanchor" {
+		if args[0] == "sync-beeper" && len(args) > 1 && (args[1] == "reanchor" || args[1] == "replacements") {
 			return false
 		}
 		if args[0] == "sync-circleback" || args[0] == "sync-plaud" || args[0] == "sync-pocket" || args[0] == "sync-notion-meetings" || args[0] == "sync-twilio" || args[0] == "sync-bland" || args[0] == "sync-twenty" || args[0] == "sync-inline" {
@@ -78,6 +79,20 @@ func manualSyncCLICommand(args []string) bool {
 	default:
 		return false
 	}
+}
+
+// Link maintenance changes conversation metadata and rosters only.
+func beeperReplacementWriteCLICommand(args []string) bool {
+	if len(args) < 2 || args[0] != "sync-beeper" || args[1] != "replacements" {
+		return false
+	}
+	flags := newSyncBeeperReplacementsCmd().Flags()
+	clirun.AddLoggingFlags(flags)
+	if err := flags.Parse(args[2:]); err != nil {
+		return false
+	}
+	apply, _ := flags.GetBool("yes")
+	return apply
 }
 
 // commentWriteCLICommand reports a comment command that can change messages

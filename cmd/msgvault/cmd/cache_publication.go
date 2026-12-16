@@ -392,6 +392,13 @@ func publishCacheWithBeforeMarker(
 	defer func() { _ = readerLock.Unlock() }()
 
 	if authority != nil {
+		grouping, err := store.ConversationGroupingRevision(ctx, authority.DB())
+		if err != nil {
+			return err
+		}
+		if grouping != state.ConversationGroupingRevision {
+			return fmt.Errorf("conversation grouping changed during cache build (%d to %d); retry", state.ConversationGroupingRevision, grouping)
+		}
 		live, err := authority.ConversationPolicyRevision(ctx)
 		if err != nil {
 			return err

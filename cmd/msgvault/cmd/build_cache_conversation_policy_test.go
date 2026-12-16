@@ -50,18 +50,25 @@ func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
 	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
-	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, dimension := range []string{"participant", "domain"} {
-		request := query.ExploreGroupRequest{Dimension: dimension}
-		cached, err := e.ExploreGroups(t.Context(), request)
-		require.NoError(t, err)
-		request.Explore.Context.After = &before
-		live, err := e.ExploreGroups(t.Context(), request)
-		require.NoError(t, err)
-		require.Len(t, live.Rows, 1, "%s", dimension)
-		assert.EqualValues(t, 30, live.Rows[0].EstimatedBytes)
-		assert.Equal(t, live, cached)
+		totals := checkExploreGroupTotals(t, e, dimension)
+		require.Len(t, totals.Rows, 1, "%s", dimension)
+		assert.EqualValues(t, 30, totals.Rows[0].EstimatedBytes)
 	}
+}
+
+func checkExploreGroupTotals(t *testing.T, e *query.DuckDBEngine, dimension string) *query.ExploreGroupResponse {
+	t.Helper()
+	request := query.ExploreGroupRequest{Dimension: dimension}
+	cached, err := e.ExploreGroups(t.Context(), request)
+	require.NoError(t, err)
+	// A date filter before the fixture messages bypasses precomputed totals.
+	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	request.Explore.Context.After = &before
+	recomputed, err := e.ExploreGroups(t.Context(), request)
+	require.NoError(t, err)
+	assert.Equal(t, recomputed, cached, dimension)
+	return cached
 }
 
 func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
@@ -508,6 +515,34 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
 	requirements.NoError(err)
 	assertions.EqualValues(1, res.Rows[0][0])
+}
+
+func TestBeeperReplacementPolicyReconcile(t *testing.T) {
+	ctx := t.Context()
+	c, s := policyCacheFixture(t)
+	_, err := s.DB().ExecContext(ctx, `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title)
+		VALUES(3,1,'empty','group_chat','Successor')`)
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "empty", conversationpolicy.Full))
+	_, err = s.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+		SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "cold-room", conversationpolicy.Full))
+	}
+	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	assert.False(t, cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+
+	// An empty survivor has no message tier to reconcile, but its title and
+	// roster must not be published under the newer policy revision.
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "empty", conversationpolicy.Cold))
+	}
+	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.ErrorIs(t, err, store.ErrConversationPolicyStale)
 }
 
 func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *testing.T) {

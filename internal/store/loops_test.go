@@ -816,17 +816,18 @@ func TestLoopConversationPagingSurvivesNewRecentConversation(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	original := make(map[int64]bool)
-	for i := range 205 {
+	const batch = 2
+	for i := range batch + 1 {
 		id := f.PersistEmail(storetest.EmailSpec{Thread: "page-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
 		original[conversationOf(t, f, id)] = true
 	}
 	counts := make(map[int64]int)
 	yields := 0
-	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{}) {
+	for conv, err := range store.LoopConversationsWithBatchForTest(f.Store, t.Context(), store.LoopQuery{}, batch) {
 		require.NoError(err)
 		counts[conv.ConversationID]++
 		yields++
-		if yields == 200 {
+		if yields == batch {
 			f.PersistEmail(storetest.EmailSpec{Thread: "new-recent", From: loopAlex, To: []string{loopOwner}, Body: "Can you review it?", SentAt: loopAgo(2 * loopDay)})
 		}
 	}
@@ -840,11 +841,11 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	original := make(map[int64]bool)
-	for i := range 201 {
-		id := f.PersistEmail(storetest.EmailSpec{Thread: "head-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
+	for i := range 3 {
+		id := f.PersistEmail(storetest.EmailSpec{Thread: "head-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, NoRaw: true, SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
 		original[conversationOf(t, f, id)] = true
 	}
-	require.Len(original, 201)
+	require.Len(original, 3)
 
 	var logs bytes.Buffer
 	previous := slog.Default()
@@ -853,22 +854,26 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	yielded := make(map[int64]bool)
-	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{}) {
+	for conv, err := range store.LoopConversationsWithBatchForTest(f.Store, t.Context(), store.LoopQuery{}, 2) {
 		require.NoError(err)
 		yielded[conv.ConversationID] = true
 	}
 	slog.SetDefault(previous)
 
 	assert.Equal(original, yielded)
-	aggregates := 0
+	aggregates, batches := 0, 0
 	for line := range strings.Lines(logs.String()) {
 		var record struct {
 			Stmt string `json:"stmt"`
 		}
 		require.NoError(json.Unmarshal([]byte(line), &record))
-		if strings.Contains(record.Stmt, "GROUP BY m.conversation_id, c.source_id, c.conversation_type") {
+		if strings.Contains(record.Stmt, "GROUP BY c.id, c.source_id") {
 			aggregates++
 		}
+		if strings.Contains(record.Stmt, "PARTITION BY rooms.group_id") {
+			batches++
+		}
 	}
+	assert.Equal(2, batches, "load the conversations in a full batch and a partial batch")
 	assert.Equal(1, aggregates, "the grouped conversation-head aggregate runs once for both pages")
 }

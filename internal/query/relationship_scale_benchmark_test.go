@@ -78,7 +78,7 @@ func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, conta
 			FROM (SELECT i, CASE WHEN i = 1 THEN 'example.test'
 				ELSE 'domain-' || i %% 1000 || '.example.test' END AS domain
 				FROM range(1, %d) t(i))`, contactCount+2),
-		datasetConversations: fmt.Sprintf(`SELECT id, 'thread-' || id AS source_conversation_id, 'Synthetic thread' AS title,
+		datasetConversations: fmt.Sprintf(`SELECT id, id AS group_id, TRUE AS group_visible, 'thread-' || id AS source_conversation_id, 'Synthetic thread' AS title,
 			CASE WHEN id = %[1]d + 1 THEN 'group_chat' ELSE 'email' END AS conversation_type
 			FROM range(1, %[1]d + 2) t(id)`, emailCount),
 		datasetConversationParticipants: fmt.Sprintf(`SELECT %d::BIGINT AS conversation_id, i::BIGINT AS participant_id FROM range(1, 305) t(i)`, emailCount+1),

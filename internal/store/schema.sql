@@ -4308,6 +4308,14 @@ BEGIN
     SELECT RAISE(ABORT, 'source is retired');
 END;
 
+-- Operator-declared Beeper room succession. Messages keep their original room.
+CREATE TABLE IF NOT EXISTS conversation_replacements (
+    conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+    replacement_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    terminal_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_replacements_terminal ON conversation_replacements(terminal_id);
+
 -- Historical conversation and attachment endpoints never become provider IDs.
 CREATE TABLE IF NOT EXISTS source_merge_conversations (
  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,

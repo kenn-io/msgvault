@@ -13,6 +13,9 @@ import (
 // ParseDBTime is exported for testing unexported timestamp parsing behavior.
 var ParseDBTime = parseDBTime
 
+// LoopConversationsWithBatchForTest lets paging tests cross a batch boundary with a small archive.
+var LoopConversationsWithBatchForTest = (*Store).loopConversations
+
 // DBPathForTest returns the backend address used by a Store so an integration
 // test can open a second independent handle to the same isolated database.
 func DBPathForTest(s *Store) string {

@@ -43,13 +43,11 @@ type cacheStaleness struct {
 	// watermark. The index-only refresh can rebuild relationship_activity and
 	// its compact datasets without rewriting message facts.
 	HasConversationParticipantDrift bool
-	// HasConversationTypeDrift signals conversation_type or title changed for
+	// HasConversationTypeDrift signals a type, title or grouping change for
 	// a conversation already represented by the committed message watermark.
 	// This metadata is baked into committed relationship_activity rows (and
-	// the replaceable conversations base dataset), so like membership drift it
-	// is repaired by the index-only refresh — unless new messages also arrived,
-	// in which case the incremental append cannot rewrite the already-committed
-	// rows and a full rebuild is forced below.
+	// the replaceable conversations base dataset). An index-only refresh or
+	// an append that rebuilds activity can repair it.
 	HasConversationTypeDrift bool
 	HasUnsentDrift           bool
 	// HasParticipantIdentifierDrift signals identifier rows or their
@@ -544,6 +542,16 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		result.HasUsablePublication = false
 		reasons = append(reasons, "conversation policy changed")
 	}
+	grouping, err := store.ConversationGroupingRevision(ctx, db.DB())
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot verify conversation grouping revision")
+	}
+	groupingChanged := grouping != state.ConversationGroupingRevision
+	if groupingChanged {
+		result.HasConversationTypeDrift = true
+		result.HasUsablePublication = false
+		reasons = append(reasons, "conversation grouping changed")
+	}
 	accountIdentityRevision, err := db.AccountIdentityRevisionContext(ctx)
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify account identity revision")
@@ -654,10 +662,11 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		}
 	}
 
-	// Membership and conversation types require a full build on append.
-	// Canonical links can instead rebuild the relationship index from retained
-	// message facts plus the appended shards, without re-exporting old messages.
-	if result.HasNew &&
+	// A grouping revision changes the metadata fingerprint and can change
+	// the eligible roster. The builder rechecks that revision in its snapshot
+	// and rebuilds activity from retained and appended facts with both
+	// conversation datasets replaced. Ordinary appends only add activity.
+	if result.HasNew && !groupingChanged &&
 		(result.HasConversationParticipantDrift ||
 			result.HasConversationTypeDrift) {
 		result.FullRebuild = true
@@ -681,7 +690,7 @@ func messageIDsFingerprint(ctx context.Context, db sqlRunner, statement string, 
 	return identityindex.FingerprintMessageIDs(rows)
 }
 
-// sourceConversationTypesFingerprint hashes (id, conversation_type, title) for
+// sourceConversationTypesFingerprint hashes (id, type, title, group, visibility) for
 // conversations with exportable messages inside the committed watermark. The
 // NULL normalization matches fingerprintConversationTypesFromSnapshot.
 // FingerprintConversationMetadata repairs invalid UTF-8 from either source
@@ -693,7 +702,8 @@ func sourceConversationTypesFingerprint(
 ) (string, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT c.id, COALESCE(c.conversation_type, 'email_thread'),
-		       COALESCE(c.title, '')
+		       COALESCE(c.title, ''),
+		       `+store.ConversationGroupSQL("c.id")+`, `+store.GroupRoomVisibleSQL("c")+`
 		FROM conversations c
 		WHERE EXISTS (
 			SELECT 1
@@ -701,7 +711,7 @@ func sourceConversationTypesFingerprint(
 			WHERE m.conversation_id = c.id
 			  AND `+exportableMessageWhere("m")+`
 			  AND m.id <= ?
-		)
+		) OR EXISTS (SELECT 1 FROM conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)
 		ORDER BY c.id
 	`, lastMessageID)
 	if err != nil {
@@ -720,18 +730,7 @@ func sourceConversationParticipantsFingerprint(
 	db *sql.DB,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT cp.conversation_id, cp.participant_id
-		FROM conversation_participants cp
-		WHERE EXISTS (
-			SELECT 1
-			FROM messages m
-			WHERE m.conversation_id = cp.conversation_id
-			  AND `+exportableMessageWhere("m")+`
-			  AND m.id <= ?
-		)
-		ORDER BY cp.conversation_id, cp.participant_id
-	`, lastMessageID)
+	rows, err := db.QueryContext(ctx, conversationParticipantsSQL(lastMessageID, "m.id")+" ORDER BY 1, 2")
 	if err != nil {
 		return "", fmt.Errorf("query conversation participants for fingerprint: %w", err)
 	}

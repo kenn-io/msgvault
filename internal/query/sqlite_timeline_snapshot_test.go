@@ -13,7 +13,7 @@ import (
 
 func TestSQLiteTimelineSnapshotProbeUsesCoveringIndex(t *testing.T) {
 	s := testutil.NewSQLiteTestStore(t)
-	plan := dbtest.ExplainQueryPlan(t, s.DB(), query.SQLiteTimelineSnapshotProbe, 1, 1, 1, 1)
+	plan := dbtest.ExplainQueryPlan(t, s.DB(), query.SQLiteTimelineSnapshotProbe, 1)
 	assert.Contains(t, plan, "COVERING INDEX idx_messages_conversation_content_changed")
 	assert.NotContains(t, plan, "SCAN m")
 }

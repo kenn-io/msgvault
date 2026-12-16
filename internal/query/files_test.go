@@ -25,8 +25,8 @@ func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing
 		FROM generate_series(1, 10) rows(i);
 		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
 		INSERT INTO conversations VALUES (700, 'channel');
-		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
-		INSERT INTO conversation_participants VALUES (700, 1);
+		CREATE TABLE physical_conversation_participants(conversation_id BIGINT, participant_id BIGINT);
+		INSERT INTO physical_conversation_participants VALUES (700, 1);
 		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
 		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
 		INSERT INTO attachments VALUES (1, 10);
@@ -57,8 +57,8 @@ func BenchmarkPersonFileMatchCTEs(b *testing.B) {
 		FROM generate_series(1, 100000) rows(i);
 		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
 		INSERT INTO conversations VALUES (700, 'channel');
-		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
-		INSERT INTO conversation_participants VALUES (700, 1);
+		CREATE TABLE physical_conversation_participants(conversation_id BIGINT, participant_id BIGINT);
+		INSERT INTO physical_conversation_participants VALUES (700, 1);
 		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
 		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
 		INSERT INTO attachments VALUES (1, 100000);
@@ -721,6 +721,50 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	})
 	requirements.NoError(err)
 	assertions.Equal(result.Rows[0].Count, drilled.TotalCount, "drill-down file filter must reproduce the group count")
+}
+
+func TestFilesKeepPhysicalRosterAcrossRoomReplacement(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("bridge@example.test", "beeper")
+	earlier := b.AddParticipant("a@old.example", "old.example", "Earlier")
+	later := b.AddParticipant("b@new.example", "new.example", "Later")
+	msg := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 10, MessageType: "beeper", ConversationType: "group_chat"})
+	b.conversations[0].GroupID = 20
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 20, MessageType: "beeper", ConversationType: "group_chat"})
+	b.AddConversationParticipant(10, earlier)
+	b.AddConversationParticipant(20, later)
+	b.AddAttachmentWithMIME(41, msg, 32, "history.pdf", "application/pdf")
+	engine := b.BuildEngine()
+	facts, err := engine.ExploreFiles(t.Context(), ExploreFilesRequest{Explore: ExploreRequest{Context: Context{ParticipantIDs: []int64{later}}}})
+	require.NoError(t, err)
+	assert.Empty(t, facts.Files)
+	for _, person := range []*PersonFileScope{nil, {ParticipantIDs: []int64{earlier}, Directions: []PersonFileDirection{PersonFileGroup}}} {
+		request := FileSearchRequest{Person: person, Explore: ExploreRequest{Context: Context{
+			ParticipantIDs: []int64{earlier}, Domains: []string{"old.example"},
+		}}}
+		fast, legacy := runSearchFilesBothPaths(t, engine, request)
+		assert.Equal(t, legacy, fast)
+		require.Len(t, fast.Files, 1)
+		file := fast.Files[0]
+		assert.EqualValues(t, 10, file.ConversationID)
+		assert.Equal(t, "source:1:conversation:20", file.EntryKey)
+		assert.Equal(t, []int64{earlier}, file.ParticipantIDs)
+		assert.Equal(t, []string{"Earlier"}, file.ParticipantLabels)
+		assert.Equal(t, []string{"old.example"}, file.ParticipantDomains)
+		for _, filter := range []Context{{ParticipantIDs: []int64{later}}, {Domains: []string{"new.example"}}} {
+			request.Explore.Context = filter
+			fast, legacy := runSearchFilesBothPaths(t, engine, request)
+			assert.Equal(t, legacy, fast)
+			assert.Empty(t, fast.Files)
+		}
+	}
+	for dimension, want := range map[string]string{"participant": strconv.FormatInt(earlier, 10), "domain": "old.example"} {
+		groups, err := engine.GroupFiles(t.Context(), FileGroupRequest{Dimension: dimension})
+		require.NoError(t, err)
+		require.Len(t, groups.Rows, 1)
+		assert.Equal(t, want, groups.Rows[0].Key)
+	}
 }
 
 func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.T) {
