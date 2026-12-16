@@ -13,6 +13,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestMailImportCancelDuringBatchLookup(t *testing.T) {
@@ -26,6 +27,8 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 		{"pst existence cancellation", "pst", "messages", "MessageExistsBatchContext", false},
 		{"mbox database failure", "mbox", "message_raw", "MessageExistsWithRawBatchContext", true},
 		{"pst database failure", "pst", "message_raw", "MessageExistsWithRawBatchContext", true},
+		{"mbox label cancellation", "mbox", "labels", "EnsureLabel", false},
+		{"pst label cancellation", "pst", "labels", "EnsureLabel", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, dir := openTestStore(t)
@@ -60,15 +63,33 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 				return nil
 			}))
 			require.NoError(t, conn.Close())
+			var sourceID int64
 			if tc.kind == "mbox" {
 				path := filepath.Join(dir, "first.mbox")
 				require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: First\n\nBody\n"), 0o600))
-				summary, err := ImportMbox(ctx, st, path, MboxImportOptions{Identifier: "owner@example.com"})
-				require.NoError(t, err)
+				if tc.lookup != "EnsureLabel" {
+					source, err := st.GetOrCreateSource("mbox", "owner@example.com")
+					require.NoError(t, err)
+					id, err := st.StartSync(source.ID, "import-mbox")
+					require.NoError(t, err)
+					token, err := mboxCheckpointToken(path, path)
+					require.NoError(t, err)
+					require.NoError(t, st.CancelSyncWithCheckpoint(t.Context(), id, &store.Checkpoint{PageToken: token}))
+				}
+				summary, err := ImportMbox(ctx, st, path, MboxImportOptions{Identifier: "owner@example.com", Labels: []string{"Inbox"}})
+				if tc.lookup == "EnsureLabel" {
+					require.ErrorIs(t, err, context.Canceled)
+					source, err := st.GetOrCreateSource("mbox", "owner@example.com")
+					require.NoError(t, err)
+					sourceID = source.ID
+				} else {
+					require.NoError(t, err)
+					sourceID = summary.SourceID
+				}
 				require.True(t, reached.Load())
 				if tc.fail {
 					require.Positive(t, summary.Errors)
-				} else {
+				} else if summary != nil {
 					require.Zero(t, summary.Errors)
 					require.False(t, summary.HardErrors)
 				}
@@ -78,12 +99,19 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 				summary, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{Identifier: "owner@example.com"}, 1)
 				require.NoError(t, err)
 				require.True(t, reached.Load())
+				sourceID = summary.SourceID
 				if tc.fail {
 					require.Positive(t, summary.Errors)
 				} else {
 					require.Zero(t, summary.Errors)
 					require.False(t, summary.HardErrors)
 				}
+			}
+			if !tc.fail {
+				run, err := st.GetLatestSync(sourceID)
+				require.NoError(t, err)
+				require.Equal(t, store.SyncStatusCancelled, run.Status)
+				require.Zero(t, run.ErrorsCount)
 			}
 		})
 	}

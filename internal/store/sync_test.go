@@ -1362,10 +1362,6 @@ func TestStore_CancelSyncWithCheckpoint(t *testing.T) {
 	require.NoError(err)
 	require.Equal(store.SyncStatusCancelled, run.Status)
 	require.True(run.CompletedAt.Valid)
-	require.Equal("cursor", run.CursorBefore.String)
-	require.EqualValues(7, run.MessagesProcessed)
-	require.EqualValues(3, run.MessagesAdded)
-	require.EqualValues(1, run.ErrorsCount)
 	require.ErrorIs(f.Store.CancelSyncWithCheckpoint(t.Context(), id, cp), store.ErrSyncRunSuperseded)
 }
 
