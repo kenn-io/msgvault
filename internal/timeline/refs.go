@@ -70,7 +70,7 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	}
 	prefix, rest, ok := strings.Cut(trimmed, ":")
 	if !ok {
-		return anchorRef{}, fmt.Errorf("%w: unsupported --around reference %q", ErrInvalidRequest, trimmed)
+		return anchorRef{}, fmt.Errorf("%w: Enter a date in YYYY-MM-DD format, for example 2026-12-15, or an entry reference like msg:123.", ErrInvalidRequest)
 	}
 	switch strings.ToLower(prefix) {
 	case "msg", "conv":
