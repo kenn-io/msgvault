@@ -107,9 +107,9 @@ func TestTriageSlackScope(t *testing.T) {
 	for _, handle := range []string{"U1", "T1:", ":U1"} {
 		in.Identifier = handle
 		_, err := st.RecordTriageFeedbackContext(ctx, in)
-		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
 		_, err = st.TriageExclusionsContext(ctx, store.TriageFilter{IdentifierType: "slack", Identifier: in.Identifier})
-		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
 	}
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM triage_feedback").Scan(&count))
@@ -254,9 +254,9 @@ func TestTriageRejectsUnsafeIdentifiers(t *testing.T) {
 		in := correction(tc.value)
 		in.IdentifierType = tc.kind
 		_, err := st.RecordTriageFeedbackContext(ctx, in)
-		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, tc.kind)
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, tc.kind)
 		_, err = st.TriageExclusionsContext(ctx, store.TriageFilter{IdentifierType: tc.kind, Identifier: tc.value})
-		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, tc.kind)
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, tc.kind)
 	}
 	assert.Empty(t, triageLookup(t, st, "", ""))
 }
@@ -607,7 +607,7 @@ func TestTriageReconfirmReplacesOrdinaryAdd(t *testing.T) {
 	assert.Empty(t, protected.PersonUID)
 	assert.Equal(t, &first.ID, protected.ReconfirmsID)
 	assert.Equal(t, "existing", record(reconfirm).Outcome)
-	assert.ErrorIs(t, st.RemoveTriageExclusionContext(t.Context(), add.ID), store.ErrTriageExclusionNotFound)
+	require.ErrorIs(t, st.RemoveTriageExclusionContext(t.Context(), add.ID), store.ErrTriageExclusionNotFound)
 	profile := record(in)
 	assert.Equal(t, "excluded", profile.Outcome)
 	assert.Equal(t, person.VCardUID, profile.PersonUID)

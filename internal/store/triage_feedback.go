@@ -111,7 +111,7 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 	case "email", PhoneIdentifierType:
 		value, err := triageAddress(ContactAddressKind(kind), raw)
 		if err != nil {
-			return "", "", fmt.Errorf("%w: %s %s", ErrInvalidTriageFeedback, kind, err)
+			return "", "", fmt.Errorf("%w: %s %s", ErrInvalidTriageFeedback, kind, err.Error())
 		}
 		return ContactAddressKind(kind), value, nil
 	case "github":

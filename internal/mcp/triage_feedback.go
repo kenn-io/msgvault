@@ -16,9 +16,9 @@ const (
 )
 
 type TriageFeedbackBackend interface {
-	RecordTriageFeedback(context.Context, store.TriageFeedbackInput) (*store.TriageFeedback, error)
-	ListTriageExclusions(context.Context, store.TriageFilter) (*store.TriageExclusions, error)
-	RemoveTriageExclusion(context.Context, int64) error
+	RecordTriageFeedback(ctx context.Context, in store.TriageFeedbackInput) (*store.TriageFeedback, error)
+	ListTriageExclusions(ctx context.Context, filter store.TriageFilter) (*store.TriageExclusions, error)
+	RemoveTriageExclusion(ctx context.Context, id int64) error
 }
 
 type triageFeedbackArgs struct {
@@ -43,16 +43,21 @@ var stableTriageFeedbackDefinitions = []toolDefinition{
 	destructiveWriteDefinition(ToolRemoveTriageExclusion, "Remove an active local triage exclusion by ID after confirmation. Feedback history is retained.", outputSchemaFor[triageExclusionID](), outputSchemaFor[triageExclusionID](), (*handlers).removeTriageExclusion),
 }
 
+// Invalid arguments are tool errors, so the MCP request itself succeeds.
+func invalidTriageArguments(message string) (*toolResult, error) {
+	return toolErrorResult(message), nil
+}
+
 func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*toolResult, error) {
 	var args triageFeedbackArgs
 	if batch, supplied := req.GetArguments()["batch"]; supplied && batch == nil {
-		return toolErrorResult("batch must be a boolean"), nil
+		return invalidTriageArguments("batch must be a boolean")
 	}
 	if decodeToolArguments(req, &args) != nil {
-		return toolErrorResult("Invalid triage correction"), nil
+		return invalidTriageArguments("Invalid triage correction")
 	}
 	if args.ReconfirmID != nil && !args.UserInstructed {
-		return toolErrorResult("Reconfirmation requires user_instructed"), nil
+		return invalidTriageArguments("Reconfirmation requires user_instructed")
 	}
 	if args.UserInstructed {
 		details, err := json.Marshal(args, json.Deterministic(true))
@@ -78,12 +83,12 @@ func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*
 func (h *handlers) listTriageExclusions(ctx context.Context, req toolRequest) (*toolResult, error) {
 	for _, value := range req.GetArguments() {
 		if text, ok := value.(string); !ok || strings.TrimSpace(text) == "" {
-			return toolErrorResult("Expected nonempty triage filters"), nil
+			return invalidTriageArguments("Expected nonempty triage filters")
 		}
 	}
 	var filter store.TriageFilter
 	if decodeToolArguments(req, &filter) != nil {
-		return toolErrorResult("Invalid triage filter"), nil
+		return invalidTriageArguments("Invalid triage filter")
 	}
 	return daemonToolResult(h.triageFeedback.ListTriageExclusions(ctx, filter))
 }
@@ -91,7 +96,7 @@ func (h *handlers) listTriageExclusions(ctx context.Context, req toolRequest) (*
 func (h *handlers) removeTriageExclusion(ctx context.Context, req toolRequest) (*toolResult, error) {
 	var args triageExclusionID
 	if decodeToolArguments(req, &args) != nil || args.ID <= 0 {
-		return toolErrorResult("Expected a positive exclusion ID"), nil
+		return invalidTriageArguments("Expected a positive exclusion ID")
 	}
 	if err := req.confirmUserAction(ctx, fmt.Sprintf("Remove local triage exclusion %d?", args.ID)); err != nil {
 		return confirmationToolError(err)

@@ -22,7 +22,7 @@ func newTriageFeedbackCommand() *cobra.Command {
 	root.PersistentFlags().BoolVar(&asJSON, flagJSON, false, "Output as JSON")
 	for _, op := range []struct{ use, short string }{
 		{"add", "Record a correction for a shared category"},
-		{"list", "Inspect active exclusions and sweep rollbacks"},
+		{cmdUseList, "Inspect active exclusions and sweep rollbacks"},
 		{"remove <id>", "Remove an active exclusion"},
 		{"reconfirm <id>", "Restore a rolled-back exclusion after a sweep"},
 	} {
@@ -31,7 +31,7 @@ func newTriageFeedbackCommand() *cobra.Command {
 		var conversationID int64
 		command := &cobra.Command{Use: op.use, Short: op.short, Args: cobra.NoArgs}
 		switch command.Name() {
-		case "add", "list":
+		case "add", cmdUseList:
 			flags := command.Flags()
 			flags.StringVar(&filter.IdentifierType, "identifier-type", "", "Handle type such as email, phone or signal")
 			flags.StringVar(&filter.Identifier, "identifier", "", "Exact address or handle")
@@ -76,10 +76,10 @@ func newTriageFeedbackCommand() *cobra.Command {
 				}
 				if !asJSON {
 					_, err = fmt.Fprintf(out, "Removed exclusion %d\n", id)
-					return err
+					return wrapError(err, "write exclusion removal confirmation")
 				}
 				result = map[string]int64{"removed_id": id}
-			case "list":
+			case cmdUseList:
 				list, err := client.ListTriageExclusions(ctx, filter)
 				if err != nil {
 					return err

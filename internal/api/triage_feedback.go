@@ -12,9 +12,9 @@ import (
 )
 
 type TriageFeedbackStore interface {
-	RecordTriageFeedbackContext(context.Context, store.TriageFeedbackInput) (*store.TriageFeedback, error)
-	TriageExclusionsContext(context.Context, store.TriageFilter) (*store.TriageExclusions, error)
-	RemoveTriageExclusionContext(context.Context, int64) error
+	RecordTriageFeedbackContext(ctx context.Context, in store.TriageFeedbackInput) (*store.TriageFeedback, error)
+	TriageExclusionsContext(ctx context.Context, filter store.TriageFilter) (*store.TriageExclusions, error)
+	RemoveTriageExclusionContext(ctx context.Context, id int64) error
 }
 
 func (s *Server) registerTriageFeedbackRoutes(api huma.API) {
