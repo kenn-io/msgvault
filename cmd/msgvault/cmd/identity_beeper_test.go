@@ -51,6 +51,11 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	help, err := runIdentityMatchesCLI(ctx, t, "", "link-beeper", "--help")
+	require.NoError(t, err)
+	assert.Contains(t, help, "record a rejection for each withdrawn match")
+	assert.Contains(t, help, "reconnect the same participants through others")
+	assert.Contains(t, help, "review and accept it explicitly")
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -86,11 +91,11 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 	out, err = runIdentityMatchesCLI(ctx, t, "", "link-beeper", "--undo", "--batch", "7", "--dry-run")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"dry_run":true,"undo":true,"batch_id":7}`, <-bodies)
-	assert.Equal(t, "Dry run. No changes written.\nBatch 7 · would remove 2 links and 3 memberships, leave 0 links unchanged\n", out)
+	assert.Equal(t, "Dry run. No changes written.\nBatch 7 · would remove 2 links and 3 memberships, leave 0 links unchanged. Applying the undo would also record rejections for the withdrawn matches, so link-beeper would not re-propose them. Restoring one requires reviewing and accepting it explicitly.\n", out)
 	out, err = runIdentityMatchesCLI(ctx, t, "", "link-beeper", "--undo", "--batch", "7")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"dry_run":false,"undo":true,"batch_id":7}`, <-bodies)
-	assert.Equal(t, "Undid batch 7 · removed 2 links and 3 memberships, left 0 links unchanged\nIdentity revision 42 · cache stale\n", out)
+	assert.Equal(t, "Undid batch 7 · removed 2 links and 3 memberships, left 0 links unchanged. Recorded rejections for the withdrawn matches. link-beeper won't re-propose them. To restore one, review and accept it explicitly.\nIdentity revision 42 · cache stale\n", out)
 	out, err = runIdentityMatchesCLI(ctx, t, "", "link-beeper", "--undo", "--batch", "7", "--dry-run", "--json")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"dry_run":true,"undo":true,"batch_id":7}`, <-bodies)

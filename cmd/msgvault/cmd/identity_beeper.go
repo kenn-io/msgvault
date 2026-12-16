@@ -52,7 +52,7 @@ func newLinkBeeperCommand() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview changes without writing")
 	cmd.Flags().StringVar(&token, "review-token", "", "Apply the batch shown by this preview")
-	cmd.Flags().BoolVar(&undo, "undo", false, "Withdraw links and memberships still owned by a batch")
+	cmd.Flags().BoolVar(&undo, "undo", false, "Withdraw links and memberships still owned by a batch, and record a rejection for each withdrawn match. Later link-beeper runs won't re-propose those matches or reconnect the same participants through others. To restore one, review and accept it explicitly.")
 	cmd.Flags().Int64Var(&batch, "batch", 0, "Batch ID to undo")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print the complete API response")
 	return cmd
@@ -96,9 +96,9 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 	var err error
 	switch {
 	case undo && dryRun:
-		_, err = fmt.Fprintf(w, "Batch %d · would remove %d links and %d memberships, leave %d links unchanged\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+		_, err = fmt.Fprintf(w, "Batch %d · would remove %d links and %d memberships, leave %d links unchanged. Applying the undo would also record rejections for the withdrawn matches, so link-beeper would not re-propose them. Restoring one requires reviewing and accepting it explicitly.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
 	case undo:
-		_, err = fmt.Fprintf(w, "Undid batch %d · removed %d links and %d memberships, left %d links unchanged\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+		_, err = fmt.Fprintf(w, "Undid batch %d · removed %d links and %d memberships, left %d links unchanged. Recorded rejections for the withdrawn matches. link-beeper won't re-propose them. To restore one, review and accept it explicitly.\n", r.BatchID, r.Links, r.Memberships, r.Kept)
 	case r.Links == 0:
 		_, err = fmt.Fprintln(w, "No new links.")
 	case dryRun:
