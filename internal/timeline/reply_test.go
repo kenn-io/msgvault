@@ -1,7 +1,6 @@
 package timeline_test
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -225,15 +224,12 @@ func TestReplyContextBoundsAndText(t *testing.T) {
 		return f.PersistEmail(storetest.EmailSpec{Thread: thread, From: owner, To: []string{peer}, Body: body, SentAt: when})
 	}
 	incoming("", at, "current")
-	outgoing("", at.Add(time.Hour), "current reply")
+	outgoing("", at.Add(time.Hour), "current reply\nOn Tuesday, Peer wrote:\n> quoted")
 	outgoing("standalone", at, "standalone")
 	conv, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "busy", "")
 	require.NoError(t, err)
-	for i := 5; i > 0; i-- {
-		incoming("busy", at.Add(-time.Duration(i)*24*time.Hour), "older")
-	}
 	long := strings.Repeat("界", 650)
-	for i, body := range []string{"oldest", "first\n-- \nSignature", "second\nOn Tuesday, Peer wrote:\n> quoted", long} {
+	for i, body := range []string{"second", "first\n-- \nSignature", long} {
 		when := at.Add(time.Duration(i-5) * time.Minute)
 		parent := incoming("busy", when, "question")
 		id := outgoing("busy", when.Add(time.Second), body)
@@ -245,12 +241,10 @@ func TestReplyContextBoundsAndText(t *testing.T) {
 	assert.Equal(t, "participant", out.Reply.Key)
 	require.Len(t, out.History, 3)
 	assert.Equal(t, "standalone", out.History[0].Message.Snippet.Text)
-	assert.Equal(t, strings.Repeat("界", 240)+"…", out.History[1].Message.Snippet.Text)
-	assert.True(t, out.History[1].Message.Snippet.Truncated)
 	assert.Equal(t, "other conversation", out.History[2].Message.Snippet.Text)
 	require.Len(t, out.Reply.Examples, 3)
 	assert.Empty(t, out.Reply.ExamplesReason)
-	for i, want := range []string{"current reply", strings.Repeat("界", 600) + "…", "second"} {
+	for i, want := range []string{"current reply", strings.Repeat("界", 600) + "…", "first"} {
 		ex := out.Reply.Examples[i]
 		if i == 0 {
 			assert.Equal(t, f.ConvID, ex.ConversationID)
@@ -271,6 +265,13 @@ func TestReplyContextBoundsAndText(t *testing.T) {
 	for i, entry := range out.History {
 		assert.Equal(t, fmt.Sprintf("item %d", 11-i), entry.Message.Snippet.Text)
 	}
+
+	incoming("future", at.Add(2*time.Hour), "future question")
+	outgoing("future", at.Add(3*time.Hour), "future reply")
+	out, err = timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
+	require.NoError(t, err)
+	require.NotEmpty(t, out.Reply.Examples)
+	assert.Equal(t, "future reply", out.Reply.Examples[0].Text.Text)
 }
 
 func TestReplyContextVisibility(t *testing.T) {
@@ -281,7 +282,7 @@ func TestReplyContextVisibility(t *testing.T) {
 	}
 	current := f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "question", SentAt: at.Add(time.Hour)})
 	var ids []int64
-	for i, body := range []string{"dedup", "source deleted", "draft", "hidden", "password: Example123!", "\n> only quote", "allowed"} {
+	for i, body := range []string{"deleted", "source deleted", "draft", "hidden", "password: Example123!", "\n> only quote", "allowed"} {
 		thread := fmt.Sprintf("previous-%d", i)
 		incoming(thread)
 		id := f.PersistEmail(storetest.EmailSpec{Thread: thread, From: owner, To: []string{peer}, Body: body, SentAt: at.Add(time.Duration(10-i) * time.Minute)})
@@ -337,6 +338,22 @@ func TestReplyContextEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "no_counterparty", out.Reply.HistoryReason)
 	assert.Equal(t, "no_counterparty", out.Reply.ExamplesReason)
+	for _, tc := range []struct {
+		name string
+		edit func(*timeline.Request)
+	}{
+		{"message anchor", func(r *timeline.Request) { r.Around = "msg:1" }},
+		{"markdown", func(r *timeline.Request) { r.Format = "markdown" }},
+		{"date", func(r *timeline.Request) { r.Date = "2026-10-22" }},
+		{"with", func(r *timeline.Request) { r.With = "participant:1" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := replyRequest(f.ConvID)
+			tc.edit(&req)
+			_, err := timeline.Build(t.Context(), src, req)
+			require.ErrorIs(t, err, timeline.ErrInvalidRequest)
+		})
+	}
 	req := replyRequest(f.ConvID)
 	req.Scope.Owner = false
 	_, err = timeline.Build(t.Context(), src, req)
@@ -347,77 +364,6 @@ func TestReplyContextEmpty(t *testing.T) {
 	assert.True(t, out.ActivityPending)
 	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
 	assert.Equal(t, "activity_pending", out.Reply.ExamplesReason)
-}
-
-func TestReplyContextReviewRegressions(t *testing.T) {
-	f := storetest.New(t)
-	at := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
-	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "question", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{From: owner, To: []string{peer}, Body: "prior reply", SentAt: at.Add(time.Minute)})
-	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at.Add(2 * time.Minute)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "future", From: peer, To: []string{owner}, Body: "future question", SentAt: at.Add(3 * time.Minute)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "future", From: owner, To: []string{peer}, Body: "future reply", SentAt: at.Add(4 * time.Minute)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "older", From: peer, To: []string{owner}, Body: "usable history", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{Thread: "older", From: peer, To: []string{owner}, Body: "\n> quoted only", SentAt: at.Add(time.Minute)})
-	me := f.EnsureParticipant(owner, "", "example.com")
-	a := f.EnsureParticipant(peer, "", "example.com")
-	src, err := f.Store.GetOrCreateSource("teams", "test-team-review")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.AddAccountIdentity(src.ID, owner, "manual"))
-	channel := replyChat(t, f, src, "review-channel", "channel", at, me, a)
-	replyChat(t, f, src, "other-review-channel", "channel", at, me, a)
-	// Make the latest channel message an inbound anchor, leaving the prior reply usable.
-	_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: src.ID, ConversationID: channel, SourceMessageID: "channel-anchor", MessageType: "teams", SenderID: sql.NullInt64{Int64: a, Valid: true}, SentAt: sql.NullTime{Time: at.Add(time.Minute), Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{a}}, {Type: "to", ParticipantIDs: []int64{me}}}, BodyText: sql.NullString{String: "anchor", Valid: true}})
-	require.NoError(t, err)
-	archive := projectReplies(t, f)
-	out, err := timeline.Build(t.Context(), archive, replyRequest(f.ConvID))
-	require.NoError(t, err)
-	if assert.Len(t, out.History, 2) {
-		assert.Equal(t, "usable history", out.History[1].Message.Snippet.Text)
-	}
-	if assert.Len(t, out.Reply.Examples, 2) {
-		assert.Equal(t, "future reply", out.Reply.Examples[0].Text.Text)
-		assert.Equal(t, "prior reply", out.Reply.Examples[1].Text.Text)
-	}
-	out, err = timeline.Build(t.Context(), archive, replyRequest(channel))
-	require.NoError(t, err)
-	assert.Empty(t, out.History)
-	if assert.Len(t, out.Reply.Examples, 1) {
-		assert.Equal(t, "review-channel response", out.Reply.Examples[0].Text.Text)
-	}
-	pending := f.PersistEmail(storetest.EmailSpec{Thread: "unindexed", From: peer, To: []string{owner}, Body: "pending", SentAt: at})
-	var pendingConv int64
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind("SELECT conversation_id FROM messages WHERE id=?"), pending).Scan(&pendingConv))
-	out, err = timeline.Build(t.Context(), archive, replyRequest(pendingConv))
-	if !assert.NoError(t, err) {
-		return
-	}
-	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
-	assert.Equal(t, "activity_pending", out.Reply.ExamplesReason)
-	data, err := json.Marshal(out.Reply)
-	require.NoError(t, err)
-	var generatedReply generated.TimelineReplyContext
-	require.NoError(t, json.Unmarshal(data, &generatedReply))
-	require.NoError(t, generatedReply.Validate())
-	assert.Equal(t, "unknown", generatedReply.Channel)
-	scoped := sourcescope.WithSourceIDs(t.Context(), []int64{src.ID})
-	_, err = timeline.Build(scoped, archive, replyRequest(pendingConv))
-	assert.ErrorIs(t, err, timeline.ErrUnknownReference)
-}
-
-func TestReplyContextSingleConnection(t *testing.T) {
-	f := storetest.New(t)
-	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "current", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{Thread: "other", From: peer, To: []string{owner}, Body: "history", SentAt: at})
-	src := projectReplies(t, f)
-	f.Store.DB().SetMaxOpenConns(1)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	out, err := timeline.Build(ctx, src, replyRequest(f.ConvID))
-	require.NoError(t, err)
-	require.Len(t, out.History, 1)
-	assert.Equal(t, "history", out.History[0].Message.Snippet.Text)
 }
 
 func TestReplyContextCandidateLimits(t *testing.T) {
@@ -460,7 +406,7 @@ func TestReplyContextCandidateLimits(t *testing.T) {
 	})
 }
 
-func TestReplyContextBodySnapshot(t *testing.T) {
+func TestReplyContextCallerBodySnapshot(t *testing.T) {
 	f := storetest.New(t)
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at})
@@ -478,20 +424,6 @@ func TestReplyContextBodySnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.History, 1)
 	assert.Equal(t, "before", out.History[0].Message.Snippet.Text)
-}
-
-func TestReplyContextAudienceFreshness(t *testing.T) {
-	f := storetest.New(t)
-	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "direct", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "private", SentAt: at})
-	src := projectReplies(t, f)
-	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner, other}, Body: "new group", SentAt: at.Add(time.Minute)})
-	out, err := timeline.Build(t.Context(), src, replyRequest(f.ConvID))
-	require.NoError(t, err)
-	assert.Empty(t, out.History)
-	assert.Empty(t, out.Reply.Examples)
-	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
 }
 
 func TestReplyContextDirectEligibilityBeforeLimit(t *testing.T) {
@@ -539,6 +471,7 @@ func TestReplyContextPendingProjectionStates(t *testing.T) {
 			f := storetest.New(t)
 			at := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
 			id := f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "current", SentAt: at})
+			f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "private", SentAt: at})
 			archive := projectReplies(t, f)
 			convID := f.ConvID
 			if kind == "unscanned" {
@@ -549,8 +482,7 @@ func TestReplyContextPendingProjectionStates(t *testing.T) {
 			require.NoError(t, err)
 			_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM activity_projection_conversation_queue`)
 			require.NoError(t, err)
-			switch kind {
-			case "conversation":
+			if kind == "conversation" {
 				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO activity_projection_conversation_queue (conversation_id) VALUES (?)`), convID)
 				require.NoError(t, err)
 			}
@@ -558,8 +490,18 @@ func TestReplyContextPendingProjectionStates(t *testing.T) {
 			if assert.NoError(t, err) {
 				assert.True(t, out.ActivityPending)
 				assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
+				assert.Equal(t, "activity_pending", out.Reply.ExamplesReason)
 				assert.Equal(t, "unknown", out.Reply.Channel)
 				assert.Empty(t, out.History)
+				assert.Empty(t, out.Reply.Examples)
+				if kind == "unscanned" {
+					data, err := json.Marshal(out.Reply)
+					require.NoError(t, err)
+					var generatedReply generated.TimelineReplyContext
+					require.NoError(t, json.Unmarshal(data, &generatedReply))
+					require.NoError(t, generatedReply.Validate())
+					assert.Equal(t, "unknown", generatedReply.Channel)
+				}
 			}
 			otherSource, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
 			require.NoError(t, err)

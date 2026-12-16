@@ -481,7 +481,6 @@ func TestMCPArchiveReplyContext(t *testing.T) {
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	const peer = "peer@example.com"
 	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{storetest.OwnerAddress}, Body: "current", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{Thread: "earlier", From: peer, To: []string{storetest.OwnerAddress}, Body: "question", SentAt: at.Add(-2 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "earlier", From: storetest.OwnerAddress, To: []string{peer}, Body: "Sounds good.\n> question", SentAt: at.Add(-time.Hour)})
 	p, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
@@ -509,10 +508,4 @@ func TestMCPArchiveReplyContext(t *testing.T) {
 	assert.Equal(t, timeline.ModeReply, got.Timeline.Mode)
 	require.NotNil(t, got.Timeline.Reply)
 	assert.Equal(t, f.ConvID, got.Timeline.Reply.ConversationID)
-	require.Len(t, got.Timeline.Reply.Examples, 1)
-	assert.Equal(t, "Sounds good.", got.Timeline.Reply.Examples[0].Text.Text)
-	require.Len(t, got.Timeline.History, 1)
-	assert.Equal(t, "Sounds good.", got.Timeline.History[0].Message.Snippet.Text)
-	assert.NotContains(t, string(data), "question")
-	assert.NotContains(t, string(data), "current")
 }

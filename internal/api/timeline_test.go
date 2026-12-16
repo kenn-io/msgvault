@@ -170,9 +170,6 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 			{"around=conv:1", true, http.StatusForbidden},
 			{"around=conv:999999", false, http.StatusNotFound},
 			{"around=msg:1", false, http.StatusBadRequest},
-			{"around=conv:1&format=markdown", false, http.StatusBadRequest},
-			{"around=conv:1&date=2026-10-22", false, http.StatusBadRequest},
-			{"around=conv:1&with=participant:1", false, http.StatusBadRequest},
 		} {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?mode=reply&"+tc.query, nil)
 			if tc.delegated {
