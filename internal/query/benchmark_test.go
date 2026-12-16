@@ -35,6 +35,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 	tb.Helper()
 	requirements := require.New(tb)
 	messageCount := chatCount + benchAuxMessageCount
+	participantCount := min(int64(500), messageCount+3)
 
 	tmpDir := tb.TempDir()
 
@@ -52,7 +53,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			   'bench@example.com' AS account_email,
 			   'gmail' AS source_type;
 
-		-- 500 participants across 50 domains
+		-- Up to 500 participants across 50 domains
 		CREATE TABLE bench_domains AS
 		SELECT row_number() OVER () AS idx, domain FROM (VALUES
 			('acme'),('globex'),('initech'),('hooli'),
@@ -77,7 +78,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			d.domain || '.com' AS domain,
 			'User ' || i AS display_name,
 			'' AS phone_number
-		FROM generate_series(1, 500) t(i)
+		FROM generate_series(1, %d) t(i)
 		JOIN bench_domains d ON d.idx = ((i - 1) %% 50) + 1;
 
 		CREATE TABLE bench_participant_identifiers AS
@@ -213,7 +214,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 		SELECT id AS conversation_id, (((id - 200) %% 500) + 1)::BIGINT AS participant_id
 		FROM bench_conversations
 		WHERE id BETWEEN 200 AND 299;
-	`, chatCount, chatCount, chatCount, messageCount)
+	`, participantCount, chatCount, chatCount, chatCount, messageCount)
 
 	_, err = db.ExecContext(tb.Context(), seedSQL)
 	requirements.NoError(err, "seed bench data")

@@ -21,7 +21,7 @@ func TestWriteMixedArchiveBrowserFixture(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	output := os.Getenv("MSGVAULT_MIXED_ARCHIVE_FIXTURE")
-	chatCount := int64(1_000) // Ten messages per conversation for ordinary test runs.
+	chatCount := int64(200) // Two messages per conversation for ordinary test runs.
 	if output != "" {
 		chatCount = benchChatMessageCount
 	}
