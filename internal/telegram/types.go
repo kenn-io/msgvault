@@ -2,7 +2,9 @@
 package telegram
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 
 const SourceType = "telegram"
 const MessageType = "telegram"
+const exportRawFormat = "telegram_export_json"
 
 type Chat struct {
 	ID       int64     `json:"id"`
@@ -77,6 +80,39 @@ type Message struct {
 	PendingMedia        *PendingMedia  `json:"-"`
 	RawPayload          []byte         `json:"-"`
 	RawFormat           string         `json:"-"`
+}
+
+func (m *Message) UnmarshalJSON(data []byte) error {
+	type exportMessage Message
+	var decoded exportMessage
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*m = Message(decoded)
+	m.RawPayload = bytes.Clone(data)
+	m.RawFormat = exportRawFormat
+	return nil
+}
+
+func (m *Message) edited() bool { return m.Edited != "" || m.EditedUnixtime != "" }
+
+// Live sync also supplies edit markers, but only Desktop exports replace text.
+func (m *Message) exportEdit() bool { return m.RawFormat == exportRawFormat && m.edited() }
+
+// Only comparable Unix times prove an edit is older. Legacy rows lack raw JSON.
+func (m *Message) olderThan(raw []byte) bool {
+	incoming, err := strconv.ParseInt(m.EditedUnixtime, 10, 64)
+	if err != nil || incoming <= 0 || len(raw) == 0 {
+		return false
+	}
+	var prior struct {
+		EditedUnixtime string `json:"edited_unixtime"`
+	}
+	if json.Unmarshal(raw, &prior) != nil {
+		return false
+	}
+	stored, err := strconv.ParseInt(prior.EditedUnixtime, 10, 64)
+	return err == nil && stored > incoming
 }
 
 type textEntity struct {

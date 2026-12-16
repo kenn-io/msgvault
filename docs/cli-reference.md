@@ -3503,9 +3503,10 @@ msgvault import-telegram <export-dir>
 | `--no-resume` | `false` | Scan every chat, ignoring the resume checkpoint |
 | `--no-default-identity` | `false` | Skip automatic account identity creation |
 
-Re-importing adds new messages and fills in missing media while keeping archived
-text and edit flags unchanged. An interrupted import resumes after the last
-completed chat if `result.json` stays in the same directory with unchanged contents. See
+Re-importing adds new messages, fills in missing media, and updates messages
+marked as edited. Only additions count toward `--limit`. An interrupted import
+resumes after the last completed chat if `result.json` stays in the same
+directory with unchanged contents. See
 [Telegram imports](usage/text-messages.md#import-telegram) for export and resume
 behavior.
 
