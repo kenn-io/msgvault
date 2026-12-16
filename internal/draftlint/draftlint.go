@@ -13,9 +13,18 @@ type Warning struct {
 	Flag     string `json:"flag,omitempty"`
 	Message  string `json:"message"`
 }
+
+// Thread contains only conclusions from messages visible to the caller.
+type Thread struct {
+	LatestMine, CcOnly, NotAddressed bool
+	Partial                          string
+}
+
 type Input struct {
 	Kind, Channel, Body string
 	To, Cc, Bcc         []string
+	Thread              *Thread
+	Strict, Override    bool
 }
 type Result struct {
 	Warnings []Warning
@@ -31,6 +40,10 @@ func (r Result) Blocking() bool {
 }
 
 const (
+	CodeLatestMessageIsMine   = "latest_message_is_mine"
+	CodeCcOnly                = "cc_only"
+	CodeNotAddressed          = "not_addressed"
+	CodeThreadCheckPartial    = "thread_check_partial"
 	CodeEmptyBody             = "empty_body"
 	CodeUnresolvedPlaceholder = "unresolved_placeholder"
 	CodeRecipientProvenance   = "recipient_provenance"

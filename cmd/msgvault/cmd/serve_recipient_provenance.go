@@ -18,6 +18,10 @@ type draftRecipientAdvisory struct {
 	Warnings                  []draftlint.Warning         `json:"warnings,omitempty"`
 }
 
+func draftGrantCanRead(grant *agentgrant.Grant) bool {
+	return grant.HasPermission(agentgrant.PermissionMessageRead) || grant.HasPermission(agentgrant.PermissionSearchRead)
+}
+
 func (a *storeAPIAdapter) draftRecipientAdvisory(
 	ctx context.Context, messageID, sourceID int64, grant *agentgrant.Grant,
 ) draftRecipientAdvisory {
@@ -27,7 +31,7 @@ func (a *storeAPIAdapter) draftRecipientAdvisory(
 	var readable []int64
 	if grant != nil {
 		unchecked := draftRecipientAdvisory{RecipientProvenanceStatus: "unchecked"}
-		if !grant.HasPermission(agentgrant.PermissionMessageRead) && !grant.HasPermission(agentgrant.PermissionSearchRead) {
+		if !draftGrantCanRead(grant) {
 			return unchecked
 		}
 		sources, err := a.store.ListSourcesContext(ctx, "")

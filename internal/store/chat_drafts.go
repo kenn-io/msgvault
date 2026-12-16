@@ -125,6 +125,15 @@ func (s *Store) resolveChatDraftContext(ctx context.Context, q contextRowQuerier
 func (s *Store) CreateChatDraftContext(
 	ctx context.Context, conversationID, replyToMessageID int64, body string, authorize ChatDraftAuthorizer,
 ) (ChatDraft, error) {
+	return s.CreateChatDraftWithCheckContext(ctx, conversationID, replyToMessageID, body, authorize, nil)
+}
+
+// CreateChatDraftWithCheckContext runs check after authorizing the destination
+// and reply target. Reads through the supplied context share the insert's snapshot.
+func (s *Store) CreateChatDraftWithCheckContext(
+	ctx context.Context, conversationID, replyToMessageID int64, body string, authorize ChatDraftAuthorizer,
+	check func(context.Context, int64) error,
+) (ChatDraft, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return ChatDraft{}, fmt.Errorf("generate chat draft ID: %w", err)
@@ -135,6 +144,11 @@ func (s *Store) CreateChatDraftContext(
 		destination, err := s.resolveChatDraftContext(ctx, tx, conversationID, replyToMessageID, authorize)
 		if err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(WithReadSnapshotReaderContext(ctx, s.db.DB, tx.callerTransaction()), destination.SourceID); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 			INSERT INTO chat_drafts (

@@ -361,6 +361,12 @@ func TestDraftToolLintFlagsPassed(t *testing.T) {
 			if command == "draft-reply" || command == "draft-forward" {
 				args["message_id"] = 7
 			}
+			if command == "draft-reply" || command == "draft-compose" {
+				args["override_reply_gates"] = true
+			}
+			if command == "draft-compose" {
+				args["conversation"], args["reply_to"] = 1, 2
+			}
 			if command == "draft-edit" {
 				args["draft_id"] = "d1"
 				args["revision"] = 1
@@ -372,6 +378,17 @@ func TestDraftToolLintFlagsPassed(t *testing.T) {
 			require.False(result.IsError)
 			assert.Equal([]string{"true"}, runner.request.Flags["strict"])
 			assert.Equal([]string{"true"}, runner.request.Flags["validate-only"])
+			if command == "draft-reply" || command == "draft-compose" {
+				assert.Equal([]string{"true"}, runner.request.Flags["override-reply-gates"])
+			}
+			if command == "draft-compose" {
+				result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolDraftCompose, Arguments: map[string]any{
+					"source_id": 1, "to": []string{"peer@example.test"}, "body": "Thanks", "override_reply_gates": false, "validate_only": true,
+				}})
+				require.NoError(err)
+				require.False(result.IsError)
+				assert.NotContains(runner.request.Flags, "override-reply-gates")
+			}
 		})
 	}
 }

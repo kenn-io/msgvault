@@ -142,6 +142,44 @@ func TestTeamsColdRosterSeedsRawLookup(t *testing.T) {
 	assertions.Zero(calls.Load())
 }
 
+func TestDraftThreadTeamsIdentityLookupRecovery(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "owner@example.test")
+	require.NoError(t, err)
+	room, err := st.EnsureConversationWithType(src.ID, "chat", "direct_chat", "Chat")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "chat", conversationpolicy.Full))
+	require.NoError(t, st.AddAccountIdentity(src.ID, src.Identifier, "manual"))
+	// The mailbox already has a participant, but Graph returns no mail for the sender.
+	owner, err := st.EnsureParticipantContext(ctx, src.Identifier, "Owner", "example.test")
+	require.NoError(t, err)
+	imp := &Importer{store: st, res: newParticipantResolver(st, &fakeUserLookup{})}
+	msg := lookupMessage("1")
+	msg.Mentions, msg.Reactions = nil, nil
+	sum := &ImportSummary{}
+	target, _, err := imp.persistMessage(ctx, room, src.ID, chatSourceMessageID("chat", msg.ID), msg, ImportOptions{}, sum, nil)
+	require.NoError(t, err)
+	require.Zero(t, sum.Errors)
+	sender, err := st.GetMessageRelationTarget(ctx, target)
+	require.NoError(t, err)
+	require.True(t, sender.SenderID.Valid)
+	require.NotEqual(t, owner, sender.SenderID.Int64)
+	facts, err := st.DraftThreadFactsContext(ctx, src.ID, room, target, nil)
+	require.NoError(t, err)
+	assert.Equal(t, store.DraftThreadFacts{MissingIdentity: true}, facts)
+
+	// A fresh lookup can bind the same object ID without reimporting the message.
+	user := msg.From.User
+	fresh := newParticipantResolver(st, &fakeUserLookup{mail: map[string]string{user.ID: src.Identifier}})
+	resolved, err := fresh.resolve(ctx, user, room)
+	require.NoError(t, err)
+	require.Equal(t, owner, resolved)
+	facts, err = st.DraftThreadFactsContext(ctx, src.ID, room, target, nil)
+	require.NoError(t, err)
+	assert.Equal(t, store.DraftThreadFacts{LatestMine: true}, facts)
+}
+
 func TestTeamsNegativeLookupMemoExpiresWithResolver(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {

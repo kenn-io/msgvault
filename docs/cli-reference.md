@@ -752,8 +752,20 @@ and `draft-edit`) accept these options:
 | `--validate-only` | Return the computed recipients and lint without provider or store writes. |
 
 Validation returns `status: "validated"` and a `valid` boolean; an invalid
-draft still exits successfully. `--strict` has no additional effect during
-validation.
+draft still exits successfully. With `--strict`, a partial thread check makes
+the preview invalid.
+
+For `draft-reply` and local chat `draft-compose --conversation N --reply-to M`,
+`--strict` blocks replies when the newest message is yours, you were only
+copied on the email, or a group message neither mentions you nor replies to
+you. Use `--override-reply-gates` to keep those findings as warnings. This
+flag requires a reply parent.
+
+If the grant cannot verify the newest message, `--strict` refuses the write
+even with the override. The error names the part it could not check without
+revealing whether any messages were hidden. Omit `--strict` to check visible
+messages and save the draft with a `thread_check_partial` warning.
+
 See [draft lint and validation](usage/chat.md#draft-lint-and-validation) for
 warning codes and permission rules.
 
