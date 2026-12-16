@@ -173,7 +173,7 @@ Examples:
 func imapConnectionTestError(err error, implicitTLS bool) error {
 	err = fmt.Errorf("connection test failed: %w", err)
 	if recordErr, ok := errors.AsType[tls.RecordHeaderError](err); implicitTLS && ok && recordErr.Conn != nil {
-		return withHint(err, "check that the Security choice and port match your mail server's settings")
+		return withHint(err, "check that the Security choice (--starttls or --no-tls on the CLI) and port match your mail server's settings")
 	}
 	return err
 }
