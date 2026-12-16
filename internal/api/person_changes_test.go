@@ -105,6 +105,14 @@ func TestPersonChangesRejectsInvalidParameters(t *testing.T) {
 	missing := "1." + base64.RawURLEncoding.EncodeToString([]byte(`{"a":"`+uid+`"}`))
 	valid := getPersonChanges(t, srv, "").NextCursor
 	for _, tc := range []struct{ query, code string }{
+		{"start=now&cursor=%ZZ", "invalid_query"},
+		{"cursor=%ZZ", "invalid_query"},
+		{"start=%ZZ", "invalid_query"},
+		{"limit=%ZZ", "invalid_query"},
+		{"cursor=&cursor=" + valid, "invalid_cursor"},
+		{"cursor=" + valid + "%0A", "invalid_cursor"},
+		// IB decodes to a trailing JSON space like IA, but has nonzero padding bits.
+		{"cursor=" + valid + "IB", "invalid_cursor"},
 		{"cursor=bad", "invalid_cursor"},
 		{"cursor=1.!", "invalid_cursor"},
 		{"cursor=2." + valid[2:], "invalid_cursor"},

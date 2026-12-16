@@ -232,8 +232,9 @@ func decodePersonChangesCursor(raw string) (personChangesCursor, error) {
 	}
 	var position personChangesCursor
 	data, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || json.Unmarshal(data, &position) != nil ||
-		position.Sequence == nil || *position.Sequence < 0 || position.Archive == "" {
+	if err != nil || base64.RawURLEncoding.EncodeToString(data) != encoded ||
+		json.Unmarshal(data, &position) != nil || position.Sequence == nil ||
+		*position.Sequence < 0 || position.Archive == "" {
 		return personChangesCursor{}, changesCursorError("is not a cursor this API issued")
 	}
 	return position, nil

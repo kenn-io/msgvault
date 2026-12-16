@@ -34,6 +34,10 @@ func TestPersonChangesReplay(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.Store.UnlinkParticipants(a, b)
 	require.NoError(t, err)
+	afterUnlink, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{a, b}, afterUnlink.ParticipantIDs)
+
 	// Neither this unlink (no enrichment consent) nor a projection-only
 	// note write changes the person record.
 	_, err = f.Store.AppendPersonNoteContext(ctx, store.PersonNoteAppendInput{

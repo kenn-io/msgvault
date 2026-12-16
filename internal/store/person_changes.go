@@ -63,9 +63,7 @@ func seedPersonChangesTx(ctx context.Context, tx *loggedTx) error {
 		INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind)
 		SELECT c.sequence + ROW_NUMBER() OVER (ORDER BY p.id), p.id, p.vcard_uid, 'created'
 		FROM persons p CROSS JOIN person_change_clock c
-		WHERE c.singleton = TRUE AND NOT EXISTS (
-			SELECT 1 FROM person_changes ch WHERE ch.person_id = p.id
-		)`); err != nil {
+		WHERE c.singleton = TRUE AND p.id NOT IN (SELECT person_id FROM person_changes)`); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -14,10 +15,19 @@ type PersonChangesResponse struct {
 }
 
 func (s *Server) handlePersonChanges(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
+	// URL.Query silently drops malformed parameters, which could move the feed position.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		s.rejectBadParam(w, newParamError("query", "Invalid query parameters"))
+		return
+	}
 	startNow := query.Has("start")
 	if startNow && (len(query["start"]) != 1 || query.Get("start") != "now" || query.Has("cursor")) {
 		s.rejectBadParam(w, newParamError("start", "Use start=now without a cursor"))
+		return
+	}
+	if len(query["cursor"]) > 1 {
+		s.rejectBadParam(w, changesCursorError("must be given once"))
 		return
 	}
 	limit, err := changesPageSize(r)
