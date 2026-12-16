@@ -69,7 +69,7 @@ func TestExportReaderChatsBeforeLeftChats(t *testing.T) {
 	assert.Equal(t, []string{"user1", "user2"}, peers)
 }
 
-func TestExportReaderLegacyTextArray(t *testing.T) {
+func TestExportReaderLegacyTextArrayAndRawPayload(t *testing.T) {
 	root := t.TempDir()
 	const raw = `{"id":1, "type":"message","date_unixtime":"1","text":["see ",{"type":"bold","text":"example"}," today"],"extra":true}`
 	writeChatExport(t, root, raw)
@@ -79,7 +79,7 @@ func TestExportReaderLegacyTextArray(t *testing.T) {
 	require.NoError(t, reader.Chats(t.Context(), func(chat *Chat) error {
 		require.Len(t, chat.Messages, 1)
 		assert.Equal(t, "see example today", chat.Messages[0].Text)
-		assert.Equal(t, raw, string(chat.Messages[0].RawPayload))
+		assert.Equal(t, []byte(raw), chat.Messages[0].RawPayload)
 		assert.Equal(t, exportRawFormat, chat.Messages[0].RawFormat)
 		return nil
 	}))

@@ -759,8 +759,6 @@ name when that name is non-empty.
 
 If an import is interrupted, rerunning it resumes after the last completed chat
 as long as `result.json` is in the same directory and its contents have not changed.
-Imports paused before edit support restart from the first chat so msgvault
-can check earlier chats for edits.
 Pass `--no-resume` to scan every chat again, or `--limit N`
 to cap how many messages one run adds.
 

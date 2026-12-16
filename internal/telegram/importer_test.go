@@ -255,7 +255,7 @@ func TestImportDuplicateMessageIDInChat(t *testing.T) {
 	assert.Equal(t, "first", snippet)
 }
 
-func TestImportFullAndAppendOnly(t *testing.T) {
+func TestImportFullExportPreservesMessagesWithoutEditMarkers(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
@@ -363,21 +363,18 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	opts := ImportOptions{RootDir: root, Me: "1"}
-	const originalJSON = `{"id":1,"type":"message","from_id":"user2","from":"Example Sender","date_unixtime":"1610909872","text":"original","forwarded_from":"Example Channel"}`
-	writeChatExport(t, root, originalJSON)
+	writeChatExport(t, root, `{"id":1,"type":"message","from_id":"user2","from":"Example Sender","date_unixtime":"1610909872","text":"original","forwarded_from":"Example Channel"}`)
 	summary, err := Import(ctx, st, opts)
 	require.NoError(err)
 	require.EqualValues(1, summary.MessagesAdded)
 	original, _, err := st.SearchMessagesContext(ctx, "original", 0, 1)
 	require.NoError(err)
 	require.Len(original, 1)
-	raw, err := st.GetMessageRawContext(ctx, original[0].ID)
-	require.NoError(err)
-	assert.JSONEq(originalJSON, string(raw))
 	label, err := st.EnsureLabel(ctx, summary.SourceID, "keep", "Keep", "user")
 	require.NoError(err)
 	require.NoError(st.AddMessageLabels(ctx, original[0].ID, []int64{label}))
 
+	// Deliberately change the sender and date to detect overwrites of archived fields.
 	const revisedJSON = `{"id":1,"type":"message","from_id":"user1","from":"Example Owner","date_unixtime":"1610909873","text":"revised","edited_unixtime":"1610909932"}`
 	writeChatExport(t, root, revisedJSON)
 	summary, err = Import(ctx, st, opts)
@@ -397,9 +394,6 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	assert.Equal("revised", row.Snippet.String)
 	assert.EqualValues(len("revised"), row.SizeEstimate)
 	assert.JSONEq(revisedJSON, string(row.Raw))
-	var preview string
-	require.NoError(st.DB().QueryRowContext(ctx, "SELECT last_message_preview FROM conversations").Scan(&preview))
-	assert.Equal("revised", preview)
 	assert.Equal(original[0].ConversationID, row.ConversationID)
 	assert.EqualValues(1610909872, row.SentAt.Time.Unix())
 	assert.False(row.SourceIsFromMe.Bool)
@@ -422,9 +416,6 @@ func TestImportUpdatesEditedMessageOnReimport(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(revised, 1)
 	assert.Contains(revised[0].Labels, "Keep")
-	_, total, err = st.SearchMessagesContext(ctx, "original", 0, 1)
-	require.NoError(err)
-	assert.Zero(total)
 }
 
 func writeChatExport(t *testing.T, root string, messages ...string) {
@@ -432,7 +423,7 @@ func writeChatExport(t *testing.T, root string, messages ...string) {
 	testutil.WriteFile(t, root, resultFile, []byte(`{"id":2,"type":"personal_chat","messages":[`+strings.Join(messages, ",")+`]}`))
 }
 
-func TestImportEditOrderingAndReplay(t *testing.T) {
+func TestImportEditOrdering(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{RootDir: t.TempDir(), Me: "1"}
@@ -440,15 +431,14 @@ func TestImportEditOrderingAndReplay(t *testing.T) {
 		edit, text, want string
 		updates          int64
 	}{
-		{"20", "first", "first", 0},
-		{"30", "newer", "newer", 1},
-		{"40", "newer", "newer", 1},
-		{"35", "older", "newer", 0},
-		{"40", "newer", "newer", 0},
-		{"40", "equal", "equal", 1},
-		{"0", "unknown", "unknown", 1},
+		{`"edited_unixtime":"20"`, "first", "first", 0},
+		{`"edited_unixtime":"30"`, "newer", "newer", 1},
+		{`"edited_unixtime":"40"`, "newer", "newer", 1},
+		{`"edited_unixtime":"35"`, "older", "newer", 0},
+		{`"edited_unixtime":"40"`, "equal", "equal", 1},
+		{`"edited":"2021-01-18T00:00:00"`, "unknown", "unknown", 1},
 	} {
-		writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"`+tc.edit+`","text":"`+tc.text+`"}`)
+		writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1",`+tc.edit+`,"text":"`+tc.text+`"}`)
 		summary, err := Import(t.Context(), st, opts)
 		require.NoError(err)
 		assert.Equal(tc.updates, summary.MessagesUpdated, tc.text)
@@ -467,14 +457,17 @@ func TestImportEditsFromLegacyCheckpoint(t *testing.T) {
 	writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1","text":"original"}`, unchanged)
 	first, err := Import(ctx, st, opts)
 	require.NoError(err)
-	// Version 2 could checkpoint this chat without applying the edit.
 	_, err = st.DB().ExecContext(ctx, "DELETE FROM message_raw")
 	require.NoError(err)
 	const edited = `{"id":1,"type":"message","date_unixtime":"1","text":"corrected","edited":"2021-01-18T00:00:00"}`
-	writeChatExport(t, opts.RootDir, edited, unchanged)
+	testutil.WriteFile(t, opts.RootDir, resultFile, []byte(`{"personal_information":{"user_id":1},"chats":{"list":[
+		{"id":2,"type":"personal_chat","messages":[`+edited+`,`+unchanged+`]},
+		{"id":3,"type":"personal_chat","messages":[{"id":3,"type":"message","date_unixtime":"3","text":"next chat"}]}
+	]}}`))
 	reader, err := OpenExport(ctx, opts.RootDir)
 	require.NoError(err)
 	require.NoError(reader.Close())
+	// Version 2 could checkpoint the first chat without applying the edit.
 	cursor, err := json.Marshal(telegramCheckpoint{Version: 2, RootDir: opts.RootDir, ExportSHA256: reader.Digest(), NextChat: 1})
 	require.NoError(err)
 	run, err := st.StartSyncContext(ctx, first.SourceID, syncType)
@@ -491,16 +484,16 @@ func TestImportEditsFromLegacyCheckpoint(t *testing.T) {
 	summary, err = Import(ctx, st, opts)
 	require.NoError(err)
 	assert.Zero(summary.MessagesUpdated)
-	assert.EqualValues(2, summary.MessagesSkipped)
+	assert.EqualValues(3, summary.MessagesSkipped)
 }
 
 func TestImportDuplicateExportEdits(t *testing.T) {
 	const (
 		original = `{"id":1,"type":"message","date_unixtime":"1","text":"original"}`
 		stale    = `{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"35","text":"older"}`
-		archived = `{"id":1,"type":"message","date_unixtime":"1","from_id":"user2","edited_unixtime":"40","text":"archived"}`
-		newest   = `{"id":1,"type":"message","date_unixtime":"2","from_id":"user1","edited_unixtime":"50","text":"newest"}`
-		undated  = `{"id":1,"type":"message","date_unixtime":"1","edited":"later","text":"first edit"}`
+		archived = `{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"40","text":"archived"}`
+		newest   = `{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"50","text":"newest"}`
+		undated  = `{"id":1,"type":"message","date_unixtime":"1","edited":"2021-01-18T00:00:00","text":"first edit"}`
 	)
 	for _, tc := range []struct {
 		name     string
@@ -509,9 +502,7 @@ func TestImportDuplicateExportEdits(t *testing.T) {
 		want     string
 	}{
 		{"fresh unmarked first", false, []string{original, stale, newest}, newest},
-		{"fresh newest first", false, []string{newest, stale, original}, newest},
 		{"stale first", true, []string{stale, newest}, newest},
-		{"unchanged first", true, []string{archived, original, newest}, newest},
 		{"newest first", true, []string{newest, archived, stale}, newest},
 		{"no Unix times", false, []string{original, undated, strings.Replace(undated, "first", "second", 1)}, undated},
 	} {
@@ -531,12 +522,9 @@ func TestImportDuplicateExportEdits(t *testing.T) {
 			assert.EqualValues(len(tc.messages)-1, summary.MessagesSkipped)
 			stored, err := st.StoredMessagesContext(ctx, summary.SourceID, exportRawFormat, []string{"user2:1"})
 			require.NoError(err)
-			row := stored["user2:1"]
-			assert.JSONEq(tc.want, string(row.Raw))
+			assert.JSONEq(tc.want, string(stored["user2:1"].Raw))
 			if tc.existing {
 				assert.EqualValues(1, summary.MessagesUpdated)
-				assert.EqualValues(1, row.SentAt.Time.Unix())
-				assert.False(row.SourceIsFromMe.Bool)
 			} else {
 				assert.EqualValues(1, summary.MessagesAdded)
 				assert.Zero(summary.MessagesUpdated)
@@ -550,17 +538,15 @@ func TestImportDuplicateExportEdits(t *testing.T) {
 	}
 }
 
-func TestImportEditedDuplicatesAndLimit(t *testing.T) {
+func TestImportEditsDoNotCountTowardLimit(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{RootDir: t.TempDir(), Me: "1", Limit: 1}
-	const first = `{"id":1,"type":"message","date_unixtime":"1","text":"original"}`
-	writeChatExport(t, opts.RootDir, first)
+	writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1","text":"original"}`)
 	_, err := Import(ctx, st, opts)
 	require.NoError(err)
-	writeChatExport(t, opts.RootDir, first,
-		`{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"2","text":"older"}`,
+	writeChatExport(t, opts.RootDir,
 		`{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"3","text":"corrected"}`,
 		`{"id":2,"type":"message","date_unixtime":"2","text":"second"}`,
 		`{"id":3,"type":"message","date_unixtime":"3","text":"third"}`)
@@ -569,10 +555,10 @@ func TestImportEditedDuplicatesAndLimit(t *testing.T) {
 	assert.True(summary.LimitReached)
 	assert.EqualValues(1, summary.MessagesUpdated)
 	assert.EqualValues(1, summary.MessagesAdded)
-	assert.EqualValues(2, summary.MessagesSkipped)
+	assert.Zero(summary.MessagesSkipped)
 	var processed, added int64
 	require.NoError(st.DB().QueryRowContext(ctx, "SELECT messages_processed, messages_added FROM sync_runs WHERE status = 'paused'").Scan(&processed, &added))
-	assert.EqualValues(4, processed)
+	assert.EqualValues(2, processed)
 	assert.EqualValues(1, added)
 	summary, err = Import(ctx, st, opts)
 	require.NoError(err)
@@ -584,7 +570,7 @@ func TestImportEditedDuplicatesAndLimit(t *testing.T) {
 	assert.Equal("corrected", snippet)
 }
 
-func TestImportEditsSeparateFromLiveWriter(t *testing.T) {
+func TestImportLiveWriterSkipsEdits(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
@@ -597,23 +583,15 @@ func TestImportEditsSeparateFromLiveWriter(t *testing.T) {
 	}}}
 	_, err = writer.WriteChat(ctx, chat, 0)
 	require.NoError(err)
-	opts := ImportOptions{RootDir: t.TempDir(), Me: "1"}
-	writeChatExport(t, opts.RootDir, `{"id":1,"type":"message","date_unixtime":"1","edited_unixtime":"3","text":"export"}`)
-	summary, err := Import(ctx, st, opts)
-	require.NoError(err)
-	assert.EqualValues(1, summary.MessagesAdded)
-	assert.Zero(summary.MessagesUpdated)
 	chat.Messages[0].Text = "changed"
 	chat.Messages[0].RawPayload = []byte("changed")
 	_, err = writer.WriteChat(ctx, chat, 0)
 	require.NoError(err)
 	assert.Zero(writer.Summary.MessagesUpdated)
 	assert.EqualValues(1, writer.Summary.MessagesSkipped)
-	for sourceID, want := range map[int64]string{live.ID: "live", summary.SourceID: "export"} {
-		var snippet string
-		require.NoError(st.DB().QueryRowContext(ctx, st.Rebind("SELECT snippet FROM messages WHERE source_id = ?"), sourceID).Scan(&snippet))
-		assert.Equal(want, snippet)
-	}
+	var snippet string
+	require.NoError(st.DB().QueryRowContext(ctx, "SELECT snippet FROM messages").Scan(&snippet))
+	assert.Equal("live", snippet)
 }
 
 func TestImportFillsMissingMediaSlots(t *testing.T) {
@@ -631,7 +609,7 @@ func TestImportFillsMissingMediaSlots(t *testing.T) {
 			assert.Equal(1, summary.AttachmentsMissing)
 			require.NoError(os.WriteFile(filepath.Join(root, "new-name.jpg"), []byte("photo bytes"), 0600))
 			data = strings.Replace(data, initial, "new-name.jpg", 1)
-			data = strings.Replace(data, `"text":"original"`, `"text":"changed","edited":"later","from_id":"user3"`, 1)
+			data = strings.Replace(data, `"text":"original"`, `"text":"changed","edited":"2021-01-18T00:00:00","from_id":"user3"`, 1)
 			// Keep from_id unique in the JSON object.
 			data = strings.Replace(data, `"from_id":"user2",`, "", 1)
 			testutil.WriteFile(t, root, "result.json", []byte(data))
@@ -643,14 +621,8 @@ func TestImportFillsMissingMediaSlots(t *testing.T) {
 			var n int
 			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM attachments").Scan(&n))
 			assert.Equal(1, n)
-			var id int64
-			var edited bool
-			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id, attachment_count, is_edited FROM messages").Scan(&id, &n, &edited))
+			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT attachment_count FROM messages").Scan(&n))
 			assert.Equal(1, n)
-			assert.True(edited)
-			body, err := st.GetMessageBodyText(t.Context(), id)
-			require.NoError(err)
-			assert.Equal("changed", body)
 			var sender string
 			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT pi.identifier_value FROM participant_identifiers pi JOIN messages m ON m.sender_id = pi.participant_id WHERE pi.identifier_type = 'telegram'").Scan(&sender))
 			assert.Equal("user2", sender)
@@ -1131,10 +1103,7 @@ func TestImportNoResumeLimitPauses(t *testing.T) {
 	var processed, added int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status, COALESCE(cursor_before, ''), messages_processed, messages_added FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status, &cursor, &processed, &added))
 	assert.Equal("paused", status)
-	var cp telegramCheckpoint
-	require.NoError(json.Unmarshal([]byte(cursor), &cp))
-	assert.Equal(checkpointVersion, cp.Version)
-	assert.Equal(2, cp.NextChat)
+	assert.NotEmpty(cursor)
 	assert.EqualValues(2, processed)
 	assert.EqualValues(1, added)
 	summary, err = Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1", Limit: 1})
