@@ -13,12 +13,14 @@
     onaction?: () => void;
     /** Text actions in place of the single action, left to right at the right of the sentence. */
     actions?: { label: string; onclick: () => void; disabled?: boolean }[];
+    /** Sets the Details label and text on the sentence's left edge, quieter than the action, the chevron after the label. */
+    flushDetails?: boolean;
   }
 
-  let { tone = 'error', message, children = undefined, details = undefined, actionLabel = undefined, onaction = undefined, actions = undefined }: Props = $props();
+  let { tone = 'error', message, children = undefined, details = undefined, actionLabel = undefined, onaction = undefined, actions = undefined, flushDetails = false }: Props = $props();
 </script>
 
-<div class="inline-notice">
+<div class="inline-notice" class:flush-details={flushDetails}>
   <Notice {tone} {actionLabel} {onaction}>
     {#if actions?.length}
       <div class="inline-notice__lead"><p>{message}</p><span>{#each actions as action (action.label)}<button class="kit-control-states" type="button" disabled={action.disabled} onclick={action.onclick}>{action.label}</button>{/each}</span></div>
@@ -51,6 +53,12 @@
   .inline-notice__lead button:hover:not(:disabled) { text-decoration: underline; }
   .inline-notice__lead button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
   .inline-notice :global(.kit-disclosure .kit-disclosure__summary.kit-disclosure__summary) { font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
+  /* Flush Details: the label starts where the sentence does, regular weight in the sentence's color, with the chevron after it, and the text opens on the same edge. */
+  .inline-notice.flush-details :global(.kit-disclosure--plain > .kit-disclosure__summary) { justify-content: flex-start; gap: var(--space-2); color: var(--text-secondary); font-weight: 400; }
+  .inline-notice.flush-details :global(.kit-disclosure--plain > .kit-disclosure__summary:hover) { color: var(--text-primary); text-decoration: underline; }
+  .inline-notice.flush-details :global(.kit-disclosure__title) { flex: none; }
+  .inline-notice.flush-details :global(.kit-disclosure__chevron) { order: 1; }
+  .inline-notice.flush-details :global(.kit-disclosure--plain > .kit-disclosure__content) { padding-left: 0; }
   @media (hover: none), (pointer: coarse) {
     :global(.touch-controls) .inline-notice { --control-h: 44px; }
   }

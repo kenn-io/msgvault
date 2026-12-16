@@ -443,10 +443,10 @@
   {#if awaitingState === 'awaiting'}<p role="status">Awaiting accepted sync run…</p>{:else if awaitingState === 'not_observed'}<div class="notice" role="status"><span>The sync was requested, but it hasn't started yet.</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
   {#if triggerError}{@render syncErrorNotice()}{/if}
   {#if mailFileImport.state === 'running'}<InlineNotice tone="info" message={`Importing ${mailFileImport.fileName}… a large file can take a while`} actionLabel="Cancel" onaction={() => void mailFileImport.cancel(client)} />
-  {:else if mailFileImport.state === 'stopping'}<InlineNotice tone="info" message={`Stopping ${mailFileImport.fileName}…`} />
+  {:else if mailFileImport.state === 'stopping'}<InlineNotice tone="info" message={`Stopping ${mailFileImport.fileName}…`} actions={[{ label: 'Cancel', onclick: () => {}, disabled: true }]} />
   {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message={importSummary(mailFileImport.output)!} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />
   {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
-  {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${mailFileImport.fileName}. Import it again to resume.`} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
+  {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${mailFileImport.fileName}. Import it again to resume.`} details={importDetails} flushDetails actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
   {#if initialLoading}<p class="muted" role="status">Loading…</p>
   {:else if sources.length === 0 && contacts.length === 0}
     {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog {client} inline onchoose={openAddSource} {onOpenSettings} />{/if}

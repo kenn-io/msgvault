@@ -150,6 +150,8 @@ describe('SourcesWorkspace', () => {
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
       await screen.findByText('Stopping a.mbox…');
+      // The action stays in place, disabled, so the notice keeps its height while stopping.
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
       await waitFor(() => expect(cancelled).toHaveLength(2), { timeout: 3000 });
       expect(runId).toEqual(expect.stringMatching(/.+/));
       expect(cancelled).toEqual([runId, runId]);
@@ -158,6 +160,7 @@ describe('SourcesWorkspace', () => {
       expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
       finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'failed', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
+      expect(document.querySelector('.inline-notice.flush-details')).not.toBeNull();
       await fireEvent.click(screen.getByText('Details'));
       screen.getByText(/Skipped folder: Deleted Items/);
       screen.getByText(/Skipped attachment warning/);
