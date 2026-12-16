@@ -1056,6 +1056,37 @@ func TestBeeperGhostLinksUndoAfterManualUnlink(t *testing.T) {
 	assert.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
 }
 
+func TestBeeperGhostLinksUndoPreservesIndependentCardDAVBinding(t *testing.T) {
+	s, account, book := newCardDAVResourceStore(t)
+	a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+	b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
+	recordGhostEmail(t, s, a, "old@example.test")
+	card := remoteResource(book.CanonicalURL+"old.vcf", "old", "Old", "old@example.test", "one")
+	applyParticipantBindingCards(t, s, account, book, card)
+	person := bindingCardPerson(t, s, book, card.Href)
+	require.Equal(t, []int64{a.id}, person.ParticipantIDs)
+
+	// CardDAV retains an existing binding when it cannot decode the updated
+	// email. This happens before any Beeper link can support the binding.
+	card.RemoteETag, card.SemanticHash = "two", "unreadable"
+	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:old\r\nFN:Old\r\nEMAIL;CHARSET=NO-SUCH-CHARSET:old@example.test\r\nEND:VCARD\r\n")
+	applyParticipantBindingCards(t, s, account, book, card)
+	require.True(t, bindingOwned(t, s, a.id))
+	reconcile, err := s.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{DryRun: true})
+	require.NoError(t, err)
+	require.Zero(t, reconcile.ParticipantsUnbound)
+
+	batch := ghostApply(t, s)
+	require.Equal(t, 1, batch.Memberships)
+	require.ElementsMatch(t, []int64{a.id, b.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
+	undo := ghostUndo(t, s, batch)
+	assert.Equal(t, 1, undo.Links)
+	assert.Equal(t, 1, undo.Memberships)
+	got, err := s.GetPersonContext(t.Context(), person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.id}, got.ParticipantIDs)
+}
+
 func TestBeeperGhostLinksUndoMovedCard(t *testing.T) {
 	for _, tc := range []struct {
 		name                            string

@@ -704,8 +704,10 @@ func (s *Store) decideIdentityMatchCandidateContext(
 			return err
 		}
 		var err error
-		candidate, before, err = s.decideIdentityMatchCandidateTx(ctx, tx, candidateID, state, decidedBy, notes, reviewToken)
-		return err
+		if candidate, before, err = s.decideIdentityMatchCandidateTx(ctx, tx, candidateID, state, decidedBy, notes, reviewToken); err != nil {
+			return err
+		}
+		return s.retireRejectedGhostMembersTx(ctx, tx, before, state)
 	})
 	return candidate, before, err
 }

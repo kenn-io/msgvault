@@ -139,6 +139,14 @@ func (r *BeeperGhostLinkResult) skip(network, reason string) {
 	r.Skipped = append(r.Skipped, BeeperGhostSkip{Network: network, Reason: reason, Count: 1})
 }
 
+// keep records a link that undo left in place. A link already gone is not one.
+func (r *BeeperGhostLinkResult) keep(reason string) {
+	r.skip("", reason)
+	if reason != "already_gone" {
+		r.Kept++
+	}
+}
+
 func ghostBindings(ctx context.Context, tx *loggedTx) (map[int64]int64, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT participant_id,person_id FROM person_participants")
 	if err != nil {

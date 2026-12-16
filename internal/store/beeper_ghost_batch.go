@@ -215,8 +215,7 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			}
 			reason = "other_evidence"
 		}
-		result.Kept++
-		result.skip("", reason)
+		result.keep(reason)
 	}
 	if err := s.releaseGhostMembersTx(ctx, tx, result, remaining, split, dryRun); err != nil || dryRun {
 		return err
@@ -251,6 +250,30 @@ func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, component m
 		return err
 	}
 	return execInChunksContext(ctx, tx, ids, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)")
+}
+
+// A reviewed rejection that actually splits a link keeps the assignments, as a
+// manual unlink does. Batch undo decides through decideIdentityMatchCandidateTx
+// directly and releases its members itself, so it never reaches this.
+func (s *Store) retireRejectedGhostMembersTx(ctx context.Context, tx *loggedTx, before *IdentityMatchCandidate, state IdentityMatchState) error {
+	if before.State != IdentityMatchStateAccepted || state != IdentityMatchStateRejected ||
+		before.LeftKind != IdentityMatchParticipant || before.RightKind != IdentityMatchParticipant {
+		return nil
+	}
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, before.LeftID, before.RightID)
+	if err != nil {
+		return err
+	}
+	left := componentOf(before.LeftID, edges)
+	if _, joined := left[before.RightID]; joined {
+		return nil
+	}
+	for _, component := range []map[int64]struct{}{left, componentOf(before.RightID, edges)} {
+		if err := retireUnlinkedGhostMembersTx(ctx, tx, component); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split map[int64]bool, dryRun bool) error {

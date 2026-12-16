@@ -96,41 +96,20 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	bindings := map[int64]cardDAVParticipantBinding{}
 	var wantedAddresses map[cardDAVParticipantAddress]bool
 	if released != nil {
-		if len(released) == 0 {
-			return plan, nil
-		}
-		// Most ghosts have no address. A possible match still needs Full
-		// evidence and all competing cards and holders of the address.
-		wantedAddresses = map[cardDAVParticipantAddress]bool{}
-		ids := slices.Sorted(maps.Keys(released))
-		err := s.visitCardDAVParticipantAddressesTx(ctx, tx, false, ids, func(_ int64, key cardDAVParticipantAddress) {
-			wantedAddresses[key] = true
-		})
-		if err != nil || len(wantedAddresses) == 0 {
+		var err error
+		if wantedAddresses, err = s.cardDAVReleasedAddressesTx(ctx, tx, released, bindings); err != nil || wantedAddresses == nil {
 			return plan, err
 		}
 	} else {
-		rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
-		if err != nil {
-			return nil, fmt.Errorf("read CardDAV membership ownership: %w", err)
-		}
-		for rows.Next() {
-			var binding cardDAVParticipantBinding
-			if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			bindings[binding.participantID] = binding
-			if undo && binding.owned {
-				plan.remove = append(plan.remove, binding)
-			}
-		}
-		err = rows.Err()
-		_ = rows.Close()
-		if err != nil {
+		if err := loadCardDAVBindingsTx(ctx, tx, bindings); err != nil {
 			return nil, err
 		}
 		if undo {
+			for _, id := range slices.Sorted(maps.Keys(bindings)) {
+				if bindings[id].owned {
+					plan.remove = append(plan.remove, bindings[id])
+				}
+			}
 			plan.result.ParticipantsUnbound = len(plan.remove)
 			return plan, nil
 		}
@@ -140,7 +119,8 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 		return nil, err
 	}
 	plan.result.CardsScanned = scanned
-	if released != nil && len(claims) == 0 {
+	// An owned binding can still be retained without any claim.
+	if released != nil && len(claims) == 0 && len(bindings) == 0 {
 		return plan, nil
 	}
 	matched, disputed, retained, shadowed, participantKinds, err := s.cardDAVParticipantMatchesTx(ctx, tx, claims, conflicted, common, wantedAddresses)
@@ -154,7 +134,7 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 		}
 	}
 	for id, binding := range bindings {
-		if released == nil && binding.owned {
+		if binding.owned {
 			seeds[id] = struct{}{}
 		}
 	}
@@ -260,7 +240,8 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 			if _, manuallyOwned := localOwners[binding.personID]; exists && binding.owned && !manuallyOwned && !incomplete && (reason != "" || personID == 0 || binding.personID != personID) {
 				plan.remove = append(plan.remove, binding)
 			}
-			if (!exists || binding.owned && binding.personID != personID) && personID != 0 && reason == "" && !cleanupOnly {
+			// A withdrawal also lists a retained binding, which keeps it.
+			if (!exists || binding.owned && (released != nil || binding.personID != personID)) && personID != 0 && reason == "" && !cleanupOnly {
 				plan.add = append(plan.add, cardDAVParticipantBinding{personID: personID, participantID: id, owned: true})
 			}
 		}
@@ -280,6 +261,55 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	plan.result.ParticipantsBound, plan.result.ParticipantsUnbound = len(plan.add), len(plan.remove)
 	plan.result.Conflicts = len(plan.result.ConflictDetails)
 	return plan, nil
+}
+
+func loadCardDAVBindingsTx(ctx context.Context, tx *loggedTx, bindings map[int64]cardDAVParticipantBinding) error {
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
+	if err != nil {
+		return fmt.Errorf("read CardDAV membership ownership: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var binding cardDAVParticipantBinding
+		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
+			return err
+		}
+		bindings[binding.participantID] = binding
+	}
+	return rows.Err()
+}
+
+// cardDAVReleasedAddressesTx returns the addresses CardDAV could still match
+// for a withdrawal, or nil when it can neither bind nor retain anything. Owned
+// bindings of the released members join bindings, as in a general
+// reconciliation: an unreadable or disputed card retains them without a claim.
+func (s *Store) cardDAVReleasedAddressesTx(ctx context.Context, tx *loggedTx, released map[int64][]int64, bindings map[int64]cardDAVParticipantBinding) (map[cardDAVParticipantAddress]bool, error) {
+	if len(released) == 0 {
+		return nil, nil
+	}
+	ids := slices.Sorted(maps.Keys(released))
+	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT person_id, participant_id FROM person_participants
+		WHERE carddav_owned = TRUE AND participant_id IN (%s)`, func(rows *loggedRows) error {
+		binding := cardDAVParticipantBinding{owned: true}
+		if err := rows.Scan(&binding.personID, &binding.participantID); err != nil {
+			return err
+		}
+		bindings[binding.participantID] = binding
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Most ghosts have no address. A possible match still needs Full
+	// evidence and all competing cards and holders of the address.
+	wanted := map[cardDAVParticipantAddress]bool{}
+	err = s.visitCardDAVParticipantAddressesTx(ctx, tx, false, ids, func(_ int64, key cardDAVParticipantAddress) {
+		wanted[key] = true
+	})
+	if err != nil || len(wanted) == 0 && len(bindings) == 0 {
+		return nil, err
+	}
+	return wanted, nil
 }
 
 // During withdrawal only a competing address holder's component can

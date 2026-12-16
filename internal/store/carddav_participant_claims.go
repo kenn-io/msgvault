@@ -224,6 +224,10 @@ func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, c
 	// phones. Only possible holders need the more expensive Full predicates.
 	var ids []int64
 	if wanted != nil {
+		if len(wanted) == 0 {
+			// No address to match; an empty ID list would scan every participant.
+			return nil, nil, nil, nil, nil, nil
+		}
 		holders := cardDAVPersonSet{}
 		err := s.visitCardDAVParticipantAddressesTx(ctx, tx, false, nil, func(id int64, key cardDAVParticipantAddress) {
 			if wanted[key] {
