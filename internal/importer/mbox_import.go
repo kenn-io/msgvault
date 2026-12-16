@@ -363,10 +363,6 @@ func ImportMbox(
 		if len(pending) == 0 {
 			return false
 		}
-		if ctx.Err() != nil {
-			stopCancelled()
-			return true
-		}
 
 		ids := make([]string, len(pending))
 		for i, p := range pending {
@@ -605,6 +601,10 @@ func ImportMbox(
 		clear(pending)
 		pending = pending[:0]
 		pendingBytes = 0
+		if ctx.Err() != nil {
+			stopCancelled()
+			return true
+		}
 		return false
 	}
 
