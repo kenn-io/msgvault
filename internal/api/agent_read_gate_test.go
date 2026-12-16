@@ -109,7 +109,7 @@ func (s *agentReadGateStore) NeedsFTSBackfillQuickContext(ctx context.Context) b
 }
 
 func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
-	for _, route := range []string{"list", "changes", "search", "aggregate", "message", "store message", "thread", "domain", "stats", "subaggregate", "cached search"} {
+	for _, route := range []string{"list", "changes", "search", "aggregate", "message", "store message", "cli message", "thread", "domain", "stats", "subaggregate", "cached search"} {
 		t.Run(route, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
@@ -134,7 +134,7 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 			t.Cleanup(srv.agentGrants.Close)
 			_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionStatsRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 			requirements.NoError(err)
-			path := map[string]string{"cached search": "/api/v1/search/fast?q=glacier", "domain": "/api/v1/search/domains?domains=example.com", "stats": "/api/v1/stats/total", "subaggregate": "/api/v1/aggregates/sub?view_type=labels&sender=reader%40example.com", "list": "/api/v1/messages", "changes": "/api/v1/messages/changes", "search": "/api/v1/search/fast?q=glacier", "aggregate": "/api/v1/aggregates", "message": fmt.Sprintf("/api/v1/messages/%d", id), "store message": fmt.Sprintf("/api/v1/messages/%d", id), "thread": fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)}[route]
+			path := map[string]string{"cached search": "/api/v1/search/fast?q=glacier", "domain": "/api/v1/search/domains?domains=example.com", "stats": "/api/v1/stats/total", "subaggregate": "/api/v1/aggregates/sub?view_type=labels&sender=reader%40example.com", "list": "/api/v1/messages", "changes": "/api/v1/messages/changes", "search": "/api/v1/search/fast?q=glacier", "aggregate": "/api/v1/aggregates", "message": fmt.Sprintf("/api/v1/messages/%d", id), "store message": fmt.Sprintf("/api/v1/messages/%d", id), "cli message": fmt.Sprintf("/api/v1/cli/message?id=%d", id), "thread": fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)}[route]
 			get := func() *httptest.ResponseRecorder {
 				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 				r.Header.Set(apiprotocol.AgentTokenHeader, secret)
@@ -184,7 +184,7 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 			} else if route != "aggregate" && route != "subaggregate" {
 				assertions.Contains(response.Body.String(), "glacier allowed")
 			}
-			if route == "message" || route == "store message" {
+			if route == "message" || route == "store message" || route == "cli message" {
 				assertions.Contains(response.Body.String(), "allowed body")
 			}
 			if !st.IsPostgreSQL() {

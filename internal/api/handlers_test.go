@@ -4773,6 +4773,110 @@ func TestMessageRawVersions(t *testing.T) {
 	}
 }
 
+type messageEditStore struct {
+	*store.Store
+	edit func()
+}
+
+// Interpose on the reader selected by the handler, whether a pool or a snapshot.
+func (s *messageEditStore) beforeHistory(ctx context.Context) context.Context {
+	reader := editBeforeHistoryReader{SQLReader: store.ReadDBContext(ctx, s.DB()), edit: s.edit}
+	return store.WithReadSnapshotReaderContext(ctx, s.DB(), reader)
+}
+
+func (s *messageEditStore) GetMessageContext(ctx context.Context, id int64) (*APIMessage, error) {
+	return s.Store.GetMessageContext(s.beforeHistory(ctx), id)
+}
+
+type messageEditEngine struct {
+	query.Engine
+	st *messageEditStore
+}
+
+func (e messageEditEngine) GetMessage(ctx context.Context, id int64) (*query.MessageDetail, error) {
+	return e.Engine.GetMessage(e.st.beforeHistory(ctx), id)
+}
+
+func (e messageEditEngine) GetMessageBySourceID(ctx context.Context, id string, ids []int64) (*query.MessageDetail, error) {
+	return e.Engine.GetMessageBySourceID(e.st.beforeHistory(ctx), id, ids)
+}
+
+type editBeforeHistoryReader struct {
+	store.SQLReader
+	edit func()
+}
+
+func (r editBeforeHistoryReader) QueryContext(ctx context.Context, statement string, args ...any) (*sql.Rows, error) {
+	if strings.Contains(statement, "FROM message_raw_history") {
+		r.edit()
+	}
+	return r.SQLReader.QueryContext(ctx, statement, args...)
+}
+
+func TestMessageRawVersionsDuringEdit(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"engine", "store", "cli"} {
+		t.Run(route, func(t *testing.T) {
+			f := storetest.New(t)
+			persist := func(body string) int64 {
+				t.Helper()
+				id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: "provider-id", MessageType: "email",
+					},
+					BodyText: sql.NullString{String: body, Valid: true},
+					RawMIME:  []byte("Subject: Edit\r\n\r\n" + body),
+				})
+				require.NoError(t, err)
+				return id
+			}
+			id := persist("original")
+			st := &messageEditStore{Store: f.Store, edit: func() { persist("edited") }}
+			opts := ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()}
+			if route != "store" {
+				opts.Engine = messageEditEngine{Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), st: st}
+				t.Cleanup(func() { _ = opts.Engine.Close() })
+			}
+			path := fmt.Sprintf("/api/v1/messages/%d", id)
+			if route == "cli" {
+				path = "/api/v1/cli/message?id=provider-id"
+			}
+			srv := NewServerWithOptions(opts)
+			rec := httptest.NewRecorder()
+			w := &readResponseWriter{ResponseWriter: rec, release: func() {
+				assert.Zero(t, st.DB().Stats().InUse, "release the snapshot before response delivery")
+			}}
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var got struct {
+				BodyText    string                    `json:"body_text"`
+				RawVersions []store.MessageRawVersion `json:"raw_versions"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+			assert.Equal(t, "original", got.BodyText)
+			assert.Empty(t, got.RawVersions)
+
+			current, err := f.Store.GetMessageContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "edited", current.BodyText)
+			assert.Len(t, current.RawVersions, 1)
+		})
+	}
+}
+
+func TestMessageDetailSnapshotCanceled(t *testing.T) {
+	t.Parallel()
+	f := newCLIOriginalFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, path := range []string{fmt.Sprintf("/api/v1/messages/%d", f.withRaw), "/api/v1/cli/message?id=provider-original"} {
+		w := httptest.NewRecorder()
+		f.srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+		requireErrorCode(t, w, http.StatusServiceUnavailable, "query_canceled")
+		assert.Zero(t, f.st.DB().Stats().InUse)
+	}
+}
+
 func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
