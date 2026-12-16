@@ -2810,8 +2810,10 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
 	query := searchResultsSQL(pageSource, whereClause)
-	args = append(args, limit, offset)
+	return e.readSearchResults(ctx, query, append(args, limit, offset))
+}
 
+func (e *SQLiteEngine) readSearchResults(ctx context.Context, query string, args []any) ([]MessageSummary, error) {
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
@@ -2871,6 +2873,10 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 // searchResultsSQL selects the result page before loading sender and
 // conversation details. Tests EXPLAIN it to pin the plan.
 func searchResultsSQL(pageSource, whereClause string) string {
+	return searchResultsSQLWithSender(pageSource, whereClause, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"))
+}
+
+func searchResultsSQLWithSender(pageSource, whereClause, senderEmail, senderName string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2902,7 +2908,7 @@ func searchResultsSQL(pageSource, whereClause string) string {
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+	`, senderEmail, senderName, eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

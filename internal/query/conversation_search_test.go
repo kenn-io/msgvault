@@ -20,6 +20,22 @@ type conversationEngine interface {
 	query.OriginalMessageReader
 }
 
+func conversationPage(t *testing.T, grouped conversationEngine, scope string, q *search.Query, offset int) *query.SearchFastResult {
+	t.Helper()
+	var page *query.SearchFastResult
+	var err error
+	switch scope {
+	case "composite":
+		page, err = grouped.SearchConversations(t.Context(), q, 2, offset)
+	case "metadata":
+		page, err = grouped.SearchFastConversations(t.Context(), q, query.MessageFilter{}, 2, offset)
+	case "body":
+		page, err = grouped.SearchBodyConversations(t.Context(), q, 2, offset)
+	}
+	require.NoError(t, err)
+	return page
+}
+
 func TestConversationSearchPagesAllMatches(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
@@ -60,17 +76,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			var hits []query.ConversationHit
 			for _, offset := range []int{0, 2, 4} {
-				var result *query.SearchFastResult
-				var err error
-				switch scope {
-				case "composite":
-					result, err = grouped.SearchConversations(ctx, q, 2, offset)
-				case "metadata":
-					result, err = grouped.SearchFastConversations(ctx, q, query.MessageFilter{}, 2, offset)
-				case "body":
-					result, err = grouped.SearchBodyConversations(ctx, q, 2, offset)
-				}
-				require.NoError(t, err)
+				result := conversationPage(t, grouped, scope, q, offset)
 				assert.Equal(t, offset == 0, result.HasMore)
 				page := result.Conversations
 				require.Len(t, page, max(0, min(2, 3-offset)))
@@ -93,12 +99,60 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 					want[1] = "Reader"
 				}
 				assert.Equal(t, want, hit.Participants)
+				assert.Equal(t, "author@example.com", hit.FromEmail)
 				assert.NotContains(t, hit.Participants, "hidden@example.com")
 				assert.Empty(t, hit.Bcc)
 				thread, err := grouped.ListThread(ctx, query.ThreadQuery{ID: hit.ID, All: true})
 				require.NoError(t, err)
 				assert.Equal(t, hit.ConversationID, thread.ConversationID)
 			}
+		})
+	}
+}
+
+func TestConversationSearchFilteredBcc(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	ctx := t.Context()
+	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	require.True(t, ok)
+
+	// Neither the Bcc aliases nor the independent To evidence match "project".
+	f.PersistEmail(storetest.EmailSpec{From: "other@example.com", Subject: "unrelated",
+		Bcc: []string{"hidden@example.com", "private@example.com", "public@example.com"}})
+	f.PersistEmail(storetest.EmailSpec{Thread: "other", From: "other@example.com", To: []string{"public@example.com"}})
+	named := f.PersistEmail(storetest.EmailSpec{From: "author@example.com", Subject: "project", Body: "project",
+		SentAt: time.Unix(200, 0).UTC()})
+	explicit := f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.com",
+		Subject: "project", Body: "project", SentAt: time.Unix(100, 0).UTC()})
+	mergeNamed := func(role, name, email, alias string) {
+		t.Helper()
+		id := f.EnsureParticipant(email, "", "example.com")
+		merged := f.EnsureParticipant(alias, "", "example.com")
+		require.NoError(t, f.Store.ReplaceMessageRecipientsContext(ctx, named, role, []int64{id}, []string{name}))
+		require.NoError(t, f.Store.MergeParticipantsContext(ctx, id, merged))
+	}
+	mergeNamed("from", "Author", "author@example.com", "hidden@example.com")
+	mergeNamed("to", "Reader", "reader@example.com", "private@example.com")
+	mergeNamed("cc", "Copy", "copy@example.com", "public@example.com")
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+
+	q := search.Parse("project")
+	for _, scope := range []string{"composite", "metadata", "body"} {
+		t.Run(scope, func(t *testing.T) {
+			page := conversationPage(t, grouped, scope, q, 0)
+			require.Len(t, page.Conversations, 2)
+			first, second := page.Conversations[0], page.Conversations[1]
+			assert.Equal(t, named, first.ID)
+			assert.Equal(t, int64(1), first.MatchedCount)
+			assert.Equal(t, []string{"Author", "Reader", "public@example.com"}, first.Participants)
+			assert.Empty(t, first.FromEmail)
+			assert.Equal(t, "Author", first.FromName)
+			assert.Equal(t, explicit, second.ID)
+			assert.Equal(t, []string{"author@example.com"}, second.Participants)
+			assert.Equal(t, "author@example.com", second.FromEmail)
+			assert.NotContains(t, second.FromName, "hidden@example.com")
 		})
 	}
 }

@@ -2719,7 +2719,8 @@ one entry per conversation, ordered by `newest_match_at` descending. Each
 entry includes the best-ranked matching `message`, `matched_count`, and
 `participants` from matching senders and To/Cc recipients. Participants are
 distinct by identity and relay address. The API returns all eligible labels,
-even when distinct people have identical labels. Bcc is excluded.
+even when distinct people have identical labels. Both `participants` and the
+representative sender exclude Bcc-only addresses, including after a participant merge.
 Ties and searches without a relevance score use the newest match.
 The nested `message.sent_at` can precede `newest_match_at`.
 Undated groups use the same zero timestamp as undated messages.
