@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -122,7 +123,7 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	missingText, ok := missing.Content[0].(*sdkmcp.TextContent)
 	must.True(ok)
 	checks.Contains(missingText.Text, "meeting_not_found")
-	checks.Contains(meetingStructuredContent(t, recordResult)["message_ids"], float64(imported[0].MessageID))
+	checks.Contains(meetingStructuredContent(t, recordResult)["message_ids"], json.Number(strconv.FormatInt(imported[0].MessageID, 10)))
 
 	contextResult, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: ToolGetMeetingContext,
@@ -178,9 +179,9 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	allMetricsStructured := meetingStructuredContent(t, allMetricsResult)
 	allTotals, ok := allMetricsStructured["totals"].(map[string]any)
 	must.True(ok)
-	checks.InDelta(2, allTotals["meeting_count"], 0)
-	checks.InDelta(1, allTotals["known_duration_count"], 0)
-	checks.InDelta(1, allTotals["unknown_duration_count"], 0)
+	checks.Equal(json.Number("2"), allTotals["meeting_count"])
+	checks.Equal(json.Number("1"), allTotals["known_duration_count"])
+	checks.Equal(json.Number("1"), allTotals["unknown_duration_count"])
 
 	metricsResult, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name:      ToolGetMeetingMetrics,
@@ -191,10 +192,10 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	metricsStructured := meetingStructuredContent(t, metricsResult)
 	totals, ok := metricsStructured["totals"].(map[string]any)
 	must.True(ok)
-	checks.InDelta(1, totals["meeting_count"], 0)
-	checks.InDelta(1, totals["known_duration_count"], 0)
-	checks.InDelta(0, totals["unknown_duration_count"], 0)
-	checks.InDelta(1200, totals["average_known_seconds"], 0)
+	checks.Equal(json.Number("1"), totals["meeting_count"])
+	checks.Equal(json.Number("1"), totals["known_duration_count"])
+	checks.Equal(json.Number("0"), totals["unknown_duration_count"])
+	checks.Equal(json.Number("1200"), totals["average_known_seconds"])
 
 	invalidTimestampResult, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name:      ToolGetMeetingMetrics,
@@ -214,9 +215,9 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	boundedMetrics := meetingStructuredContent(t, boundedMetricsResult)
 	boundedTotals, ok := boundedMetrics["totals"].(map[string]any)
 	must.True(ok)
-	checks.InDelta(1, boundedTotals["meeting_count"], 0)
-	checks.InDelta(0, boundedTotals["known_duration_count"], 0)
-	checks.InDelta(1, boundedTotals["unknown_duration_count"], 0)
+	checks.Equal(json.Number("1"), boundedTotals["meeting_count"])
+	checks.Equal(json.Number("0"), boundedTotals["known_duration_count"])
+	checks.Equal(json.Number("1"), boundedTotals["unknown_duration_count"])
 	checks.Nil(boundedTotals["average_known_seconds"])
 
 	emptyMetrics, err := backend.GetMeetingMetrics(ctx, generated.GetMeetingMetricsBody{
@@ -267,7 +268,9 @@ func meetingStructuredContent(t *testing.T, result *sdkmcp.CallToolResult) map[s
 	text, ok := result.Content[0].(*sdkmcp.TextContent)
 	require.True(t, ok, "content: %#v", result.Content)
 	var fallback map[string]any
-	require.NoError(t, json.Unmarshal([]byte(text.Text), &fallback))
+	decoder := json.NewDecoder(strings.NewReader(text.Text))
+	decoder.UseNumber()
+	require.NoError(t, decoder.Decode(&fallback))
 	assert.Equal(t, structured, fallback)
 	return structured
 }

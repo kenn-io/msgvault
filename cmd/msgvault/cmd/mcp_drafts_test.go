@@ -3,12 +3,14 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -154,7 +156,7 @@ func TestMCPDelegatedDraftToolsUseAgentGrant(t *testing.T) {
 		structured, ok := result.StructuredContent.(map[string]any)
 		require.True(ok)
 		assert.Equal("created", structured["status"])
-		assert.InDelta(fixture.source.ID, structured["source_id"], 0)
+		assert.Equal(json.Number(strconv.FormatInt(fixture.source.ID, 10)), structured["source_id"])
 		assert.Equal("Drafts", structured["mailbox"])
 	})
 	t.Run("not_permitted", func(t *testing.T) {

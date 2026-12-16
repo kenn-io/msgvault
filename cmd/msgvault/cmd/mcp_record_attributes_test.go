@@ -410,7 +410,7 @@ func TestMCPAttributeExactTokens(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(mcpDraftResultText(t, listed), `{"n":1e2}`)
 
-	// The SDK client decodes structured results through float64, so read the wire.
+	// Inspect the wire to verify that attribute JSON retains its exact numeric tokens.
 	_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: person, DefinitionSlug: "metadata", Value: store.AttributeValue{Type: store.AttributeValueJSON, JSON: jsontext.Value("1e400")}, Source: store.ProvenanceUser})
 	require.NoError(err)
 	ctx, cancel := context.WithCancel(t.Context())
