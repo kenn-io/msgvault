@@ -105,7 +105,7 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 		if strings.HasPrefix(raw, "synthetic:") {
 			return "", "", invalid
 		}
-	case "whatsapp", "signal":
+	case "whatsapp", "signal", "imessage":
 		if phone, err := textimport.NormalizeInternationalPhone(raw); err == nil {
 			return ContactAddressPhone, phone, nil
 		}

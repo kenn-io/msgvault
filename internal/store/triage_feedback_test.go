@@ -426,6 +426,31 @@ func TestTriageIMessageMailbox(t *testing.T) {
 	assert.Equal(t, row.ID, got[0].ID)
 }
 
+func TestTriageIMessageFormattedPhone(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	const phone = "+12025550123"
+	const email = "ann@example.com"
+	phoneID, err := f.Store.EnsureParticipantByPhone(ctx, phone, "", "imessage")
+	require.NoError(t, err)
+	emailID := f.EnsureParticipant(email, "Ann", "example.com")
+	_, err = f.Store.LinkParticipants(phoneID, emailID)
+	require.NoError(t, err)
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, phoneID)
+	require.NoError(t, err)
+
+	in := correction("+1 (202) 555-0123")
+	in.IdentifierType = "imessage"
+	row, err := f.Store.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+	assert.Equal(t, "imessage", row.IdentifierType)
+	assert.Equal(t, phone, row.Identifier)
+	got := triageLookup(t, f.Store, "email", email)
+	require.Len(t, got, 1)
+	assert.Equal(t, row.ID, got[0].ID)
+}
+
 func TestTriageNativeEmailIdentifiers(t *testing.T) {
 	st := storetest.New(t).Store
 	for _, kind := range []string{"synctech_sms", "apple_id", "imessage"} {
