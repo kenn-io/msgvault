@@ -112,8 +112,7 @@ func (s syncState) marshal() (string, error) {
 }
 
 func (s syncState) validate() error {
-	// Remove version 1 cursor support after v0.26.0 ships.
-	if s.Version != 1 && s.Version != syncStateVersion {
+	if s.Version != syncStateVersion {
 		return fmt.Errorf("unsupported Notion sync cursor version %d", s.Version)
 	}
 	seen := make(map[string]struct{}, len(s.Pending))
@@ -164,7 +163,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 
-	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
+	state := syncState{}
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
 		if err := json.Unmarshal([]byte(previous.CursorAfter.String), &state); err != nil {
@@ -628,10 +627,6 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
-	if pending.Version == 1 {
-		pending.Version = syncStateVersion
-		return pending.marshal()
-	}
 	return page, nil
 }
 

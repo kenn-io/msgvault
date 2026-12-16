@@ -915,37 +915,12 @@ func TestImporterStopsAndReopensExpiredTranscriptRetry(t *testing.T) {
 	assert.Contains(body, "Transcript arrived after expiry.")
 }
 
-func TestImporterMigratesPendingRetryDeadlineFromVersionOneCursor(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st, source, imp := newImporterFixture(t)
-	meeting := hydrationMeeting()
-	meeting.MeetingNotes.CalendarEvent.EndTime = ""
-	source.query.Results = []MeetingNote{meeting}
-	empty := paragraph("transcript-1", "", false)
-	source.blocks["transcript-1"] = &empty
-	source.markdown.Markdown = "# Weekly planning"
-
-	sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
-	require.NoError(err)
-	syncID, err := st.StartSync(sourceRecord.ID, SourceType)
-	require.NoError(err)
-	require.NoError(st.CompleteSync(syncID, `{"version":1,"last_query_at":"2026-08-29T12:00:00Z","known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}],"coverage":{"has_more":false,"returned":1}}`))
-
-	imp.now = func() time.Time { return time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC) }
-	summary, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-	require.NoError(err)
-	state := lastNotionState(t, st, summary.SourceID)
-	assert.Empty(state.Pending)
-	assert.Equal("2026-08-31T12:00:00Z", lastTranscriptRetryUntil(t, st, summary.SourceID)["meeting-1"])
-}
-
 func TestSyncStateValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, cursor, wantErr string
 	}{
 		{"valid incomplete", `{"version":2,"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z","incomplete":true}]}`, ""},
-		{"invalid transcript retry deadline", `{"version":1,"known":{},"transcript_retry_until":{"meeting-1":"not-a-time"}}`, `transcript retry deadline "meeting-1" is invalid`},
+		{"invalid transcript retry deadline", `{"version":2,"known":{},"transcript_retry_until":{"meeting-1":"not-a-time"}}`, `transcript retry deadline "meeting-1" is invalid`},
 		{"future version", `{"version":3}`, "unsupported Notion sync cursor version 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -963,13 +938,13 @@ func TestSyncStateValidation(t *testing.T) {
 	}
 }
 
-func TestImporterMigratesVersionOneCheckpointOnFailure(t *testing.T) {
+func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	st, source, imp := newImporterFixture(t)
 	sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
 	require.NoError(t, err)
 	run, err := st.StartSync(sourceRecord.ID, SourceType)
 	require.NoError(t, err)
-	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`}))
+	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":2,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}],"transcript_retry_until":{"meeting-1":"2026-08-31T12:00:00Z"}}`}))
 	source.queryErr = errors.New("query failed")
 	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
 	require.ErrorContains(t, err, "query failed")
@@ -980,6 +955,38 @@ func TestImporterMigratesVersionOneCheckpointOnFailure(t *testing.T) {
 	assert.Equal(t, 2, state.Version)
 	require.Len(t, state.Pending, 1)
 	assert.Equal(t, "meeting-1", state.Pending[0].BlockID)
+	assert.Equal(t, "2026-08-31T12:00:00Z", state.TranscriptRetryUntil["meeting-1"])
+}
+
+func TestImporterRejectsUnsupportedCursorVersions(t *testing.T) {
+	for _, cursor := range []struct {
+		name, value, version string
+	}{
+		{"version one", `{"version":1}`, "1"},
+		{"future version", `{"version":3}`, "3"},
+		{"missing version", `{}`, "0"},
+	} {
+		for _, checkpoint := range []bool{false, true} {
+			name := "successful/" + cursor.name
+			if checkpoint {
+				name = "checkpoint/" + cursor.name
+			}
+			t.Run(name, func(t *testing.T) {
+				st, _, imp := newImporterFixture(t)
+				source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
+				require.NoError(t, err)
+				run, err := st.StartSync(source.ID, SourceType)
+				require.NoError(t, err)
+				if checkpoint {
+					require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor.value}))
+				} else {
+					require.NoError(t, st.CompleteSync(run, cursor.value))
+				}
+				_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+				require.ErrorContains(t, err, "unsupported Notion sync cursor version "+cursor.version)
+			})
+		}
+	}
 }
 
 func TestImporterContinuesWhenUserListingFailsTransiently(t *testing.T) {
