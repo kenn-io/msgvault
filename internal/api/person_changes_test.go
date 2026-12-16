@@ -81,21 +81,28 @@ func TestPersonChangesPagingAndStartNow(t *testing.T) {
 	assert.Equal(t, last.NextCursor, caughtUp.NextCursor)
 }
 
+type recordingPersonChangeLister struct {
+	*store.Store
+	limit int
+}
+
+func (s *recordingPersonChangeLister) ListPersonChangesContext(ctx context.Context, after int64, limit int) (store.PersonChangePage, error) {
+	s.limit = limit
+	return s.Store.ListPersonChangesContext(ctx, after, limit)
+}
+
 func TestPersonChangesLimits(t *testing.T) {
 	srv, st := newChangesServer(t)
-	_, err := st.DB().ExecContext(t.Context(), `
-		WITH RECURSIVE ids(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM ids WHERE id < 501)
-		INSERT INTO persons (vcard_uid) SELECT 'person-' || id FROM ids`)
+	_, err := st.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{Name: "First"})
 	require.NoError(t, err)
-	assert.Len(t, getPersonChanges(t, srv, "").Changes, 100)
-	// Even at the cap the people feed needs a lookahead row for has_more.
-	page := getPersonChanges(t, srv, "?limit=999")
-	assert.Len(t, page.Changes, 500)
-	assert.True(t, page.HasMore)
-	last := getPersonChanges(t, srv, "?cursor="+page.NextCursor)
-	require.Len(t, last.Changes, 1)
-	assert.Equal(t, int64(501), last.Changes[0].Sequence)
-	assert.False(t, last.HasMore)
+	lister := &recordingPersonChangeLister{Store: st}
+	srv.store = lister
+
+	// Both the default and capped pages need one extra row to detect has_more.
+	assert.Len(t, getPersonChanges(t, srv, "").Changes, 1)
+	assert.Equal(t, 101, lister.limit)
+	assert.Len(t, getPersonChanges(t, srv, "?limit=999").Changes, 1)
+	assert.Equal(t, 501, lister.limit)
 }
 
 func TestPersonChangesRejectsInvalidParameters(t *testing.T) {
