@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
+import { postalAddress } from '../../directory/entity-fixtures.test-support';
 import { DirectoryProfileController } from '../../directory/profile-controller.svelte';
 import type { AttributeDefinition } from '../../api/generated/models';
 import type { DirectoryReadBundle } from '../../directory/models';
@@ -172,7 +173,7 @@ it('gates media actions on available data', () => {
 
 it('shows a possible duplicate from More fields and lets the owner cancel without writing', async () => {
   const initial = profile();
-  initial.addresses = [{ person_id: 7, address_kind: 'postal', street_address: '12 Maple Ave', extended_address: 'Apt 4', original_value: '12 Maple Ave', envelope }];
+  initial.addresses = [postalAddress('12 Maple Ave', { extended_address: 'Apt 4', envelope })];
   const { view, controller, writes } = harness(initial);
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'More fields' }));

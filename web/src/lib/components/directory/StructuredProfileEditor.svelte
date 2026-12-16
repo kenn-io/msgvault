@@ -106,7 +106,7 @@
   let validationError = $state<string | null>(null);
   let formElement = $state<HTMLFormElement>();
   const duplicateOf = $derived.by(() => {
-    if (section !== 'addresses' || submitting) return undefined;
+    if (submitting) return undefined;
     const draft = patch().addresses?.add?.[0];
     return draft
       ? findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id)

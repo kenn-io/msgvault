@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import type { PersonContactPoint as GeneratedPersonContactPoint } from '../../api/generated/models';
-import { envelope, requestOf } from '../../directory/entity-fixtures.test-support';
+import { envelope, postalAddress, requestOf } from '../../directory/entity-fixtures.test-support';
 import type { DirectoryReadBundle } from '../../directory/models';
 import { DirectoryProfileController } from '../../directory/profile-controller.svelte';
 import StructuredProfileEditor from './StructuredProfileEditor.svelte';
@@ -54,10 +54,9 @@ function requestHarness(
   return { controller, requests };
 }
 
-const savedAddress = {
-  person_id: 7, address_kind: 'postal', original_value: '12 Maple Ave, Apt 4', street_address: '12 Maple Ave, Apt 4',
+const savedAddress = postalAddress('12 Maple Ave, Apt 4', {
   envelope: envelope(23, { source: 'carddav_import' }),
-};
+});
 const matchingStreet = '12 Maple Avenue, Unit 4';
 
 describe('StructuredProfileEditor', () => {
@@ -217,6 +216,17 @@ describe('StructuredProfileEditor', () => {
     expect(requests).toHaveLength(0);
   });
 
+  it('leaves the hint empty when the same street is saved in two countries', async () => {
+    const { controller } = requestHarness();
+    controller.structuredProfile!.addresses = [
+      { ...savedAddress, country_code: 'US' },
+      { ...savedAddress, country_code: 'CA', envelope: envelope(24) },
+    ];
+    render(StructuredProfileEditor, { controller, section: 'addresses' });
+    await fireEvent.input(screen.getByLabelText('Street address'), { target: { value: matchingStreet } });
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
   it('excludes the row being edited but still checks other addresses on the profile', async () => {
     const { controller } = requestHarness();
     controller.structuredProfile!.addresses = [savedAddress];
@@ -231,10 +241,7 @@ describe('StructuredProfileEditor', () => {
   it.each([false, true])('saves separately without flagging the returned row (duplicate=%s)', async duplicate => {
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
-    const added = {
-      ...savedAddress, street_address: matchingStreet, original_value: matchingStreet,
-      envelope: envelope(24),
-    };
+    const added = postalAddress(matchingStreet, { envelope: envelope(24) });
     const addresses = duplicate ? [savedAddress, added] : [added];
     const { controller, requests } = requestHarness(async request => {
       // Keep the editor open after the PATCH has published the new row.

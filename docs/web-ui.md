@@ -507,8 +507,10 @@ When you add or edit a postal address, msgvault checks for possible duplicates
 on that profile locally and shows the saved address and its source. The check
 recognizes common English street suffixes and unit labels, so `12 Maple Ave,
 Apt 4` can match `12 Maple Avenue, Unit 4`. Both entries need a street address.
+Reentering the same full address on one line can also trigger the hint.
 A missing or different unit, conflicting text, or a difference such as `CA`
-versus `California` can prevent a match.
+versus `California` can prevent a match. If matching entries have different
+country codes and your entry has no code, msgvault skips the hint.
 
 The hint never merges addresses or blocks saving. A match doesn't confirm
 that mail can reach the address or that the person lives there.

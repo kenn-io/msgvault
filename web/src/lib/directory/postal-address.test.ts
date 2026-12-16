@@ -1,15 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { PersonAddress } from '../api/generated/models';
-import { envelope } from './entity-fixtures.test-support';
+import { envelope, postalAddress as postal } from './entity-fixtures.test-support';
 import { findSavedPostalDuplicate, postalAddressText } from './postal-address';
 
-function postal(street = '12 Maple Ave'): PersonAddress {
-  return { address_kind: 'postal', person_id: 7, street_address: street, original_value: street, envelope: envelope(11) };
-}
+const completeAddress = '12 Maple Ave, Apt 4, Exampleville';
 
 describe('findSavedPostalDuplicate', () => {
   it.each([
     ['12 Maple Ave, Apt 4', '12 Maple Avenue, Unit 4'],
+    [completeAddress, completeAddress],
     ['12 Maple Ave #4', '12 Maple Ave Apt 4'],
     ['12 Maple Ave Apt #4', '12 Maple Ave Apartment 4'],
     ['12 Maple Ave Apt#4', '12 Maple Avenue Unit 4'],
@@ -51,6 +49,8 @@ describe('findSavedPostalDuplicate', () => {
 
   it.each([
     ['street_address', '12 Maple Ave Apt 4', '12 Maple Ave Unit 5'],
+    ['street_address', completeAddress, '12 Maple Ave, Apt 5, Exampleville'],
+    ['street_address', completeAddress, '12 Maple Ave, Apt 4, Example City'],
     ['street_address', '12 Maple Ave Apt 4', '12 Maple Ave'],
     ['street_address', '12 Maple Ave', '14 Maple Ave'],
     ['street_address', '12-14 Maple Ave', '1214 Maple Ave'],
@@ -74,6 +74,8 @@ describe('findSavedPostalDuplicate', () => {
     ['label', 'Unit A', ''],
     ['free_text', 'Apt 4', ''],
     ['free_text', 'Floor 3', ''],
+    ['free_text', 'Flat B', ''],
+    ['original_value', 'Flat B', '12 Maple Ave'],
     ['original_value', '12 Maple Ave Apt 4', '12 Maple Ave'],
     ['address_kind', 'birth_place', 'postal'],
     ['address_kind', 'death_place', 'postal'],
@@ -82,6 +84,24 @@ describe('findSavedPostalDuplicate', () => {
     const second = field === 'street_address' ? postal(b) : { ...postal(), [field]: b };
     expect(findSavedPostalDuplicate(first, [second])).toBeUndefined();
     expect(findSavedPostalDuplicate(second, [first])).toBeUndefined();
+  });
+
+  it.each([{ postal_code: '12345' }, { free_text: 'Flat B' }, { label: 'Unit 5' }])(
+    'checks other fields even when the complete street line matches (%j)', overrides => {
+      const first = postal(completeAddress);
+      const second = postal(completeAddress, overrides);
+      expect(findSavedPostalDuplicate(first, [second])).toBeUndefined();
+      expect(findSavedPostalDuplicate(second, [first])).toBeUndefined();
+    },
+  );
+
+  it('requires a country code to choose between otherwise matching countries', () => {
+    const us = postal('12 Maple Ave', { country_code: 'US' });
+    const ca = postal('12 Maple Ave', { country_code: 'CA', envelope: envelope(12) });
+    expect(findSavedPostalDuplicate(postal(), [us, ca])).toBeUndefined();
+    expect(findSavedPostalDuplicate(postal(), [ca, us])).toBeUndefined();
+    expect(findSavedPostalDuplicate(us, [ca, us])).toBe(us);
+    expect(findSavedPostalDuplicate(ca, [us, ca])).toBe(ca);
   });
 
   it('declines a street with a second unit in the extended address', () => {
