@@ -15,6 +15,7 @@ bash "$script_dir/generate-all.sh"
 echo "==> Rendering concept diagrams..."
 docker build -t msgvault-diagrams "$docs_root/diagrams"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -e CHROME=/usr/bin/chromium -e CHROME_ARGS=--no-sandbox \
     -v "$docs_root:/docs" -w /docs/diagrams \
     msgvault-diagrams bash build.sh
@@ -47,6 +48,7 @@ git -C "$repo_root" ls-files -z --cached --others --exclude-standard |
     done |
     (cd "$repo_root" && tar --null -T - -cf -) | tar -xf - -C "$web_source"
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -e GOPATH=/tmp/go -e GOCACHE=/tmp/go-build -e BUN_INSTALL_CACHE_DIR=/tmp/bun-cache \
     -e MSGVAULT_DOCS_SCREENSHOT_OUTPUT_DIR=/capture \
     -v "$web_source:/src" -v "$capture_output:/capture" -w /src \

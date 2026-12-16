@@ -298,14 +298,14 @@ WITH request_clock AS (
 ), indexed_relationships AS (
 	SELECT d.canonical_id,
 	       sum(d.sent_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS sent_decayed,
 	       sum(d.sent_units)::BIGINT AS sent_count,
 	       sum(d.received_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS received_decayed,
 	       sum(d.meeting_units * exp(-c.decay_rate * greatest(
-	           0, date_diff('day', d.event_date, c.request_date))))::DOUBLE
+	           0, date_diff('day', d.event_date, c.request_date))) ORDER BY d.event_date)::DOUBLE
 	           AS meetings_decayed,
 	       sum(d.meeting_units)::BIGINT AS meeting_count,
 	       bit_or(d.modality_mask)::UTINYINT AS modality_mask,
@@ -382,10 +382,10 @@ meeting_owners AS (
 	WHERE p.entry_kind NOT IN ('event','meeting') OR p.meeting_rank = 1
 ), aggregated AS (
 	SELECT canonical_id,
-	       sum(sent_units * decay)::DOUBLE AS sent_decayed,
+	       sum(sent_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS sent_decayed,
 	       sum(sent_units)::BIGINT AS sent_count,
-	       sum(received_units * decay)::DOUBLE AS received_decayed,
-	       sum(meeting_units * decay)::DOUBLE AS meetings_decayed,
+	       sum(received_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS received_decayed,
+	       sum(meeting_units * decay ORDER BY occurred_at, entry_num)::DOUBLE AS meetings_decayed,
 	       sum(meeting_units)::BIGINT AS meeting_count,
 	       bit_or(modality_mask)::UTINYINT AS modality_mask,
 	       max(occurred_at)::TIMESTAMP AS last_at
