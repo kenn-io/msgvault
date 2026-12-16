@@ -285,17 +285,21 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			directIDs = append(directIDs, c.ConversationID)
 		}
 	}
+	// A replacement can give the same contact a new identity. Count each
+	// room's roster separately before flagging the whole conversation.
 	members := map[int64]map[string]bool{}
+	roomGroup := map[int64]int64{}
 	err = queryInChunksContext(ctx, s.db, directIDs, nil,
-		`SELECT rooms.group_id, cp.participant_id, COALESCE(pp.person_id,0)
+		`SELECT rooms.id, rooms.group_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
    JOIN (`+loopRoomsSQL("%s")+`) rooms ON rooms.id=cp.conversation_id`, func(rows *loggedRows) error {
-			var conversationID, participantID, personID int64
-			if err := rows.Scan(&conversationID, &participantID, &personID); err != nil {
+			var roomID, groupID, participantID, personID int64
+			if err := rows.Scan(&roomID, &groupID, &participantID, &personID); err != nil {
 				return err
 			}
-			if members[conversationID] == nil {
-				members[conversationID] = map[string]bool{}
+			if members[roomID] == nil {
+				members[roomID] = map[string]bool{}
+				roomGroup[roomID] = groupID
 			}
 			_, owner := owners.participants[participantID]
 			if _, ok := owners.persons[personID]; ok {
@@ -305,15 +309,16 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			if personID != 0 {
 				key = "person:" + strconv.FormatInt(personID, 10)
 			}
-			members[conversationID][key] = members[conversationID][key] || owner
+			members[roomID][key] = members[roomID][key] || owner
 			return nil
 		})
 	if err != nil {
 		return nil, fmt.Errorf("load loop chat membership: %w", err)
 	}
-	for i := range chunk {
+	groupChats := map[int64]bool{}
+	for roomID, roster := range members {
 		external, ownerKnown := 0, false
-		for _, owner := range members[chunk[i].ConversationID] {
+		for _, owner := range roster {
 			if owner {
 				ownerKnown = true
 			} else {
@@ -324,13 +329,16 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		if ownerKnown {
 			limit = 1
 		}
-		chunk[i].GroupChat = external > limit
+		if external > limit {
+			groupChats[roomGroup[roomID]] = true
+		}
 	}
 	out := chunk[:0:0]
 	for _, c := range chunk {
 		if count[c.ConversationID] == 0 {
 			continue
 		}
+		c.GroupChat = groupChats[c.ConversationID]
 		c.Messages = byConversation[c.ConversationID]
 		if count[c.ConversationID] == loopFirstMessages {
 			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)

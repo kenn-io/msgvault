@@ -205,6 +205,52 @@ func TestBeeperReplacementDiscoveryAndLoops(t *testing.T) {
 	})
 }
 
+func TestBeeperReplacementDirectLoopRosters(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "fixture")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentityContext(ctx, src.ID, loopOwner, "manual"))
+	owner, err := st.EnsureParticipantContext(ctx, loopOwner, "", "example.com")
+	require.NoError(t, err)
+	direct := func(key, address string) (int64, int64) {
+		t.Helper()
+		room, err := st.EnsureConversationWithTypeContext(ctx, src.ID, key, "direct_chat", "Alex")
+		require.NoError(t, err)
+		contact, err := st.EnsureParticipantContext(ctx, address, "Alex", "example.test")
+		require.NoError(t, err)
+		require.NoError(t, st.EnsureConversationParticipantContext(ctx, room, owner, "member"))
+		require.NoError(t, st.EnsureConversationParticipantContext(ctx, room, contact, "member"))
+		return room, contact
+	}
+	old, first := direct("old", loopAlex)
+	next, second := direct("next", "alex-new@example.test")
+	question := persistLoopBeeperMessage(t, st, src.ID, old, first, "question", "Can you help?", loopAgo(4*loopDay))
+	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+		SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: old, NewID: next}},
+	})
+	require.NoError(t, err)
+
+	check := func(wantGroup bool) {
+		t.Helper()
+		var heads []store.LoopConversation
+		for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{}) {
+			require.NoError(t, err)
+			heads = append(heads, conv)
+		}
+		require.Len(t, heads, 1)
+		assert.Equal(t, next, heads[0].ConversationID)
+		assert.Equal(t, wantGroup, heads[0].GroupChat)
+		require.Len(t, heads[0].Messages, 1)
+		assert.Equal(t, question, heads[0].Messages[0].ID)
+	}
+	check(false)
+	// Two counterparties in the same physical room make the linked chat a group.
+	require.NoError(t, st.EnsureConversationParticipantContext(ctx, old, second, "member"))
+	check(true)
+}
+
 func TestBeeperReplacementDirectLoopPages(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
