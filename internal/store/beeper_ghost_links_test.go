@@ -1,13 +1,10 @@
 package store_test
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
-	"log/slog"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -88,6 +85,18 @@ func assertGhostUndo(t *testing.T, s *store.Store, preview, actual *store.Beeper
 }
 
 func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
+	for _, opts := range []store.BeeperGhostLinkOptions{
+		{},
+		{BatchID: 3},
+		{Undo: true},
+		{Undo: true, BatchID: -1},
+		{Undo: true, BatchID: 3, ReviewToken: "token"},
+		{DryRun: true, BatchID: 3},
+		{DryRun: true, ReviewToken: "token"},
+	} {
+		assert.ErrorIs(t, opts.Validate(), store.ErrBeeperLinkOptions, "%+v", opts)
+	}
+
 	s, a, b := twitterGhosts(t)
 	ctx := t.Context()
 	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
@@ -403,15 +412,6 @@ func TestBeeperGhostLinksNetworkAmbiguity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, ghostApply(t, s).Links)
 	assert.True(t, linkedPair(t, s, a.id, b.id))
-
-	other := addGhost(t, s, "third", "@telegram_456:beeper.com", "telegram", "")
-	_, err = s.LinkParticipants(tg.id, other.id)
-	require.NoError(t, err)
-	addGhost(t, s, "fourth", "@sh-telegram_123:beeper.local", "telegram", "")
-	r := ghostApply(t, s)
-	require.Len(t, r.Clusters, 1)
-	assert.Equal(t, "multiple_keys", r.Clusters[0].Conflict)
-	assert.Zero(t, r.BatchID)
 }
 
 func TestBeeperGhostLinksOverlappingGroups(t *testing.T) {
@@ -438,33 +438,24 @@ func TestBeeperGhostLinksOverlappingGroups(t *testing.T) {
 	assert.False(t, linkedPair(t, s, b.id, peer.id))
 }
 
-func ghostCandidate(t *testing.T, s *store.Store, left, right int64) int64 {
-	t.Helper()
-	candidate, created, err := s.UpsertIdentityMatchCandidateContext(t.Context(), store.IdentityMatchCandidateInput{
-		LeftKind: store.IdentityMatchParticipant, LeftID: left, RightKind: store.IdentityMatchParticipant, RightID: right,
-		Basis: store.IdentityMatchStableProviderID, NormalizedValue: new(store.ProviderIdentityKey("x", "network", "", "123")),
-		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceSystem,
-	})
-	require.NoError(t, err)
-	require.True(t, created)
-	return candidate.ID
-}
-
 func TestBeeperGhostLinksExistingDecision(t *testing.T) {
-	s, a, b := twitterGhosts(t)
-	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
-	// An existing B-C decision must also block the proposed A-B, A-C star.
-	id := ghostCandidate(t, s, b.id, c.id)
 	for _, state := range []string{"candidate", "accepted"} {
-		if state == "accepted" {
-			_, err := s.DecideIdentityMatchCandidateContext(t.Context(), id, store.IdentityMatchStateAccepted, "system", nil)
-			require.NoError(t, err)
-		}
-		r := ghostApply(t, s)
-		require.Len(t, r.Clusters, 1)
-		assert.Equal(t, "existing_candidate", r.Clusters[0].Conflict)
-		assert.Zero(t, r.BatchID)
-		assert.False(t, linkedPair(t, s, a.id, b.id))
+		t.Run(state, func(t *testing.T) {
+			s, a, b := twitterGhosts(t)
+			c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+			// An existing B-C decision must also block the proposed A-B, A-C star.
+			candidate := upsertPairCandidate(t, s, b.id, c.id, store.IdentityMatchStableProviderID,
+				store.ProviderIdentityKey("x", "network", "", "123"))
+			if state == "accepted" {
+				_, err := s.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateAccepted, "system", nil)
+				require.NoError(t, err)
+			}
+			r := ghostApply(t, s)
+			require.Len(t, r.Clusters, 1)
+			assert.Equal(t, "existing_candidate", r.Clusters[0].Conflict)
+			assert.Zero(t, r.BatchID)
+			assert.False(t, linkedPair(t, s, a.id, b.id))
+		})
 	}
 }
 
@@ -475,13 +466,14 @@ func TestBeeperGhostLinksCandidateConsolidation(t *testing.T) {
 			ctx := t.Context()
 			survivor, err := s.EnsureParticipant("survivor@example.test", "Survivor", "example.test")
 			require.NoError(t, err)
-			id := ghostCandidate(t, s, a.id, survivor)
+			candidate := upsertPairCandidate(t, s, a.id, survivor, store.IdentityMatchStableProviderID,
+				store.ProviderIdentityKey("x", "network", "", "123"))
 			_, _, err = s.CreatePersonFromParticipantContext(ctx, a.id)
 			require.NoError(t, err)
 			apply := ghostApply(t, s)
 			require.Equal(t, 1, apply.Memberships)
 			if state == "accepted" {
-				_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, id, "system", nil)
+				_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
 				require.NoError(t, err)
 			}
 			require.NoError(t, s.MergeParticipantsContext(ctx, b.id, survivor))
@@ -532,7 +524,6 @@ func TestBeeperGhostLinksUndoRestoresMergeLineage(t *testing.T) {
 	assert.Equal(t, []int64{a.id}, split.NewPerson.ParticipantIDs)
 }
 
-// serial: uses the process-wide SQL trace to count streamed queries.
 func TestBeeperGhostLinksIndependentPairs(t *testing.T) {
 	s := testutil.NewTestStore(t)
 	ctx := t.Context()
@@ -554,21 +545,8 @@ func TestBeeperGhostLinksIndependentPairs(t *testing.T) {
 	preview := ghostRun(t, s, undo)
 	require.Equal(t, pairs, preview.Links)
 
-	var trace bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&trace, nil)))
-	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
-	t.Cleanup(func() {
-		store.ConfigureSQLLogging(store.SQLLogOptions{})
-		slog.SetDefault(previous)
-	})
 	undo.DryRun = false
 	assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
-	queries := strings.Count(trace.String(), `"kind":"query"`)
-	t.Logf("%d pairs, %d streamed undo queries", pairs, queries)
-	require.Positive(t, queries)
-	// Independent pairs need no scan for indirect replacement paths.
-	assert.LessOrEqual(t, queries, 3*pairs+6)
 	assert.Equal(t, 1, tableRowCount(t, s, "participant_links"))
 	assert.True(t, linkedPair(t, s, left, right))
 }

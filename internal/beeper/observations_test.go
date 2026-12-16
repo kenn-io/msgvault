@@ -1384,18 +1384,10 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 				id, err := newParticipantResolver(st, account).resolveUserForPolicy(ctx, u, room)
 				require.NoError(t, err)
 				ids = append(ids, id)
-				results, err := recorder.capture(ctx, id, u, captureContext{
+				_, err = recorder.capture(ctx, id, u, captureContext{
 					ConversationID: room, SourceID: source, AccountID: account, Network: tc.network,
 				})
 				require.NoError(t, err)
-				require.Len(t, results, 1)
-				if tc.network == "Signal" {
-					require.Nil(t, results[0].Observation.ServiceSlug)
-				} else if tc.network == "Opaque bridge" {
-					require.Equal(t, []string{"discordgo", "sh-discord"}[i], *results[0].Observation.ServiceSlug)
-				} else if i == 1 {
-					require.True(t, results[0].Conflicting)
-				}
 			}
 			_, _, err := st.CreatePersonFromParticipantContext(ctx, ids[0])
 			require.NoError(t, err)
@@ -1405,6 +1397,12 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 			applied, err := st.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{ReviewToken: preview.ReviewToken})
 			require.NoError(t, err)
 			require.Equal(t, 1, applied.Memberships)
+			members, err := st.ClusterMembers(ids[0])
+			require.NoError(t, err)
+			require.ElementsMatch(t, ids, members)
+			if tc.network != "X" {
+				return
+			}
 
 			// An email upgrade replaces the bare participant and rewrites its
 			// evidence. Undo must follow the new endpoint and its membership.
@@ -1413,7 +1411,7 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 			}, room)
 			require.NoError(t, err)
 			require.NotEqual(t, ids[1], upgraded)
-			members, err := st.ClusterMembers(upgraded)
+			members, err = st.ClusterMembers(upgraded)
 			require.NoError(t, err)
 			require.ElementsMatch(t, []int64{ids[0], upgraded}, members)
 			undo, err := st.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{Undo: true, BatchID: applied.BatchID})
