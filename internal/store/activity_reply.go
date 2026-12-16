@@ -273,7 +273,7 @@ func (r replyRow) matching(rows []replyRow) []TimelineMessage {
 				candidate.Counterparts[0].ParticipantID != r.Counterparts[0].ParticipantID {
 				continue
 			}
-		} else if r.kind != "channel" && r.completeGroup() && !candidate.completeGroup() {
+		} else if r.completeGroup() && !candidate.completeGroup() {
 			continue
 		}
 		candidate.Counterparts = nil
