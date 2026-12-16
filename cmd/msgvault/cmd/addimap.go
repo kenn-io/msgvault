@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -97,7 +98,7 @@ Examples:
 					return withHint(fmt.Errorf("couldn't reach mail server %s: %w", imapCfg.Addr(), err),
 						"check the server name and port")
 				}
-				return fmt.Errorf("connection test failed: %w", err)
+				return imapConnectionTestError(err, imapCfg.TLS)
 			}
 			fmt.Printf("Connected successfully as %s\n", profile.EmailAddress)
 
@@ -167,6 +168,14 @@ Examples:
 	cmd.Flags().BoolVar(&imapSTARTTLS, "starttls", false, "Use STARTTLS instead of implicit TLS")
 	cmd.Flags().BoolVar(&noDefaultIdentityAddImap, "no-default-identity", false, savedDefaultIdentityHelp)
 	return cmd
+}
+
+func imapConnectionTestError(err error, implicitTLS bool) error {
+	err = fmt.Errorf("connection test failed: %w", err)
+	if recordErr, ok := errors.AsType[tls.RecordHeaderError](err); implicitTLS && ok && recordErr.Conn != nil {
+		return withHint(err, "check that the Security choice and port match your mail server's settings")
+	}
+	return err
 }
 
 func readAddIMAPPassword(cmd *cobra.Command, announceEnv bool) (string, error) {

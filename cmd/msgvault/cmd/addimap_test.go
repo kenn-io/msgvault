@@ -98,6 +98,32 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		assert.Equal("check the server name and port", got.Hint)
 	})
 
+	t.Run("SSL/TLS against a plain server", func(t *testing.T) {
+		got := run(t, host, port, "secret", "--starttls=false")
+		assert.Contains(t, got.Message, "first record does not look like a TLS handshake")
+		assert.NotContains(t, got.Message, "couldn't reach")
+		assert.Contains(t, got.Hint, "Security")
+	})
+
+	t.Run("oversized TLS record gets no Security hint", func(t *testing.T) {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = conn.Write([]byte{0x16, 0x03, 0x03, 0xff, 0xff})
+		}()
+		oversizedHost, oversizedPort, err := net.SplitHostPort(ln.Addr().String())
+		require.NoError(t, err)
+		got := run(t, oversizedHost, oversizedPort, "secret", "--starttls=false")
+		assert.Contains(t, got.Message, "oversized record received")
+		assert.Empty(t, got.Hint)
+	})
+
 	t.Run("TLS alert", func(t *testing.T) {
 		assert := assert.New(t)
 		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
