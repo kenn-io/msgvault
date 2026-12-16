@@ -56,7 +56,7 @@ func parsePersonRef(raw string) (personRef, error) {
 func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return anchorRef{}, fmt.Errorf("%w: empty --around reference", ErrInvalidRequest)
+		return anchorRef{}, errAnchorFormat
 	}
 	if store.IsValidLocalDate(trimmed) {
 		t, _, err := calrecur.CivilDateBoundary(trimmed, loc)
@@ -79,13 +79,13 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	case "msg", "conv":
 		id, err := strconv.ParseInt(rest, 10, 64)
 		if err != nil || id <= 0 {
-			return anchorRef{}, fmt.Errorf("%w: invalid %s reference", ErrInvalidRequest, prefix)
+			return anchorRef{}, errAnchorFormat
 		}
 		return anchorRef{kind: strings.ToLower(prefix), id: id, raw: strings.ToLower(prefix) + ":" + strconv.FormatInt(id, 10)}, nil
 	case "evt":
 		parsed, err := store.ParseMeetingLinkRef(trimmed)
 		if err != nil || parsed.Kind != "evt" {
-			return anchorRef{}, fmt.Errorf("%w: invalid event reference", ErrInvalidRequest)
+			return anchorRef{}, errAnchorFormat
 		}
 		return anchorRef{kind: "evt", id: parsed.MessageID, raw: trimmed}, nil
 	default:

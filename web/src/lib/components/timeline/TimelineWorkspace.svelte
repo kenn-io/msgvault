@@ -287,7 +287,7 @@
       <div class="around">
         <div class="field anchor-field">
           <span>Around</span>
-          <span class="anchor"><DatePicker block textEntry ariaLabel="Around date" value={aroundDate} onchange={(date) => controller.showAround(date)} /></span>
+          <span class="anchor"><DatePicker block ariaLabel="Around date" value={aroundDate} onchange={(date) => { if (date !== aroundDate) controller.showAround(date); }} /></span>
         </div>
         <label class="field">
           <span>Before</span>

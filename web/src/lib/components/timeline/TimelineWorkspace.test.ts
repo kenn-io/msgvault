@@ -34,11 +34,10 @@ function setup(respond: Responder = () => Response.json(golden())) {
   return { controller, requests, timeline, ...navigation, ...view };
 }
 
-async function pickAround(text: string): Promise<void> {
+// Picks a day from the open calendar, which shows the month of the current value or today.
+async function pickAround(date: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name: /^Around date/ }));
-  const field = screen.getByRole('textbox', { name: 'Type a date' });
-  await fireEvent.input(field, { target: { value: text } });
-  await fireEvent.keyDown(field, { key: 'Enter' });
+  await fireEvent.click(within(screen.getByRole('dialog')).getByRole('gridcell', { name: (_, el) => el.getAttribute('data-date') === date }));
 }
 
 function only(patch: Partial<TimelineResult>): TimelineResult {
@@ -278,6 +277,7 @@ describe('TimelineWorkspace', () => {
   });
 
   it.each([{ before: 0, after: 0 }, { before: 2, after: 3 }])('reruns Around as the neighbor counts change to $before/$after', async ({ before, after }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-15T12:00:00Z') });
     const { timeline } = setup();
     await screen.findByText('Authored daily note');
     await fireEvent.click(screen.getByRole('tab', { name: 'Around' }));
@@ -306,16 +306,17 @@ describe('TimelineWorkspace', () => {
     expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
   });
 
-  it('keeps the Around anchor when typed text is not a date', async () => {
-    const { timeline } = setup();
-    await screen.findByText('Authored daily note');
-    await fireEvent.click(screen.getByRole('tab', { name: 'Around' }));
-    await fireEvent.click(screen.getByRole('button', { name: /^Around date/ }));
-    const field = screen.getByRole('textbox', { name: 'Type a date' });
-    await fireEvent.input(field, { target: { value: 'not a date' } });
-    await fireEvent.keyDown(field, { key: 'Enter' });
-    expect(screen.getByText('No date matches that')).toBeTruthy();
-    expect(timeline().some((url) => url.searchParams.has('around'))).toBe(false);
+  it('keeps an item anchor when its own day is picked again', async () => {
+    const { timeline } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
+      ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
+      : only({ history: [entries[2]!] })));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
+    const sent = timeline().length;
+    await pickAround('2026-10-22');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(timeline()).toHaveLength(sent);
+    expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
   });
 
   it('gathers what may be missing into one notice above the results', async () => {
