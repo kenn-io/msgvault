@@ -99,6 +99,21 @@ func TestParseFilesSupportedDialectsAndRawColumns(t *testing.T) {
 	}
 }
 
+func TestParseFilesEditAndDeletionColumns(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "messages.csv"),
+		"Chat Session,Message Date,Edited Date,Deleted Date,Service,Type,Text\n"+
+			"Chat,2024-06-01 12:00:00,2024-06-01 12:01:00,2024-06-01 12:02:00,iMessage,Outgoing,updated\n")
+	layout, err := Discover(dir)
+	require.NoError(t, err)
+	rows, err := ParseFiles(t.Context(), layout, "UTC")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].Edited)
+	assert.Equal(t, "2024-06-01 12:01:00", rows[0].Raw["Edited Date"])
+	assert.Equal(t, "2024-06-01 12:02:00", rows[0].Raw["Deleted Date"])
+}
+
 func TestParseFilesQuotedNewlineAndMixedConversations(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

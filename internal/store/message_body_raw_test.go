@@ -9,6 +9,18 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+func TestMessageBodyTextBatch(t *testing.T) {
+	f := storetest.New(t)
+	first, second, empty := f.CreateMessage("first"), f.CreateMessage("second"), f.CreateMessage("empty")
+	require.NoError(t, f.Store.UpsertMessageBody(first, sql.NullString{String: " first ", Valid: true}, sql.NullString{}))
+	require.NoError(t, f.Store.UpsertMessageBody(second, sql.NullString{String: "second", Valid: true}, sql.NullString{}))
+	require.NoError(t, f.Store.UpsertMessageBody(empty, sql.NullString{}, sql.NullString{}))
+
+	texts, err := f.Store.MessageBodyTextBatch(t.Context(), []int64{second, empty, first})
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]string{first: " first ", second: "second"}, texts)
+}
+
 func TestGetMessageBodyAndRawContext_BlankPlainTextUsesHTML(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)

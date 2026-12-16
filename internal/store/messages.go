@@ -2403,6 +2403,27 @@ func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string
 	return nullStringValue(body), nil
 }
 
+// MessageBodyTextBatch reads archived plain text by message ID for import
+// reconciliation. Missing and NULL bodies both yield the empty string.
+func (s *Store) MessageBodyTextBatch(ctx context.Context, ids []int64) (map[int64]string, error) {
+	texts := make(map[int64]string, len(ids))
+	err := queryInChunksContext(ctx, s.db, ids, nil,
+		`SELECT message_id, body_text FROM message_bodies WHERE message_id IN (%s) AND body_text IS NOT NULL`,
+		func(rows *loggedRows) error {
+			var id int64
+			var text string
+			if err := rows.Scan(&id, &text); err != nil {
+				return err
+			}
+			texts[id] = text
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("load message body text: %w", err)
+	}
+	return texts, nil
+}
+
 func decodeMessageRaw(compressed []byte, compression sql.NullString) ([]byte, error) {
 	if !compression.Valid || compression.String != "zlib" {
 		return compressed, nil

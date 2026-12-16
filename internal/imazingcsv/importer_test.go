@@ -870,6 +870,95 @@ func TestImporterEquivalentDateSpellingKeepsOneMessage(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesUpdated, "the re-spelled row is an update, not an addition")
 }
 
+func TestImporterReconcilesArchivedText(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	const owner = "+15550000001"
+	importer := NewImporter(st, Options{Owner: owner, Timezone: "UTC"})
+	row := []string{"Chat", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "Topic", "original", "", ""}
+	root := newTestExport(t, [][]string{row})
+	_, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	id := messageIDByBody(t, st, "original")
+	// The body must survive even if older occurrence metadata lacks text.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET metadata = NULL WHERE id = ?"), id)
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		incoming, want string
+		edited         bool
+	}{
+		{"", "original", false},
+		{"   ", "original", false},
+		{"original", "original", false},
+		{"  revised  ", "  revised  ", true},
+		{"", "  revised  ", true},
+		{"  revised  ", "  revised  ", true},
+	} {
+		row[11] = step.incoming
+		writeTestCSV(t, filepath.Join(root, "csv", "messages.csv"), [][]string{row})
+		_, err := importer.ImportPath(t.Context(), root)
+		require.NoError(t, err)
+
+		var snippet, metadata string
+		var size int
+		var edited, sent bool
+		var deleted sql.NullTime
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT snippet, size_estimate, CAST(metadata AS TEXT), is_edited, is_sent, deleted_from_source_at
+			FROM messages WHERE id = ?`), id).Scan(&snippet, &size, &metadata, &edited, &sent, &deleted))
+		assert.Equal(t, step.want, snippet)
+		assert.Equal(t, len("Topic")+len(step.want), size)
+		assert.Equal(t, step.want, storedEvidenceFingerprint(sql.NullString{String: metadata, Valid: true}).text)
+		assert.Equal(t, step.edited, edited)
+		assert.True(t, sent)
+		assert.False(t, deleted.Valid)
+		matches, err := st.MessageContentMatchesContext(t.Context(), id,
+			sql.NullString{String: step.want, Valid: true},
+			store.FTSDoc{Subject: "Topic", Body: step.want, FromAddr: owner})
+		require.NoError(t, err)
+		assert.True(t, matches, "body and search document must agree")
+		raw, err := st.GetMessageRaw(id)
+		require.NoError(t, err)
+		var fields map[string]string
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		assert.Contains(t, fields, "Text")
+		assert.Equal(t, step.incoming, fields["Text"])
+	}
+}
+
+func TestImporterEditDateEvidence(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
+	dir := t.TempDir()
+	path := filepath.Join(dir, "messages.csv")
+	writeTestFile(t, path, "Chat Session,Message Date,Edited Date,Deleted Date,Service,Type,Text\n"+
+		"Chat,2024-06-01 12:00:00,2024-06-01 12:01:00,,iMessage,Outgoing,updated\n"+
+		"Chat,2024-06-01 12:02:00,invalid,2024-06-01 12:03:00,iMessage,Outgoing,unchanged\n")
+	_, err := importer.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	updated := messageIDByBody(t, st, "updated")
+	unchanged := messageIDByBody(t, st, "unchanged")
+	check := func() {
+		t.Helper()
+		for id, want := range map[int64]bool{updated: true, unchanged: false} {
+			var edited, sent bool
+			var deleted sql.NullTime
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				"SELECT is_edited, is_sent, deleted_from_source_at FROM messages WHERE id = ?"), id).
+				Scan(&edited, &sent, &deleted))
+			assert.Equal(t, want, edited)
+			assert.True(t, sent)
+			assert.False(t, deleted.Valid)
+		}
+	}
+	check()
+	writeTestFile(t, path, "Chat Session,Message Date,Service,Type,Text\n"+
+		"Chat,2024-06-01 12:00:00,iMessage,Outgoing,updated\n")
+	_, err = importer.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	check()
+}
+
 // A unique occurrence whose mutable content changed between exports must
 // update the archived message in place: the occurrence identity excludes
 // subject, text, and attachment, so the edited row rematches its archived

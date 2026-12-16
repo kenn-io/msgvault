@@ -31,6 +31,7 @@ type Row struct {
 	ReplyingTo     string
 	Subject        string
 	Text           string
+	Edited         bool
 	Attachment     string
 	AttachmentType string
 	Direction      Direction

@@ -154,6 +154,9 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	if err != nil {
 		return Summary{}, err
 	}
+	if err := reconcileMessageText(ctx, syncStore, plans, existingMessages); err != nil {
+		return Summary{}, err
+	}
 	retainedConversations := retainedArchivedConversations(plans, existingMessages)
 	messagesAdded, messagesUpdated, err := persistMessages(
 		ctx, syncStore, source.ID, plans, existingMessages,
@@ -632,6 +635,44 @@ func reconcileDuplicateOccurrences(
 	}
 }
 
+// Reconcile only after matching occurrences, so a blank stays a wildcard
+// during matching. All derived fields use the resolved text, while Raw keeps
+// the incoming CSV value. Bound the amount of archived text held at once.
+func reconcileMessageText(
+	ctx context.Context, st *store.Store, plans []*plannedMessage, existing map[string]store.MessageMetadataRecord,
+) error {
+	for batch := range slices.Chunk(plans, 500) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids := make([]int64, 0, len(batch))
+		for _, plan := range batch {
+			if record, ok := existing[plan.sourceMessageID]; ok {
+				ids = append(ids, record.ID)
+			}
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		texts, err := st.MessageBodyTextBatch(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("load archived iMazing CSV text: %w", err)
+		}
+		for _, plan := range batch {
+			previous := texts[existing[plan.sourceMessageID].ID]
+			if previous == "" {
+				continue
+			}
+			if strings.TrimSpace(plan.row.Text) == "" {
+				plan.row.Text = previous
+			} else if plan.row.Text != previous {
+				plan.row.Edited = true
+			}
+		}
+	}
+	return nil
+}
+
 func persistMessages(
 	ctx context.Context,
 	st *store.Store,
@@ -691,6 +732,7 @@ func persistMessages(
 				PreserveExistingParticipants: preserveHistoricalConversation,
 			},
 			Delivery:   &delivery,
+			Edited:     plan.row.Edited,
 			Metadata:   &sql.NullString{String: metadata, Valid: true},
 			BodyText:   sql.NullString{String: plan.row.Text, Valid: plan.row.Text != ""},
 			RawMIME:    raw,
