@@ -225,3 +225,37 @@ func TestServeExplicitInsecureDoesNotReadOrMintDefaultKey(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(data)
 }
+
+func TestResolveServeClock(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	lookup := func(values map[string]string) func(string) (string, bool) {
+		return func(key string) (string, bool) {
+			v, ok := values[key]
+			return v, ok
+		}
+	}
+
+	clock, ok, err := resolveServeClock(lookup(nil))
+	require.NoError(err)
+	assert.False(ok)
+	assert.Nil(clock)
+
+	clock, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "  "}))
+	require.NoError(err)
+	assert.False(ok)
+	assert.Nil(clock)
+
+	clock, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "2026-01-15T07:00:00-05:00"}))
+	require.NoError(err)
+	assert.True(ok)
+	require.NotNil(clock)
+	assert.Equal(time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC), clock())
+
+	_, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "not-a-timestamp"}))
+	require.Error(err)
+	assert.False(ok)
+	assert.Contains(err.Error(), serveFixedClockEnv)
+}

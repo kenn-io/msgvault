@@ -1265,3 +1265,10 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderInfoLineIdleEmitsUnstyledSpaces(t *testing.T) {
+	model := NewBuilder().WithSize(80, 24).Build()
+	model.styles = newStyles(true)
+	got := model.renderInfoLine("", false)
+	assert.Equal(t, strings.Repeat(" ", 80), got)
+}

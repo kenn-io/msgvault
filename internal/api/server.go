@@ -685,6 +685,9 @@ type ServerOptions struct {
 	// TelegramChats lists the chats of Telegram accounts for Settings.
 	// Nil makes the listing unavailable.
 	TelegramChats TelegramChats
+	// Clock overrides the wall clock for handlers that compute date-relative
+	// analytical views (such as relationship decay). Nil uses time.Now.
+	Clock func() time.Time
 }
 
 // NewServer creates a new API server.
@@ -785,6 +788,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		fastmailInventoryFactory: fastmailInventoryFactory,
 		gmailProfileAddress:      opts.GmailProfileAddress,
 		telegramChats:            opts.TelegramChats,
+		clock:                    opts.Clock,
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,

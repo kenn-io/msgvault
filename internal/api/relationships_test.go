@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1003,4 +1004,28 @@ func TestRelationshipsUnavailableUnderNonAnalyzerEngine(t *testing.T) {
 	response := postExploreJSON(t, srv, "/api/v1/relationships", `{}`)
 	require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 	assert.Contains(response.Body.String(), "analytical_cache_unavailable")
+}
+
+func TestServerOptionsClockPinsRelationshipDecayDate(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixed := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	engine := newRelationshipsDuckDBFixture(t, fixed)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	srv := NewServerWithOptions(ServerOptions{
+		Config: cfg,
+		Engine: engine,
+		Logger: slog.New(slog.DiscardHandler),
+		Clock:  func() time.Time { return fixed },
+	})
+
+	page := relationshipsPage(t, srv, `{"show_all":true,"limit":1}`)
+	require.NotEmpty(page.NextCursor)
+	decoded, err := srv.decodeExploreCursor(page.NextCursor)
+	require.NoError(err)
+	assert.Equal("2026-01-15", decoded.DecayDate)
 }

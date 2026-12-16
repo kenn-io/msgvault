@@ -33,6 +33,8 @@ home_dir="$scratch/home"
 mkdir -p "$home_dir" "$scratch/output"
 # --home and MSGVAULT_HOME confine the archive, config, credentials, and daemon
 # runtime record. Keep the host home and caches so toolchain shims still work.
+export TZ=UTC
+export LC_ALL=C.UTF-8
 export MSGVAULT_HOME="$home_dir"
 export MSGVAULT_DATA_DIR="$home_dir"
 if [[ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" && -d /ms-playwright ]]; then
@@ -60,7 +62,9 @@ gzip -dc "$fixture_dir/enron-web-fixture.mbox.gz" > "$plain_mbox"
 owner_identifier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["fixture"]["owner_identifier"])' "$fixture_dir/manifest.json")"
 MSGVAULT_DAEMON_CLI_PARENT_PID="$$" "$binary" --home "$home_dir" --local import-mbox "$owner_identifier" "$plain_mbox" --no-attachments >/dev/null
 MSGVAULT_DAEMON_BUILD_CACHE_PARENT_PID="$$" "$binary" --home "$home_dir" --local build-cache --full-rebuild >/dev/null
-"$binary" --home "$home_dir" serve > "$scratch/serve.log" 2>&1 &
+# Pin the daemon's analytical clock to a fixed constant instant so date-relative
+# relationship ranking never drifts across commits or calendar days.
+MSGVAULT_FIXED_CLOCK="2026-01-15T12:00:00Z" "$binary" --home "$home_dir" serve > "$scratch/serve.log" 2>&1 &
 daemon_pid=$!
 
 base_url=""

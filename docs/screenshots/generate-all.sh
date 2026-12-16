@@ -41,7 +41,9 @@ REPO_RESOLVED="$(cd "$REPO" 2>/dev/null && pwd)" || {
 }
 REPO="$REPO_RESOLVED"
 export MSGVAULT_REPO="$REPO"
-SCREENSHOT_VERSION="${MSGVAULT_DOCS_SCREENSHOT_VERSION:-$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || printf 'dev')}"
+# Use a fixed default version ("dev", omitted from the TUI title bar) so
+# generated SVGs do not churn across release tags or shallow vs. full clones.
+SCREENSHOT_VERSION="${MSGVAULT_DOCS_SCREENSHOT_VERSION:-dev}"
 # Containers run as the caller so every generated file stays removable without root.
 DOCKER_USER="$(id -u):$(id -g)"
 # Trixie ships SQLite 3.46+, needed for OCTET_LENGTH in internal/store/schema.sql.
@@ -52,6 +54,7 @@ if [[ "$SKIP_DATA" == false ]]; then
     echo "==> Generating demo data..."
     docker run --rm --user "$DOCKER_USER" \
         -e HOME=/tmp -e UV_CACHE_DIR=/tmp/uv-cache \
+        -e TZ=UTC -e LC_ALL=C.UTF-8 \
         -e MSGVAULT_REPO=/repo \
         -v "$REPO:/repo:ro" \
         -v "$SCRIPT_DIR:/work" -w /work \
@@ -71,6 +74,7 @@ fi
 # --- Step 3: Bring the demo schema and search index current, then build the analytics cache ---
 echo "==> Building analytics cache..."
 docker run --rm --user "$DOCKER_USER" -e HOME=/tmp \
+    -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -v "$DEMO_DATA_DIR:/data" \
     -e "MSGVAULT_HOME=/data" \
     --entrypoint bash \
@@ -84,6 +88,7 @@ mkdir -p "$OUTPUT_DIR"
 echo "==> Generating SVG screenshots..."
 # No network: the TUI's update check would otherwise put a release banner in every image.
 docker run --rm --network none --user "$DOCKER_USER" -e HOME=/tmp \
+    -e TZ=UTC -e LC_ALL=C.UTF-8 \
     -v "$SCRIPT_DIR:/tapes" \
     -v "$DEMO_DATA_DIR:/data" \
     -v "$OUTPUT_DIR:/output" \
