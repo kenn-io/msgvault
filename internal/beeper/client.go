@@ -24,13 +24,15 @@ const (
 	// maxErrorBodyBytes bounds how much of a non-200 response is read.
 	maxErrorBodyBytes = 64 << 10
 	maxRetryAfter     = httpretry.DefaultMaxRetryAfter
-	// DefaultBaseURL is the Beeper Desktop API loopback address.
-	DefaultBaseURL = "http://localhost:23373"
 	// defaultQPS bounds request rate against the live Beeper Desktop app. The
 	// API is loopback-only, so this protects the user's running client rather
 	// than any remote quota.
 	defaultQPS = 20
 )
+
+// DefaultBaseURL is the Beeper Desktop API loopback address. CLI tests
+// override it before starting any clients, including the event watcher.
+var DefaultBaseURL = "http://localhost:23373"
 
 // ErrNotFound reports a 404 from the Beeper Desktop API (e.g. a message or
 // chat that no longer exists). Callers distinguish it from transient errors.

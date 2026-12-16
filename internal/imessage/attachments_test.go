@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"testing"
 
@@ -515,14 +514,13 @@ func TestImportAttachmentFilenameFromTransferName(t *testing.T) {
 }
 
 func TestImportCapturesFromDefaultMessagesRoot(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows resolves the home directory from USERPROFILE")
-	}
 	require := require.New(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	require.Equal(testHome, home)
 	attachments := filepath.Join(home, "Library", "Messages", "Attachments")
 	require.NoError(os.MkdirAll(attachments, 0700))
+	t.Cleanup(func() { assert.NoError(t, os.RemoveAll(attachments)) })
 	require.NoError(os.WriteFile(filepath.Join(attachments, "voice.caf"), []byte("caffSYNTHETIC"), 0600))
 	path, _ := testutil.NewIMessageAttachmentChatDB(t)
 	c, err := NewClient(t.Context(), path, WithAttachments(t.TempDir(), "", attachmentpolicy.Policy{}))
