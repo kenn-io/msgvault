@@ -956,35 +956,38 @@ func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	assert.Equal(t, "meeting-1", state.Pending[0].BlockID)
 }
 
-func TestImporterFullRescanDiscardsUnsupportedCursorKeepingArchive(t *testing.T) {
-	for _, checkpoint := range []bool{false, true} {
-		name := "successful"
-		if checkpoint {
-			name = "checkpoint"
-		}
-		t.Run(name, func(t *testing.T) {
-			st, source, imp := newImporterFixture(t)
-			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-			require.NoError(t, err)
-			var messageID int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'meeting-1'`).Scan(&messageID))
-			run, err := st.StartSync(first.SourceID, SourceType)
-			require.NoError(t, err)
-			cursor := `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
-			if checkpoint {
-				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
-			} else {
-				require.NoError(t, st.CompleteSync(run, cursor))
+func TestImporterRejectsUnsupportedCursors(t *testing.T) {
+	for _, version := range []int{1, 3} {
+		for _, checkpoint := range []bool{false, true} {
+			for _, full := range []bool{false, true} {
+				t.Run(fmt.Sprintf("version=%d/checkpoint=%t/full=%t", version, checkpoint, full), func(t *testing.T) {
+					st, source, imp := newImporterFixture(t)
+					sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
+					require.NoError(t, err)
+					run, err := st.StartSync(sourceRecord.ID, SourceType)
+					require.NoError(t, err)
+					cursor := fmt.Sprintf(`{"version":%d,"pending":[{"block_id":"outside-window","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`, version)
+					if checkpoint {
+						require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+					} else {
+						require.NoError(t, st.CompleteSync(run, cursor))
+					}
+					source.queryErr = errors.New("unexpected provider query")
+					_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: full})
+					require.ErrorContains(t, err, fmt.Sprintf("unsupported Notion sync cursor version %d", version))
+					assert.NotContains(t, err.Error(), "--full")
+					if checkpoint {
+						stored, err := st.GetLatestCheckpointedSyncByType(t.Context(), sourceRecord.ID, SourceType)
+						require.NoError(t, err)
+						assert.Equal(t, cursor, stored.CursorBefore.String)
+					} else {
+						stored, err := st.GetLastSuccessfulSync(sourceRecord.ID)
+						require.NoError(t, err)
+						assert.Equal(t, cursor, stored.CursorAfter.String)
+					}
+				})
 			}
-			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-			require.ErrorContains(t, err, "unsupported Notion sync cursor version 1")
-			require.ErrorContains(t, err, "--full")
-			source.query.Results = nil
-			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: true})
-			require.NoError(t, err)
-			var archivedID int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT m.id FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ? AND m.source_message_id = 'meeting-1'`), messageID).Scan(&archivedID))
-		})
+		}
 	}
 }
 

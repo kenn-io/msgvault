@@ -147,21 +147,13 @@ func (s syncState) validate() error {
 	return nil
 }
 
-// decodeCursor parses and validates a saved cursor. A rescan (--full) drops a
-// cursor of an unsupported version, since it needs no saved state to rebuild
-// the archive's retry and verification state from the provider.
-func decodeCursor(raw string, full bool) (syncState, error) {
+// decodeCursor parses and validates a saved cursor.
+func decodeCursor(raw string) (syncState, error) {
 	var state syncState
 	if err := json.Unmarshal([]byte(raw), &state); err != nil {
 		return syncState{}, fmt.Errorf("decode: %w", err)
 	}
 	if err := state.validate(); err != nil {
-		if state.Version != syncStateVersion {
-			if full {
-				return syncState{}, nil
-			}
-			return syncState{}, fmt.Errorf("validate: %w; run msgvault sync-notion-meetings --full to discard it and rescan without losing archived meetings", err)
-		}
 		return syncState{}, fmt.Errorf("validate: %w", err)
 	}
 	return state, nil
@@ -186,7 +178,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
-		if state, err = decodeCursor(previous.CursorAfter.String, opts.Full); err != nil {
+		if state, err = decodeCursor(previous.CursorAfter.String); err != nil {
 			return sum, fmt.Errorf("previous Notion sync cursor: %w", err)
 		}
 	} else if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
@@ -199,7 +191,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if state.TranscriptRetryUntil == nil {
 		state.TranscriptRetryUntil = map[string]string{}
 	}
-	checkpointPage, err := imp.loadPendingState(ctx, source.ID, &state, opts.Full)
+	checkpointPage, err := imp.loadPendingState(ctx, source.ID, &state)
 	if err != nil {
 		return sum, err
 	}
@@ -626,7 +618,7 @@ func cannotPreserveIncomplete(archived archivedMeetingState, hydrated *HydratedM
 
 // loadPendingState restores retry state from the latest checkpointed sync and
 // returns that checkpoint's cursor so a failed run can carry it forward.
-func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState, full bool) (string, error) {
+func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState) (string, error) {
 	previous, err := imp.store.GetLatestCheckpointedSyncByType(ctx, sourceID, SourceType)
 	if errors.Is(err, store.ErrSyncRunNotFound) {
 		return "", nil
@@ -635,12 +627,9 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 		return "", err
 	}
 	page := previous.CursorBefore.String
-	pending, err := decodeCursor(page, full)
+	pending, err := decodeCursor(page)
 	if err != nil {
 		return "", fmt.Errorf("pending Notion sync state: %w", err)
-	}
-	if pending.Version != syncStateVersion {
-		return "", nil
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
