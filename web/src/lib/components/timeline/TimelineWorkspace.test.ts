@@ -306,17 +306,31 @@ describe('TimelineWorkspace', () => {
     expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
   });
 
-  it('keeps an item anchor when its own day is picked again', async () => {
+  it('keeps the day of an item anchor in the Around picker while it reloads', async () => {
+    const anchorResult = only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] });
+    let hold = false;
+    const { timeline } = setup((url) => {
+      if (url.searchParams.get('mode') !== 'anchor') return Response.json(only({ history: [entries[2]!] }));
+      return hold ? new Promise<Response>(() => {}) : Response.json(anchorResult);
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
+    hold = true;
+    const sent = timeline().length;
+    await fireEvent.input(screen.getByRole('spinbutton', { name: 'Before' }), { target: { value: '2' } });
+    await waitFor(() => expect(timeline().length).toBeGreaterThan(sent));
+    expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
+    expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026');
+  });
+
+  it('switches an item anchor to its own day when that day is picked', async () => {
     const { timeline } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
       ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
       : only({ history: [entries[2]!] })));
     await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
     await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
-    const sent = timeline().length;
     await pickAround('2026-10-22');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(timeline()).toHaveLength(sent);
-    expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
+    await waitFor(() => expect(timeline().at(-1)!.searchParams.get('around')).toBe('2026-10-22'));
   });
 
   it('gathers what may be missing into one notice above the results', async () => {

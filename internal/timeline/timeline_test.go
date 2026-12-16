@@ -922,7 +922,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		for _, around := range []string{"Dec 15", "Dec 15, 10:30", "2026-12-15 10:30", "foo:bar", "   ", "msg:abc", "conv:0", "evt:bad"} {
 			_, err := timeline.Build(t.Context(), src, timeline.Request{Around: around, Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
 			require.ErrorIs(err, timeline.ErrInvalidRequest, around)
-			assert.Contains(err.Error(), "YYYY-MM-DD", around)
+			for _, format := range []string{"YYYY-MM-DD", "RFC3339", "msg:", "conv:", "evt:"} {
+				assert.Contains(err.Error(), format, around)
+			}
 			assert.NotContains(err.Error(), "--around", around)
 		}
 	})

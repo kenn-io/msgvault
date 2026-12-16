@@ -11,8 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-//nolint:revive,staticcheck // The guidance is a complete sentence shown to users.
-var errAnchorFormat = fmt.Errorf("%w: Use a date like 2026-12-15 (YYYY-MM-DD) or msg:123.", ErrInvalidRequest)
+var errAnchorFormat = fmt.Errorf("%w: use a date like 2026-12-15 (YYYY-MM-DD), an RFC3339 timestamp, or msg:123, conv:123, or evt:123[@occurrence]", ErrInvalidRequest)
 
 type personRef struct {
 	kind  string // "person" | "participant" | "email" | "name"

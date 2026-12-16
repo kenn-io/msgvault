@@ -7,9 +7,11 @@ async function pickFromCalendar(page: Page, date: string): Promise<void> {
   await page.getByRole('button', { name: /^Around date/ }).click();
   const dialog = page.getByRole('dialog');
   const cell = dialog.locator(`[role="gridcell"][data-date="${date}"]`);
-  for (let i = 0; i < 36 && (await cell.count()) === 0; i++) {
-    await dialog.getByRole('button', { name: 'Previous month' }).click();
-  }
+  const [year, month] = date.split('-').map(Number) as [number, number];
+  const today = new Date();
+  const steps = (today.getFullYear() - year) * 12 + (today.getMonth() + 1 - month);
+  const button = dialog.getByRole('button', { name: steps > 0 ? 'Previous month' : 'Next month' });
+  for (let i = 0; i < Math.abs(steps); i++) await button.click();
   await cell.click();
 }
 
