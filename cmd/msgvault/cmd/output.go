@@ -100,10 +100,7 @@ func outputAggregateTable(
 // formatShowingResults renders the results footer with singular/plural
 // agreement ("Showing 1 result" vs "Showing 2 results").
 func formatShowingResults(n int) string {
-	if n == 1 {
-		return "Showing 1 result"
-	}
-	return fmt.Sprintf("Showing %d results", n)
+	return fmt.Sprintf("Showing %d %s", n, plural(int64(n), "result", "results"))
 }
 
 // outputAggregateJSON prints aggregate results as JSON.

@@ -170,6 +170,7 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	GroupBy        string
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -181,12 +182,13 @@ type CLISearchRequest struct {
 }
 
 type CLISearch struct {
-	HasMore          bool                   `json:"has_more,omitzero"`
-	Hints            []query.SearchHint     `json:"hints,omitempty"`
-	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
-	Results          []query.MessageSummary `json:"results"`
-	ScopeLabel       string                 `json:"scope_label,omitempty"`
-	ScopeSourceCount int                    `json:"scope_source_count,omitzero"`
+	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
+	HasMore          bool                    `json:"has_more,omitzero"`
+	Hints            []query.SearchHint      `json:"hints,omitempty"`
+	HybridAvailable  bool                    `json:"hybrid_available,omitzero"`
+	Results          []query.MessageSummary  `json:"results"`
+	ScopeLabel       string                  `json:"scope_label,omitempty"`
+	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
 	// IndexBuilt/IndexedMessages come from pre-0.18 daemons that built the
 	// FTS index synchronously inside the search request. Current daemons
 	// build in the background and report IndexState ("checking" or
@@ -911,6 +913,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 			Query: &generated.SearchCLIQuery{
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
+				GroupBy:        optionalString(req.GroupBy),
 				Account:        optionalString(req.Account),
 				Collection:     optionalString(req.Collection),
 				DeletionScope:  optionalString(req.DeletionScope),
@@ -924,6 +927,12 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 		return nil, err
 	}
 	result := cliSearchFromGenerated(resp.JSON200)
+	if req.GroupBy != "" {
+		result.Conversations, err = c.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i := range result.Results {
 		result.Results[i].WebURL = c.messageWebURL(ctx, result.Results[i].ID)
 	}

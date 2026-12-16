@@ -916,6 +916,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "searchCLI":
 		return append([]*huma.Param{
 			queryBooleanParam("include_snippet", "Include attachment names and bounded FTS match context"),
+			queryStringParam("group_by", "Group results by conversation", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryIntegerParam("offset", "Zero-based row offset"),
@@ -1124,6 +1125,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}, messageFilterScopeParams())
 	case "fastSearch":
 		params := append([]*huma.Param{
+			queryStringParam("group_by", "Group results by conversation", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryStringParam("view_type", "Request aggregate stats grouped by this view; omit to skip stats", false),
 		}, messageFilterParams()...)
@@ -1141,6 +1143,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			}
 		}
 		return append([]*huma.Param{
+			queryStringParam("group_by", "Group results by conversation (requires scope=body)", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryStringParam("scope", "Exact search scope: body; omit for composite full-text search", false),
 		}, filterParams...)

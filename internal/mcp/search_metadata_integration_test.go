@@ -11,7 +11,9 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -261,4 +263,96 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 			assert.Equal(t, []int64{1}, ids)
 		})
 	}
+}
+
+func TestConversationSearchTools(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{Thread: "first", From: "other@example.org", Subject: "project", Body: "project update"})
+	f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.org", To: []string{"reader@example.org"},
+		Subject: "project", Body: "project project project outline", SentAt: time.Unix(101, 0).UTC()})
+	f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.org",
+		Subject: "project reply", Body: "project revised", SentAt: time.Unix(102, 0).UTC()})
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
+	embedded := NewEmbeddedReader(f.Store, "")
+	t.Cleanup(embedded.Close)
+	session := task5ConnectClient(t, ServeOptions{Engine: adapter}, false)
+	grouped, ok := engine.(query.ConversationSearcher)
+	require.True(t, ok)
+	for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
+		t.Run(name, func(t *testing.T) {
+			// Compare both transports with the engine without prescribing its ranking.
+			var first *query.SearchFastResult
+			var err error
+			if name == ToolSearchMessageBodies {
+				first, err = grouped.SearchBodyConversations(t.Context(), search.Parse("project"), 1, 0)
+			} else {
+				first, err = grouped.SearchFastConversations(t.Context(), search.Parse("project"), query.MessageFilter{}, 1, 0)
+			}
+			require.NoError(t, err)
+			require.Len(t, first.Conversations, 1)
+			want := first.Conversations[0]
+			for _, page := range []struct {
+				limit, offset, returned int
+				more                    bool
+			}{{1, 0, 1, true}, {1, 1, 1, false}, {2, 0, 2, false}, {2, 2, 0, false}} {
+				args := map[string]any{"query": "project", "group_by": "conversation", "limit": float64(page.limit), "offset": float64(page.offset)}
+				remote, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: args})
+				require.NoError(t, err)
+				responses := []*sdkmcp.CallToolResult{remote}
+				// The adapter also has to convert multiple hits and distinguish
+				// an empty page from a daemon that omitted grouped results.
+				if page.limit == 1 {
+					direct, structured, err := embedded.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: name}}, args)
+					require.NoError(t, err)
+					direct.StructuredContent = structured
+					responses = append(responses, direct)
+				}
+				for _, response := range responses {
+					require.False(t, response.IsError, task5SDKResultText(response))
+					result := task5StructuredAs[paginatedResponse[keywordItem]](t, response)
+					assert.Equal(t, page.more, result.HasMore)
+					assert.Equal(t, page.returned, result.Returned)
+					assert.Equal(t, page.offset, result.Offset)
+					assert.Equal(t, int64(-1), result.Total)
+					require.Len(t, result.Data, page.returned)
+					if page.returned != 1 {
+						continue
+					}
+					if page.offset == 1 {
+						assert.Equal(t, "0001-01-01T00:00:00Z", result.Data[0].NewestMatchAt)
+						continue
+					}
+					hit := result.Data[0]
+					assert.Equal(t, want.MatchedCount, hit.MatchedCount)
+					assert.Equal(t, want.Participants, hit.Participants)
+					assert.Equal(t, want.SourceConversationID, hit.SourceConversationID)
+					assert.Equal(t, want.ID, hit.ID)
+					assert.Equal(t, want.Subject, hit.Subject)
+					assert.Equal(t, want.NewestMatchAt.Format(time.RFC3339Nano), hit.NewestMatchAt)
+					assert.Equal(t, want.SentAt.UTC(), hit.SentAt.UTC())
+					if name == ToolSearchMessageBodies {
+						require.NotEmpty(t, want.BodyContextSnippets)
+						require.NotEmpty(t, hit.Matches)
+						assert.Equal(t, want.BodyContextSnippets[0], hit.Matches[0].Snippet)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestConversationSearchAdapterBodyProbeBudget(t *testing.T) {
+	f := storetest.New(t)
+	// Requesting limit+1 anywhere on the MCP path would extract the stale probe.
+	id := f.PersistBodySearchProbe()
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
+	page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(adapter).searchMessageBodies,
+		map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
+	require.Len(t, page.Data, 1)
+	assert.True(t, page.HasMore)
+	assert.Equal(t, id, page.Data[0].ID)
 }

@@ -756,6 +756,39 @@ type searchMessageItem struct {
 	Score            *hybridScoreBreakdown `json:"score,omitzero"`
 }
 
+// Only the two keyword tools advertise the optional grouping fields. Keep
+// the legacy and semantic schemas on their original message item types.
+type conversationFields struct {
+	NewestMatchAt string   `json:"newest_match_at,omitzero"`
+	MatchedCount  int64    `json:"matched_count,omitzero"`
+	Participants  []string `json:"participants,omitzero"`
+}
+
+type metadataItem struct {
+	query.MessageSummary
+	conversationFields
+}
+
+type keywordItem struct {
+	searchMessageItem
+	conversationFields
+}
+
+func (h *handlers) conversationSearcher(args map[string]any) (query.ConversationSearcher, *toolResult) {
+	value, present := args["group_by"]
+	if !present {
+		return nil, nil
+	}
+	if value != "conversation" {
+		return nil, toolErrorResult("group_by must be conversation or omitted")
+	}
+	searcher, ok := h.engine.(query.ConversationSearcher)
+	if !ok {
+		return nil, toolErrorResult("conversation search is unavailable")
+	}
+	return searcher, nil
+}
+
 // searchMessages preserves the legacy combined search tool while clients
 // migrate to the split tools. An omitted mode retains metadata-search
 // semantics; vector and hybrid modes delegate to semantic_search_messages.
@@ -778,6 +811,10 @@ func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolRe
 // hybrid search.
 func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
+	}
 
 	queryStr, _ := args[toolArgQuery].(string)
 	if queryStr == "" {
@@ -803,7 +840,17 @@ func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolRe
 	var filter query.MessageFilter
 	selection.applyToFilter(&filter)
 
-	// Fetch one extra row so unknown totals still support reliable pagination.
+	if grouped != nil {
+		result, err := grouped.SearchFastConversations(ctx, q, filter, limit, offset)
+		if err != nil {
+			return nil, newInternalError("search metadata by conversation", err)
+		}
+		hits := result.Conversations
+		return jsonResult(metadataPage[query.ConversationHit]{
+			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
+			IndexState:        result.IndexState, Hints: result.Hints, Warnings: search.LiteralORWarnings(queryStr),
+		})
+	}
 	result, err := h.engine.SearchFastWithStats(ctx, q, queryStr, filter, query.ViewNoStats, limit+1, offset)
 	if err != nil {
 		return nil, newInternalError("search metadata", err)
@@ -879,24 +926,40 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		), nil
 	}
 
-	bodySearcher, ok := h.engine.(query.MessageBodySearcher)
-	if !ok {
-		return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
 	}
-	result, err := bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	var result *query.SearchFastResult
+	if grouped != nil {
+		result, err = grouped.SearchBodyConversations(ctx, q, limit, offset)
+	} else {
+		bodySearcher, ok := h.engine.(query.MessageBodySearcher)
+		if !ok {
+			return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+		}
+		result, err = bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	}
 	if err != nil {
 		return bodySearchError(err)
 	}
-	results := result.Messages
-
-	hasMore := len(results) > limit
-	if hasMore {
-		results = results[:limit]
+	count := len(result.Messages)
+	if grouped != nil {
+		count = len(result.Conversations)
 	}
-
-	data := make([]searchMessageItem, 0, len(results))
-	for _, r := range results {
-		item := searchMessageItem{MessageSummary: r}
+	data := make([]keywordItem, min(count, limit))
+	for i := range data {
+		item := &data[i]
+		if grouped != nil {
+			hit := result.Conversations[i]
+			item.MessageSummary = hit.MessageSummary
+			// An undated group still has a timestamp, unlike an ungrouped row.
+			item.NewestMatchAt = hit.NewestMatchAt.Format(time.RFC3339Nano)
+			item.MatchedCount, item.Participants = hit.MatchedCount, hit.Participants
+		} else {
+			item.MessageSummary = result.Messages[i]
+		}
+		r := item.MessageSummary
 		switch {
 		case len(r.BodyContextSnippets) > 0:
 			item.Matches, item.MatchesTruncated = bodyContextSnippetsToMatches(r.BodyContextSnippets, r.BodyContextSnippetsTruncated)
@@ -908,11 +971,10 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 				"body context unavailable for message %d: search backend returned no context", r.ID,
 			)), nil
 		}
-		data = append(data, item)
 	}
 
-	return jsonResult(searchMessageBodiesResponse{
-		paginatedResponse: newPaginatedResponseNoTotal(data, offset, hasMore),
+	return jsonResult(bodySearchPage[keywordItem]{
+		paginatedResponse: newPaginatedResponseNoTotal(data, offset, result.HasMore || count > limit),
 		Mode:              searchModeKeyword,
 		IndexState:        result.IndexState,
 	})
@@ -978,8 +1040,10 @@ type hybridGenerationSummary = HybridGeneration
 // searchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
-type searchMessageBodiesResponse struct {
-	paginatedResponse[searchMessageItem]
+type searchMessageBodiesResponse = bodySearchPage[searchMessageItem]
+
+type bodySearchPage[T any] struct {
+	paginatedResponse[T]
 
 	IndexState    string                  `json:"index_state,omitempty"`
 	Mode          string                  `json:"mode"`

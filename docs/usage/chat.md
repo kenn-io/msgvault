@@ -633,8 +633,8 @@ The MCP server exposes these tools to connected AI clients:
 | `search_tools` | Find available tools for a task; see [task discovery](#find-tools-for-a-task). | `query` (string, required), `limit` (int, 1–20, default 5) |
 | `msgvault_skills` | List the bundled guides, or read one as Markdown. Available in every session, including delegated ones; reads no archive data. See [skills and the MCP server](../guides/agent-skills.md#skills-and-the-mcp-server). | `name` (string, optional); omit to list |
 | `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
+| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
 | `semantic_search_messages` | Semantic search over preprocessed message subjects and bodies when [vector search](/docs/usage/vector-search/) is configured. Returns scored chunk excerpts; `min_score` filters excerpts, not ranked messages. | `query` (string, required), `mode` (string: `vector`/`hybrid`, default `hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
 | `search_in_message` | Find case-insensitive literal matches within one message body, with raw-body offsets and line numbers. | `id` (int, required), `query` (string, required), `limit` (int), `offset` (int) |
 | `find_similar_messages` | Nearest-neighbor search from a seed message's embedding. Requires vector search to be configured and an active index generation. | `message_id` (int, required), `limit` (int), `account` (string), `message_type` (string), `after` (string), `before` (string), `has_attachment` (bool) |
@@ -762,7 +762,7 @@ preferred values first, while email-shaped service handles stay in
 contact time and channel; its `brief` is `null` until a current brief exists.
 
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return paginated JSON. `search_metadata` reports an exact
+`list_messages` return paginated JSON. Ungrouped `search_metadata` reports an exact
 `total`, whereas `search_message_bodies`, `semantic_search_messages`, and
 `list_messages` return `total = -1` because they do not run a separate count
 query:
@@ -776,6 +776,16 @@ query:
   "has_more": true
 }
 ```
+
+On newer `main` builds, pass `"group_by": "conversation"` to `search_metadata`
+or `search_message_bodies` to page by conversation. Both return `total = -1`.
+Use `has_more` to continue. Rows are ordered by `newest_match_at`.
+Metadata search returns the newest match. Body search returns the
+best-ranked match and uses recency to break ties. `matched_count` and
+`participants` cover only the matches in that tool’s scope. Participants
+include senders and To/Cc recipients and exclude Bcc.
+Metadata search shows the stored `snippet`, while body search supplies
+`matches` excerpts. Pass the row’s `id` to `list_thread`.
 
 `from:` accepts a sender name, address, or domain. See
 [sender matching](https://msgvault.io/docs/usage/searching/#domain-search) for

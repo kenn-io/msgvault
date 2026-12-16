@@ -174,12 +174,15 @@ type aggDimension struct {
 	whereExpr string // additional WHERE condition (e.g., key IS NOT NULL)
 }
 
+func eligibleDisplayNameExpr(id, value string) string {
+	return `CASE WHEN ` + store.FullParticipantNameWhere(id, value) + ` THEN NULLIF(TRIM(` + value + `), '') END`
+}
+
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
 // every fallback stored on a shared participant row. A currently Full message
 // may share its participant with a Cold room whose roster supplied the name.
 func eligibleParticipantNameExpr(alias string) string {
-	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(alias+`.id`, alias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + alias + `.display_name), '') END`
+	displayName := eligibleDisplayNameExpr(alias+".id", alias+".display_name")
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'phone'`, alias+`.phone_number`) +
 		` THEN NULLIF(` + alias + `.phone_number, '') END`
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'email'`, alias+`.email_address`) +
@@ -197,8 +200,8 @@ func eligibleSenderAddressSQL(mrAlias, participantAlias string) string {
 
 // eligibleSenderEmailExpr prefers a relayed author's envelope address, as
 // identityindex.RelayAddressSubquery does, and otherwise an eligible email.
-func eligibleSenderEmailExpr(alias string) string {
-	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr(alias) + `, ''), '')`
+func eligibleSenderEmailExpr() string {
+	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr("p_sender") + `, ''), '')`
 }
 
 // eligibleRecipientNameExpr keeps per-message names first while checking the
@@ -206,15 +209,17 @@ func eligibleSenderEmailExpr(alias string) string {
 // It follows recipientNameExpr's order: a relayed author's envelope address
 // precedes the participant's email, and a numeric X ID is the last label.
 func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
-	messageName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, mrAlias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + mrAlias + `.display_name), '') END`
-	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, participantAlias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + participantAlias + `.display_name), '') END`
+	displayName := eligibleDisplayNameExpr(participantAlias+".id", participantAlias+".display_name")
+	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
+		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
+	return recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email)
+}
+
+func recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email string) string {
+	messageName := eligibleDisplayNameExpr(participantAlias+".id", mrAlias+".display_name")
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'phone'`, participantAlias+`.phone_number`) +
 		` THEN NULLIF(` + participantAlias + `.phone_number, '') END`
 	relayed := `CASE WHEN ` + mrAlias + `.is_relayed THEN NULLIF(` + mrAlias + `.email_address, '') END`
-	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
-		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
 	return `COALESCE(` + messageName + `, ` + displayName + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
 }
 
@@ -1240,7 +1245,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
+	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
 
 	args = append(args, limit, offset)
 
@@ -1386,7 +1391,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
+	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
 	rows, err := e.queryContext(ctx, q, args...)
 	if err != nil {
@@ -2538,22 +2543,37 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 // SearchMessageBodies performs exact body-only full-text search and uses the
 // active backend's native tokenizer to attach bounded context to every hit.
 func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	if q == nil || len(q.TextTerms) == 0 {
-		return nil, errors.New("message body search requires at least one free-text term")
-	}
-	if err := validateMessageBodyContextQuery(q.TextTerms); err != nil {
+	conditions, args, ftsJoin, err := e.bodySearchParts(ctx, q)
+	if err != nil {
 		return nil, err
 	}
+	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.attachMessageBodySearchContexts(ctx, results, q.TextTerms); err != nil {
+		return nil, fmt.Errorf("extract message body contexts: %w", err)
+	}
+	return &SearchFastResult{Messages: results}, nil
+}
+
+func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]string, []any, string, error) {
+	if q == nil || len(q.TextTerms) == 0 {
+		return nil, nil, "", errors.New("message body search requires at least one free-text term")
+	}
+	if err := validateMessageBodyContextQuery(q.TextTerms); err != nil {
+		return nil, nil, "", err
+	}
 	if !e.hasFTSTable(ctx) {
-		return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' with an FTS-enabled build", ErrMessageBodySearchUnavailable)
+		return nil, nil, "", fmt.Errorf("%w: run 'msgvault rebuild-fts' with an FTS-enabled build", ErrMessageBodySearchUnavailable)
 	}
 	if readinessSQL := e.dialect.FTSBodySearchReadinessSQL(); readinessSQL != "" {
 		var ready bool
 		if err := e.queryRowContext(ctx, readinessSQL).Scan(&ready); err != nil {
-			return nil, fmt.Errorf("check message body search index readiness: %w", err)
+			return nil, nil, "", fmt.Errorf("check message body search index readiness: %w", err)
 		}
 		if !ready {
-			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", ErrMessageBodySearchIndexStale)
+			return nil, nil, "", fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", ErrMessageBodySearchIndexStale)
 		}
 	}
 
@@ -2578,14 +2598,7 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	if ftsJoin == "" {
 		ftsJoin = e.dialect.FTSJoin()
 	}
-	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.attachMessageBodySearchContexts(ctx, results, q.TextTerms); err != nil {
-		return nil, fmt.Errorf("extract message body contexts: %w", err)
-	}
-	return &SearchFastResult{Messages: results}, nil
+	return conditions, args, ftsJoin, nil
 }
 
 // buildMetadataSearchQueryParts builds the metadata-only predicate shared by
@@ -2773,12 +2786,17 @@ func (e *SQLiteEngine) SearchDeepWithStats(
 	return &SearchFastResult{Messages: results, TotalCount: count, Stats: stats}, nil
 }
 
-// SearchFast searches message metadata and merges MessageFilter context into
-// the query (drill-down filters, hide-deleted, etc.).
-func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) ([]MessageSummary, error) {
+func (e *SQLiteEngine) fastSearchParts(ctx context.Context, q *search.Query, filter MessageFilter) ([]string, []any, string) {
 	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	return conditions, args, ftsJoin
+}
+
+// SearchFast searches message metadata and merges MessageFilter context into
+// the query (drill-down filters, hide-deleted, etc.).
+func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) ([]MessageSummary, error) {
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
 }
 
@@ -2797,8 +2815,10 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
 	query := searchResultsSQL(pageSource, whereClause)
-	args = append(args, limit, offset)
+	return e.readSearchResults(ctx, query, append(args, limit, offset))
+}
 
+func (e *SQLiteEngine) readSearchResults(ctx context.Context, query string, args []any) ([]MessageSummary, error) {
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
@@ -2858,6 +2878,10 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 // searchResultsSQL selects the result page before loading sender and
 // conversation details. Tests EXPLAIN it to pin the plan.
 func searchResultsSQL(pageSource, whereClause string) string {
+	return searchResultsSQLWithSender(pageSource, whereClause, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"))
+}
+
+func searchResultsSQLWithSender(pageSource, whereClause, senderEmail, senderName string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2889,7 +2913,7 @@ func searchResultsSQL(pageSource, whereClause string) string {
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+	`, senderEmail, senderName, eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.
@@ -3062,9 +3086,7 @@ func ParseTimePeriodBounds(period string) (after, before time.Time, ok bool) {
 // SearchFastCount returns the total count of messages matching a search query.
 // Uses the same query logic as SearchFast to ensure consistent counts.
 func (e *SQLiteEngine) SearchFastCount(ctx context.Context, q *search.Query, filter MessageFilter) (int64, error) {
-	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	return e.executeSearchCount(ctx, conditions, args, ftsJoin)
 }
 
@@ -3174,9 +3196,7 @@ func (e *SQLiteEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	var (
 		results  []MessageSummary
 		count    int64
