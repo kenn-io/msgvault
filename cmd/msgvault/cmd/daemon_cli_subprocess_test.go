@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
-	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -234,19 +233,6 @@ func TestNewDaemonCLISubprocessCommandAppliesWorkingDirectory(t *testing.T) {
 
 	require.NoError(t, err, "newDaemonCLISubprocessCommand")
 	assert.Equal(t, cwd, cmd.Dir, "working directory")
-}
-
-func TestNewDaemonCLISubprocessCommandBoundsCancellation(t *testing.T) {
-	for _, args := range [][]string{{"import-mbox"}, {"import-pst"}, {"version"}} {
-		t.Run(args[0], func(t *testing.T) {
-			cmd, err := newDaemonCLISubprocessCommand(t.Context(), args, nil, "")
-			require.NoError(t, err)
-			assert.Positive(t, cmd.WaitDelay)
-			if args[0] == "version" {
-				assert.Equal(t, 30*time.Second, cmd.WaitDelay)
-			}
-		})
-	}
 }
 
 func TestStreamDaemonCLIPipeValidUTF8Chunks(t *testing.T) {

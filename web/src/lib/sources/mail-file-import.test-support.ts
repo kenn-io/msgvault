@@ -5,7 +5,7 @@ import { mailFileImport } from './mail-file-import.svelte';
 const pending = new Set<(event: string) => void>();
 
 export async function resetMailFileImport() {
-  for (const finish of pending) finish('{"type":"failed","error":"test cleanup"}');
+  for (const finish of pending) finish('{"type":"error","error":"test cleanup"}');
   await waitFor(() => expect(['running', 'stopping']).not.toContain(mailFileImport.state));
   mailFileImport.dismiss();
   mailFileImport.path = '';

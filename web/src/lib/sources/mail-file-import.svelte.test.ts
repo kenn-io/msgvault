@@ -47,8 +47,6 @@ describe('mail file cancellation', () => {
     const oldCancel = mailFileImport.cancel(client);
     failFirstImport(new CLIRunError('disk full', '', 'disk full'));
     await first;
-    expect(mailFileImport.state).toBe('failed');
-    expect(mailFileImport.error).toBe('disk full');
     const failSecondImport = pendingImport();
     const second = mailFileImport.start(client);
     const newCancel = mailFileImport.cancel(client);

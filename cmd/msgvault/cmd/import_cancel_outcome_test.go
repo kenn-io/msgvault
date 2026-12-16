@@ -69,7 +69,7 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 			err = tc.command.RunE(command, []string{"archive@example.com", path})
 			require.ErrorIs(t, ctx.Err(), context.Canceled)
 			require.Error(t, err)
-			require.NotErrorIs(t, err, context.Canceled)
+			require.ErrorContains(t, err, "import completed with")
 		})
 	}
 }

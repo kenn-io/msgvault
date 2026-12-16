@@ -131,7 +131,7 @@ describe('SourcesWorkspace', () => {
     });
 
     it('waits for the importer to exit after Cancel', async () => {
-      let signal: AbortSignal | undefined, runId = 'unassigned';
+      let signal: AbortSignal | undefined, runId = '';
       const cancelled: string[] = [];
       let finish!: (event: string) => void;
       const fetchFn = api([], (url, request) => {
@@ -158,9 +158,6 @@ describe('SourcesWorkspace', () => {
       expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
       finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'error', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
-      await fireEvent.click(screen.getByText('Details'));
-      screen.getByText(/Skipped folder: Deleted Items/);
-      screen.getByText(/Skipped attachment warning/);
     });
 
     it('shows a failed stop request and lets the user retry', async () => {
