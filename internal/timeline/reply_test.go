@@ -532,3 +532,48 @@ func TestReplyContextIncompleteGroupLocalExample(t *testing.T) {
 	require.Len(t, out.Reply.Examples, 1)
 	assert.Equal(t, "incomplete response", out.Reply.Examples[0].Text.Text)
 }
+
+func TestReplyContextPendingProjectionStates(t *testing.T) {
+	for _, kind := range []string{"unscanned", "conversation"} {
+		t.Run(kind, func(t *testing.T) {
+			f := storetest.New(t)
+			at := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+			id := f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "current", SentAt: at})
+			archive := projectReplies(t, f)
+			convID := f.ConvID
+			if kind == "unscanned" {
+				id = f.PersistEmail(storetest.EmailSpec{Thread: "unscanned", From: peer, To: []string{owner}, Body: "new", SentAt: at})
+				require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT conversation_id FROM messages WHERE id=?`), id).Scan(&convID))
+			}
+			_, err := f.Store.DB().ExecContext(t.Context(), `DELETE FROM activity_projection_queue`)
+			require.NoError(t, err)
+			_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM activity_projection_conversation_queue`)
+			require.NoError(t, err)
+			switch kind {
+			case "conversation":
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO activity_projection_conversation_queue (conversation_id) VALUES (?)`), convID)
+				require.NoError(t, err)
+			}
+			out, err := timeline.Build(t.Context(), archive, replyRequest(convID))
+			if assert.NoError(t, err) {
+				assert.True(t, out.ActivityPending)
+				assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
+				assert.Equal(t, "unknown", out.Reply.Channel)
+				assert.Empty(t, out.History)
+			}
+			otherSource, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+			require.NoError(t, err)
+			ctx := sourcescope.WithSourceIDs(t.Context(), []int64{otherSource.ID})
+			_, err = timeline.Build(ctx, archive, replyRequest(convID))
+			assert.ErrorIs(t, err, timeline.ErrUnknownReference)
+			for _, set := range []string{"hidden_text_present=TRUE", "deleted_at=CURRENT_TIMESTAMP", "deleted_from_source_at=CURRENT_TIMESTAMP"} {
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET `+set+` WHERE id=?`), id)
+				require.NoError(t, err)
+				_, err = timeline.Build(t.Context(), archive, replyRequest(convID))
+				assert.ErrorIs(t, err, timeline.ErrUnknownReference, set)
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET hidden_text_present=FALSE, deleted_at=NULL, deleted_from_source_at=NULL WHERE id=?`), id)
+				require.NoError(t, err)
+			}
+		})
+	}
+}

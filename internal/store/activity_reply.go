@@ -78,13 +78,20 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		// Any eligible unprojected change in this conversation can change its
 		// audience. Do not use an older projection until it catches up.
 		scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+		watermark, err := activityWatermark(ctx, tx)
+		if err != nil {
+			return err
+		}
 		var pending bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
 			JOIN sources src ON src.id=m.source_id
-			JOIN activity_projection_queue q ON q.message_id=m.id
-			WHERE m.conversation_id=? AND q.revision>q.processed_revision AND `+FullMessageWhere("m")+scope+` AND `+LiveMessagesWhere("m", true)+
+			WHERE m.conversation_id=? AND (m.id>? OR EXISTS (
+				SELECT 1 FROM activity_projection_queue q WHERE q.message_id=m.id AND q.revision>q.processed_revision
+			) OR EXISTS (
+				SELECT 1 FROM activity_projection_conversation_queue q WHERE q.conversation_id=m.conversation_id AND m.id>q.after_message_id
+			)) AND `+FullMessageWhere("m")+scope+` AND `+LiveMessagesWhere("m", true)+
 			` AND NOT `+s.activityUnsentSQL()+` AND NOT COALESCE(m.hidden_text_present, FALSE))`,
-			append([]any{conversationID}, scopeArgs...)...).Scan(&pending)
+			append([]any{conversationID, watermark}, scopeArgs...)...).Scan(&pending)
 		if err != nil {
 			return err
 		}
