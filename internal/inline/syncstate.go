@@ -17,7 +17,6 @@ type ChatState struct {
 	ScanBefore    int64 `json:"scan_before,omitempty"`
 	ScanHead      int64 `json:"scan_head,omitempty"`
 	ScanFloor     int64 `json:"scan_floor,omitempty"`
-	PendingEdit   int64 `json:"pending_edit,omitzero"`
 	EditCheckedAt int64 `json:"edit_checked_at,omitzero"`
 	RepairActive  bool  `json:"repair_active,omitempty"`
 	RepairBefore  int64 `json:"repair_before,omitempty"`
@@ -77,10 +76,6 @@ func LoadSyncState(blob, account string) (*SyncState, error) {
 		}
 		if chat.EditCheckedAt < 0 || chat.EditCheckedAt > 253402300799 { // Last Unix second in year 9999.
 			return nil, errors.New("invalid Inline edit check time")
-		}
-		if chat.PendingEdit != 0 && (!chat.ScanActive || chat.PendingEdit <= chat.ScanFloor ||
-			chat.PendingEdit > chat.Head || (chat.ScanBefore != 0 && chat.PendingEdit >= chat.ScanBefore)) {
-			return nil, errors.New("invalid Inline pending edit")
 		}
 	}
 	return state, nil

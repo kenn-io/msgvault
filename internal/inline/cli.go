@@ -389,6 +389,7 @@ func cliDecodeMessage(raw jsontext.Value, chatID int64) (Message, error) {
 		Text     *string `json:"message"`
 		Date     *int64  `json:"date"`
 		EditDate *int64  `json:"edit_date"`
+		Rev      *int64  `json:"rev"`
 		Out      bool    `json:"out"`
 		ReplyID  *int64  `json:"reply_to_msg_id"`
 		Media    struct {
@@ -411,6 +412,9 @@ func cliDecodeMessage(raw jsontext.Value, chatID int64) (Message, error) {
 	}
 	if wire.EditDate != nil {
 		message.EditedAt = time.Unix(*wire.EditDate, 0).UTC()
+	}
+	if wire.Rev != nil {
+		message.Revision = *wire.Rev
 	}
 	if wire.ReplyID != nil {
 		if !cliValidID(*wire.ReplyID) {

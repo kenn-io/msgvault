@@ -2,6 +2,7 @@
 
 - Normal and scheduled Inline syncs now check for edits in a range of 50 IDs
   ending at each chat's newest archived message. Quiet chats in the MCP
-  catalog are checked on the first sync after 24 hours. Use `--full` for
-  older edits, reaction-only changes, or another edit in the same second as
-  the archived edit.
+  catalog are checked on the first sync after 24 hours. The CLI connection
+  also catches bot edits and repeat edits within the same second. With MCP,
+  use `--full` for those edits. Both connections still need `--full` for
+  older edits and reaction-only changes.
