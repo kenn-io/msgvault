@@ -76,11 +76,17 @@ func TestSemanticHashCanonicalizesKnownTextAndURIValues(t *testing.T) {
 func TestSemanticHashPreservesStoredEscaping(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example <&>\u2028\u2029\r\nSOCIALPROFILE;SERVICE-TYPE=Signal;VALUE=text:alice.01\r\nEND:VCARD\r\n")
+	check := func(body, canonical string) {
+		t.Helper()
+		digest := sha256.Sum256([]byte(canonical))
+		got, err := SemanticHash([]byte(body))
+		require.NoError(err)
+		assert.Equal(t, hex.EncodeToString(digest[:]), got)
+	}
 	// These are the canonical bytes emitted before the JSON v2 migration.
-	legacy := `[{"name":"FN","value_type":"text","raw_value":"Example \u003c\u0026\u003e\u2028\u2029"},{"name":"SOCIALPROFILE","parameters":[{"name":"SERVICE-TYPE","values":["Signal"]}],"value_type":"text","raw_value":"alice.01"},{"name":"VERSION","value_type":"text","raw_value":"4.0"}]`
-	digest := sha256.Sum256([]byte(legacy))
-	got, err := SemanticHash(body)
-	require.NoError(err)
-	assert.Equal(t, hex.EncodeToString(digest[:]), got)
+	check("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Example <&>\u2028\u2029\r\nEND:VCARD\r\n",
+		`[{"name":"FN","value_type":"text","raw_value":"Example \u003c\u0026\u003e\u2028\u2029"},{"name":"VERSION","value_type":"text","raw_value":"4.0"}]`)
+	// Matching generated profiles ignores service case, but stored hashes preserve it.
+	check("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nSOCIALPROFILE;SERVICE-TYPE=Signal;VALUE=text:alice.01\r\nEND:VCARD\r\n",
+		`[{"name":"FN","value_type":"text","raw_value":"Alice"},{"name":"SOCIALPROFILE","parameters":[{"name":"SERVICE-TYPE","values":["Signal"]}],"value_type":"text","raw_value":"alice.01"},{"name":"VERSION","value_type":"text","raw_value":"4.0"}]`)
 }

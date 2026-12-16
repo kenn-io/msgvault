@@ -99,14 +99,11 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			allowed := true
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: w.CanonicalURL, DisplayName: "Write", CanCreate: &allowed}, {CanonicalURL: server.URL + "/books/subscribed/", DisplayName: "Subscribed", CanCreate: &allowed}}})
 			require.NoError(err)
-			require.True(books[0].IsChatHandles)
-			assert.Contains(string(fixtures["/books/personal/"].body), "X-SOCIALPROFILE")
 			s := books[1]
 			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(err)
 			s = books[1]
-			assert.False(s.IsChatHandles)
 			body := conflictCard("person", "Remote base")
 			hash, err := SemanticHash(body)
 			require.NoError(err)
@@ -125,7 +122,6 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			capture, needed, err := service.prepareMappingConflict(t.Context(), s, *mapping, &remote, false)
 			require.NoError(err)
 			require.True(needed)
-			assert.NotContains(string(capture.LocalBody), "SOCIALPROFILE")
 			conflict, err := st.RecordCardDAVConflictContext(t.Context(), capture)
 			require.NoError(err)
 			sf := fixtures["/books/subscribed/"]

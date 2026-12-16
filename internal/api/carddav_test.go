@@ -1495,6 +1495,7 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		want                     int
 	}{
 		{name: "role required fields", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"subscribed":true}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "chat handles without target", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":false,"lookup_source":false,"chat_handles":true}`, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVChatHandlesTarget}, want: http.StatusBadRequest, code: "bad_request", message: "chat_handles requires write_target and subscribed"},
 		{name: "role missing", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVAddressBookNotFound}, want: http.StatusNotFound},
 		{name: "role conflict", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVReadOnlyAddressBook}, want: http.StatusConflict},
 		{name: "role pending mutation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRoleChangePending}, want: http.StatusConflict},
@@ -1785,31 +1786,16 @@ func TestCardDAVChatHandleRoles(t *testing.T) {
 	require.NoError(t, err)
 	svc := carddav.NewService(st, nil)
 	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
-	for _, body := range []string{
-		`{"write_target":true,"subscribed":true,"lookup_source":true,"chat_handles":null}`,
-		`{"write_target":false,"subscribed":false,"lookup_source":false,"chat_handles":true}`,
-		`{"write_target":true,"subscribed":false,"lookup_source":false,"chat_handles":true}`,
-	} {
-		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, body)
-		require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
-		assert.Contains(t, resp.Body.String(), "chat_handles")
-	}
-	saved, err := svc.ListBooks(t.Context())
-	require.NoError(t, err)
-	assert.Equal(t, books, saved)
-	for _, tc := range []struct {
-		field string
-		want  bool
-	}{
-		{`,"chat_handles":true`, true}, {"", true}, {`,"chat_handles":false`, false}, {"", false},
-	} {
-		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, `{"write_target":true,"subscribed":true,"lookup_source":true`+tc.field+"}")
+	const roles = `{"write_target":true,"subscribed":true,"lookup_source":true,"chat_handles":%v}`
+	resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, fmt.Sprintf(roles, "null"))
+	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "chat_handles")
+
+	for _, enabled := range []bool{true, false} {
+		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, fmt.Sprintf(roles, enabled))
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 		var book CardDAVBookResponse
 		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &book))
-		assert.Equal(t, tc.want, book.ChatHandles)
-		saved, err := svc.ListBooks(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, tc.want, saved[0].IsChatHandles)
+		assert.Equal(t, enabled, book.ChatHandles)
 	}
 }

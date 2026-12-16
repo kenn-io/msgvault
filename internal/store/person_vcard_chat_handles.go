@@ -174,7 +174,7 @@ func (book CardDAVAddressBook) PublicationVersion(stored vcard.Version) vcard.Ve
 }
 
 func publicChatHandle(kind ContactAddressKind, service, value string) bool {
-	if value == "" || strings.IndexFunc(value, unicode.IsSpace) >= 0 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
+	if strings.IndexFunc(value, unicode.IsSpace) >= 0 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return false
 	}
 	if kind == ContactAddressURL {

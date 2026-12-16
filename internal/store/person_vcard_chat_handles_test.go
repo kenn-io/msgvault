@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,11 +10,48 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/vcardmap"
 )
+
+func chatHandleCreatePlan(t *testing.T, st *store.Store, personID int64) store.CardDAVPublicationPlan {
+	t.Helper()
+	source, err := st.LoadCardDAVPublicationReviewSourceContext(t.Context(), personID)
+	require.NoError(t, err)
+	uid := source.Person.VCardUID
+	href := source.Book.CanonicalURL + uid + ".vcf"
+	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nEND:VCARD\r\n")
+	envelope := parseStoreEnvelope(t, raw, fmt.Sprintf("carddav:%d", source.Book.ID), href)
+	projected, err := vcardmap.ProjectPersonEnvelope(*source.Snapshot, envelope)
+	require.NoError(t, err)
+	return store.CardDAVPublicationPlan{
+		PersonID: personID, Desired: true, AddressBookID: source.Book.ID, Href: href,
+		OutgoingBody: projected.StoredBody, OutgoingSemanticHash: "published", LocalHash: source.Snapshot.Fingerprint,
+	}
+}
+
+func commitChatHandleCreate(t *testing.T, st *store.Store, pending *store.CardDAVPublication, uid string) {
+	t.Helper()
+	require.NoError(t, st.CommitCardDAVPublicationContext(t.Context(), store.CardDAVCanonicalMutation{
+		Publication: *pending, Remote: store.CardDAVRemoteResource{
+			Href: pending.Href, RemoteUID: uid, RemoteETag: `"published"`,
+			RemoteBody: pending.OutgoingBody, SemanticHash: pending.OutgoingSemanticHash,
+		},
+	}))
+}
+
+func observedChatUsername(t *testing.T, st *store.Store, pid int64, service, username string) int64 {
+	t.Helper()
+	result, err := st.RecordContactObservationContext(t.Context(), pid, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressUsername, ServiceSlug: &service, OriginalValue: username,
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	return result.Observation.Envelope.ID
+}
 
 func TestChatHandleEvidence(t *testing.T) {
 	ctx := t.Context()
-	st, source, full, cold, _ := policyObservationFixture(t)
+	st, source, full, cold, second := policyObservationFixture(t)
 	const legacy = "@alice:bridge.example"
 	anchor := beeperidentity.Fallback("signal-account", legacy)
 	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", legacy, "Alice Example")
@@ -123,21 +161,90 @@ func TestChatHandleEvidence(t *testing.T) {
 	roles.ChatHandles = new(false)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
 	assert.Equal(t, before.Fingerprint, snapshot().Fingerprint)
+
+	// A curated social profile hides the matching handle only on cards that render it.
+	telegramID := observedChatUsername(t, st, pid, "telegram", "alice")
+	_, err = st.LinkParticipants(pid, second)
+	require.NoError(t, err)
+	observedChatUsername(t, st, second, "telegram", "@ALICE")
+	for _, kind := range []store.ContactAddressKind{store.ContactAddressUsername, store.ContactAddressSocial} {
+		_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: kind, ServiceSlug: new("telegram"), OriginalValue: "Alice",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+	}
+	roles.ChatHandles = new(true)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
+	v3 := snapshot()
+	require.Len(t, v3.ChatHandles, 1)
+	assert.Equal(t, telegramID, v3.ChatHandles[0].ObservationID)
+
+	// A stored v4 card keeps its version when discovery goes back to the v3 default.
+	discovery := cardDAVRoleDiscovery()
+	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
+	require.NoError(t, err)
+	roles.ChatHandles = new(false)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
+	plan := chatHandleCreatePlan(t, st, person.ID)
+	pending, err := st.PrepareCardDAVPublicationContext(ctx, plan)
+	require.NoError(t, err)
+	commitChatHandleCreate(t, st, pending, person.VCardUID)
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	require.NoError(t, err)
+	off = snapshot()
+	roles.ChatHandles = new(true)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
+	assert.Equal(t, off.Fingerprint, snapshot().Fingerprint)
+
+	// Different usernames can normalize to the same digits on phone-first services.
+	// Replacing the first observation with its duplicate only changes the order.
+	var first, observation int64
+	for i, name := range []string{"alice12345.67", "bobby12345.67", "alice12345.67"} {
+		peer, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", fmt.Sprintf("user%d", i), "Alice Example")
+		require.NoError(t, err)
+		_, err = st.LinkParticipants(pid, peer)
+		require.NoError(t, err)
+		observed := observedChatUsername(t, st, peer, "signal", name)
+		if i == 0 {
+			first, observation = peer, observed
+		}
+	}
+	original := snapshot()
+	require.Len(t, original.ChatHandles, 2)
+	assert.Equal(t, "alice12345.67", original.ChatHandles[0].Value)
+	assert.Equal(t, "bobby12345.67", original.ChatHandles[1].Value)
+	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, first, observation, nil))
+	after := snapshot()
+	assert.Equal(t, original.Fingerprint, after.Fingerprint)
+	assert.NotEqual(t, original.ChatHandles, after.ChatHandles)
 }
 
 func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	discovery := cardDAVRoleDiscovery()
+	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
 	require.NoError(t, err)
 	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}
 	optIn := target
 	optIn.ChatHandles = new(true)
+	optOut := target
+	optOut.ChatHandles = new(false)
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+		ChatHandles: new(true),
+	}, nil), store.ErrCardDAVChatHandlesTarget)
 	for _, tc := range []struct {
 		book  int
 		roles store.CardDAVBookRoles
 		want  [2]bool
 	}{
+		{0, optIn, [2]bool{true, false}},
+		{0, target, [2]bool{true, false}},
+		{0, optOut, [2]bool{}},
+		{0, target, [2]bool{}},
 		{0, optIn, [2]bool{true, false}},
 		{0, store.CardDAVBookRoles{IsSubscribed: true}, [2]bool{}},
 		{0, target, [2]bool{}},
@@ -151,6 +258,30 @@ func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 		require.Len(t, saved, 2)
 		assert.Equal(t, tc.want, [2]bool{saved[0].IsChatHandles, saved[1].IsChatHandles})
 	}
+
+	bookID := books[0].ID
+	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "telegram", "user12345", "Alice Example")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(t, err)
+	observedChatUsername(t, st, pid, "telegram", "alice")
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optIn, nil))
+	plan := chatHandleCreatePlan(t, st, person.ID)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optOut, nil))
+	_, err = st.PrepareCardDAVPublicationContext(ctx, plan)
+	require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optIn, nil))
+	pending, err := st.PrepareCardDAVPublicationContext(ctx, chatHandleCreatePlan(t, st, person.ID))
+	require.NoError(t, err)
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, bookID, optOut, nil), store.ErrCardDAVRoleChangePending)
+
+	// After the create settles, permission loss must still allow withdrawal.
+	commitChatHandleCreate(t, st, pending, person.VCardUID)
+	discovery.Books[0].CanDelete = new(false)
+	_, _, err = st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
+	require.NoError(t, err)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, bookID, optOut, nil))
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, bookID, optIn, nil), store.ErrCardDAVReadOnlyAddressBook)
 }
 
 func TestChatHandleMergeAndPurge(t *testing.T) {

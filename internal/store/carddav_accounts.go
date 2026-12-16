@@ -553,7 +553,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
 	}
-	if roles.ChatHandles != nil && *roles.ChatHandles && (!roles.IsWriteTarget || !roles.IsSubscribed) {
+	if roles.ChatHandles != nil && *roles.ChatHandles && !roles.IsWriteTarget {
 		return ErrCardDAVChatHandlesTarget
 	}
 	if roles.IsWriteTarget && !roles.IsSubscribed {
