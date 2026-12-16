@@ -250,6 +250,7 @@ func validateResolvedSearch(search SearchSpec) (SearchProvenance, error) {
 
 type exploreConditionDialect struct {
 	roster         string
+	rosterID       string
 	unicodeLower   func(string) string
 	envelopeColumn string
 	dateComparison func(string, string) string
@@ -266,6 +267,7 @@ func buildExploreConditions(request ExploreRequest) (string, []any) {
 func duckDBExploreDialect() exploreConditionDialect {
 	return exploreConditionDialect{
 		roster:         "conversation_participants",
+		rosterID:       "conversation_id",
 		unicodeLower:   func(column string) string { return "LOWER(" + column + ")" },
 		envelopeColumn: "envelope_address",
 		dateComparison: func(column, operator string) string { return column + " " + operator + " CAST(? AS TIMESTAMP)" },
@@ -343,7 +345,7 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 			parts[i] = `(sender_id = ? OR message_id IN (
 				SELECT participant_recipient.message_id FROM message_recipients participant_recipient
 				WHERE participant_recipient.participant_id = ?
-			) OR conversation_id IN (
+			) OR ` + dialect.rosterID + ` IN (
 				SELECT participant_member.conversation_id FROM ` + dialect.roster + ` participant_member
 				WHERE participant_member.participant_id = ?
 			))`
@@ -370,7 +372,7 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 				SELECT domain_recipient.message_id FROM message_recipients domain_recipient
 				JOIN participants domain_person ON domain_person.id = domain_recipient.participant_id
 				WHERE COALESCE(` + identityindex.SenderDomainExpr("domain_recipient", "domain_person") + `, '') = ` + dialect.unicodeLower("?") + `
-			) OR conversation_id IN (
+			) OR ` + dialect.rosterID + ` IN (
 				SELECT domain_member.conversation_id FROM ` + dialect.roster + ` domain_member
 				JOIN participants domain_person ON domain_person.id = domain_member.participant_id
 				WHERE COALESCE(domain_person.domain, '') = ` + dialect.unicodeLower("?") + `

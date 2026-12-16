@@ -131,6 +131,7 @@ type AttachmentFixture struct {
 // ConversationFixture defines a conversation row for Parquet test data.
 type ConversationFixture struct {
 	ID                   int64
+	GroupID              int64
 	SourceConversationID string
 	Title                string // Group/chat name (for WhatsApp/chat conversations)
 	ConversationType     string
@@ -661,8 +662,11 @@ func (b *TestDataBuilder) attachmentsSQL() string {
 
 func (b *TestDataBuilder) conversationsSQL() string {
 	return joinRows(b.conversations, func(c ConversationFixture) string {
-		return fmt.Sprintf("(%d::BIGINT, %s, %s, %s)",
-			c.ID, sqlStr(c.SourceConversationID), sqlStr(c.Title), sqlStr(c.ConversationType))
+		if c.GroupID == 0 {
+			c.GroupID = c.ID
+		}
+		return fmt.Sprintf("(%d::BIGINT, %s, %s, %s, %d::BIGINT, true)",
+			c.ID, sqlStr(c.SourceConversationID), sqlStr(c.Title), sqlStr(c.ConversationType), c.GroupID)
 	})
 }
 
@@ -807,7 +811,7 @@ func (b *TestDataBuilder) addAuxiliaryTables(pb *parquetBuilder) {
 		{"message_recipients", "message_recipients", "message_recipients.parquet", b.recipientCols(), b.recipientDummyRow(), b.recipientsSQL(), len(b.recipients) == 0},
 		{"labels", "labels", "labels.parquet", labelsCols, "(0::BIGINT, '')", b.labelsSQL(), len(b.labels) == 0},
 		{"message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, "(0::BIGINT, 0::BIGINT)", b.messageLabelsSQL(), len(b.msgLabels) == 0},
-		{"conversations", "conversations", "conversations.parquet", conversationsCols, "(0::BIGINT, '', '', 'email')", b.conversationsSQL(), len(b.conversations) == 0},
+		{"conversations", "conversations", "conversations.parquet", conversationsCols + ", group_id, group_visible", "(0::BIGINT, '', '', 'email', 0::BIGINT, true)", b.conversationsSQL(), len(b.conversations) == 0},
 		{"conversation_participants", "conversation_participants", "conversation_participants.parquet", conversationParticipantsCols, "(0::BIGINT, 0::BIGINT)", b.conversationParticipantsSQL(), len(b.conversationParticipants) == 0},
 		{datasetOwnerParticipants, datasetOwnerParticipants, datasetOwnerParticipants + ".parquet", ownerParticipantsCols, "(0::BIGINT, 0::BIGINT)", b.ownerParticipantsSQL(), len(b.ownerParticipants) == 0},
 		{datasetParticipantClusters, datasetParticipantClusters, datasetParticipantClusters + ".parquet", participantClustersCols, "(0::BIGINT, 0::BIGINT)", b.participantClustersSQL(), len(b.participantClusters) == 0},

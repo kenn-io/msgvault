@@ -841,7 +841,7 @@ func TestLoopConversationPagingReadsHeadsOnce(t *testing.T) {
 	f := storetest.New(t)
 	original := make(map[int64]bool)
 	for i := range 201 {
-		id := f.PersistEmail(storetest.EmailSpec{Thread: "head-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, Body: "Can you send it?", SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
+		id := f.PersistEmail(storetest.EmailSpec{Thread: "head-" + strconv.Itoa(i), From: loopAlex, To: []string{loopOwner}, NoRaw: true, SentAt: loopAgo(3*loopDay + time.Duration(i)*time.Minute)})
 		original[conversationOf(t, f, id)] = true
 	}
 	require.Len(original, 201)

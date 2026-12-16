@@ -482,7 +482,7 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 	) TO '%s' (FORMAT PARQUET)`, totalEmails+100, parquetPath("message_labels/data.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 0::BIGINT AS message_id, 'unknown' AS inbox_state, 'unknown' AS read_state WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("mailbox_state/state.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS message_id, 0::BIGINT AS size, ''::VARCHAR AS filename, ''::VARCHAR AS mime_type, NULL::VARCHAR AS attachment_metadata WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("attachments/data.parquet")))
-	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS id, 1::BIGINT AS group_id, TRUE AS group_visible, ''::VARCHAR AS source_conversation_id, ''::VARCHAR AS title, 'email'::VARCHAR AS conversation_type WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversations/data.parquet")))
+	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS id, ''::VARCHAR AS source_conversation_id, ''::VARCHAR AS title, 'email'::VARCHAR AS conversation_type WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversations/data.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS conversation_id, 1::BIGINT AS participant_id WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("conversation_participants/data.parquet")))
 	exec(fmt.Sprintf(`COPY (SELECT 1::BIGINT AS participant_id, ''::VARCHAR AS identifier_type, ''::VARCHAR AS identifier_value, ''::VARCHAR AS display_value, false AS is_primary WHERE false) TO '%s' (FORMAT PARQUET)`, parquetPath("participant_identifiers/data.parquet")))
 

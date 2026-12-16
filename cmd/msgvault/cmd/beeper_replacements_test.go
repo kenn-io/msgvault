@@ -41,6 +41,10 @@ func TestBeeperReplacementsMaintenance(t *testing.T) {
 		{nil, false}, {[]string{"--pair=1=2"}, false}, {[]string{"--pair=1=2", "--yes=false"}, false},
 		{[]string{"--pair=1=2", "--yes"}, true}, {[]string{"--pair=1=2", "--undo", "--yes=true"}, true},
 		{[]string{"--pair=1=2", "--yes=1"}, true}, {[]string{"--pair=1=2", "--yes=TRUE"}, true},
+		{[]string{"--pair=1=2", "--verbose", "--yes"}, true},
+		{[]string{"--pair=1=2", "--undo", "--yes=1", "--log-level=debug"}, true},
+		{[]string{"--pair=1=2", "--yes", "--log-sql", "--yes=false"}, false},
+		{[]string{"--pair=1=2", "--log-level", "debug"}, false},
 		{[]string{"--pair=1=2", "--yes", "--yes=0"}, false}, {[]string{"--", "--yes"}, false},
 	} {
 		args := slices.Concat(command, tc.args)
@@ -327,6 +331,8 @@ func TestBeeperReplacementCache(t *testing.T) {
 			}
 			require.Len(t, files.Files, 1)
 			require.Len(t, names, 1)
+			assert.EqualValues(t, 1, names[0].File.ConversationID)
+			assert.EqualValues(t, 3, names[0].File.EntryConversationID)
 			assert.Equal(t, "source:1:conversation:3", files.Files[0].EntryKey)
 			assert.Equal(t, names[0].PersonProvenance.Roles, files.Files[0].PersonProvenance.Roles)
 		}

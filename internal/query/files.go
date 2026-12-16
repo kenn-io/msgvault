@@ -154,7 +154,7 @@ func (e *DuckDBEngine) SearchFiles(ctx context.Context, request FileSearchReques
 	if err != nil {
 		return nil, err
 	}
-	exploreConditions, exploreArgs := e.exploreConditions(explore)
+	exploreConditions, exploreArgs := fileExploreConditions(explore)
 	fileConditions, fileArgs := buildFileConditions(request.FilenameQuery, request.MIMEFamilies)
 	if len(request.AttachmentIDs) > 0 {
 		if len(request.AttachmentIDs) > maxFileSearchLimit {
@@ -284,7 +284,7 @@ func (e *DuckDBEngine) GroupFiles(ctx context.Context, request FileGroupRequest)
 	if err := validateFileMIMEFamilies(request.MIMEFamilies); err != nil {
 		return nil, err
 	}
-	spec, err := fileGroupExpressions(request.Dimension,
+	spec, err := fileGroupExpressions(request.Dimension, e.parquetPath(identityindex.DatasetActivity),
 		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(datasetParticipants),
 		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetPersonDisplayNames))
 	if err != nil {
@@ -307,7 +307,7 @@ func (e *DuckDBEngine) GroupFiles(ctx context.Context, request FileGroupRequest)
 	if err != nil {
 		return nil, err
 	}
-	population, args := e.filteredFilePopulationSQL(explore, request.FilenameQuery, request.MIMEFamilies)
+	population, args := filteredFilePopulationSQL(explore, request.FilenameQuery, request.MIMEFamilies)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
@@ -376,14 +376,24 @@ func validatePersonFileScope(scope *PersonFileScope) error {
 	return nil
 }
 
-func (e *DuckDBEngine) filteredFilePopulationSQL(
+// Files use the message's original room for membership. The cached Explore
+// domain index includes the whole replacement chain, so use the physical
+// roster predicate for domains as well as participants.
+func fileExploreConditions(request ExploreRequest) (string, []any) {
+	dialect := duckDBExploreDialect()
+	dialect.roster = "physical_conversation_participants"
+	dialect.rosterID = "physical_conversation_id"
+	return buildExploreConditionsWithDialect(request, dialect)
+}
+
+func filteredFilePopulationSQL(
 	explore ExploreRequest,
 	filenameQuery string,
 	mimeFamilies []FileMIMEFamily,
 ) (string, []any) {
-	conditions, args := e.exploreConditions(explore)
+	conditions, args := fileExploreConditions(explore)
 	fileConditions, fileArgs := buildFileConditions(filenameQuery, mimeFamilies)
-	return filePopulationSQL(conditions, fileConditions), append(args, fileArgs...)
+	return fileNarrowFilteredCTE(conditions, fileConditions) + ", file_population AS (SELECT * FROM filtered)", append(args, fileArgs...)
 }
 
 // personFileMatchCTEs adds an exact, message-level person relation. It seeds
@@ -500,7 +510,7 @@ func personFilePopulationSQL(personCTEs, exploreConditions, fileConditions strin
 	SELECT analytical_entries.*, person_matches.person_participant_ids,
 		person_matches.has_from, person_matches.has_to, person_matches.has_cc,
 		person_matches.has_bcc, person_matches.has_group
-	FROM analytical_entries
+	FROM (` + sqlAnalyticalEntries("physical_conversation_participants", "m.conversation_id") + `) AS analytical_entries
 	JOIN person_matches USING (message_id)
 	WHERE ` + exploreConditions + `
 	  AND NOT internally_deleted
@@ -544,24 +554,29 @@ func buildFileConditions(filenameQuery string, mimeFamilies []FileMIMEFamily) (s
 	return strings.Join(conditions, " AND "), args
 }
 
-// fileGroupExpressions maps a grouping dimension onto the grouped aggregate
-// GroupFiles builds over file_population. The "participant" and "domain"
-// dimensions resolve through relationship_activity edges exactly as
-// exploreGroupExpressions does for entries — the aggregated
-// file_participant_ids/file_participant_domains lists they used to unnest
-// force analytical_entries to assemble per-message participant lists for the
-// whole filtered population, which exceeds the interactive memory budget on
-// production archives. A file's message carries direct and conversation
-// roster edges (matching the old list_concat of both list families), each
-// baking the alias-merged canonical ID, and the DISTINCT collapses a file
-// whose message lists several aliases of one person to a single
-// (file, canonical) row, so the file is never double-counted (attachment_id
-// carries per-file uniqueness).
-//
+// Use direct activity edges (including relay domains) and expand only
+// each attachment's physical roster. UNION counts aliases and overlapping
+// direct and roster evidence once per attachment and group.
+func fileMembershipCTE(column, key, activityGlob, clustersGlob string) string {
+	canon := identityindex.CanonicalParticipantsSQL("participants", "read_parquet('"+quoteIdentitySQLPath(clustersGlob)+"')")
+	return `
+, file_members AS (
+	SELECT f.attachment_id, a.` + column + ` AS ` + key + `, f.occurred_at, f.size
+	FROM file_population f
+	JOIN read_parquet('` + quoteIdentitySQLPath(activityGlob) + `', hive_partitioning=true, union_by_name=true) a ON a.message_id = f.message_id
+	WHERE a.is_direct AND a.canonical_id IS NOT NULL
+	UNION
+	SELECT f.attachment_id, c.` + column + `, f.occurred_at, f.size
+	FROM file_population f
+	JOIN physical_conversation_participants cp ON cp.conversation_id = f.physical_conversation_id
+	JOIN (` + canon + `) c ON c.participant_id = cp.participant_id
+)`
+}
+
 // Draft-only and non-chat roster-only participants have no sent-activity
 // directory row. Resolve their shared cluster label after pagination.
 func fileGroupExpressions(
-	dimension, peopleGlob, participantsGlob, clustersGlob, personDisplayNamesGlob string,
+	dimension, activityGlob, peopleGlob, participantsGlob, clustersGlob, personDisplayNamesGlob string,
 ) (groupExpressions, error) {
 	simple := func(key string) groupExpressions {
 		return groupExpressions{key: key, label: key, groupBy: key, source: "file_population"}
@@ -576,27 +591,15 @@ func fileGroupExpressions(
 		return groupExpressions{
 			key: "CAST(person_id AS VARCHAR)", label: sqlIndexedPersonGroupLabelExpr(peopleGlob), groupBy: "person_id",
 			pageLabel: "COALESCE(group_label, " + sqlPersonGroupLabelExpr(participantsGlob, clustersGlob, personDisplayNamesGlob) + ", 'Unknown person #' || group_key)",
-			cte: `
-, participant_files AS (
-	SELECT DISTINCT f.attachment_id, a.canonical_id AS person_id, f.occurred_at, f.size
-	FROM file_population f
-	JOIN relationship_activity_expanded a ON a.message_id = f.message_id
-	WHERE a.canonical_id IS NOT NULL
-	  AND (a.is_direct OR a.is_conversation_member)
-)`,
-			source: "participant_files",
+			cte:       fileMembershipCTE("canonical_id", "person_id", activityGlob, clustersGlob),
+			source:    "file_members",
 		}, nil
 	case "domain":
 		return groupExpressions{
 			key: "group_value", label: "group_value", groupBy: "group_value",
-			cte: `
-, domain_files AS (
-	SELECT DISTINCT f.attachment_id, a.participant_domain AS group_value, f.occurred_at, f.size
-	FROM file_population f
-	JOIN relationship_activity_expanded a ON a.message_id = f.message_id
-	WHERE a.participant_domain <> ''
-)`,
-			source: "domain_files",
+			cte:         fileMembershipCTE("participant_domain", "group_value", activityGlob, clustersGlob),
+			source:      "file_members",
+			whereSuffix: " WHERE group_value <> ''",
 		}, nil
 	case messageTypeDimension:
 		return simple(sqlMessageTypeGroupExpr()), nil
@@ -653,7 +656,7 @@ func sqlFileMIMEFamilyExpr() string {
 func fileFilteredCTE(exploreConditions, fileConditions string) string {
 	return `
 WITH selected AS (
-	SELECT * FROM analytical_entries WHERE ` + exploreConditions + `
+	SELECT * FROM (` + sqlAnalyticalEntries("physical_conversation_participants", "m.conversation_id") + `) AS analytical_entries WHERE ` + exploreConditions + `
 ), classified AS (
 	SELECT
 		a.attachment_id, a.message_id, COALESCE(a.size, 0)::BIGINT AS size,
@@ -708,7 +711,7 @@ SELECT
 	attachment_id,
 	` + sqlEntryKeyExpr("") + ` || ':file:' || CAST(attachment_id AS VARCHAR),
 	` + sqlEntryKeyExpr("") + `,
-	message_id, conversation_id, occurred_at, source_id, source_type, source_identifier,
+	message_id, physical_conversation_id, occurred_at, source_id, source_type, source_identifier,
 	COALESCE(NULLIF(subject, ''), NULLIF(conversation_title, ''), snippet, ''),
 	snippet,
 	filename, mime_type, mime_family, size,
@@ -735,7 +738,7 @@ SELECT
 	attachment_id,
 	` + sqlEntryKeyExpr("") + ` || ':file:' || CAST(attachment_id AS VARCHAR),
 	` + sqlEntryKeyExpr("") + `,
-	message_id, conversation_id, occurred_at, source_id, source_type, source_identifier,
+	message_id, physical_conversation_id, occurred_at, source_id, source_type, source_identifier,
 	COALESCE(NULLIF(subject, ''), NULLIF(conversation_title, ''), snippet, ''),
 	snippet,
 	filename, mime_type, mime_family, size,
@@ -783,7 +786,7 @@ func buildFileSearchFastSQL(exploreConditions, fileConditions, order string) str
 ), page_senders AS (
     ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
 ), page_ids AS (
-	SELECT DISTINCT message_id, conversation_id FROM page
+	SELECT DISTINCT message_id, physical_conversation_id FROM page
 ), page_links AS (
 	SELECT pid.message_id, mr.participant_id
 	FROM page_ids pid JOIN message_recipients mr ON mr.message_id = pid.message_id
@@ -793,7 +796,7 @@ func buildFileSearchFastSQL(exploreConditions, fileConditions, order string) str
 	WHERE msg.sender_id IS NOT NULL
 	UNION ALL
 	SELECT pid.message_id, cp.participant_id
-	FROM page_ids pid JOIN conversation_participants cp ON cp.conversation_id = pid.conversation_id
+	FROM page_ids pid JOIN physical_conversation_participants cp ON cp.conversation_id = pid.physical_conversation_id
 ), page_facts AS (
 	SELECT links.message_id,
 		list_sort(list_distinct(list(links.participant_id))) AS file_participant_ids,
@@ -812,7 +815,7 @@ SELECT
 	attachment_id,
 	` + sqlEntryKeyExpr("") + ` || ':file:' || CAST(attachment_id AS VARCHAR),
 	` + sqlEntryKeyExpr("") + `,
-	message_id, conversation_id, occurred_at, source_id, source_type, source_identifier,
+	message_id, physical_conversation_id, occurred_at, source_id, source_type, source_identifier,
 	COALESCE(NULLIF(subject, ''), NULLIF(conversation_title, ''), snippet, ''),
 	snippet,
 	filename, mime_type, mime_family, size,
@@ -854,7 +857,7 @@ selected AS (
 ), page_senders AS (
     ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
 ), page_ids AS (
-	SELECT DISTINCT message_id, conversation_id FROM page
+	SELECT DISTINCT message_id, physical_conversation_id FROM page
 ), page_links AS (
 	SELECT pid.message_id, mr.participant_id
 	FROM page_ids pid JOIN message_recipients mr ON mr.message_id = pid.message_id
@@ -864,7 +867,7 @@ selected AS (
 	WHERE msg.sender_id IS NOT NULL
 	UNION ALL
 	SELECT pid.message_id, cp.participant_id
-	FROM page_ids pid JOIN conversation_participants cp ON cp.conversation_id = pid.conversation_id
+	FROM page_ids pid JOIN physical_conversation_participants cp ON cp.conversation_id = pid.physical_conversation_id
 ), page_facts AS (
 	SELECT links.message_id,
 		list_sort(list_distinct(list(links.participant_id))) AS file_participant_ids,
@@ -883,7 +886,7 @@ SELECT
 	attachment_id,
 	` + sqlEntryKeyExpr("") + ` || ':file:' || CAST(attachment_id AS VARCHAR),
 	` + sqlEntryKeyExpr("") + `,
-	message_id, conversation_id, occurred_at, source_id, source_type, source_identifier,
+	message_id, physical_conversation_id, occurred_at, source_id, source_type, source_identifier,
 	COALESCE(NULLIF(subject, ''), NULLIF(conversation_title, ''), snippet, ''),
 	snippet,
 	filename, mime_type, mime_family, size,

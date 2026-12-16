@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -86,6 +87,7 @@ func beeperReplacementWriteCLICommand(args []string) bool {
 		return false
 	}
 	flags := newSyncBeeperReplacementsCmd().Flags()
+	clirun.AddLoggingFlags(flags)
 	if err := flags.Parse(args[2:]); err != nil {
 		return false
 	}

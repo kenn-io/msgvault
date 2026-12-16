@@ -34,6 +34,12 @@ func TestBeeperReplacementSync(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 
+	for id, count := range map[int64]int{original: 1, survivor: 2} {
+		rows, err := reader.ListMessages(ctx, query.MessageFilter{SourceID: &src.ID, ConversationID: &id})
+		require.NoError(t, err)
+		assert.Len(t, rows, count)
+	}
+
 	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: original, NewID: survivor}}})
 	require.NoError(t, err)
 	text, hasText := reader.(query.TextEngine)
@@ -64,6 +70,12 @@ func TestBeeperReplacementSync(t *testing.T) {
 		require.Len(t, rows, 4)
 		assert.Equal(t, original, rows[0].ConversationID)
 		assert.Equal(t, "late", rows[0].SourceMessageID)
+		page := filter
+		page.SourceID = &src.ID
+		page.Pagination = query.Pagination{Limit: 2, Offset: 1}
+		got, err := reader.ListMessages(ctx, page)
+		require.NoError(t, err)
+		assert.Equal(t, rows[1:3], got)
 		raw, err := st.GetMessageRawContext(ctx, rows[0].ID)
 		require.NoError(t, err)
 		assert.Contains(t, string(raw), "late message")

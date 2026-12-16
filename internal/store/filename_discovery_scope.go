@@ -170,7 +170,7 @@ func (s *Store) FilenameSuggestionRowsContext(ctx context.Context, ids []int64, 
 		// IDs bind at the PostgreSQL primary-key roots above.
 		conditions = append([]string{"a.id IN (" + placeholders(len(ids)) + ")"}, conditions...)
 	}
-	query := `SELECT a.id,a.message_id,m.conversation_id,m.source_id,COALESCE(m.source_message_id,''),
+	query := `SELECT a.id,a.message_id,m.conversation_id,` + ConversationGroupSQL("c.id") + `,m.source_id,COALESCE(m.source_message_id,''),
   COALESCE(m.message_type,''),COALESCE(c.conversation_type,''),COALESCE(a.filename,''),COALESCE(a.mime_type,''),COALESCE(a.size,0),
   COALESCE(a.content_hash,''),COALESCE(a.storage_path,''),a.attachment_role,a.role_source,COALESCE(a.source_part_key,''),COALESCE(a.content_id,''),m.sent_at,` + mime + `
   ` + roots + `
@@ -186,7 +186,10 @@ func (s *Store) FilenameSuggestionRowsContext(ctx context.Context, ids []int64, 
 		var row FilenameSuggestionRow
 		var occurred sql.NullTime
 		file := &row.File
-		if err := rows.Scan(&file.ID, &file.MessageID, &file.ConversationID, &file.SourceID, &file.SourceMessageID, &file.MessageType, &file.ConversationType, &file.Filename, &file.MimeType, &file.Size, &file.ContentHash, &file.StoragePath, &file.AttachmentRole, &file.RoleSource, &file.SourcePartKey, &file.ContentID, &occurred, &row.MIMEFamily); err != nil {
+		if err := rows.Scan(&file.ID, &file.MessageID, &file.ConversationID, &file.EntryConversationID,
+			&file.SourceID, &file.SourceMessageID, &file.MessageType, &file.ConversationType,
+			&file.Filename, &file.MimeType, &file.Size, &file.ContentHash, &file.StoragePath,
+			&file.AttachmentRole, &file.RoleSource, &file.SourcePartKey, &file.ContentID, &occurred, &row.MIMEFamily); err != nil {
 			return nil, fmt.Errorf("scan filename suggestion authority: %w", err)
 		}
 		if occurred.Valid {

@@ -148,6 +148,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	}
 	conditions, args := buildExploreConditionsWithDialect(request, exploreConditionDialect{
 		roster:         "full_roster",
+		rosterID:       "conversation_id",
 		unicodeLower:   e.dialect.UnicodeLowerExpression,
 		envelopeColumn: "email_address",
 		dateComparison: func(column, operator string) string {

@@ -565,7 +565,7 @@ func createConvenienceViews(ctx context.Context, db *sql.DB) error {
 		{"v_domains", sqlVDomains},
 		{"v_labels", sqlVLabels},
 		{"v_threads", sqlVThreads},
-		{"analytical_entries", sqlAnalyticalEntries},
+		{"analytical_entries", "CREATE OR REPLACE VIEW analytical_entries AS " + sqlAnalyticalEntries("conversation_participants", "room.group_id")},
 	}
 	for _, v := range views {
 		if _, err := db.ExecContext(ctx, v.sql); err != nil {
@@ -645,6 +645,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
 		COALESCE(mailbox.read_state, 'unknown') AS read_state,
 		m.source_message_id,
+		m.conversation_id AS physical_conversation_id,
 		` + groupID + ` AS conversation_id,
         COALESCE(c.source_conversation_id, '') AS source_conversation_id,
 		COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
@@ -674,8 +675,8 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 // sqlAnalyticalEntries normalizes every durable message-shaped source row.
 // Logical row-unit selection deliberately remains in Explore so Context can be
 // applied before chat conversations are aggregated.
-var sqlAnalyticalEntries = `
-CREATE OR REPLACE VIEW analytical_entries AS
+func sqlAnalyticalEntries(roster, rosterID string) string {
+	return `
 WITH message_participant_links AS (
     SELECT message_id, participant_id
     FROM message_recipients
@@ -698,7 +699,7 @@ WITH message_participant_links AS (
         list_sort(list_distinct(list(cp.participant_id))) AS participant_ids,
         list_sort(list_distinct(list(` + sqlAnalyticalEntriesParticipantLabel("p") + `))) AS participant_labels,
         list_sort(list_distinct(list(COALESCE(p.domain, '')))) AS participant_domains
-    FROM conversation_participants cp
+    FROM ` + roster + ` cp
     JOIN participants p ON p.id = cp.participant_id
     GROUP BY cp.conversation_id
 )
@@ -710,6 +711,7 @@ SELECT
     COALESCE(mailbox.inbox_state, 'unknown') AS inbox_state,
     COALESCE(mailbox.read_state, 'unknown') AS read_state,
     m.source_message_id,
+    m.conversation_id AS physical_conversation_id,
     COALESCE(room.group_id,m.conversation_id) AS conversation_id,
     COALESCE(c.source_conversation_id, '') AS source_conversation_id,
     COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
@@ -744,13 +746,14 @@ LEFT JOIN conversations room ON room.id=m.conversation_id
 LEFT JOIN conversations c ON c.id=room.group_id AND c.group_visible
 LEFT JOIN participants sender ON sender.id = m.sender_id
 LEFT JOIN message_participant_facts recip ON recip.message_id = m.id
-LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = room.group_id
+LEFT JOIN conversation_participant_facts conv_part ON conv_part.conversation_id = ` + rosterID + `
 LEFT JOIN (
     SELECT message_id, COUNT(*) AS attachment_count, COALESCE(SUM(size), 0) AS attachment_size
     FROM attachments
     GROUP BY message_id
 ) att ON att.message_id = m.id
 `
+}
 
 // sqlVMessages: messages with sender resolved via dual-path
 // (message_recipients for email, messages.sender_id for chat)
