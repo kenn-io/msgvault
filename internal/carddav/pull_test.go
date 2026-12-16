@@ -556,7 +556,7 @@ func TestSyncFailureProjectionRejectsPrivateMaterial(t *testing.T) {
 		assert.NotContains(finish.ErrorMessage, private)
 		assert.NotContains(returned.Error(), private)
 	}
-	assert.ErrorIs(returned, privateErr, "safe projection must preserve machine-readable cause semantics")
+	require.ErrorIs(t, returned, privateErr, "safe projection must preserve machine-readable cause semantics")
 
 	finish = cardDAVSyncRunFinish(SyncResult{Books: 1}, errPublicationIncomplete)
 	assert.Equal(store.CardDAVSyncRunPartial, finish.State)

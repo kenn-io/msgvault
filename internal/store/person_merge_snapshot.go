@@ -177,8 +177,8 @@ var personMergeTableRegistry = map[string]personMergeTableSpec{
 		PersonReferences: []personMergeReference{directPersonReference("person_id")},
 	},
 	"carddav_publication_optouts": {
-		TableName: "carddav_publication_optouts", KeyColumn: "person_id", Snapshot: false,
-		PersonReferences: []personMergeReference{directPersonReference("person_id")},
+		TableName: "carddav_publication_optouts", KeyColumn: personMergePersonIDColumn, Snapshot: false,
+		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
 	},
 	"carddav_publications": {
 		TableName: "carddav_publications", KeyColumn: "person_id", Snapshot: false,
