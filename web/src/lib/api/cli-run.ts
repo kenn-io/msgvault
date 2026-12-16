@@ -6,6 +6,8 @@ export class CLIRunError extends Error {
 
 export class CLIRunLost extends Error {}
 
+export const CONNECTION_LOST_MESSAGE = 'The connection to the import was lost.';
+
 /** Returns what the command printed on stdout and stderr, throwing when it failed or never completed. */
 export function readCompletedCLIRun(stream: string): { stdout: string; stderr: string } {
   let completed = false;
@@ -42,7 +44,7 @@ export function readCompletedCLIRun(stream: string): { stdout: string; stderr: s
     }
     if (event.type === 'complete') completed = true;
   }
-  if (!completed) throw new CLIRunLost('The connection to the import was lost.');
+  if (!completed) throw new CLIRunLost(CONNECTION_LOST_MESSAGE);
   return { stdout, stderr };
 }
 
