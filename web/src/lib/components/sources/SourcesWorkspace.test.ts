@@ -171,8 +171,11 @@ describe('SourcesWorkspace', () => {
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-      await screen.findByText('Connection lost');
-      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
+      await screen.findByText("Couldn't stop importing a.mbox. It's still running.");
+      await fireEvent.click(screen.getByText('Details'));
+      screen.getByText('Connection lost');
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+      expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
