@@ -254,12 +254,19 @@ func decodeSubFolder(file *pstlib.File, table *pstlib.TableContext, row []pstlib
 	return folder, nil
 }
 
+// ErrNotEmail reports a PST item that is not an email message (for example, a
+// calendar entry, contact, or task).
+var ErrNotEmail = errors.New("not an email message")
+
 // ExtractMessage extracts email properties from a pstlib.Message.
-// Returns nil if the message is not an email (e.g. calendar, contact, task).
-func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
+// Returns (nil, ErrNotEmail) if the item is not an email.
+// When maxBodyBytes > 0, binary HTML reads are size-checked before allocation
+// and combined body bytes are bounded by maxBodyBytes. Metadata fields are
+// populated before reading HTML so callers can report omissions on error.
+func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) (*MessageEntry, error) {
 	props, ok := msg.Properties.(*properties.Message)
 	if !ok {
-		return nil
+		return nil, ErrNotEmail
 	}
 
 	subject := props.GetSubject()
@@ -280,13 +287,12 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		}
 	}
 
-	return &MessageEntry{
+	entry := &MessageEntry{
 		EntryID:           fmt.Sprintf("%d", msg.Identifier),
 		FolderPath:        folderPath,
 		Subject:           subject,
 		TransportHeaders:  props.GetTransportMessageHeaders(),
 		BodyText:          props.GetBody(),
-		BodyHTML:          props.GetBodyHtml(),
 		SenderName:        props.GetSenderName(),
 		SenderEmail:       senderEmail,
 		SenderAddressType: props.GetSenderAddressType(),
@@ -300,6 +306,16 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		ReceivedAt:        windowsFiletimeToTime(props.GetMessageDeliveryTime()),
 		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
 	}
+
+	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
+	if err != nil {
+		return entry, err
+	}
+	if maxBodyBytes > 0 && int64(len(entry.BodyText))+int64(len(bodyHTML)) > maxBodyBytes {
+		return entry, ErrBodyTooLarge
+	}
+	entry.BodyHTML = bodyHTML
+	return entry, nil
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")
