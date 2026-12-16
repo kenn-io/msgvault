@@ -119,7 +119,7 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 			return chatDraftStoreError(err, grant)
 		}
 		if intent.ReplyTo != 0 {
-			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo)
+			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
 			if err != nil {
 				return err
 			}

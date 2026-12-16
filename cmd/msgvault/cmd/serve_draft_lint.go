@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -125,11 +126,11 @@ func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOpt
 // replyThreadLint runs only after authorization of the source and reply target.
 // A restricted grant always gets the same partial notice, even on a fully
 // visible thread. Never probe for messages outside its scope.
-func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant.Grant, incoming []string, sourceID, conversationID, targetID int64) (*draftlint.Thread, error) {
+func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant.Grant, incoming []string, sourceID, conversationID, targetID int64, envelope *store.DraftReplyEnvelope) (*draftlint.Thread, error) {
 	const newest = "the newest message in the thread"
 	thread := &draftlint.Thread{}
 	if grant != nil {
-		if !grant.HasPermission(agentgrant.PermissionMessageRead) && !grant.HasPermission(agentgrant.PermissionSearchRead) {
+		if !draftGrantCanRead(grant) {
 			thread.Partial = newest + " or who the message was addressed to"
 			return thread, nil
 		}
@@ -138,7 +139,7 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 			thread.Partial = newest
 		}
 	}
-	facts, err := a.store.DraftThreadFactsContext(ctx, sourceID, conversationID, targetID)
+	facts, err := a.store.DraftThreadFactsContext(ctx, sourceID, conversationID, targetID, envelope)
 	if err != nil {
 		return nil, draftReplyError("local_store_failed", err)
 	}

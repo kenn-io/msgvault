@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
@@ -17,9 +18,15 @@ type DraftThreadFacts struct {
 	Group, Mentioned, ReplyToMine bool
 }
 
+// DraftReplyEnvelope supplements stored recipients with the original headers
+// and the confirmed addresses of the authorized sending account.
+type DraftReplyEnvelope struct {
+	To, Cc, SelfAddresses []string
+}
+
 // DraftThreadFactsContext selects and classifies messages in one snapshot so
 // the sender scope cannot change between checking visibility and reading a row.
-func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversationID, targetID int64) (DraftThreadFacts, error) {
+func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversationID, targetID int64, envelope *DraftReplyEnvelope) (DraftThreadFacts, error) {
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return DraftThreadFacts{}, err
@@ -29,16 +36,16 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	scope, args := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	parentScope, parentArgs := s.incomingScopeClause(ctx, "p.id", "p.source_id")
 	parentArgs = append(parentArgs, sourceID, conversationID, targetID)
-	var kind, sourceType, identifier string
+	var kind, sourceType, identifier, metadata string
 	var parentID int64
 	err = s.db.QueryRowContext(ctx, `
-		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(p.id, 0)
+		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0)
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
-			AND p.source_id = m.source_id`+parentScope+`
-		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ?`+scope,
-		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &parentID)
+			AND p.source_id = m.source_id AND `+s.liveMessageSQL("p", "src")+parentScope+`
+		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.liveMessageSQL("m", "src")+scope,
+		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftThreadFacts{MissingThread: true}, nil
 	}
@@ -46,95 +53,147 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		return DraftThreadFacts{}, fmt.Errorf("read reply target: %w", err)
 	}
 
-	latestID, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, kind == "channel")
+	// Slack archives threads even in DMs. Discord archives native threads
+	// and forum posts as separate conversations, with optional reply links.
+	linked := kind == "channel" || sourceType == "slack" || sourceType == "slackdump"
+	if sourceType == "discord" && kind == "channel" {
+		container, _, err := normalizeMessageExportConversation(sourceType, kind, metadata)
+		if err != nil {
+			return DraftThreadFacts{MissingThread: true}, nil
+		}
+		linked = container != MessageExportConversationThread
+	}
+	latestID, fromMe, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, linked)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
-	facts := DraftThreadFacts{MissingLatest: latestID == 0, Group: kind == "group_chat" || kind == "channel"}
-	ids := []int64{targetID}
-	if latestID != 0 && latestID != targetID {
-		ids = append(ids, latestID)
-	}
-	if facts.Group && parentID != 0 && parentID != latestID && parentID != targetID {
-		ids = append(ids, parentID)
+	facts := DraftThreadFacts{LatestMine: fromMe, MissingLatest: latestID == 0, Group: kind == "group_chat" || kind == "channel"}
+	if envelope != nil || kind == "email_thread" {
+		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
+		return facts, err
 	}
 
-	// A delegated check must not reveal identities belonging to other sources.
-	// Chat also needs the source's own handles, including Slack's workspace owner.
-	var owners loopOwners
-	if kind == "email_thread" && !sourcescope.IncomingRestricted(ctx) {
-		owners, err = s.loopOwnerIdentities(ctx)
-		if err != nil {
-			return DraftThreadFacts{}, err
-		}
-	} else {
-		self, err := resolveConversationPolicySourceSelfWith(ctx, s.db, sourceID, sourceType, identifier)
-		if err != nil {
-			return DraftThreadFacts{}, err
-		}
-		owners.participants = make(map[int64]struct{}, len(self.selfIDs))
-		for _, id := range self.selfIDs {
-			owners.participants[id] = struct{}{}
-		}
-	}
-	messages, err := s.loopMessages(ctx, ids, owners)
+	self, err := resolveConversationPolicySourceSelfWith(ctx, s.db, sourceID, sourceType, identifier)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
-	for _, m := range messages {
-		if m.ID == latestID {
-			facts.LatestMine = m.Direction == DirectionOutbound
+	// Only the explicit mention and authors matter. A channel's membership
+	// list says nothing about who was addressed.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, COALESCE(m.source_is_from_me, FALSE), m.sender_id, mr.recipient_type, mr.participant_id
+		FROM messages m LEFT JOIN message_recipients mr ON mr.message_id = m.id
+			AND mr.recipient_type IN ('from', 'mention')
+		WHERE m.id IN (?, ?, ?)`, targetID, latestID, parentID)
+	if err != nil {
+		return DraftThreadFacts{}, fmt.Errorf("read chat reply roles: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var mine bool
+		var sender, participant sql.NullInt64
+		var role sql.NullString
+		if err := rows.Scan(&id, &mine, &sender, &role, &participant); err != nil {
+			return DraftThreadFacts{}, err
 		}
-		if facts.Group && m.ID == parentID {
-			facts.ReplyToMine = m.Direction == DirectionOutbound
+		isSelf := slices.Contains(self.selfIDs, participant.Int64)
+		if id == targetID && role.String == "mention" && isSelf {
+			facts.Mentioned = true
 		}
-		if m.ID != targetID {
-			continue
-		}
-		for _, r := range m.Recipients {
-			if !r.IsOwner {
-				continue
-			}
-			switch r.Type {
-			case "to":
-				facts.OnTo = kind == "email_thread"
-			case "cc":
-				facts.OnCc = kind == "email_thread"
-			case "mention":
-				facts.Mentioned = true
-			}
+		if mine || slices.Contains(self.selfIDs, sender.Int64) || role.String == "from" && isSelf {
+			facts.LatestMine = facts.LatestMine || id == latestID
+			facts.ReplyToMine = facts.ReplyToMine || facts.Group && id == parentID
 		}
 	}
-	return facts, nil
+	return facts, rows.Err()
 }
 
-func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, channel bool) (int64, error) {
+func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, sourceID, targetID, latestID int64, envelope *DraftReplyEnvelope) error {
+	// An owner can match any account. Grants can only use the parent source
+	// and the already authorized reply destination, even on imported mail.
+	query := "SELECT address FROM account_identities"
+	var args []any
+	if sourcescope.IncomingRestricted(ctx) {
+		query += " WHERE source_id = ?"
+		args = append(args, sourceID)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	owners := newStoredIdentityIndex()
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		owners.add(address)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+
+	candidates, err := messageIdentityCandidatesWith(ctx, s.db, []int64{targetID, latestID})
+	if err != nil {
+		return err
+	}
+	target := candidates[targetID]
+	if envelope != nil {
+		for _, address := range envelope.SelfAddresses {
+			owners.add(address)
+		}
+		for _, address := range envelope.To {
+			target.to.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
+		}
+		for _, address := range envelope.Cc {
+			target.cc.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
+		}
+	}
+	facts.OnTo = len(intersectStoredIdentities(owners, target.to)) > 0
+	facts.OnCc = len(intersectStoredIdentities(owners, target.cc)) > 0
+	if latest := candidates[latestID]; latestID != 0 && latest != nil {
+		facts.LatestMine = facts.LatestMine || len(intersectStoredIdentities(owners, latest.from())) > 0
+	}
+	return nil
+}
+
+func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, linked bool) (int64, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
-	where := "m.source_id = ? AND m.conversation_id = ?" + scope
+	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.liveMessageSQL("m", "src") + scope
 	args := append([]any{sourceID, conversationID}, senderArgs...)
 	var prefix string
-	if channel {
+	if linked {
 		// Follow visible reply links both ways from the target. UNION terminates
-		// even on cycles, and an unrelated channel post cannot settle a thread.
+		// even on cycles. Check visibility by ID so SQLite can use the two
+		// link indexes instead of scanning the channel for every step.
 		prefix = `WITH RECURSIVE thread(id, parent) AS (
 			SELECT id, reply_to_message_id FROM messages WHERE id = ?
 			UNION
-			SELECT m.id, m.reply_to_message_id FROM messages m
-			JOIN thread t ON m.id = t.parent OR m.reply_to_message_id = t.id
-			WHERE ` + where + `
+			SELECT link.id, link.reply_to_message_id FROM thread t
+			JOIN messages link ON link.id = t.parent OR link.reply_to_message_id = t.id
+			WHERE EXISTS (
+				SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+				WHERE m.id = link.id AND ` + where + `
+			)
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
 	}
+	// An undated live message makes the newest message unverifiable. Sort
+	// those rows first to detect this without walking the thread twice.
+	key := s.loopTimeKey(conversationTimelineKey)
 	var id int64
-	err := s.db.QueryRowContext(ctx, prefix+`SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE `+where+` AND `+s.loopLiveMessageSQL("m", "src")+`
-		ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC LIMIT 1`, args...).Scan(&id)
+	var mine bool
+	err := s.db.QueryRowContext(ctx, prefix+`SELECT CASE WHEN `+key+` IS NULL THEN 0 ELSE m.id END, COALESCE(m.source_is_from_me,FALSE)
+		FROM messages m JOIN sources src ON src.id = m.source_id
+		WHERE `+where+`
+		ORDER BY `+key+` DESC NULLS FIRST, m.id DESC LIMIT 1`, args...).Scan(&id, &mine)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read newest reply thread message: %w", err)
+		return 0, false, fmt.Errorf("read newest reply thread message: %w", err)
 	}
-	return id, nil
+	return id, id != 0 && mine, nil
 }

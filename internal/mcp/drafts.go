@@ -98,7 +98,11 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 					return toolErrorResult(err.Error()), nil
 				}
 				values = []string{strconv.FormatInt(id, 10)}
-			case "all", "strict", "validate_only", "override_reply_gates":
+			case "override_reply_gates":
+				// The daemon requires a reply parent even for an explicit false.
+				enabled, _ := value.(bool)
+				values = []string{strconv.FormatBool(enabled)}
+			case "all", "strict", "validate_only":
 				if enabled, _ := value.(bool); enabled {
 					values = []string{"true"}
 				}

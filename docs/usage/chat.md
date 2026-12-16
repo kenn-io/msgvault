@@ -217,9 +217,20 @@ Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error.
 Quoted email history does not trigger placeholder findings.
 
 The four thread checks apply to `draft_reply` and local chat `draft_compose`
-with `reply_to`. They skip unsent drafts. In a channel, the newest message
-comes from the selected thread. Other posts in the channel do not count.
-Ordinary compose, Beeper, forwards and edits keep their existing checks.
+with `reply_to`. Ordinary compose, Beeper, forwards and edits keep their
+existing checks.
+
+The daemon skips deleted messages and unsent drafts. It follows reply links
+in Slack channels and DMs, Teams channels and ordinary Discord channels.
+A Discord thread or forum post is its own conversation, so even posts
+without a reply link count. Email and other chats use the conversation on
+the parent source. For imported mail, the check also recognizes confirmed
+aliases on the authorized sending account.
+
+Messages are ordered by sent time, falling back to received time and then
+the provider's internal date. If any visible message in the thread has
+none of these dates, the daemon cannot verify which message is newest.
+It reports a partial check even when other messages have dates.
 
 For an intentional follow-up, set `override_reply_gates: true` (CLI
 `--override-reply-gates`). The first three reply findings remain visible as

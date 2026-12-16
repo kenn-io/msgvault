@@ -58,6 +58,7 @@ type draftReplyTarget struct {
 	source           *store.Source
 	mailbox          string
 	raw              []byte
+	envelope         store.DraftReplyEnvelope
 	forward          bool
 	attachmentWrites *[]store.AttachmentWrite
 	grant            *agentgrant.Grant
@@ -407,6 +408,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
+	var envelope store.DraftReplyEnvelope
 	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
@@ -415,6 +417,8 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			parentRecipients = append(parentRecipients, recipients...)
 		}
+	}
+	if isReply && parentID != nil {
 		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
 		if err != nil {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
@@ -429,6 +433,11 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 				continue
 			}
 			for _, address := range addresses {
+				if role == "To" {
+					envelope.To = append(envelope.To, address.Address)
+				} else {
+					envelope.Cc = append(envelope.Cc, address.Address)
+				}
 				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
 			}
 		}
@@ -488,6 +497,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 		}
 		target.parent, target.raw = parent, raw
+		target.envelope = envelope
 	}
 	return target, from, selfAddresses, nil
 }
@@ -522,7 +532,8 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 		return err
 	}
 	in := emailDraftLintInput("reply", intent.Body, reply)
-	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID)
+	target.envelope.SelfAddresses = selfAddresses
+	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID, &target.envelope)
 	if err != nil {
 		return err
 	}

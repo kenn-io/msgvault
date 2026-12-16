@@ -617,13 +617,13 @@ func TestDraftBeeperPreviewAndLint(t *testing.T) {
 	})
 }
 
-func addReplyThreadMessage(t *testing.T, f draftReplyFixture, from string) {
+func addReplyThreadMessage(t *testing.T, f draftReplyFixture, from string) int64 {
 	t.Helper()
 	ref, err := f.store.MessageConversation(t.Context(), f.parentID)
 	require.NoError(t, err)
 	sender, err := f.store.EnsureParticipant(from, "", "example.test")
 	require.NoError(t, err)
-	_, err = f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+	id, err := f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{
 			SourceID: f.source.ID, SourceMessageID: "INBOX|" + from, ConversationID: ref.ConversationID,
 			MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: sender, Valid: true},
@@ -632,6 +632,7 @@ func addReplyThreadMessage(t *testing.T, f draftReplyFixture, from string) {
 		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
 	})
 	require.NoError(t, err)
+	return id
 }
 
 func TestDraftReplyLatestMine(t *testing.T) {
@@ -686,8 +687,13 @@ func TestDraftReplyPartialCheck(t *testing.T) {
 				return events[0].Data
 			}
 			before := refuse()
-			addReplyThreadMessage(t, f, "hidden@example.test")
+			hidden := addReplyThreadMessage(t, f, "hidden@example.test")
 			assert.Equal(t, before, refuse())
+			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = NULL WHERE id = ?"), hidden)
+			require.NoError(t, err)
+			assert.Equal(t, before, refuse())
+			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET received_at = ? WHERE id = ?"), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), hidden)
+			require.NoError(t, err)
 			assert.Contains(t, before, tc.wantPart)
 			assert.NotContains(t, before, "@")
 			assert.NotContains(t, before, "Parent body")
@@ -723,7 +729,7 @@ func TestDraftReplyPartialCheck(t *testing.T) {
 func TestDraftReplyUnverifiableThread(t *testing.T) {
 	f := newDraftReplyFixture(t)
 	a := f.grantedAdapter()
-	thread, err := a.replyThreadLint(t.Context(), nil, nil, f.source.ID, 0, f.parentID)
+	thread, err := a.replyThreadLint(t.Context(), nil, nil, f.source.ID, 0, f.parentID, nil)
 	require.NoError(t, err)
 	assert.Contains(t, thread.Partial, "the thread this message belongs to")
 
@@ -845,4 +851,84 @@ func TestDraftReplyIgnoresUnsentDraft(t *testing.T) {
 	events, err := f.run(t, a, "--body", "Another draft", "--strict", "--validate-only", "--json")
 	require.NoError(t, err)
 	assert.Equal(t, true, lintObject(t, events)["valid"])
+}
+
+func TestDraftReplyMixedDates(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	id := addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
+	date := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		received, internal any
+		want               string
+	}{
+		{nil, nil, "thread_check_partial"},
+		{date, nil, "latest_message_is_mine"},
+		{nil, date, "latest_message_is_mine"},
+	} {
+		_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(
+			"UPDATE messages SET sent_at = NULL, received_at = ?, internal_date = ? WHERE id = ?"), tc.received, tc.internal, id)
+		require.NoError(t, err)
+		args := []string{"--body", "Thanks", "--strict", "--json"}
+		if tc.want == "thread_check_partial" {
+			args = append(args, "--override-reply-gates")
+		}
+		events, err := f.run(t, a, args...)
+		require.EqualError(t, err, "draft_lint_failed")
+		assert.Contains(t, events[0].Data, tc.want)
+		assert.Equal(t, tc.want == "thread_check_partial", strings.Contains(events[0].Data, "thread_check_partial"))
+	}
+	assertDraftRows(t, f.store)
+}
+
+func TestDraftReplyOriginalEnvelope(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "shop@example.test", "manual"))
+	raw, err := f.store.GetMessageRaw(f.parentID)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		role, snapshot, headers string
+		ccOnly                  bool
+	}{
+		{"to", "peer@example.test", "To: peer@example.test\r\nCc: SHOP@example.test", true},
+		{"cc", "shop@example.test", "To: peer@example.test\r\nTo: SHOP@example.test", false},
+	} {
+		_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE message_recipients SET recipient_type = ?, email_address = ? WHERE message_id = ? AND recipient_type IN ('to','cc')"), tc.role, tc.snapshot, f.parentID)
+		require.NoError(t, err)
+		require.NoError(t, f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("To: "+testutil.IMAPTestUsername), []byte(tc.headers), 1)))
+		events, err := f.run(t, a, "--body", "Thanks", "--validate-only", "--strict", "--json")
+		require.NoError(t, err)
+		assert.Equal(t, !tc.ccOnly, lintObject(t, events)["valid"])
+		assert.Equal(t, tc.ccOnly, strings.Contains(events[0].Data, "cc_only"))
+	}
+}
+
+func TestDraftReplyDelegatedOfflineParent(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	destination := draftSourceRef(f.source)
+	destination.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	offline, err := f.store.GetOrCreateSource("mbox", "import@example.test")
+	require.NoError(t, err)
+	conv, err := f.store.EnsureConversation(t.Context(), offline.ID, "import", "Imported")
+	require.NoError(t, err)
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{draftSourceRef(offline), destination}}
+	owner, err := f.store.EnsureParticipant(testutil.IMAPTestUsername, "", "example.test")
+	require.NoError(t, err)
+	f.parentID, err = f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message:    &store.Message{SourceID: offline.ID, ConversationID: conv, SourceMessageID: "question", MessageType: "email", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}},
+		RawMIME:    []byte("From: sender@example.test\r\nSubject: Imported\r\nMessage-ID: <question@example.test>\r\n\r\nQuestion\r\n"),
+		Recipients: []store.RecipientSet{{Type: "cc", ParticipantIDs: []int64{owner}, EmailAddresses: []string{testutil.IMAPTestUsername}}},
+	})
+	require.NoError(t, err)
+	imported := f
+	imported.source = offline
+	addReplyThreadMessage(t, imported, testutil.IMAPTestUsername)
+	events, err := f.runAs(t, a, grant, "--source-id", strconv.FormatInt(f.source.ID, 10), "--body", "Thanks", "--strict", "--json")
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "cc_only")
+	assert.Contains(t, events[0].Data, "latest_message_is_mine")
+	assert.NotContains(t, events[0].Data, "thread_check_partial")
+	assertDraftRows(t, f.store)
 }

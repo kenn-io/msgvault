@@ -98,8 +98,7 @@ type messageIdentityCandidates struct {
 	sender            *identityCandidateSet
 	senderFallback    *identityCandidateSet
 	senderHasEnvelope bool
-	recipients        *identityCandidateSet
-	visible           *identityCandidateSet
+	to, cc, bcc       *identityCandidateSet
 }
 
 // identityCandidateSet keeps one key set per comparison rule so the
@@ -122,25 +121,10 @@ func newIdentityCandidateSet() *identityCandidateSet {
 	}
 }
 
-// MatchMessageIdentitiesContext resolves requested messages in bounded batch
-// queries. It reads envelope metadata only; bodies, raw messages, and
-// attachments are never involved.
-func (s *Store) MatchMessageIdentitiesContext(
-	ctx context.Context,
-	messageIDs []int64,
-) (map[int64]MessageIdentityMatch, error) {
-	return matchMessageIdentitiesWith(ctx, s.db, messageIDs)
-}
-
-// matchMessageIdentitiesWith is MatchMessageIdentitiesContext on any querier,
-// so account attribution can read it inside its transaction.
-func matchMessageIdentitiesWith(
-	ctx context.Context,
-	q chunkQuerier,
-	messageIDs []int64,
-) (map[int64]MessageIdentityMatch, error) {
+// messageIdentityCandidatesWith keeps role-specific envelope evidence separate
+// from the choice of which accounts can supply the matching identities.
+func messageIdentityCandidatesWith(ctx context.Context, q chunkQuerier, messageIDs []int64) (map[int64]*messageIdentityCandidates, error) {
 	candidatesByMessage := make(map[int64]*messageIdentityCandidates, len(messageIDs))
-	sourceSet := make(map[int64]struct{})
 
 	err := queryInChunksContext(ctx, q, messageIDs, nil, `
 		WITH requested_messages AS (
@@ -212,11 +196,11 @@ func matchMessageIdentitiesWith(
 				sourceID:       sourceID,
 				sender:         newIdentityCandidateSet(),
 				senderFallback: newIdentityCandidateSet(),
-				recipients:     newIdentityCandidateSet(),
-				visible:        newIdentityCandidateSet(),
+				bcc:            newIdentityCandidateSet(),
+				to:             newIdentityCandidateSet(),
+				cc:             newIdentityCandidateSet(),
 			}
 			candidatesByMessage[messageID] = candidates
-			sourceSet[sourceID] = struct{}{}
 		}
 
 		var target *identityCandidateSet
@@ -228,11 +212,12 @@ func matchMessageIdentitiesWith(
 			} else {
 				target = candidates.senderFallback
 			}
-		case "to", "cc":
-			candidates.visible.addRow(envelopeAddress, emailAddress, identifierType, identifierValue)
-			target = candidates.recipients
+		case "to":
+			target = candidates.to
+		case "cc":
+			target = candidates.cc
 		case "bcc":
-			target = candidates.recipients
+			target = candidates.bcc
 		default:
 			return nil
 		}
@@ -243,6 +228,41 @@ func matchMessageIdentitiesWith(
 		return nil, fmt.Errorf("query message identity candidates: %w", err)
 	}
 
+	return candidatesByMessage, nil
+}
+
+func (c *messageIdentityCandidates) from() *identityCandidateSet {
+	if c.senderHasEnvelope {
+		return c.sender
+	}
+	return c.senderFallback
+}
+
+// MatchMessageIdentitiesContext resolves requested messages in bounded batch
+// queries. It reads envelope metadata only; bodies, raw messages, and
+// attachments are never involved.
+func (s *Store) MatchMessageIdentitiesContext(
+	ctx context.Context,
+	messageIDs []int64,
+) (map[int64]MessageIdentityMatch, error) {
+	return matchMessageIdentitiesWith(ctx, s.db, messageIDs)
+}
+
+// matchMessageIdentitiesWith is MatchMessageIdentitiesContext on any querier,
+// so account attribution can read it inside its transaction.
+func matchMessageIdentitiesWith(
+	ctx context.Context,
+	q chunkQuerier,
+	messageIDs []int64,
+) (map[int64]MessageIdentityMatch, error) {
+	candidatesByMessage, err := messageIdentityCandidatesWith(ctx, q, messageIDs)
+	if err != nil {
+		return nil, err
+	}
+	sourceSet := make(map[int64]struct{})
+	for _, c := range candidatesByMessage {
+		sourceSet[c.sourceID] = struct{}{}
+	}
 	sourceIDs := make([]int64, 0, len(sourceSet))
 	for sourceID := range sourceSet {
 		sourceIDs = append(sourceIDs, sourceID)
@@ -276,16 +296,12 @@ func matchMessageIdentitiesWith(
 	matches := make(map[int64]MessageIdentityMatch, len(candidatesByMessage))
 	for messageID, candidates := range candidatesByMessage {
 		identities := identitiesBySource[candidates.sourceID]
-		sender := candidates.sender
-		if !candidates.senderHasEnvelope {
-			sender = candidates.senderFallback
-		}
 		matches[messageID] = MessageIdentityMatch{
 			MessageID:  candidates.messageID,
 			SourceID:   candidates.sourceID,
-			Sender:     intersectStoredIdentities(sender, identities),
-			Recipients: intersectStoredIdentities(candidates.recipients, identities),
-			Visible:    intersectStoredIdentities(candidates.visible, identities),
+			Sender:     intersectStoredIdentities(identities, candidates.from()),
+			Recipients: intersectStoredIdentities(identities, candidates.to, candidates.cc, candidates.bcc),
+			Visible:    intersectStoredIdentities(identities, candidates.to, candidates.cc),
 		}
 	}
 	return matches, nil
@@ -367,8 +383,8 @@ func (index *storedIdentityIndex) add(address string) {
 }
 
 func intersectStoredIdentities(
-	candidates *identityCandidateSet,
 	identities *storedIdentityIndex,
+	sets ...*identityCandidateSet,
 ) []string {
 	matchedSet := make(map[string]struct{})
 	if identities != nil {
@@ -379,9 +395,11 @@ func intersectStoredIdentities(
 				}
 			}
 		}
-		collect(candidates.shape, identities.byShape)
-		collect(candidates.lower, identities.byLower)
-		collect(candidates.raw, identities.byRaw)
+		for _, candidates := range sets {
+			collect(candidates.shape, identities.byShape)
+			collect(candidates.lower, identities.byLower)
+			collect(candidates.raw, identities.byRaw)
+		}
 	}
 	matched := make([]string, 0, len(matchedSet))
 	for stored := range matchedSet {

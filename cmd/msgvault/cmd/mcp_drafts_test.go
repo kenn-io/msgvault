@@ -393,3 +393,15 @@ func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPDraftFalseOverrideRequiresReply(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	server := mcpDraftTestDaemon(t, f.grantedAdapter(), nil)
+	session := mcpDraftTestSession(mcpDraftAgentContext(t, server, f.source.ID, []string{"draft.create"}), t)
+	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: mcpserver.ToolDraftCompose, Arguments: map[string]any{
+		"source_id": f.source.ID, "to": []string{"peer@example.test"}, "body": "Thanks", "override_reply_gates": false, "validate_only": true,
+	}})
+	require.NoError(t, err)
+	assert.True(t, result.IsError)
+	assert.Contains(t, mcpDraftResultText(t, result), "invalid_args")
+}
