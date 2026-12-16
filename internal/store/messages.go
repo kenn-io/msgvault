@@ -1174,12 +1174,15 @@ func (s *Store) SetMessageMetadata(messageID int64, metadata sql.NullString) err
 
 // SetMessageMetadataContext honors cancellation during SetMessageMetadata.
 func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, metadata sql.NullString) error {
-	return s.withMessageMetadataTx(ctx, messageID, metadata, nil)
+	return s.setMessageMetadataContext(ctx, messageID, metadata, nil)
 }
 
-// withMessageMetadataTx keeps metadata and optional related changes atomic while
-// preserving the locking and projection refresh used by metadata writes.
-func (s *Store) withMessageMetadataTx(ctx context.Context, messageID int64, metadata sql.NullString, update func(*loggedTx) error) error {
+// ReplaceReactionsAndMetadataContext commits a reaction snapshot and its provider evidence together.
+func (s *Store) ReplaceReactionsAndMetadataContext(ctx context.Context, messageID int64, reactions []ReactionRef, metadata sql.NullString) error {
+	return s.setMessageMetadataContext(ctx, messageID, metadata, &reactions)
+}
+
+func (s *Store) setMessageMetadataContext(ctx context.Context, messageID int64, metadata sql.NullString, reactions *[]ReactionRef) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
 			return err
@@ -1190,8 +1193,8 @@ func (s *Store) withMessageMetadataTx(ctx context.Context, messageID int64, meta
 		if err := setMessageMetadataWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, messageID, metadata); err != nil {
 			return err
 		}
-		if update != nil {
-			if err := update(tx); err != nil {
+		if reactions != nil {
+			if _, err := s.replaceReactionsWith(ctx, tx, messageID, *reactions); err != nil {
 				return err
 			}
 		}
@@ -7759,6 +7762,37 @@ type ReactionRef struct {
 	CreatedAt     time.Time
 }
 
+// MessageReactionsBatchContext reads active reactions for messages.
+func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
+	result := make(map[int64][]ReactionRef, len(ids))
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		var r ReactionRef
+		var created sql.NullTime
+		if err := rows.Scan(&id, &r.ParticipantID, &r.Type, &r.Value, &created); err != nil {
+			return err
+		}
+		if created.Valid {
+			r.CreatedAt = created.Time
+		}
+		result[id] = append(result[id], r)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load message reactions: %w", err)
+	}
+	return result, nil
+}
+
+// ReactionMatches compares an archived reaction at the timestamp precision of the store.
+func (s *Store) ReactionMatches(stored, desired ReactionRef) bool {
+	if s.IsPostgreSQL() {
+		desired.CreatedAt = desired.CreatedAt.Truncate(time.Microsecond)
+	}
+	return stored.ParticipantID == desired.ParticipantID && stored.Type == desired.Type &&
+		stored.Value == desired.Value && stored.CreatedAt.Equal(desired.CreatedAt)
+}
+
 // ReplaceReactions replaces all reactions for a message atomically.
 func (s *Store) ReplaceReactions(messageID int64, reactions []ReactionRef) error {
 	return s.ReplaceReactionsContext(context.Background(), messageID, reactions)
@@ -7767,15 +7801,6 @@ func (s *Store) ReplaceReactions(messageID int64, reactions []ReactionRef) error
 // ReplaceReactionsContext honors cancellation during ReplaceReactions.
 func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, reactions []ReactionRef) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		_, err := s.replaceReactionsWith(ctx, tx, messageID, reactions)
-		return err
-	})
-}
-
-// ReplaceReactionsAndMetadataContext commits a reaction projection and its
-// provider evidence together.
-func (s *Store) ReplaceReactionsAndMetadataContext(ctx context.Context, messageID int64, reactions []ReactionRef, metadata sql.NullString) error {
-	return s.withMessageMetadataTx(ctx, messageID, metadata, func(tx *loggedTx) error {
 		_, err := s.replaceReactionsWith(ctx, tx, messageID, reactions)
 		return err
 	})
@@ -9342,26 +9367,4 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 			return nil
 		}
 	}
-}
-
-// MessageReactionsBatchContext reads active reactions for messages.
-func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
-	result := make(map[int64][]ReactionRef, len(ids))
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
-		var id int64
-		var r ReactionRef
-		var created sql.NullTime
-		if err := rows.Scan(&id, &r.ParticipantID, &r.Type, &r.Value, &created); err != nil {
-			return err
-		}
-		if created.Valid {
-			r.CreatedAt = created.Time
-		}
-		result[id] = append(result[id], r)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("load message reactions: %w", err)
-	}
-	return result, nil
 }

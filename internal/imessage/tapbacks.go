@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,36 +35,32 @@ func isTapback(code *int64) bool {
 	return code != nil && ((*code >= 2000 && *code <= 2007) || (*code >= 3000 && *code <= 3007))
 }
 
-func tapbackValue(code int64, emoji *string) (string, string, bool) {
+func tapbackValue(code int64, emoji string) (string, string) {
 	if code >= 3000 {
 		code -= 1000
 	}
 	switch code {
 	case 2000, 2001, 2002, 2003, 2004, 2005:
-		return "tapback", []string{"love", "like", "dislike", "laugh", "emphasis", "question"}[code-2000], true
+		return "tapback", []string{"love", "like", "dislike", "laugh", "emphasis", "question"}[code-2000]
 	case 2006:
-		if emoji == nil || *emoji == "" {
-			return "emoji", "", false
-		}
-		return "emoji", *emoji, true
+		return "emoji", emoji
 	case 2007:
-		return "sticker", "sticker", true
+		return "sticker", "sticker"
 	}
-	return "", "", false
+	return "", ""
 }
 
 // appliedTapback stores hashed source keys and the minimum event payload.
 // An empty actor denotes the owner.
 type appliedTapback struct {
-	GUID  string `json:"guid"`
-	RowID int64  `json:"rowid"`
-	Date  int64  `json:"date"`
-	Actor string `json:"actor"`
-	Code  int64  `json:"code"`
-	Emoji string `json:"emoji,omitempty"`
+	GUID  string  `json:"guid"`
+	RowID int64   `json:"rowid"`
+	Date  int64   `json:"date"`
+	Actor *string `json:"actor"`
+	Code  int64   `json:"code"`
+	Emoji string  `json:"emoji,omitempty"`
 }
 
-const tapbackMetadataKey = "imessage_tapback_events"
 const tapbackEvidenceVersion = 1
 
 type tapbackEvidence struct {
@@ -89,11 +86,7 @@ func tapbackActor(handle string) string {
 }
 
 func foldTapback(state *store.ReactionRef, event appliedTapback, pid int64) *store.ReactionRef {
-	var emoji *string
-	if event.Emoji != "" {
-		emoji = &event.Emoji
-	}
-	kind, value, _ := tapbackValue(event.Code, emoji)
+	kind, value := tapbackValue(event.Code, event.Emoji)
 	if event.Code < 3000 {
 		return &store.ReactionRef{ParticipantID: pid, Type: kind, Value: value, CreatedAt: appleTimestampToTime(event.Date)}
 	}
@@ -103,25 +96,11 @@ func foldTapback(state *store.ReactionRef, event appliedTapback, pid int64) *sto
 	return state
 }
 
-func sameReactions(a, b []store.ReactionRef, postgres bool) bool {
-	if len(a) != len(b) {
-		return false
+func tapbackTarget(associated *string) string {
+	if associated == nil {
+		return ""
 	}
-	for _, x := range a {
-		if !slices.ContainsFunc(b, func(y store.ReactionRef) bool {
-			created := y.CreatedAt
-			if postgres {
-				created = created.Truncate(time.Microsecond)
-			}
-			return x.ParticipantID == y.ParticipantID && x.Type == y.Type && x.Value == y.Value && x.CreatedAt.Equal(created)
-		}) {
-			return false
-		}
-	}
-	return true
-}
-
-func tapbackTarget(guid string) string {
+	guid := *associated
 	if strings.HasPrefix(guid, "bp:") {
 		return guid[3:]
 	}
@@ -135,296 +114,285 @@ func tapbackTarget(guid string) string {
 	return guid
 }
 
-// flushTapbacks merges only events selected by this run with previously applied
-// evidence, then projects each affected sender's complete ordered history.
-func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []messageRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
-	groups := map[string][]messageRow{}
-	for _, event := range selected {
-		if event.AssocGUID == nil || tapbackTarget(*event.AssocGUID) == "" {
-			summary.TapbacksDropped++
-			continue
-		}
-		target := tapbackTarget(*event.AssocGUID)
-		groups[target] = append(groups[target], event)
+// Read only the requested GUIDs, including targets older than the import cursor.
+func (c *Client) tapbackRowIDs(ctx context.Context, targets []string) (map[string]int64, error) {
+	args := make([]any, len(targets))
+	for i, guid := range targets {
+		args[i] = guid
 	}
-	for target, events := range groups {
-		var rowID int64
-		err := c.db.QueryRowContext(ctx, `SELECT ROWID FROM message WHERE guid = ? ORDER BY ROWID LIMIT 1`, target).Scan(&rowID)
-		if errors.Is(err, sql.ErrNoRows) {
-			summary.TapbacksDropped += len(events)
-			continue
+	in := strings.Repeat("?,", len(args)-1) + "?"
+	rows, err := c.db.QueryContext(ctx, `SELECT guid, MIN(ROWID) FROM message WHERE guid IN (`+in+`) GROUP BY guid`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("look up tapback targets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[string]int64, len(targets))
+	for rows.Next() {
+		var guid string
+		var id int64
+		if err := rows.Scan(&guid, &id); err != nil {
+			return nil, err
 		}
+		ids[guid] = id
+	}
+	return ids, rows.Err()
+}
+
+func (c *Client) flushTapbacks(
+	ctx context.Context, s *store.Store, sourceID int64, groups map[string][]messageRow,
+	ownerID int64, phones, emails map[string]int64, summary *ImportSummary,
+) error {
+	resolve := func(msg messageRow) (string, int64, error) {
+		if msg.IsFromMe != 0 {
+			return "", ownerID, nil
+		}
+		if msg.HandleID == nil {
+			return "", 0, nil
+		}
+		pid, err := c.resolveImportedParticipant(ctx, s, sourceID, *msg.HandleID, phones, emails, summary)
+		return tapbackActor(*msg.HandleID), pid, err
+	}
+	for targets := range slices.Chunk(slices.Collect(maps.Keys(groups)), sqliteBindChunkSize) {
+		rowIDs, err := c.tapbackRowIDs(ctx, targets)
 		if err != nil {
 			return err
 		}
-		sourceKey := strconv.FormatInt(rowID, 10)
-		items, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, []string{sourceKey})
+		keys := make([]string, 0, len(rowIDs))
+		for _, id := range rowIDs {
+			keys = append(keys, strconv.FormatInt(id, 10))
+		}
+		stored, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, keys)
 		if err != nil {
 			return err
 		}
-		item, ok := items[sourceKey]
-		if !ok {
-			summary.TapbacksDropped += len(events)
-			continue
-		}
-		matched, err := checkArchivedMessageGUID(rowID, target, item.Raw)
+		metadata, err := s.MessageMetadataBatch(ctx, sourceID, keys)
 		if err != nil {
 			return err
 		}
-		if !matched {
-			summary.TapbacksDropped += len(events)
-			continue
+		ids := make([]int64, 0, len(stored))
+		for _, item := range stored {
+			ids = append(ids, item.ID)
 		}
-		metadata, err := s.GetMessageMetadataContext(ctx, item.ID)
+		reactions, err := s.MessageReactionsBatchContext(ctx, ids)
 		if err != nil {
 			return err
 		}
-		fields := map[string]jsontext.Value{}
-		if metadata.Valid {
-			if err := json.Unmarshal([]byte(metadata.String), &fields); err != nil {
-				return fmt.Errorf("decode message metadata: %w", err)
+		for _, target := range targets {
+			rowID := rowIDs[target]
+			key := strconv.FormatInt(rowID, 10)
+			item := stored[key]
+			matched, err := checkArchivedMessageGUID(rowID, target, item.Raw)
+			if err != nil {
+				return err
 			}
-		}
-		evidence := tapbackEvidence{Version: tapbackEvidenceVersion}
-		if raw := fields[tapbackMetadataKey]; len(raw) > 0 {
-			evidence = tapbackEvidence{}
-			if err := json.Unmarshal(raw, &evidence); err != nil {
-				return fmt.Errorf("decode tapback evidence: %w", err)
-			}
-			if evidence.Version != tapbackEvidenceVersion {
-				return fmt.Errorf("unsupported tapback evidence version %d", evidence.Version)
-			}
-			if evidence.Owner != "" {
-				key, err := hex.DecodeString(evidence.Owner)
-				if err != nil || len(key) != sha256.Size {
-					return errors.New("invalid tapback evidence owner")
-				}
-			}
-			var envelope struct {
-				Events []map[string]jsontext.Value `json:"events"`
-			}
-			if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Events) != len(evidence.Events) {
-				return errors.New("invalid tapback evidence events")
-			}
-			for i, event := range evidence.Events {
-				actor, present := envelope.Events[i]["actor"]
-				key, keyErr := hex.DecodeString(event.GUID)
-				if !present || string(actor) == "null" || keyErr != nil || len(key) != sha256.Size || event.RowID <= 0 || !isTapback(&event.Code) {
-					return errors.New("invalid tapback evidence event")
-				}
-				if event.Actor != "" {
-					key, err := hex.DecodeString(event.Actor)
-					if err != nil || len(key) != sha256.Size {
-						return errors.New("invalid tapback evidence actor")
-					}
-				}
-				if event.Code == 2006 && event.Emoji == "" {
-					return errors.New("invalid tapback evidence emoji")
-				}
-			}
-		}
-		applied := evidence.Events
-		previousEvents := slices.Clone(applied)
-		changedEvidence := false
-		seen := map[string]bool{}
-		for _, event := range applied {
-			seen[event.GUID] = true
-		}
-		affected := map[string]int64{} // source actor -> resolved participant
-		for _, event := range events {
-			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
-			if !valid && (*event.AssocType < 3000 || kind != "emoji") {
-				summary.TapbacksDropped++
+			if !matched {
+				summary.TapbacksDropped += len(groups[target])
 				continue
 			}
-			actor, pid := "", ownerID
-			if event.IsFromMe == 0 {
-				if event.HandleID == nil {
-					summary.TapbacksDropped++
-					continue
-				}
-				actor = tapbackActor(*event.HandleID)
-				pid, err = c.resolveImportedParticipant(ctx, s, sourceID, *event.HandleID, phones, emails, summary)
-				if err != nil {
-					return err
+			var data tapbackMetadata
+			if raw := metadata[key].Metadata; raw.Valid {
+				if err := json.Unmarshal([]byte(raw.String), &data); err != nil {
+					return fmt.Errorf("decode message metadata: %w", err)
 				}
 			}
-			if pid == 0 {
-				summary.TapbacksDropped++
-				continue
+			if err := data.apply(ctx, s, item.ID, groups[target], reactions[item.ID], c.ownerHandle, resolve, summary); err != nil {
+				return fmt.Errorf("apply tapbacks to message %d: %w", item.ID, err)
 			}
-			affected[actor] = pid
-			eventKey := tapbackHash(event.GUID)
-			if !seen[eventKey] {
-				entry := appliedTapback{GUID: eventKey, RowID: event.ROWID, Date: event.Date, Actor: actor, Code: *event.AssocType}
-				if event.AssocEmoji != nil {
-					entry.Emoji = *event.AssocEmoji
-				}
-				applied = append(applied, entry)
-				changedEvidence = true
-				seen[eventKey] = true
-			}
-		}
-		if len(affected) == 0 {
-			continue
-		}
-		existing, err := s.MessageReactionsBatchContext(ctx, []int64{item.ID})
-		if err != nil {
-			return err
-		}
-		// Resolve retained aliases against existing participants, including merged
-		// identifiers, without rereading each retained event from chat.db.
-		ids := make([]int64, 0, len(existing[item.ID])+len(affected))
-		for _, reaction := range existing[item.ID] {
-			ids = append(ids, reaction.ParticipantID)
-		}
-		for _, pid := range affected {
-			ids = append(ids, pid)
-		}
-		identities, err := s.GetParticipantIdentityContext(ctx, ids)
-		if err != nil {
-			return err
-		}
-		actors := map[string]map[int64]bool{}
-		addActor := func(handle string, pid int64) {
-			phone, email, _ := resolveHandle(handle)
-			if phone == "" && email == "" {
-				return
-			}
-			key := tapbackActor(handle)
-			if actors[key] == nil {
-				actors[key] = map[int64]bool{}
-			}
-			actors[key][pid] = true
-		}
-		for _, member := range identities.Members {
-			addActor(member.Email, member.ParticipantID)
-			addActor(member.Phone, member.ParticipantID)
-		}
-		for _, identifier := range identities.Identifiers {
-			addActor(identifier.Value, identifier.ParticipantID)
-		}
-		retainedPeers := map[int64]bool{}
-		for _, event := range applied {
-			if event.Actor == "" || len(actors[event.Actor]) != 1 {
-				continue
-			}
-			for pid := range actors[event.Actor] {
-				retainedPeers[pid] = true
-				for _, selectedPID := range affected {
-					if selectedPID == pid {
-						affected[event.Actor] = pid
-						break
-					}
-				}
-			}
-		}
-		slices.SortFunc(applied, func(a, b appliedTapback) int {
-			at, bt := appleTimestampToTime(a.Date), appleTimestampToTime(b.Date)
-			if at.Before(bt) {
-				return -1
-			}
-			if at.After(bt) {
-				return 1
-			}
-			return cmp.Compare(a.RowID, b.RowID)
-		})
-		states := map[int64]*store.ReactionRef{}
-		latest := map[int64]time.Time{}
-		for _, event := range applied {
-			pid, ok := affected[event.Actor]
-			if !ok {
-				continue
-			}
-			latest[pid] = appleTimestampToTime(event.Date)
-			states[pid] = foldTapback(states[pid], event, pid)
-		}
-		// Resolve the previously recorded owner by address. Equal timestamps or
-		// values alone cannot identify an owner.
-		var oldOwner int64
-		if _, ownerSelected := affected[""]; ownerSelected {
-			ownerKey := evidence.Owner
-			if len(actors[ownerKey]) == 1 {
-				for id := range actors[ownerKey] {
-					oldOwner = id
-				}
-			}
-			newOwner := c.ownerHandle
-			if newOwner == "" {
-				newOwner = "me@imessage.local"
-			}
-			newOwnerKey := tapbackActor(newOwner)
-			if evidence.Owner != newOwnerKey {
-				evidence.Owner = newOwnerKey
-				changedEvidence = true
-			}
-			if retainedPeers[oldOwner] {
-				oldOwner = 0
-			}
-			for actor, pid := range affected {
-				if actor != "" && pid == oldOwner {
-					oldOwner = 0
-				}
-			}
-		}
-		var oldState *store.ReactionRef
-		// Stored events were sorted before they were written.
-		for _, event := range previousEvents {
-			if event.Actor != "" {
-				continue
-			}
-			oldState = foldTapback(oldState, event, oldOwner)
-		}
-		desired := make([]store.ReactionRef, 0, len(existing[item.ID])+len(states))
-		for _, reaction := range existing[item.ID] {
-			if oldOwner != 0 && oldOwner != ownerID && oldState != nil && sameReactions([]store.ReactionRef{reaction}, []store.ReactionRef{*oldState}, s.IsPostgreSQL()) {
-				continue
-			}
-			changed := false
-			for _, pid := range affected {
-				if reaction.ParticipantID == pid {
-					changed = true
-					break
-				}
-			}
-			if !changed || reaction.CreatedAt.After(latest[reaction.ParticipantID]) {
-				desired = append(desired, reaction)
-				if changed {
-					delete(states, reaction.ParticipantID)
-				}
-			}
-		}
-		for _, reaction := range states {
-			if reaction != nil {
-				desired = append(desired, *reaction)
-			}
-		}
-		reactionsChanged := !sameReactions(existing[item.ID], desired, s.IsPostgreSQL())
-		if !changedEvidence && !reactionsChanged {
-			continue
-		}
-		evidence.Events = applied
-		raw, err := json.Marshal(evidence)
-		if err != nil {
-			return err
-		}
-		fields[tapbackMetadataKey] = raw
-		encoded, err := json.Marshal(fields, json.Deterministic(true))
-		if err != nil {
-			return err
-		}
-		newMetadata := sql.NullString{String: string(encoded), Valid: true}
-		if reactionsChanged {
-			err = s.ReplaceReactionsAndMetadataContext(ctx, item.ID, desired, newMetadata)
-		} else {
-			err = s.SetMessageMetadataContext(ctx, item.ID, newMetadata)
-		}
-		if err != nil {
-			return fmt.Errorf("save tapback projection: %w", err)
 		}
 	}
 	if summary.TapbacksDropped > 0 {
 		c.logger.Warn("skipped iMessage tapbacks", "count", summary.TapbacksDropped)
 	}
 	return nil
+}
+
+type tapbackMetadata struct {
+	Evidence *tapbackEvidence          `json:"imessage_tapback_events"`
+	Other    map[string]jsontext.Value `json:",embed"`
+}
+
+func validTapbackHash(value string) bool {
+	key, err := hex.DecodeString(value)
+	return err == nil && len(key) == sha256.Size
+}
+
+func (e *tapbackEvidence) validate() error {
+	if e.Version != tapbackEvidenceVersion {
+		return fmt.Errorf("unsupported tapback evidence version %d", e.Version)
+	}
+	if e.Owner != "" && !validTapbackHash(e.Owner) {
+		return errors.New("invalid tapback evidence owner")
+	}
+	for _, event := range e.Events {
+		if !validTapbackHash(event.GUID) || event.RowID <= 0 || !isTapback(&event.Code) ||
+			event.Actor == nil || (*event.Actor != "" && !validTapbackHash(*event.Actor)) ||
+			(event.Code == 2006 && event.Emoji == "") {
+			return errors.New("invalid tapback evidence event")
+		}
+	}
+	return nil
+}
+
+// Retained events can refer to handles merged since the last import.
+// Only an unambiguous address identifies a participant.
+func tapbackAliases(ctx context.Context, s *store.Store, selected map[int64]bool, existing []store.ReactionRef) (map[string]int64, error) {
+	ids := slices.Collect(maps.Keys(selected))
+	for _, r := range existing {
+		ids = append(ids, r.ParticipantID)
+	}
+	identities, err := s.GetParticipantIdentityContext(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	aliases := map[string]int64{}
+	add := func(handle string, id int64) {
+		if handle == "" {
+			return
+		}
+		key := tapbackActor(handle)
+		if previous, ok := aliases[key]; ok && previous != id {
+			id = 0
+		}
+		aliases[key] = id
+	}
+	for _, m := range identities.Members {
+		add(m.Email, m.ParticipantID)
+		add(m.Phone, m.ParticipantID)
+	}
+	for _, identifier := range identities.Identifiers {
+		add(identifier.Value, identifier.ParticipantID)
+	}
+	return aliases, nil
+}
+
+// Keep the union of previously imported events and this run's selection.
+// A bounded import can deliver an older add after a newer removal.
+func (data *tapbackMetadata) apply(
+	ctx context.Context, s *store.Store, messageID int64, events []messageRow, existing []store.ReactionRef,
+	ownerHandle string, resolve func(messageRow) (string, int64, error), summary *ImportSummary,
+) error {
+	if data.Evidence == nil {
+		data.Evidence = &tapbackEvidence{Version: tapbackEvidenceVersion}
+	} else if err := data.Evidence.validate(); err != nil {
+		return err
+	}
+	e := data.Evidence
+	seen := make(map[string]bool, len(e.Events))
+	for _, event := range e.Events {
+		seen[event.GUID] = true
+	}
+	previous := len(e.Events)
+	actors := map[string]int64{}
+	selected := map[int64]bool{}
+	for _, msg := range events {
+		actor, pid, err := resolve(msg)
+		if err != nil {
+			return err
+		}
+		if pid == 0 {
+			summary.TapbacksDropped++
+			continue
+		}
+		actors[actor], selected[pid] = pid, true
+		key := tapbackHash(msg.GUID)
+		if !seen[key] {
+			event := appliedTapback{GUID: key, RowID: msg.ROWID, Date: msg.Date, Actor: &actor, Code: *msg.AssocType}
+			if msg.AssocEmoji != nil {
+				event.Emoji = *msg.AssocEmoji
+			}
+			e.Events = append(e.Events, event)
+			seen[key] = true
+		}
+	}
+	if len(selected) == 0 {
+		return nil
+	}
+
+	owner := e.Owner
+	ownerID := actors[""]
+	if ownerID != 0 {
+		owner = tapbackActor(cmp.Or(ownerHandle, "me@imessage.local"))
+	}
+	retained := e.Events[:previous]
+	var oldState *store.ReactionRef
+	ownerChanged := owner != e.Owner && e.Owner != ""
+	needsAlias := slices.ContainsFunc(retained, func(event appliedTapback) bool {
+		return *event.Actor != "" && actors[*event.Actor] == 0
+	})
+	if ownerChanged || needsAlias {
+		aliases, err := tapbackAliases(ctx, s, selected, existing)
+		if err != nil {
+			return err
+		}
+		oldOwner := aliases[e.Owner]
+		for _, event := range e.Events {
+			actor := *event.Actor
+			if actor == "" {
+				continue
+			}
+			if pid := aliases[actor]; selected[pid] {
+				actors[actor] = pid
+			}
+			// Never remove a peer's reaction when the owner address changes.
+			if aliases[actor] == oldOwner || actors[actor] == oldOwner {
+				oldOwner = 0
+			}
+		}
+		if ownerChanged && oldOwner != 0 && oldOwner != ownerID {
+			for _, event := range retained {
+				if *event.Actor == "" {
+					oldState = foldTapback(oldState, event, oldOwner)
+				}
+			}
+		}
+	}
+	desired, changed := e.replay(s, actors, existing, oldState)
+	if !changed && previous == len(e.Events) && owner == e.Owner {
+		return nil
+	}
+	e.Owner = owner
+	encoded, err := json.Marshal(data, json.Deterministic(true))
+	if err != nil {
+		return err
+	}
+	metadata := sql.NullString{String: string(encoded), Valid: true}
+	if !changed {
+		return s.SetMessageMetadataContext(ctx, messageID, metadata)
+	}
+	return s.ReplaceReactionsAndMetadataContext(ctx, messageID, desired, metadata)
+}
+
+func (e *tapbackEvidence) replay(s *store.Store, actors map[string]int64, existing []store.ReactionRef, oldState *store.ReactionRef) ([]store.ReactionRef, bool) {
+	slices.SortFunc(e.Events, func(a, b appliedTapback) int {
+		return cmp.Or(appleTimestampToTime(a.Date).Compare(appleTimestampToTime(b.Date)), cmp.Compare(a.RowID, b.RowID))
+	})
+	states := map[int64]*store.ReactionRef{}
+	latest := map[int64]time.Time{}
+	for _, event := range e.Events {
+		if pid := actors[*event.Actor]; pid != 0 {
+			latest[pid] = appleTimestampToTime(event.Date)
+			states[pid] = foldTapback(states[pid], event, pid)
+		}
+	}
+	desired := make([]store.ReactionRef, 0, len(existing))
+	changed := false
+	for _, reaction := range existing {
+		pid := reaction.ParticipantID
+		if oldState != nil && s.ReactionMatches(reaction, *oldState) {
+			changed = true
+			continue
+		}
+		if last, affected := latest[pid]; !affected || reaction.CreatedAt.After(last) {
+			desired = append(desired, reaction)
+			delete(states, pid)
+		} else if state := states[pid]; state == nil || !s.ReactionMatches(reaction, *state) {
+			changed = true
+		}
+	}
+	for _, reaction := range states {
+		if reaction != nil {
+			desired = append(desired, *reaction)
+		}
+	}
+	return desired, changed || len(desired) != len(existing)
 }

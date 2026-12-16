@@ -1008,9 +1008,11 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 				require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), other, "apple_id", tc.address))
 			}
 			client := &Client{}
-			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, &ImportSummary{})
+			summary := &ImportSummary{}
+			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, summary)
 			require.NoError(t, err)
 			assert.Equal(t, primary, resolved)
+			assert.Equal(t, 1, summary.ParticipantsResolved)
 			var count int
 			switch tc.scenario {
 			case "primary":

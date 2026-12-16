@@ -22,18 +22,23 @@ type evidenceFixture struct {
 // evidenceRows is how many messages (guid g-1..g-3) the fixture archives.
 const evidenceRows = 3
 
-// newEvidenceFixture imports evidenceRows messages into a fresh archive.
-func newEvidenceFixture(t *testing.T) *evidenceFixture {
+func newChatFixture(t *testing.T) *evidenceFixture {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
 	require.NoError(t, err)
 	path, chat := testutil.NewIMessageChatDB(t)
-	f := &evidenceFixture{st: st, srcID: src.ID, path: path, chat: chat}
+	return &evidenceFixture{st: st, srcID: src.ID, path: path, chat: chat}
+}
+
+// newEvidenceFixture imports evidenceRows messages into a fresh archive.
+func newEvidenceFixture(t *testing.T) *evidenceFixture {
+	t.Helper()
+	f := newChatFixture(t)
 	for i := 1; i <= evidenceRows; i++ {
 		f.addChatMessage(t, i)
 	}
-	summary, err := f.client(t).ImportWithProgress(t.Context(), st, src.ID, nil)
+	summary, err := f.run(t, f.client(t))
 	require.NoError(t, err)
 	require.Equal(t, evidenceRows, summary.MessagesAdded)
 	f.saveCursor(t, summary, false)
@@ -47,9 +52,9 @@ func (f *evidenceFixture) addChatMessage(t *testing.T, n int) {
 	require.NoError(t, err)
 }
 
-func (f *evidenceFixture) client(t *testing.T) *Client {
+func (f *evidenceFixture) client(t *testing.T, opts ...ClientOption) *Client {
 	t.Helper()
-	c, err := NewClient(t.Context(), f.path)
+	c, err := NewClient(t.Context(), f.path, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 	return c

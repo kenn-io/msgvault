@@ -2,461 +2,279 @@ package imessage
 
 import (
 	"database/sql"
-	"encoding/json"
-	"fmt"
+	"encoding/json/v2"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestImportTapbacksResumedEmojiAndOrdering(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+func TestTapbackMapping(t *testing.T) {
+	for _, tc := range []struct {
+		code        int64
+		emoji       string
+		kind, value string
+	}{
+		{2000, "", "tapback", "love"}, {2001, "", "tapback", "like"},
+		{2002, "", "tapback", "dislike"}, {2003, "", "tapback", "laugh"},
+		{2004, "", "tapback", "emphasis"}, {2005, "", "tapback", "question"},
+		{2006, "🌟", "emoji", "🌟"},
+		{2007, "", "sticker", "sticker"}, {3000, "", "tapback", "love"},
+	} {
+		t.Run(strconv.FormatInt(tc.code, 10), func(t *testing.T) {
+			kind, value := tapbackValue(tc.code, tc.emoji)
+			assert.Equal(t, tc.kind, kind)
+			assert.Equal(t, tc.value, value)
+		})
+	}
+}
+
+func newTapbackFixture(t *testing.T) *evidenceFixture {
+	t.Helper()
+	f := newChatFixture(t)
+	_, err := f.chat.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
  ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
  ALTER TABLE message ADD COLUMN associated_message_emoji TEXT;
  INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello')`)
 	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	client.pageSize = 1
-	first, err := client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type, associated_message_emoji) VALUES
- ('emoji', 700000005, 'target', 2006, '🌟')`)
-	require.NoError(t, err)
-	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-	summary, err := client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MessagesImported)
-	var kind, value string
-	var created time.Time
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_type, reaction_value, created_at FROM reactions`).Scan(&kind, &value, &created))
-	assert.Equal(t, "emoji", kind)
-	assert.Equal(t, "🌟", value)
-	assert.True(t, appleTimestampToTime(700000005).Equal(created))
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES ('old-remove', 700000002, 'target', 3006)`)
-	require.NoError(t, err)
-	client.ResumeAfter(t.Context(), summary.LastROWID, summary.LastGUID)
-	_, err = client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-	assert.Equal(t, 1, count)
+	return f
 }
 
-func TestTapbackMapping(t *testing.T) {
-	emoji := "🌟"
-	for _, tc := range []struct {
-		code        int64
-		emoji       *string
-		kind, value string
-		ok          bool
-	}{
-		{2000, nil, "tapback", "love", true}, {2001, nil, "tapback", "like", true},
-		{2002, nil, "tapback", "dislike", true}, {2003, nil, "tapback", "laugh", true},
-		{2004, nil, "tapback", "emphasis", true}, {2005, nil, "tapback", "question", true},
-		{2006, &emoji, "emoji", "🌟", true}, {2006, nil, "emoji", "", false},
-		{2007, nil, "sticker", "sticker", true}, {3000, nil, "tapback", "love", true},
-	} {
-		t.Run(fmt.Sprintf("%d/%t", tc.code, tc.emoji != nil), func(t *testing.T) {
-			kind, value, ok := tapbackValue(tc.code, tc.emoji)
-			assert.Equal(t, tc.kind, kind)
-			assert.Equal(t, tc.value, value)
-			assert.Equal(t, tc.ok, ok)
-		})
+func (f *evidenceFixture) importChat(t *testing.T, c *Client) *ImportSummary {
+	t.Helper()
+	summary, err := f.run(t, c)
+	require.NoError(t, err)
+	return summary
+}
+
+type tapbackResult struct{ email, value string }
+
+func (f *evidenceFixture) assertTapbacks(t *testing.T, want ...tapbackResult) {
+	t.Helper()
+	rows, err := f.st.DB().QueryContext(t.Context(), `
+		SELECT p.email_address, r.reaction_value FROM reactions r
+		JOIN participants p ON p.id = r.participant_id WHERE r.removed_at IS NULL`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var got []tapbackResult
+	for rows.Next() {
+		var r tapbackResult
+		require.NoError(t, rows.Scan(&r.email, &r.value))
+		got = append(got, r)
 	}
+	require.NoError(t, rows.Err())
+	assert.ElementsMatch(t, want, got)
 }
 
-func TestImportTapbacksPreservesOtherSenders(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('other@example.test');
- INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello');
- INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES
- ('peer-love', 700000001, 1, 'target', 2000), ('other-like', 700000002, 2, 'target', 2001);
- INSERT INTO message (guid, date, text) VALUES ('cursor', 700000003, 'cursor')`)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	first, err := client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES ('peer-remove', 700000004, 1, 'target', 3000)`)
-	require.NoError(t, err)
-	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-	_, err = client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	var count int
-	var value string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(reaction_value) FROM reactions`).Scan(&count, &value))
-	assert.Equal(t, 1, count)
-	assert.Equal(t, "like", value)
-}
-
-func TestImportTapbacksRemovalAcrossPages(t *testing.T) {
-	for _, tc := range []struct{ name, ordinaryType, events string }{
-		{"in order", "NULL", "('add',700000001,'p:0/target',2000),('remove',700000003,'p:0/target',3000)"},
-		{"removal before older add", "0", "('remove',700000003,'target',3000),('add',700000001,'target',2000)"},
+func TestImportTapbacks(t *testing.T) {
+	const insert = `INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES `
+	for _, tc := range []struct {
+		name, initial, resumed string
+		want                   []tapbackResult
+	}{
+		{"across pages", "('add',700000001,1,'p:0/target',2000), ('remove',700000003,1,'p:0/target',3000)", "", nil},
+		{"out of order", "('remove',700000003,1,'target',3000), ('add',700000001,1,'target',2000)", "", nil},
+		{"older add after removal", "('remove',700000003,1,'p:12/target',3000)", "('add',700000001,2,'bp:target',2000)", nil},
+		{"other sender stays", "('add',700000001,1,'target',2000), ('other',700000002,3,'target',2001)",
+			"('remove',700000003,1,'target',3000)", []tapbackResult{{"other@example.test", "like"}}},
+		{"mismatched removal", "('love',700000001,1,'p:0/target',2000), ('like',700000002,1,'p:1/target',2001)",
+			"('remove',700000003,1,'target',3000)", []tapbackResult{{"peer@example.test", "like"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid, date, text, associated_message_type) VALUES ('target',700000000,'hello',`+tc.ordinaryType+`);
- INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES `+tc.events)
+			f := newTapbackFixture(t)
+			_, err := f.chat.ExecContext(t.Context(), `INSERT INTO handle (id) VALUES ('Peer@example.test'), ('other@example.test');`+insert+tc.initial)
 			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
-			require.NoError(t, err)
-			client, err := NewClient(t.Context(), path)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
-			client.pageSize = 1
-			assert.Equal(t, int64(1), client.CountFilteredMessages(t.Context()))
-			summary, err := client.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			assert.Equal(t, 1, summary.MessagesImported)
-			assert.Zero(t, summary.TapbacksDropped)
-			var messages, reactions int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+			c := f.client(t)
+			c.pageSize = 1
+			assert.Equal(t, int64(1), c.CountFilteredMessages(t.Context()))
+			first := f.importChat(t, c)
+			assert.Equal(t, 1, first.MessagesImported)
+			assert.Zero(t, first.TapbacksDropped)
+			if tc.resumed != "" {
+				_, err = f.chat.ExecContext(t.Context(), insert+tc.resumed)
+				require.NoError(t, err)
+				c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+				next := f.importChat(t, c)
+				assert.Zero(t, next.MessagesImported)
+				assert.Zero(t, next.TapbacksDropped)
+			}
+			var messages int
+			require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 			assert.Equal(t, 1, messages)
-			assert.Zero(t, reactions)
+			f.assertTapbacks(t, tc.want...)
 		})
 	}
 }
 
-func TestImportTapbacksOlderAddInLaterRun(t *testing.T) {
+func TestImportTapbacksResumedEmojiAndOrdering(t *testing.T) {
+	f := newTapbackFixture(t)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid, date, text) VALUES ('other', 700000001, 'second')`)
+	require.NoError(t, err)
+	c := f.client(t)
+	first := f.importChat(t, c)
+	_, err = f.chat.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type, associated_message_emoji)
+ VALUES ('emoji', 700000005, 'target', 2006, '🌟'), ('love', 700000003, 'other', 2000, NULL)`)
+	require.NoError(t, err)
+	c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	next := f.importChat(t, c)
+	f.assertTapbacks(t, tapbackResult{"peer@example.test", "🌟"}, tapbackResult{"peer@example.test", "love"})
+	_, err = f.chat.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type)
+ VALUES ('old-remove', 700000002, 'target', 3006), ('remove', 700000004, 'other', 3000)`)
+	require.NoError(t, err)
+	c.ResumeAfter(t.Context(), next.LastROWID, next.LastGUID)
+	f.importChat(t, c)
+	f.assertTapbacks(t, tapbackResult{"peer@example.test", "🌟"})
+	var created time.Time
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `
+		SELECT r.created_at FROM reactions r JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = '1' AND r.reaction_type = 'emoji'`).Scan(&created))
+	assert.True(t, appleTimestampToTime(700000005).Equal(created))
+}
+
+func TestImportTapbacksDropped(t *testing.T) {
 	for _, tc := range []struct {
-		name, removeTarget, addTarget string
-		addHandle                     int
+		name, events      string
+		opts              []ClientOption
+		messages, dropped int
 	}{
-		{"prefixed targets", "p:12/target", "bp:target", 1},
-		{"alias handles", "target", "target", 2},
+		{"missing targets", "('filtered',700000002,1,'target',2000), ('absent',700000003,1,'absent',2000)",
+			[]ClientOption{WithAfterDate(appleTimestampToTime(700000001))}, 0, 2},
+		{"malformed", "('missing-target',700000001,1,NULL,2000), ('missing-emoji',700000002,1,'target',2006), ('missing-sender',700000003,NULL,'target',2000)",
+			nil, 1, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('Peer@example.test');
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('remove',700000003,1,?,3000)`, tc.removeTarget)
+			f := newTapbackFixture(t)
+			_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES `+tc.events)
 			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
-			require.NoError(t, err)
-			client, err := NewClient(t.Context(), path)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
-			first, err := client.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('older-add',700000001,?,?,2000)`, tc.addHandle, tc.addTarget)
-			require.NoError(t, err)
-			client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-			summary, err := client.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			assert.Zero(t, summary.TapbacksDropped)
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-			assert.Zero(t, count)
+			summary := f.importChat(t, f.client(t, tc.opts...))
+			assert.Equal(t, tc.messages, summary.MessagesImported)
+			assert.Equal(t, tc.dropped, summary.TapbacksDropped)
+			assert.Zero(t, summary.Errors())
+			assert.Equal(t, int64(1+tc.dropped), summary.LastROWID)
+			f.assertTapbacks(t)
 		})
 	}
-}
-
-func TestImportTapbacksMissingTargets(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid, date, text) VALUES ('filtered', 700000000, 'hello');
- INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES
- ('filtered-target', 700000002, 'filtered', 2000), ('absent-target', 700000003, 'absent', 2000)`)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path, WithAfterDate(appleTimestampToTime(700000001)))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	summary, err := client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	assert.Zero(t, summary.MessagesImported)
-	assert.Equal(t, 2, summary.TapbacksDropped)
-	var messages, reactions int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
-	assert.Zero(t, messages)
-	assert.Zero(t, reactions)
-}
-
-func TestImportTapbacksMalformedDoesNotBlockCursor(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES
- ('missing-target',700000001,NULL,2000),('missing-emoji',700000002,'target',2006);
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('missing-sender',700000003,NULL,'target',2000)`)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	client, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	summary, err := client.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	assert.Equal(t, 3, summary.TapbacksDropped)
-	assert.Zero(t, summary.Errors())
-	assert.Equal(t, int64(4), summary.LastROWID)
 }
 
 func TestImportTapbacksBoundedExistingTarget(t *testing.T) {
-	for _, tc := range []struct{ name, bound string }{{"date bound", "date"}, {"limit excludes tapbacks", "limit"}} {
+	for _, tc := range []struct {
+		name  string
+		bound ClientOption
+	}{
+		{"date", WithBeforeDate(appleTimestampToTime(700000003))},
+		{"message limit", WithLimit(2)},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('add',700000001,'target',2000);
- INSERT INTO message (guid,date,text) VALUES ('other',700000002,'other');
- INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('remove',700000003,'target',3000)`)
+			f := newTapbackFixture(t)
+			_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES
+ ('add',700000001,'target',2000), ('other',700000002,NULL,0), ('remove',700000003,'target',3000)`)
 			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
+			f.importChat(t, f.client(t, WithLimit(1)))
+			var id int64
+			require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&id))
+			require.NoError(t, f.st.SetMessageMetadata(id, sql.NullString{String: `{"unrelated":true}`, Valid: true}))
+			bounded := f.client(t, tc.bound)
+			summary := f.importChat(t, bounded)
+			assert.Equal(t, int64(3), summary.LastROWID)
+			f.assertTapbacks(t, tapbackResult{"peer@example.test", "love"})
+			metadata, err := f.st.GetMessageMetadataContext(t.Context(), id)
 			require.NoError(t, err)
-			first, err := NewClient(t.Context(), path, WithLimit(1))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = first.Close() })
-			_, err = first.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			var bounded *Client
-			if tc.bound == "date" {
-				bounded, err = NewClient(t.Context(), path, WithBeforeDate(appleTimestampToTime(700000003)))
-			} else {
-				bounded, err = NewClient(t.Context(), path, WithLimit(2))
+			var fields struct {
+				Unrelated bool `json:"unrelated"`
 			}
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = bounded.Close() })
-			var targetID int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&targetID))
-			require.NoError(t, st.SetMessageMetadata(targetID, sql.NullString{String: `{"unrelated":true}`, Valid: true}))
-			summary, err := bounded.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			if tc.bound == "limit" {
-				assert.Equal(t, int64(3), summary.LastROWID)
-			}
-			metadata, err := st.GetMessageMetadataContext(t.Context(), targetID)
-			require.NoError(t, err)
-			var fields map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal([]byte(metadata.String), &fields))
-			assert.JSONEq(t, `true`, string(fields["unrelated"]))
-			assert.Contains(t, fields, tapbackMetadataKey)
-			active, err := st.MessageReactionsBatchContext(t.Context(), []int64{targetID})
-			require.NoError(t, err)
-			require.Len(t, active[targetID], 1)
-			assert.Equal(t, "love", active[targetID][0].Value)
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-			assert.Equal(t, 1, count)
-			full, err := NewClient(t.Context(), path)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = full.Close() })
-			_, err = full.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			_, err = bounded.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-			assert.Zero(t, count)
+			assert.True(t, fields.Unrelated)
+
+			f.importChat(t, f.client(t))
+			f.importChat(t, bounded)
+			f.assertTapbacks(t)
 		})
 	}
 }
 
 func TestImportTapbacksReplaySafety(t *testing.T) {
-	setup := func(t *testing.T) (*Client, *store.Store, *sql.DB, int64, int64) {
-		t.Helper()
-		path, db := testutil.NewIMessageChatDB(t)
-		_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES
- ('owner-love',700000001,1,'p:0/target',2000), ('owner-like',700000002,1,'p:1/target',2001)`)
+	f := newTapbackFixture(t)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('add',700000001,'target',2000)`)
+	require.NoError(t, err)
+	c := f.client(t)
+	f.importChat(t, c)
+	var id int64
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	if !f.st.IsPostgreSQL() {
+		_, err = f.st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_metadata BEFORE UPDATE OF metadata ON messages BEGIN SELECT RAISE(ABORT, 'unexpected metadata write'); END`)
 		require.NoError(t, err)
-		st := testutil.NewTestStore(t)
-		src, err := st.GetOrCreateSource("apple_messages", "fixture")
+		f.importChat(t, c)
+		_, err = f.st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_metadata`)
 		require.NoError(t, err)
-		client, err := NewClient(t.Context(), path)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = client.Close() })
-		_, err = client.Import(t.Context(), st, src.ID)
-		require.NoError(t, err)
-
-		var id int64
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&id))
-		return client, st, db, src.ID, id
 	}
-	t.Run("replay and mismatched removal", func(t *testing.T) {
-		testutil.SkipIfPostgres(t, "SQLite trigger injection")
-		client, st, db, sourceID, _ := setup(t)
-		var value string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions`).Scan(&value))
-		assert.Equal(t, "like", value)
-		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_metadata BEFORE UPDATE OF metadata ON messages BEGIN SELECT RAISE(ABORT, 'unexpected metadata write'); END`)
-		require.NoError(t, err)
-		_, err = client.Import(t.Context(), st, sourceID)
-		require.NoError(t, err)
-		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_metadata;
- CREATE TRIGGER reject_reaction_insert BEFORE INSERT ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END;
- CREATE TRIGGER reject_reaction_update BEFORE UPDATE ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END;
- CREATE TRIGGER reject_reaction_delete BEFORE DELETE ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END`)
-		require.NoError(t, err)
-		_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('mismatched-remove',700000003,1,'target',3000)`)
-		require.NoError(t, err)
-		_, err = client.Import(t.Context(), st, sourceID)
-		require.NoError(t, err)
-	})
-	t.Run("evidence validation", func(t *testing.T) {
-		client, st, _, sourceID, id := setup(t)
-		require.NoError(t, st.SetMessageMetadata(id, sql.NullString{String: `{"imessage_tapback_events":{"version":999,"events":[],"future":true}}`, Valid: true}))
-		_, err := client.Import(t.Context(), st, sourceID)
-		require.ErrorContains(t, err, "unsupported tapback evidence version")
-		metadata, err := st.GetMessageMetadataContext(t.Context(), id)
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"imessage_tapback_events":{"version":999,"events":[],"future":true}}`, metadata.String)
-	})
-}
 
-func TestSameReactionsStoredPrecision(t *testing.T) {
-	created := time.Unix(1700000000, 123456789)
-	original := []store.ReactionRef{{ParticipantID: 1, Type: "tapback", Value: "love", CreatedAt: created}}
-	stored := []store.ReactionRef{{ParticipantID: 1, Type: "tapback", Value: "love", CreatedAt: created.Truncate(time.Microsecond)}}
-	assert.True(t, sameReactions(stored, original, true))
-	assert.False(t, sameReactions(stored, original, false))
+	const future = `{"imessage_tapback_events":{"version":999,"events":[],"future":true}}`
+	require.NoError(t, f.st.SetMessageMetadata(id, sql.NullString{String: future, Valid: true}))
+	_, err = f.run(t, c)
+	require.ErrorContains(t, err, "unsupported tapback evidence version")
+	metadata, err := f.st.GetMessageMetadataContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.JSONEq(t, future, metadata.String)
 }
 
 func TestImportTapbacksExplicitOwnerChanges(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-add',700000001,1,'target',2000);
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('peer-add',700000001,1,'target',2000)`)
+	f := newTapbackFixture(t)
+	// Both senders react at the same instant, including precision PostgreSQL drops.
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES
+ ('owner-add',700000001123456789,1,'target',2000), ('peer-add',700000001123456789,0,'target',2000)`)
 	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	importAs := func(handle string) {
-		t.Helper()
-		client, err := NewClient(t.Context(), path, WithOwnerHandle(handle))
-		require.NoError(t, err)
-		defer func() { _ = client.Close() }()
-		_, err = client.Import(t.Context(), st, src.ID)
-		require.NoError(t, err)
-	}
-	assertParticipants := func(want ...string) {
-		t.Helper()
-		rows, err := st.DB().QueryContext(t.Context(), `SELECT p.email_address FROM reactions r JOIN participants p ON p.id = r.participant_id`)
-		require.NoError(t, err)
-		defer func() { _ = rows.Close() }()
-		var got []string
-		for rows.Next() {
-			var email string
-			require.NoError(t, rows.Scan(&email))
-			got = append(got, email)
+	peer := tapbackResult{"peer@example.test", "love"}
+	for _, owner := range []string{"a@example.test", "b@example.test", "", "b@example.test"} {
+		f.importChat(t, f.client(t, WithOwnerHandle(owner)))
+		if owner == "" {
+			owner = "me@imessage.local"
 		}
-		require.NoError(t, rows.Err())
-		assert.ElementsMatch(t, want, got)
+		f.assertTapbacks(t, peer, tapbackResult{owner, "love"})
 	}
-	importAs("a@example.test")
-	assertParticipants("a@example.test", "peer@example.test")
-	importAs("b@example.test")
-	assertParticipants("b@example.test", "peer@example.test")
-	importAs("")
-	assertParticipants("me@imessage.local", "peer@example.test")
-	importAs("b@example.test")
-	assertParticipants("b@example.test", "peer@example.test")
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-remove',700000002,1,'target',3000)`)
+	_, err = f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-remove',700000002,1,'target',3000)`)
 	require.NoError(t, err)
-	importAs("b@example.test")
-	importAs("")
-	assertParticipants("peer@example.test")
+	f.importChat(t, f.client(t, WithOwnerHandle("b@example.test")))
+	f.importChat(t, f.client(t))
+	f.assertTapbacks(t, peer)
 }
 
 func TestImportTapbacksFilteredMergedHandles(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('+12025550123');
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('add',700000001,1,'target',2000), ('remove',700000002,2,'target',3000)`)
+	f := newTapbackFixture(t)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO handle (id) VALUES ('+12025550123');
+ INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES
+ ('add',700000001,1,'target',2000), ('remove',700000002,2,'target',3000)`)
 	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	emailID, err := f.st.EnsureParticipant("peer@example.test", "", "example.test")
 	require.NoError(t, err)
-	full, err := NewClient(t.Context(), path)
+	phoneID, err := f.st.EnsureParticipantByPhone(t.Context(), "+12025550123", "", "imessage")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = full.Close() })
-	// Resolve both handles, then merge as the archive's participant curation does.
-	summary := &ImportSummary{}
-	emailID, err := full.resolveParticipant(t.Context(), st, "peer@example.test", map[string]int64{}, map[string]int64{}, summary)
-	require.NoError(t, err)
-	phoneID, err := full.resolveParticipant(t.Context(), st, "+12025550123", map[string]int64{}, map[string]int64{}, summary)
-	require.NoError(t, err)
-	require.NoError(t, st.MergeParticipants(phoneID, emailID))
-	_, err = full.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	var count int
-	filtered, err := NewClient(t.Context(), path, WithBeforeDate(appleTimestampToTime(700000002)))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = filtered.Close() })
-	_, err = filtered.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
-	assert.Zero(t, count)
+	require.NoError(t, f.st.MergeParticipants(phoneID, emailID))
+	f.importChat(t, f.client(t))
+	f.importChat(t, f.client(t, WithBeforeDate(appleTimestampToTime(700000002))))
+	f.assertTapbacks(t)
 }
 
 func TestImportTapbacksRemovalAfterEmailMerge(t *testing.T) {
 	for _, addHandle := range []int{1, 2} {
-		t.Run(fmt.Sprintf("resume/add-handle-%d", addHandle), func(t *testing.T) {
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('alias@example.test');
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
+		t.Run("add-handle-"+strconv.Itoa(addHandle), func(t *testing.T) {
+			f := newTapbackFixture(t)
+			_, err := f.chat.ExecContext(t.Context(), `INSERT INTO handle (id) VALUES ('alias@example.test');
  INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('add',700000001,?,'target',2000)`, addHandle)
 			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
+			c := f.client(t)
+			first := f.importChat(t, c)
+			primary, err := f.st.EnsureParticipant("peer@example.test", "", "example.test")
 			require.NoError(t, err)
-			client, err := NewClient(t.Context(), path)
+			alias, err := f.st.EnsureParticipant("alias@example.test", "", "example.test")
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
-			first, err := client.Import(t.Context(), st, src.ID)
+			require.NoError(t, f.st.MergeParticipants(alias, primary))
+			_, err = f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('remove',700000002,2,'target',3000)`)
 			require.NoError(t, err)
-			primary, err := st.EnsureParticipant("peer@example.test", "", "example.test")
-			require.NoError(t, err)
-			alias, err := st.EnsureParticipant("alias@example.test", "", "example.test")
-			require.NoError(t, err)
-			require.NoError(t, st.MergeParticipants(alias, primary))
-			_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('remove',700000002,2,'target',3000)`)
-			require.NoError(t, err)
-			client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-			_, err = client.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM reactions WHERE participant_id = ?`), primary).Scan(&count))
-			assert.Zero(t, count)
+			c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+			f.importChat(t, c)
+			f.assertTapbacks(t)
 		})
 	}
 }

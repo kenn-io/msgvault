@@ -203,7 +203,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
-	var tapbacks []messageRow
+	tapbacks := make(map[string][]messageRow)
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -331,9 +331,16 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
-				msg.Text, msg.AttributedBody = nil, nil
-				msg.Service, msg.ChatROWID, msg.ChatGUID, msg.ChatDisplayName, msg.ChatIdentifier = nil, nil, nil, nil, nil
-				tapbacks = append(tapbacks, msg)
+				target := tapbackTarget(msg.AssocGUID)
+				if target == "" || (*msg.AssocType == 2006 && (msg.AssocEmoji == nil || *msg.AssocEmoji == "")) {
+					summary.TapbacksDropped++
+					continue
+				}
+				// Keep only the event fields while later pages import its target.
+				tapbacks[target] = append(tapbacks[target], messageRow{
+					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe,
+					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
+				})
 				continue
 			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
@@ -1015,19 +1022,14 @@ func (c *Client) resolveParticipant(
 		if err != nil {
 			return 0, err
 		}
-		if pid != 0 {
-			if err := s.SetParticipantIdentifierContext(ctx, pid, "imessage", phone); err != nil {
-				return 0, fmt.Errorf("record iMessage phone identifier: %w", err)
-			}
-			phoneCache[phone] = pid
-			return pid, nil
+		if pid == 0 {
+			// Leave the display name for an import with contact names.
+			pid, err = s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
+		} else {
+			err = s.SetParticipantIdentifierContext(ctx, pid, "imessage", phone)
 		}
-		// Pass empty displayName: chat.db has no contact names, only handles.
-		// Leaving display_name NULL lets later imports (Gmail, Google Voice,
-		// WhatsApp --contacts, or import-contacts) populate the real name.
-		pid, err = s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
 		if err != nil {
-			return 0, fmt.Errorf("ensure participant by phone %s: %w", phone, err)
+			return 0, fmt.Errorf("resolve iMessage phone participant: %w", err)
 		}
 		phoneCache[phone] = pid
 		summary.ParticipantsResolved++
@@ -1042,17 +1044,13 @@ func (c *Client) resolveParticipant(
 		if err != nil {
 			return 0, err
 		}
-		if pid != 0 {
-			emailCache[email] = pid
-			return pid, nil
+		if pid == 0 {
+			result, err := s.EnsureParticipantsBatch(ctx, []mime.Address{{Email: email}})
+			if err != nil {
+				return 0, fmt.Errorf("ensure participant by email %s: %w", email, err)
+			}
+			pid = result[email]
 		}
-		result, err := s.EnsureParticipantsBatch(ctx, []mime.Address{
-			{Email: email},
-		})
-		if err != nil {
-			return 0, fmt.Errorf("ensure participant by email %s: %w", email, err)
-		}
-		pid = result[email]
 		emailCache[email] = pid
 		summary.ParticipantsResolved++
 		return pid, nil
