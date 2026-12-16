@@ -75,23 +75,25 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
-			var pending bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
-				JOIN sources src ON src.id=m.source_id
-				JOIN activity_projection_queue q ON q.message_id=m.id
-				WHERE m.conversation_id=? AND q.revision>q.processed_revision AND `+FullMessageWhere("m")+scope+` AND `+LiveMessagesWhere("m", true)+
-				` AND NOT `+s.activityUnsentSQL()+` AND NOT COALESCE(m.hidden_text_present, FALSE))`,
-				append([]any{conversationID}, scopeArgs...)...).Scan(&pending)
-			if err != nil {
-				return err
-			}
-			if !pending {
-				return ErrMessageNotFound
-			}
+		// Any eligible unprojected change in this conversation can change its
+		// audience. Do not use an older projection until it catches up.
+		scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+		var pending bool
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
+			JOIN sources src ON src.id=m.source_id
+			JOIN activity_projection_queue q ON q.message_id=m.id
+			WHERE m.conversation_id=? AND q.revision>q.processed_revision AND `+FullMessageWhere("m")+scope+` AND `+LiveMessagesWhere("m", true)+
+			` AND NOT `+s.activityUnsentSQL()+` AND NOT COALESCE(m.hidden_text_present, FALSE))`,
+			append([]any{conversationID}, scopeArgs...)...).Scan(&pending)
+		if err != nil {
+			return err
+		}
+		if pending {
 			result.Pending = true
 			return nil
+		}
+		if len(rows) == 0 {
+			return ErrMessageNotFound
 		}
 		current := rows[0]
 		result.Channel = current.Channel
@@ -108,6 +110,26 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		}
 		base += " AND " + predicate
 		args = append(args, values...)
+		if current.direct() {
+			// Group envelopes and rosters must not consume the bounded pool.
+			membership := `CASE WHEN json_valid(c.metadata) THEN
+				COALESCE(json_extract(c.metadata, '$.member_count_unknown'), FALSE) = FALSE AND
+				COALESCE(json_extract(c.metadata, '$.roster_repair_pending'), FALSE) = FALSE AND
+				(json_type(c.metadata, '$.member_count') IS NULL OR
+				 json_type(c.metadata, '$.member_count') <> 'integer' OR
+				 json_extract(c.metadata, '$.member_count') BETWEEN 1 AND 2)
+				ELSE TRUE END`
+			if s.IsPostgreSQL() {
+				membership = `COALESCE(c.metadata->'member_count_unknown' = 'true'::jsonb, FALSE) = FALSE AND
+					COALESCE(c.metadata->'roster_repair_pending' = 'true'::jsonb, FALSE) = FALSE AND
+					CASE WHEN jsonb_typeof(c.metadata->'member_count') = 'number'
+					THEN (c.metadata->>'member_count')::numeric BETWEEN 1 AND 2 ELSE TRUE END`
+			}
+			base += ` AND ((ae.channel='email' AND c.conversation_type='email_thread' AND
+				(SELECT COUNT(*) FROM (` + replyEmailParticipants("m.id") + `) direct_audience)<=2) OR
+				(ae.channel='chat' AND c.conversation_type='direct_chat' AND
+				(SELECT COUNT(*) FROM conversation_participants cp WHERE cp.conversation_id=c.id)<=2 AND ` + membership + `))`
+		}
 
 		// Bound both the number of conversations and fallback messages per
 		// conversation; callers choose the first usable body in each.
@@ -141,7 +163,7 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 			SELECT ` + columns + ` FROM turns r
 			JOIN eligible p ON p.message_id=COALESCE(r.reply_to_message_id, r.previous_id)
 				AND p.conversation_id=r.conversation_id AND p.direction IN ('inbound','observed') AND p.occurred_at<=r.occurred_at
-			WHERE r.direction='outbound' AND (r.conversation_id<>? OR r.occurred_at<? OR (r.occurred_at=? AND r.message_id<?))` + parentFilter + `
+			WHERE r.direction='outbound' AND (r.conversation_id<>? OR r.occurred_at<? OR (r.occurred_at=? AND r.message_id<=?))` + parentFilter + `
 			ORDER BY r.occurred_at DESC, r.message_id DESC LIMIT 50`
 		rows, err = s.replyRows(ctx, tx, examples, append(append([]any{}, args...), current.Channel, conversationID, current.OccurredAt, current.OccurredAt, current.ID)...)
 		if err != nil {
@@ -164,6 +186,11 @@ func (r replyRow) audiencePredicate() (string, string, []any) {
 			return "group", "c.id=?", []any{r.ConversationID}
 		}
 		if !r.completeGroup() {
+			// An incomplete group roster cannot identify other conversations,
+			// but its own conversation is still a safe audience key.
+			if r.Channel == ChannelChat && (r.kind == "group_chat" || r.kind == "chat") {
+				return "group", "c.id=?", []any{r.ConversationID}
+			}
 			return "group", "", nil
 		}
 		predicate, args := r.groupPredicate()
@@ -206,6 +233,17 @@ func (r replyRow) groupPredicate() (string, []any) {
 	}
 	args := []any{r.ConversationID, r.ConversationID}
 	column, kind := "c.id", "c.conversation_type IN ('group_chat','chat')"
+	if r.Channel == ChannelChat && len(r.Counterparts) > 0 {
+		// Match rosters once per candidate conversation, prefiltered by a
+		// known member, instead of comparing sets for every message.
+		return `c.id IN (SELECT candidate.id FROM conversations candidate
+			WHERE candidate.conversation_type IN ('group_chat','chat')
+			AND EXISTS (SELECT 1 FROM conversation_participants cp
+				WHERE cp.conversation_id=candidate.id AND cp.participant_id=?)
+			AND NOT EXISTS (` + set("?") + ` EXCEPT ` + set("candidate.id") + `)
+			AND NOT EXISTS (` + set("candidate.id") + ` EXCEPT ` + set("?") + `))`,
+			[]any{r.Counterparts[0].ParticipantID, r.ConversationID, r.ConversationID}
+	}
 	if r.Channel == ChannelEmail {
 		set = replyEmailParticipants
 		args = []any{r.ID, r.ID, r.ID, r.ID}
@@ -228,11 +266,7 @@ func (r replyRow) matching(rows []replyRow) []TimelineMessage {
 				candidate.Counterparts[0].ParticipantID != r.Counterparts[0].ParticipantID {
 				continue
 			}
-		} else if r.kind == "channel" {
-			if candidate.kind != "channel" || candidate.ConversationID != r.ConversationID {
-				continue
-			}
-		} else if !candidate.completeGroup() {
+		} else if r.kind != "channel" && r.completeGroup() && !candidate.completeGroup() {
 			continue
 		}
 		candidate.Counterparts = nil

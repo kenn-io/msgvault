@@ -77,8 +77,9 @@ func TestReplyContextPerson(t *testing.T) {
 
 	out, err = timeline.Build(t.Context(), archive, replyRequest(dm))
 	require.NoError(t, err)
-	require.Len(t, out.Reply.Examples, 1)
-	assert.Equal(t, "older response", out.Reply.Examples[0].Text.Text)
+	require.Len(t, out.Reply.Examples, 2)
+	assert.Equal(t, "dm response", out.Reply.Examples[0].Text.Text)
+	assert.Equal(t, "older response", out.Reply.Examples[1].Text.Text)
 	assert.Equal(t, "chat", out.Reply.Channel)
 
 	// An inbound-only chat must resolve the native sender too.
@@ -178,17 +179,29 @@ func TestReplyContextGroups(t *testing.T) {
 		assert.Equal(t, "group", out.Reply.Key)
 		require.Len(t, out.History, 1)
 		assert.Equal(t, want, out.History[0].Message.Snippet.Text)
-		require.Len(t, out.Reply.Examples, 1)
-		assert.Equal(t, want, out.Reply.Examples[0].Text.Text)
+		if id == current {
+			require.Len(t, out.Reply.Examples, 2)
+			assert.Equal(t, "current response", out.Reply.Examples[0].Text.Text)
+			assert.Equal(t, want, out.Reply.Examples[1].Text.Text)
+		} else {
+			require.Len(t, out.Reply.Examples, 1)
+			assert.Equal(t, want, out.Reply.Examples[0].Text.Text)
+		}
 	}
 	for _, id := range []int64{channel, unknown, repair} {
 		out, err := timeline.Build(t.Context(), archive, replyRequest(id))
 		require.NoError(t, err)
 		assert.Equal(t, "group", out.Reply.Key)
-		assert.Equal(t, "no_group_history", out.Reply.HistoryReason)
-		assert.Equal(t, "no_group_history", out.Reply.ExamplesReason)
 		assert.Empty(t, out.History)
-		assert.Empty(t, out.Reply.Examples)
+		if id == repair {
+			assert.Equal(t, "no_group_history", out.Reply.HistoryReason)
+			assert.Equal(t, "no_group_history", out.Reply.ExamplesReason)
+			assert.Empty(t, out.Reply.Examples)
+		} else {
+			assert.Equal(t, "no_history", out.Reply.HistoryReason)
+			assert.Equal(t, "insufficient_examples", out.Reply.ExamplesReason)
+			require.Len(t, out.Reply.Examples, 1)
+		}
 	}
 
 	require.NoError(t, f.Store.SetConversationPolicyOverride(t.Context(), src.ID, "equal", conversationpolicy.Cold))
@@ -197,7 +210,8 @@ func TestReplyContextGroups(t *testing.T) {
 	out, err := timeline.Build(t.Context(), archive, replyRequest(current))
 	require.NoError(t, err)
 	assert.Empty(t, out.History)
-	assert.Empty(t, out.Reply.Examples)
+	require.Len(t, out.Reply.Examples, 1)
+	assert.Equal(t, "current response", out.Reply.Examples[0].Text.Text)
 	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
 }
 
@@ -236,12 +250,16 @@ func TestReplyContextBoundsAndText(t *testing.T) {
 	assert.Equal(t, "other conversation", out.History[2].Message.Snippet.Text)
 	require.Len(t, out.Reply.Examples, 3)
 	assert.Empty(t, out.Reply.ExamplesReason)
-	for i, want := range []string{strings.Repeat("界", 600) + "…", "second", "first"} {
+	for i, want := range []string{"current reply", strings.Repeat("界", 600) + "…", "second"} {
 		ex := out.Reply.Examples[i]
-		assert.Equal(t, conv, ex.ConversationID)
+		if i == 0 {
+			assert.Equal(t, f.ConvID, ex.ConversationID)
+		} else {
+			assert.Equal(t, conv, ex.ConversationID)
+		}
 		assert.Equal(t, "2026-01-10", ex.Date)
 		assert.Equal(t, want, ex.Text.Text)
-		assert.Equal(t, i == 0, ex.Text.Truncated)
+		assert.Equal(t, i == 1, ex.Text.Truncated)
 	}
 
 	for i := range 12 {
@@ -460,4 +478,57 @@ func TestReplyContextBodySnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.History, 1)
 	assert.Equal(t, "before", out.History[0].Message.Snippet.Text)
+}
+
+func TestReplyContextAudienceFreshness(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "direct", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "private", SentAt: at})
+	src := projectReplies(t, f)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner, other}, Body: "new group", SentAt: at.Add(time.Minute)})
+	out, err := timeline.Build(t.Context(), src, replyRequest(f.ConvID))
+	require.NoError(t, err)
+	assert.Empty(t, out.History)
+	assert.Empty(t, out.Reply.Examples)
+	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
+}
+
+func TestReplyContextDirectEligibilityBeforeLimit(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "current", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "question", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "old", From: owner, To: []string{peer}, Body: "answer", SentAt: at.Add(time.Second)})
+	for i := range 51 {
+		thread := fmt.Sprintf("group-%d", i)
+		when := at.Add(time.Duration(i+1) * time.Minute)
+		f.PersistEmail(storetest.EmailSpec{Thread: thread, From: peer, To: []string{owner, other}, Body: "group question", SentAt: when})
+		f.PersistEmail(storetest.EmailSpec{Thread: thread, From: owner, To: []string{peer, other}, Body: "group answer", SentAt: when.Add(time.Second)})
+	}
+	out, err := timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
+	require.NoError(t, err)
+	require.Len(t, out.History, 1)
+	assert.Equal(t, "answer", out.History[0].Message.Snippet.Text)
+	require.Len(t, out.Reply.Examples, 1)
+	assert.Equal(t, "answer", out.Reply.Examples[0].Text.Text)
+}
+
+func TestReplyContextIncompleteGroupLocalExample(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	me := f.EnsureParticipant(owner, "", "example.com")
+	a := f.EnsureParticipant(peer, "", "example.com")
+	b := f.EnsureParticipant(other, "", "example.com")
+	src, err := f.Store.GetOrCreateSource("signal_export", "signal-test-incomplete")
+	require.NoError(t, err)
+	current := replyChat(t, f, src, "incomplete", "group_chat", at, me, a, b)
+	replyChat(t, f, src, "unrelated", "group_chat", at, me, a, b)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE conversations SET metadata=NULL WHERE id=?"), current)
+	require.NoError(t, err)
+	out, err := timeline.Build(t.Context(), projectReplies(t, f), replyRequest(current))
+	require.NoError(t, err)
+	assert.Empty(t, out.History)
+	require.Len(t, out.Reply.Examples, 1)
+	assert.Equal(t, "incomplete response", out.Reply.Examples[0].Text.Text)
 }

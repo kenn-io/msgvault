@@ -34,10 +34,11 @@ API schema `5.131.0` adds the owner-only query
 10 other conversations in `history` and up to three past replies in
 `reply.examples`. Direct exchanges follow the saved person across sources
 or use the exact participant when unbound. Examples stay in the same register
-(email or chat). Groups require the same participants, and a channel stays
-within its own conversation. History excludes the current conversation; examples
-may include earlier replies in it, strictly before its latest eligible message.
-Examples from other conversations may be newer than that message.
+(email or chat). Groups require the same verified participants; a channel or a
+group with an incomplete roster stays within its own conversation. History
+excludes the current conversation; examples may include its past replies,
+including its latest eligible message when that is a reply. Examples from other
+conversations may be newer than that message.
 
 The scan examines at most 50 candidate conversations and the 10 newest eligible
 messages in each for history, and 50 eligible replies for examples. Audience
@@ -46,8 +47,8 @@ metadata before applying these limits; body reads are bounded by the limits.
 `candidate_limit` in a reason means a limit was reached and older usable material
 may exist; other
 reasons describe the inspected candidates. A pending projection uses channel
-`unknown` until the current message is indexed. Check `reply.history_reason` and
-`reply.examples_reason` for missing context.
+`unknown` while eligible messages in the current conversation await indexing.
+Check `reply.history_reason` and `reply.examples_reason` for missing context.
 
 API schema `5.98.0` adds `GET /api/v1/timeline` (`operationId: getTimeline`) for
 bounded day, relationship, and anchor reads over archived messages, meetings,
