@@ -47,6 +47,12 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 	}
 	f.PersistEmail(storetest.EmailSpec{Thread: "thread-0", Subject: "other", Body: "unrelated",
 		From: "other@example.com", SentAt: time.Unix(2000, 0).UTC()})
+	// The visible To alias must survive a merge into the Bcc participant.
+	reader := f.EnsureParticipant("reader@example.com", "", "example.com")
+	hidden := f.EnsureParticipant("hidden@example.com", "", "example.com")
+	// The single-message thread has only a visible name to fall back on.
+	require.NoError(t, f.Store.ReplaceMessageRecipients(newest[2], "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.MergeParticipants(reader, hidden))
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	q := search.Parse("project")
@@ -82,8 +88,11 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 				want := []string{"author@example.com", "reader@example.com"}
 				if i == 0 {
 					want = append(want, "copy@example.com")
+				} else if i == 2 {
+					want[1] = "Reader"
 				}
 				assert.Equal(t, want, hit.Participants)
+				assert.NotContains(t, hit.Participants, "hidden@example.com")
 				assert.Empty(t, hit.Bcc)
 				thread, err := grouped.ListThread(ctx, query.ThreadQuery{ID: hit.ID, All: true})
 				require.NoError(t, err)

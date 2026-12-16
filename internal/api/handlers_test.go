@@ -10072,7 +10072,21 @@ func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
 	srv.ftsIndexComplete.Store(true)
-	w := doGet(ctx, srv, "/api/v1/cli/search?q=project&group_by=conversation")
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=project&group_by=conversation", nil)
+	w := &agentStreamBarrier{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), resume: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Router().ServeHTTP(w, req)
+	}()
+	select {
+	case <-w.started:
+		assert.Zero(t, st.DB().Stats().InUse, "a slow client must not hold the search snapshot")
+		close(w.resume)
+		<-done
+	case <-done:
+		require.FailNow(t, "missing search response body")
+	}
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "original project")
 	assert.NotContains(t, w.Body.String(), "revised project")

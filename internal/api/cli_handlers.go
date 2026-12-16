@@ -2497,6 +2497,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var results []query.MessageSummary
 	var hits []query.ConversationHit
+	var releaseSnapshot func()
 	if grouped != nil {
 		// Keep the selected representatives and their excerpts in one snapshot.
 		if snapshots, ok := s.store.(agentReadSnapshotStore); ok && !scoped {
@@ -2506,6 +2507,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			defer release()
+			releaseSnapshot = release
 			r = r.WithContext(ctx)
 		}
 		var result *query.SearchFastResult
@@ -2544,6 +2546,9 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.maskQuerySummaries(w, r, results) {
 		return
+	}
+	if releaseSnapshot != nil {
+		releaseSnapshot()
 	}
 	if grouped != nil {
 		resp.Conversations = conversationHits(hits, results)

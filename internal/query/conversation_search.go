@@ -104,6 +104,8 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 
 // Rank narrow keys once. The extra candidate only determines has_more.
 // Keep relay envelopes distinct from a linked participant's personal address.
+// A merge can leave a Bcc address on the shared participant. In that case
+// use only labels observed on visible occurrences.
 func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 	representative := "id"
 	if rank != "0" {
@@ -128,31 +130,39 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 		), selected AS MATERIALIZED (
 			SELECT r.cid, r.id, r.rn FROM ranked r JOIN page ON page.cid = r.cid
 		), occurrences AS (
-			SELECT s.cid, s.rn, mr.participant_id,
+			SELECT s.cid, s.rn, mr.participant_id, mr.recipient_type = 'bcc' AS is_bcc,
 				CASE WHEN mr.recipient_type = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
+				CASE WHEN NULLIF(TRIM(mr.email_address), '') IS NOT NULL AND %s THEN TRIM(mr.email_address) END AS occurrence_address,
 				CASE WHEN NULLIF(TRIM(mr.display_name), '') IS NOT NULL AND %s THEN TRIM(mr.display_name) END AS occurrence_name,
 				CASE mr.recipient_type WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END AS role_order
 			FROM selected s JOIN message_recipients mr ON mr.message_id = s.id
-			WHERE mr.recipient_type IN ('from','to','cc')
+			WHERE mr.recipient_type IN ('from','to','cc','bcc')
 			UNION ALL
-			SELECT s.cid, s.rn, m.sender_id, NULL, NULL, 0
+			SELECT s.cid, s.rn, m.sender_id, FALSE, NULL, NULL, NULL, 0
 			FROM selected s JOIN messages m ON m.id = s.id
 			WHERE m.sender_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM message_recipients mr WHERE mr.message_id = s.id AND mr.recipient_type = 'from'
 			)
 		), actors AS (
-			SELECT cid, participant_id, relay_address, MIN(occurrence_name) AS occurrence_name,
-				MIN(rn) AS first_seen, MIN(role_order) AS priority
+			SELECT cid, participant_id, relay_address,
+				MIN(occurrence_address) FILTER (WHERE NOT is_bcc) AS occurrence_address,
+				MIN(occurrence_name) FILTER (WHERE NOT is_bcc) AS occurrence_name,
+				MIN(rn) FILTER (WHERE NOT is_bcc) AS first_seen, MIN(role_order) AS priority,
+				COUNT(*) FILTER (WHERE is_bcc) > 0 AS has_bcc
 			FROM occurrences GROUP BY cid, participant_id, relay_address
+			HAVING COUNT(*) FILTER (WHERE NOT is_bcc) > 0
 		)
 		SELECT page.rep, page.n, page.more, newest.sent_at,
 			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
+				WHEN a.occurrence_address IS NOT NULL THEN a.occurrence_address
+				WHEN a.has_bcc THEN COALESCE(a.occurrence_name, '')
 				ELSE COALESCE(NULLIF(TRIM(%s), ''), NULLIF(%s, ''), a.occurrence_name, '') END
 		FROM page JOIN messages newest ON newest.id = page.id
 		LEFT JOIN actors a ON a.cid = page.cid
 		LEFT JOIN participants p ON p.id = a.participant_id
 		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
+		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
 		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
 }
