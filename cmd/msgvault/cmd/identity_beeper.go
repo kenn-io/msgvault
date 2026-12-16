@@ -109,5 +109,8 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 	if err == nil && !dryRun && r.IdentityRevision != nil && r.CacheState != nil {
 		_, err = fmt.Fprintf(w, "Identity revision %d · cache %s\n", *r.IdentityRevision, clean(string(*r.CacheState)))
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("write Beeper link summary: %w", err)
+	}
+	return nil
 }
