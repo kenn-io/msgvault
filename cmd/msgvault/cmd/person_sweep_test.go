@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -226,13 +229,43 @@ func TestPersonSweepHistoryNeverPrintsEvidence(t *testing.T) {
 			failure_count = 1, completed_at = ? WHERE id = ?`), now.Add(time.Second), "history-run")
 	must.NoError(err)
 	deps := localPersonSweepCommandDeps(config, st)
+	deps.openStore = func() (personSweepCommandStore, func(), error) {
+		return nil, nil, errors.New("sweep history must not open a writable store")
+	}
 	for _, args := range [][]string{{"history", "--person", strconv.FormatInt(personID, 10)}, {"history", "--person", strconv.FormatInt(personID, 10), "--json"}} {
 		output, runErr := executePersonSweepCommand(t, deps, args...)
 		must.NoError(runErr)
 		checks.Contains(output, "invalid_output")
 		checks.NotContains(output, "literal-secret-evidence")
 		checks.NotContains(output, "literal-secret-response-text")
+		checks.Contains(output, "history-attempt")
+		checks.Contains(output, "history-run")
+		checks.Contains(output, "2026-08-23T12:00:00Z")
+		checks.Contains(output, "2026-08-23T12:00:01Z")
+		if args[len(args)-1] == "--json" {
+			var history struct {
+				Runs     []personSweepTimelineRun     `json:"runs"`
+				Attempts []personSweepTimelineAttempt `json:"attempts"`
+			}
+			must.NoError(json.Unmarshal([]byte(output), &history))
+			must.Len(history.Runs, 1)
+			must.Len(history.Attempts, 1)
+			checks.Equal("history-run", history.Runs[0].ID)
+			checks.Equal("history-attempt", history.Attempts[0].ID)
+			checks.Equal(history.Runs[0].ID, history.Attempts[0].RunID)
+			checks.Equal(now, history.Runs[0].StartedAt)
+			checks.Equal(now, history.Attempts[0].StartedAt)
+			checks.Equal(new(now.Add(time.Second)), history.Runs[0].CompletedAt)
+			checks.Equal(history.Runs[0].CompletedAt, history.Attempts[0].CompletedAt)
+		}
 	}
+	provider, err := executePersonProviderCommand(t, localPersonProviderDeps(config, st, nil), "history", "--json")
+	must.NoError(err)
+	checks.NotContains(provider, "history-run")
+	checks.NotContains(provider, "history-attempt")
+	checks.NotContains(provider, "started_at")
+	checks.NotContains(provider, "literal-secret")
+	checks.Contains(provider, "invalid_output")
 }
 
 func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
@@ -241,14 +274,17 @@ func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
 	deps := personSweepCommandDeps{
 		config: configCopy(config), isDaemonSubprocess: func() bool { return false },
 		lookupEnv: func(string) (string, bool) { return "key", true },
-		proxy: func(command *cobra.Command, args []string, _ map[string]string) error {
+		proxy: func(command *cobra.Command, args []string, env map[string]string) error {
+			if command.Name() == "show" {
+				assert.Empty(t, env)
+			}
 			forwarded, err := daemonCLIArgsFromCobra(command, args)
 			require.NoError(t, err)
 			got = append(got, forwarded)
 			return nil
 		},
 	}
-	for _, args := range [][]string{{"run", "--limit", "3"}, {"status", "--json"}, {"history", "--limit", "4"}} {
+	for _, args := range [][]string{{"run", "--limit", "3"}, {"status", "--json"}, {"history", "--limit", "4"}, {"show", "attempt-1", "--json"}, {"show", " --help "}} {
 		_, err := executePersonSweepCommand(t, deps, args...)
 		require.NoError(t, err)
 	}
@@ -256,6 +292,8 @@ func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
 		{"person", "sweep", "run", "--limit=3"},
 		{"person", "sweep", "status", "--json"},
 		{"person", "sweep", "history", "--limit=4"},
+		{"person", "sweep", "show", "--json", "attempt-1"},
+		{"person", "sweep", "show", " --help "},
 	}, got)
 }
 
@@ -304,10 +342,106 @@ func localPersonSweepCommandDeps(config peoplesweep.Config, st *store.Store) per
 	return personSweepCommandDeps{
 		config:             configCopy(config),
 		openStore:          func() (personSweepCommandStore, func(), error) { return st, func() {}, nil },
+		openReadStore:      func(context.Context) (personSweepCommandStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess: func() bool { return true },
 	}
 }
 
 func configCopy(config peoplesweep.Config) func() peoplesweep.Config {
 	return func() peoplesweep.Config { return config }
+}
+
+func TestPersonSweepShow(t *testing.T) {
+	checks, must := assert.New(t), require.New(t)
+	st, id, cfg := newPersonSweepCommandStore(t, true)
+	deps := localPersonSweepCommandDeps(cfg, st)
+	for _, args := range [][]string{{"show"}, {"show", " "}, {"show", "a", "b"}, {"show", "unknown"}} {
+		_, err := executePersonSweepCommand(t, deps, args...)
+		must.Error(err)
+	}
+
+	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	catalog, err := st.BuildPersonFactCatalogContext(t.Context(), false)
+	must.NoError(err)
+	var target personfacts.TargetDescriptor
+	for _, item := range catalog.Targets {
+		if item.Slug == store.AttributeSlugPrimaryChannel {
+			target = item
+		}
+	}
+	must.NotEmpty(target.Key)
+	const excerpt = "Use \x1b[31mchat\x1b[0m\nplease"
+	generation, err := st.ApplyPersonFactGenerationContext(t.Context(), personfacts.GenerationInput{
+		PersonID: id, SourceCursors: []personfacts.SourceCursor{{Lane: "fixture", Start: "start", End: "end"}},
+		ProgramID: "fixture", ProgramVersion: "v1", ProgramFingerprint: strings.Repeat("a", 64),
+		CatalogFingerprint: catalog.Fingerprint, Provider: "fixture", ProviderVersion: "v1",
+		Model: "fixture", ModelVersion: "v1", ResolvedAt: now,
+		Policy: personfacts.PolicyContext{ProviderPolicyFingerprint: "fixture"},
+		Claims: []personfacts.ProposedClaim{{
+			Target: target, Relation: personfacts.RelationSupport, SubmittedValue: json.RawMessage(`"  chat  "`),
+			Origin: personfacts.OriginExtraction, Confidence: personfacts.ConfidenceInputs{ReportedScore: 900},
+			Evidence: []personfacts.EvidenceInput{{
+				PersonID: id, SourceClass: personfacts.EvidencePublic, Directness: personfacts.DirectSelf,
+				Authority: personfacts.AuthorityAuthoritative, SourceURL: "https://example.test/public",
+				SubjectPersonID: &id, SubjectRef: "synthetic", Excerpt: excerpt,
+				SourceVersion: "v1", EventTime: now, RecordedTime: now, IdentityScore: 990,
+			}},
+		}},
+	}, nil)
+	must.NoError(err)
+	_, err = st.StartPersonSweepRun(t.Context(), peoplesweep.StartRun{
+		ID: "run-1", Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+		ProgramFingerprint: "program", CatalogFingerprint: "catalog", ProviderFingerprint: "provider", StartedAt: now,
+	})
+	must.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_sweep_attempts
+		(id, run_id, person_id, lease_fence, mode, status, failure_class, cursor_envelope_json, envelope_hash,
+		 program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at, completed_at)
+		VALUES ('attempt-1', 'run-1', ?, 1, 'incremental', 'succeeded', '', '[]', 'hash',
+		 'program', 'catalog', 'provider', ?, ?, ?),
+		('attempt-2', 'run-1', ?, 2, 'incremental', 'failed', 'invalid_output', '[]', 'hash',
+		 'program', 'catalog', 'provider', NULL, ?, ?)`),
+		id, generation.GenerationID, now, now.Add(time.Second),
+		id, now.Add(time.Second), now.Add(2*time.Second))
+	must.NoError(err)
+
+	output, err := executePersonSweepCommand(t, deps, "show", " attempt-1 ")
+	must.NoError(err)
+	checks.Contains(output, "Attempt attempt-1  Run run-1")
+	checks.Contains(output, "attribute:"+target.Key)
+	checks.Contains(output, `recorded applied "chat"  submitted: "  chat  "`)
+	checks.Contains(output, "supported now=true")
+	checks.Contains(output, "replaced: unavailable")
+	checks.Contains(output, "Use chat please")
+	checks.NotContains(output, "\x1b")
+	output, err = executePersonSweepCommand(t, deps, "show", "attempt-1", "--json")
+	must.NoError(err)
+	var changes struct {
+		Generation struct {
+			ID int64 `json:"id"`
+		} `json:"generation"`
+		Targets []struct {
+			Decisions []struct {
+				Value           string `json:"value"`
+				NormalizedValue string `json:"normalized_value"`
+				Evidence        []struct {
+					Excerpt string `json:"excerpt"`
+				} `json:"evidence"`
+			} `json:"decisions"`
+		} `json:"targets"`
+	}
+	must.NoError(json.Unmarshal([]byte(output), &changes))
+	checks.Equal(generation.GenerationID, changes.Generation.ID)
+	must.Len(changes.Targets, 1)
+	must.Len(changes.Targets[0].Decisions, 1)
+	decision := changes.Targets[0].Decisions[0]
+	checks.Equal(`"  chat  "`, decision.Value)
+	checks.Equal(`"chat"`, decision.NormalizedValue)
+	must.Len(decision.Evidence, 1)
+	checks.Equal(excerpt, decision.Evidence[0].Excerpt)
+
+	output, err = executePersonSweepCommand(t, deps, "show", "attempt-2")
+	must.NoError(err)
+	checks.Contains(output, "Generation: unavailable (no generation bound)")
+	checks.Contains(output, "Failure: invalid_output")
 }

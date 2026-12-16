@@ -1786,7 +1786,7 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
 			switch args[2] {
-			case "run", "status", "history":
+			case "run", "status", "history", "show":
 				return true
 			}
 		case "tiers":

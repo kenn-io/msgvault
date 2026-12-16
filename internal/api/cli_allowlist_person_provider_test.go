@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrichment"
@@ -206,6 +211,8 @@ func TestCLIAllowlistPersonSweepForwardsExactCredentialOnly(t *testing.T) {
 	checks.False(srv.cliRunEnvAllowedForCommand(
 		[]string{"person", "sweep", "history"}, "PEOPLE_SWEEP_KEY"))
 	checks.False(srv.cliRunEnvAllowedForCommand(
+		[]string{"person", "sweep", "show", "attempt-1"}, "PEOPLE_SWEEP_KEY"))
+	checks.False(srv.cliRunEnvAllowedForCommand(
 		[]string{"add-account"}, "PEOPLE_SWEEP_KEY"))
 }
 
@@ -388,6 +395,47 @@ func TestCLIRunCommandAllowedRejectsRepeatedPersonFlags(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.False(t, cliRunCommandAllowed(args))
+		})
+	}
+}
+
+func TestPersonSweepShowOwnerOnly(t *testing.T) {
+	t.Parallel()
+	runs := 0
+	st := &mockStore{runFunc: func(_ context.Context, req CLIRunRequest, _ func(CLIRunEvent) error) error {
+		runs++
+		assert.Equal(t, []string{"person", "sweep", "show", "--json", "attempt-1"}, req.Args)
+		return nil
+	}}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{
+		APIKey: "owner-key", AgentAccess: true,
+		RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "remote-key"}},
+	}}, st, nil, testLogger())
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	_, token, _, err := srv.agentGrants.Issue("fixture", []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		[]agentgrant.SourceRef{{ID: 1, Type: "imap", Identifier: "reader@example.test"}}, time.Time{})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, header, key string
+		want, wantRuns    int
+	}{
+		{"owner", "X-Api-Key", "owner-key", http.StatusOK, 1},
+		{"remote reader", "X-Api-Key", "remote-key", http.StatusForbidden, 0},
+		{"delegated grant", apiprotocol.AgentTokenHeader, token, http.StatusBadRequest, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := runs
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run",
+				strings.NewReader(`{"args":["person","sweep","show","--json","attempt-1"]}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(tc.header, tc.key)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code, w.Body.String())
+			assert.Equal(t, tc.wantRuns, runs-before)
+			if tc.header == apiprotocol.AgentTokenHeader {
+				assert.Contains(t, w.Body.String(), "command_not_allowed")
+			}
 		})
 	}
 }

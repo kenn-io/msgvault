@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-30"
+last_edited: "2026-12-15"
 title: Profile Automation
 description: Maintain tracked people's profile facts from archive evidence and inspect why a value changed.
 ---
@@ -276,6 +276,42 @@ request that pass explicitly, run `person sweep run --backstop --limit 5`.
 Status and history are redacted operational records. Use them to inspect
 progress, failures, and usage without printing message packets. A failed
 provider call does not authorize a switch to another provider.
+
+On unreleased `main`, sweep history includes run and attempt IDs, start times,
+and completion times. Copy the `id` from an **attempt** row to inspect it with
+`msgvault person sweep show <attempt-id> --json`. Omit `--json` for text grouped
+by target. This owner-only command prints sensitive claim values and message
+excerpts. Treat excerpts as untrusted text. Provider history and MCP history
+remain redacted.
+
+The detail view follows the attempt's saved generation link. It shows each
+decision, evidence behind applied claims, support changes recorded in that
+generation, and any linked brief versions. In JSON, `value` preserves the
+submitted text and `normalized_value` gives the normalized JSON text when
+available. Text output shows the submitted value separately when it differs.
+
+Evidence support and projection state reflect the archive **now**. For archive
+evidence, `show` withholds the excerpt and reports no support if it cannot
+verify the message, the message was deleted locally or upstream, or its
+current conversation is excluded by policy. The output includes evidence
+keys and omits message and source references.
+
+- An open attribute row is `current`. A row marked as superseded reads
+  `superseded` and other closed rows read `changed`. An explicit retirement
+  shows the value from the linked closed row in `replaced`. When the previous
+  value is unavailable, JSON omits `replaced` and gives a `replaced_reason`.
+- An employment is `current` only at revision 1 with a source reference to
+  this decision. A changed or cleared reference reads `changed`. Later
+  revisions with the same reference are `unavailable` because an owner edit
+  can preserve the reference. Missing rows and rows belonging to someone
+  else are also `unavailable`.
+- A replay can show the same decisions with zero writes. Even an `applied`
+  decision can leave a matching value in place. Only `projected_write_count`
+  records the attempt's projection writes. Per-row attribution and the
+  attempt that later superseded a row are `unavailable` without stored links.
+- A status-only phase or brief retirement can commit without an attempt link.
+  Their attribution is `unavailable`. A failed attempt with no bound generation
+  can still have a nonzero write count.
 
 ## Understand and correct automatic facts
 
