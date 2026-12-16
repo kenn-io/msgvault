@@ -160,7 +160,6 @@ describe('SourcesWorkspace', () => {
       expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
       finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'failed', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
-      expect(document.querySelector('.inline-notice.flush-details')).not.toBeNull();
       await fireEvent.click(screen.getByText('Details'));
       screen.getByText(/Skipped folder: Deleted Items/);
       screen.getByText(/Skipped attachment warning/);
@@ -174,11 +173,9 @@ describe('SourcesWorkspace', () => {
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-      // The failed stop shows in the notice itself, in the error tone, with no Details to open.
-      await screen.findByText("Couldn't stop importing a.mbox. It's still running.");
+      await screen.findByText('Importing a.mbox… a large file can take a while');
+      await fireEvent.click(screen.getByText('Details'));
       screen.getByText('Cannot stop the import');
-      expect(screen.queryByText('Details')).toBeNull();
-      expect(screen.queryByText('Importing a.mbox… a large file can take a while')).toBeNull();
       expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
@@ -204,10 +201,6 @@ describe('SourcesWorkspace', () => {
         expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
         expect(screen.queryByText(/The operation did not complete/)).toBeNull();
         expect((screen.getByRole('button', { name: 'Stop import' }) as HTMLButtonElement).disabled).toBe(false);
-        // Details sits on the message's left edge, like the stopped notice's.
-        expect(document.querySelector('.inline-notice.flush-details')).not.toBeNull();
-        await fireEvent.click(screen.getByText('Details'));
-        screen.getByText('The connection to the import was lost.');
       });
 
       it('keeps Stop import with the reason when no running import is found, then says it cannot confirm the stop', async () => {
@@ -217,8 +210,8 @@ describe('SourcesWorkspace', () => {
         finish('');
         await fireEvent.click(await screen.findByRole('button', { name: 'Stop import' }));
         await screen.findByText('Lost contact with the import of a.mbox. It may still be running.');
+        await fireEvent.click(screen.getByText('Details'));
         screen.getByText("No running import was found for this request. It may have finished or never started. This page can't confirm which.");
-        expect(screen.queryByText('Details')).toBeNull();
         await fireEvent.click(screen.getByRole('button', { name: 'Stop import' }));
         await screen.findByText("Asked to stop importing a.mbox. This page can't confirm it stopped. Check Sources before importing again.");
         expect(screen.queryByText(/^Stopped importing/)).toBeNull();

@@ -45,7 +45,7 @@ class MailFileImport {
     } catch (err) {
       if (err instanceof CLIRunLost) {
         if (this.#stopAccepted) this.#finish('unconfirmed');
-        else { this.lost = true; this.error = err.message; }
+        else this.lost = true;
         return;
       }
       if (err instanceof CLIRunError) {
