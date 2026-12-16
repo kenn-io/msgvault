@@ -50,18 +50,25 @@ func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
 	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
-	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, dimension := range []string{"participant", "domain"} {
-		request := query.ExploreGroupRequest{Dimension: dimension}
-		cached, err := e.ExploreGroups(t.Context(), request)
-		require.NoError(t, err)
-		request.Explore.Context.After = &before
-		live, err := e.ExploreGroups(t.Context(), request)
-		require.NoError(t, err)
-		require.Len(t, live.Rows, 1, "%s", dimension)
-		assert.EqualValues(t, 30, live.Rows[0].EstimatedBytes)
-		assert.Equal(t, live, cached)
+		totals := checkExploreGroupTotals(t, e, dimension)
+		require.Len(t, totals.Rows, 1, "%s", dimension)
+		assert.EqualValues(t, 30, totals.Rows[0].EstimatedBytes)
 	}
+}
+
+func checkExploreGroupTotals(t *testing.T, e *query.DuckDBEngine, dimension string) *query.ExploreGroupResponse {
+	t.Helper()
+	request := query.ExploreGroupRequest{Dimension: dimension}
+	cached, err := e.ExploreGroups(t.Context(), request)
+	require.NoError(t, err)
+	// A date filter before the fixture messages bypasses precomputed totals.
+	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	request.Explore.Context.After = &before
+	recomputed, err := e.ExploreGroups(t.Context(), request)
+	require.NoError(t, err)
+	assert.Equal(t, recomputed, cached, dimension)
+	return cached
 }
 
 func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {

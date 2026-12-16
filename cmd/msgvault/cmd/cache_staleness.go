@@ -46,10 +46,8 @@ type cacheStaleness struct {
 	// HasConversationTypeDrift signals a type, title or grouping change for
 	// a conversation already represented by the committed message watermark.
 	// This metadata is baked into committed relationship_activity rows (and
-	// the replaceable conversations base dataset), so like membership drift it
-	// is repaired by the index-only refresh — unless new messages also arrived,
-	// in which case the incremental append cannot rewrite the already-committed
-	// rows and a full rebuild is forced below.
+	// the replaceable conversations base dataset). An index-only refresh or
+	// an append that rebuilds activity can repair it.
 	HasConversationTypeDrift bool
 	HasUnsentDrift           bool
 	// HasParticipantIdentifierDrift signals identifier rows or their
@@ -548,7 +546,8 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify conversation grouping revision")
 	}
-	if grouping != state.ConversationGroupingRevision {
+	groupingChanged := grouping != state.ConversationGroupingRevision
+	if groupingChanged {
 		result.HasConversationTypeDrift = true
 		result.HasUsablePublication = false
 		reasons = append(reasons, "conversation grouping changed")
@@ -663,10 +662,11 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		}
 	}
 
-	// Membership and conversation types require a full build on append.
-	// Canonical links can instead rebuild the relationship index from retained
-	// message facts plus the appended shards, without re-exporting old messages.
-	if result.HasNew &&
+	// A grouping revision changes the metadata fingerprint and can change
+	// the eligible roster. The builder rechecks that revision in its snapshot
+	// and rebuilds activity from retained and appended facts with both
+	// conversation datasets replaced. Ordinary appends only add activity.
+	if result.HasNew && !groupingChanged &&
 		(result.HasConversationParticipantDrift ||
 			result.HasConversationTypeDrift) {
 		result.FullRebuild = true

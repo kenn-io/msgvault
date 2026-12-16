@@ -82,17 +82,30 @@ func TestBeeperReplacementsCLI(t *testing.T) {
 }
 
 func TestBeeperReplacementDuringAppend(t *testing.T) {
-	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
+	for _, tc := range []struct {
+		name                string
+		forceCSV, linkFirst bool
+	}{
+		{"scanner", false, false}, {"csv", true, false},
+		{"link before planning", true, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			configureCacheSnapshotPath(t, tc.forceCSV)
 			ctx := t.Context()
 			cfg, st := policyCacheFixture(t)
 			require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "cold-room", "full"))
-			_, err := buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+			_, err := st.DB().ExecContext(ctx, `
+				INSERT INTO sources(id,source_type,identifier) VALUES(2,'imap','other@example.test');
+				INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type)
+				VALUES(3,2,'unrelated','email_thread');
+				INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at)
+				VALUES(3,2,'unrelated',3,'email','2023-01-01 00:00:00')`)
+			require.NoError(t, err)
+			_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 			require.NoError(t, err)
 			_, err = st.DB().ExecContext(ctx, `INSERT INTO messages
 				(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id)
-				VALUES(3,1,'new',2,'beeper','2025-01-01 00:00:00',1)`)
+				VALUES(4,1,'new',2,'beeper','2025-01-01 00:00:00',1)`)
 			require.NoError(t, err)
 			plan := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
 			require.True(t, plan.HasNew)
@@ -101,9 +114,18 @@ func TestBeeperReplacementDuringAppend(t *testing.T) {
 				SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 2}},
 			})
 			require.NoError(t, err)
-			result, err := buildCacheImpl(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), plan.FullRebuild, false)
+			var result *buildResult
+			if tc.linkFirst {
+				linked := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+				assert.False(t, linked.HasUsablePublication)
+				assert.False(t, linked.FullRebuild, linked.Reason)
+				result, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
+			} else {
+				result, err = buildCacheImpl(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), plan.FullRebuild, false)
+			}
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, result.StagedCount)
+			assert.EqualValues(t, 4, result.ExportedCount)
 			cached, err := openDaemonDuckDBEngine(ctx, cfg, st)
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, cached.Close()) })
@@ -291,13 +313,7 @@ func TestBeeperReplacementCache(t *testing.T) {
 	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	t.Run("group totals", func(t *testing.T) {
 		for _, dimension := range []string{"participant", "domain"} {
-			groups := query.ExploreGroupRequest{Dimension: dimension}
-			totals, err := cached.ExploreGroups(ctx, groups)
-			require.NoError(t, err)
-			groups.Explore.Context.After = &before
-			recomputed, err := cached.ExploreGroups(ctx, groups)
-			require.NoError(t, err)
-			assert.Equal(t, recomputed, totals, dimension)
+			checkExploreGroupTotals(t, cached, dimension)
 		}
 	})
 	t.Run("people activity", func(t *testing.T) {
@@ -373,6 +389,7 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 	cfg, st := policyCacheFixture(t)
 	_, err := st.DB().ExecContext(ctx, `
 		UPDATE conversations SET title=CASE id WHEN 1 THEN 'Public' ELSE 'Private' END;
+		UPDATE conversations SET conversation_type='direct_chat' WHERE id=2;
 		INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title) VALUES(3,1,'empty','group_chat','Empty');
 		INSERT INTO participants(id,email_address,display_name) VALUES(3,'member@example.test','Taylor');
 		INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(3,3),(2,2);`)
@@ -414,10 +431,13 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 1)
 		assert.Equal(t, "Public", page.Rows[0].Title)
+		assert.Equal(t, "group_chat", page.Rows[0].ConversationType)
 	}
-	threads, err := cached.QuerySQL(ctx, "SELECT conversation_title FROM v_threads")
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{"Public"}}, threads.Rows)
+	for _, view := range []string{"v_threads", "analytical_entries"} {
+		rows, err := cached.QuerySQL(ctx, "SELECT conversation_title, conversation_type FROM "+view)
+		require.NoError(t, err)
+		assert.Equal(t, [][]any{{"Public", "group_chat"}}, rows.Rows, view)
+	}
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "empty", "cold"))
 	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
 	require.NoError(t, err)

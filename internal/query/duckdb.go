@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -2506,22 +2507,18 @@ func (e *DuckDBEngine) getMessageByQuery(ctx context.Context, whereClause string
 	return getMessageByQueryShared(ctx, e.db, noopRebind, func(expr string) string { return "LOWER(" + expr + ")" }, "sqlite_db.", whereClause, args...)
 }
 
-// scannerPolicySQL qualifies the canonical archive predicates for DuckDB's
-// SQLite attachment. Keep predicates direct: sqlite_scanner cannot reliably
-// inline repeated policy CTEs when a source table is empty.
-func scannerPolicySQL(expression string) string {
-	tables := []string{
-		"conversations", "conversation_policy", "sources", "conversation_participants",
-		"participant_identifiers", "participant_contact_observations", "messages",
-		"message_recipients", "person_participants", "person_contact_points",
-		"participant_contact_observation_conversations", "communication_services",
-	}
-	replacements := make([]string, 0, len(tables)*4)
-	for _, table := range tables {
-		replacements = append(replacements, "FROM "+table+" ", "FROM sqlite_db."+table+" ",
-			"JOIN "+table+" ", "JOIN sqlite_db."+table+" ")
-	}
-	return strings.NewReplacer(replacements...).Replace(expression)
+var scannerPolicyTable = regexp.MustCompile(`(?i)\b((?:FROM|JOIN)\s+)(` + strings.Join([]string{
+	"conversations", "conversation_policy", "conversation_replacements", "sources", "conversation_participants",
+	"participant_identifiers", "participant_contact_observations", "messages",
+	"message_recipients", "person_participants", "person_contact_points",
+	"participant_contact_observation_conversations", "communication_services",
+}, "|") + `)\b`)
+
+// ScannerPolicySQL qualifies trusted Store predicates for DuckDB's SQLite
+// attachment. Keep predicates direct: sqlite_scanner cannot reliably inline
+// repeated policy CTEs when a source table is empty.
+func ScannerPolicySQL(expression string) string {
+	return scannerPolicyTable.ReplaceAllString(expression, "${1}sqlite_db.$2")
 }
 
 // Search performs a Gmail-style search query.
@@ -2552,12 +2549,12 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 	var args []any
 	var joins []string
 
-	policyWhere := scannerPolicySQL(store.LexicalMessageWhere("m", q.IncludeCold))
+	policyWhere := ScannerPolicySQL(store.LexicalMessageWhere("m", q.IncludeCold))
 	conditions = append(conditions, searchMessageVisibilityWhere("m", q), policyWhere)
 
 	// Live scanner reads apply the same value eligibility as the SQLite store.
 	scannerEligibility := func(participant, value, kind string) string {
-		return scannerPolicySQL(store.SenderEligibility(participant, value, kind))
+		return ScannerPolicySQL(store.SenderEligibility(participant, value, kind))
 	}
 	for _, address := range q.FromAddrs {
 		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
@@ -2577,7 +2574,7 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 			args = append(args, addr)
 		}
 		conditions = append(conditions, fmt.Sprintf("LOWER(p_to.email_address) IN (%s)", strings.Join(placeholders, ",")),
-			scannerPolicySQL(store.FullParticipantValueWhere("p_to.id", "'email'", "p_to.email_address")))
+			ScannerPolicySQL(store.FullParticipantValueWhere("p_to.id", "'email'", "p_to.email_address")))
 	}
 
 	// Label filter
@@ -2693,7 +2690,7 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 						  AND mr_ex.recipient_type = '%s'
 						  AND LOWER(p_ex.email_address) LIKE ? ESCAPE '\'
 						  AND %s
-					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address"))))
+					)`, group.role, ScannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address"))))
 					args = append(args, "%"+escapeILIKE(lower))
 				} else {
 					conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
@@ -2702,7 +2699,7 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 						WHERE mr_ex.message_id = m.id
 						  AND mr_ex.recipient_type = '%s'
 						  AND ((LOWER(p_ex.email_address) = ? AND %s) OR (p_ex.phone_number = ? AND %s))
-					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address")), scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'phone'", "p_ex.phone_number"))))
+					)`, group.role, ScannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address")), ScannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'phone'", "p_ex.phone_number"))))
 					args = append(args, lower, lower)
 				}
 			}
@@ -2805,8 +2802,8 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 		WHERE %s
 		ORDER BY m.sent_at DESC
 		LIMIT ? OFFSET ?
-	`, "COALESCE(CASE WHEN mr_sender.is_relayed THEN NULLIF(mr_sender.email_address, '') END, NULLIF("+scannerPolicySQL(eligibleParticipantEmailExpr("p_sender"))+", ''), '')",
-		scannerPolicySQL(eligibleRecipientNameExpr("mr_sender", "p_sender")),
+	`, "COALESCE(CASE WHEN mr_sender.is_relayed THEN NULLIF(mr_sender.email_address, '') END, NULLIF("+ScannerPolicySQL(eligibleParticipantEmailExpr("p_sender"))+", ''), '')",
+		ScannerPolicySQL(eligibleRecipientNameExpr("mr_sender", "p_sender")),
 		strings.Join(joins, "\n"), strings.Join(conditions, " AND "))
 
 	args = append(args, limit, offset)

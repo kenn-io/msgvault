@@ -166,7 +166,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// cache build applies to its message dataset.
 	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
- SELECT allowed_conversation.id, ` + store.ConversationGroupSQL("allowed_conversation.id") + ` AS group_id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
+ SELECT allowed_conversation.id, allowed_conversation.conversation_type,
+        ` + store.ConversationGroupSQL("allowed_conversation.id") + ` AS group_id
+ FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), full_roster AS (
  SELECT room.group_id AS conversation_id, cp.participant_id
  FROM full_conversations room JOIN conversation_participants cp ON cp.conversation_id = room.id
@@ -471,7 +473,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
  SELECT p.entry_key, p.entry_kind, m.id, ` + store.ConversationGroupSQL("m.conversation_id") + `, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
- COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
+ COALESCE(m.message_type, ''), COALESCE(c.conversation_type, room.conversation_type, ''),
  CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(COALESCE(c.title, room.title), ''), 'Conversation')
  ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),

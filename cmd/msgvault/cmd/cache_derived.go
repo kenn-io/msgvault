@@ -516,7 +516,7 @@ func fingerprintConversationTypesFromSnapshot(
 		SELECT c.id::BIGINT,
 		       COALESCE(TRY_CAST(c.conversation_type AS VARCHAR), 'email_thread'),
 		       COALESCE(TRY_CAST(c.title AS VARCHAR), ''),
-		       `+cacheRoomSQL(store.ConversationGroupSQL("c.id"))+`, `+cacheRoomSQL(store.GroupRoomVisibleSQL("c"))+`
+		       `+query.ScannerPolicySQL(store.ConversationGroupSQL("c.id"))+`, `+query.ScannerPolicySQL(store.GroupRoomVisibleSQL("c"))+`
 		FROM sqlite_db.conversations c
 		WHERE EXISTS (
 			SELECT 1
@@ -575,7 +575,7 @@ const participantClustersSelectSQL = `SELECT participant_id, canonical_id FROM t
 const participantClusterMaxBatchRows = 1024
 
 func conversationParticipantsSelectSQL(maxMessageID int64) string {
-	return cacheRoomSQL(conversationParticipantsSQL(maxMessageID, "TRY_CAST(m.id AS BIGINT)"))
+	return query.ScannerPolicySQL(conversationParticipantsSQL(maxMessageID, "TRY_CAST(m.id AS BIGINT)"))
 }
 
 // Keep each eligible room's own roster for file provenance. Conversation

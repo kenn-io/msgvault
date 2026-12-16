@@ -91,9 +91,7 @@ func (s *Store) InvalidateConversationPolicyWorkTx(ctx context.Context, tx Conve
 	return s.bumpConversationPolicyRevision(ctx, tx)
 }
 func (s *Store) bumpConversationPolicyRevision(ctx context.Context, tx contextStatementQuerier) error {
-	_, err := tx.ExecContext(ctx, s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
- ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`), conversationPolicyRevisionKey)
-	return err
+	return s.bumpArchiveMetadataRevision(ctx, tx, conversationPolicyRevisionKey)
 }
 
 // SetConversationPolicyOverride saves full/cold or resets with the empty tier.

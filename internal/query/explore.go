@@ -732,7 +732,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
         COALESCE(s.source_type, '') AS source_type,
         COALESCE(s.account_email, '') AS source_identifier,
         COALESCE(m.message_type, '') AS message_type,
-        COALESCE(c.conversation_type, '') AS conversation_type,
+        COALESCE(c.conversation_type, room.conversation_type, '') AS conversation_type,
         CASE WHEN k.entry_kind = 'conversation'
             THEN COALESCE(NULLIF(COALESCE(c.title, room.title), ''), 'Conversation')
             ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '')

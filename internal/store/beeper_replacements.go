@@ -159,9 +159,7 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 	}
 	// Old Explore anchors may no longer belong to their cached conversation.
 	// Invalidate navigation without changing room policy or message facts.
-	_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES (?,'1')
-		ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationGroupingRevisionKey)
-	return err
+	return s.bumpArchiveMetadataRevision(ctx, tx, conversationGroupingRevisionKey)
 }
 
 func readReplacementRooms(ctx context.Context, tx *loggedTx, req BeeperReplacementRequest) (

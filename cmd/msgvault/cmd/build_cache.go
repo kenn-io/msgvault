@@ -668,18 +668,7 @@ func ownerParticipantsSelectSQL(primaryEmailPresence string) string {
 
 // cacheFullMessageWhere reuses Store eligibility against the pinned source tables.
 func cacheFullMessageWhere(alias string) string {
-	return cacheRoomSQL(store.FullMessageWhere(alias))
-}
-
-func cacheRoomSQL(expr string) string {
-	return strings.NewReplacer(
-		"FROM conversation_replacements ", "FROM sqlite_db.conversation_replacements ",
-		"FROM conversations ", "FROM sqlite_db.conversations ",
-		"FROM conversation_policy ", "FROM sqlite_db.conversation_policy ",
-		"FROM sources ", "FROM sqlite_db.sources ",
-		"FROM messages ", "FROM sqlite_db.messages ",
-		"JOIN conversation_participants ", "JOIN sqlite_db.conversation_participants ",
-	).Replace(expr)
+	return query.ScannerPolicySQL(store.FullMessageWhere(alias))
 }
 
 // cacheConversationTierSQL computes the conversation_tier column against the
@@ -997,8 +986,8 @@ func acquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 func (s *cacheSourceSnapshot) conversationsExportSelectSQL(lastMessageID int64) string {
 	return fmt.Sprintf(`SELECT
 			id,
-			`+cacheRoomSQL(store.ConversationGroupSQL("c.id"))+` AS group_id,
-			`+cacheRoomSQL(store.GroupRoomVisibleSQL("c"))+` AS group_visible,
+			`+query.ScannerPolicySQL(store.ConversationGroupSQL("c.id"))+` AS group_id,
+			`+query.ScannerPolicySQL(store.GroupRoomVisibleSQL("c"))+` AS group_visible,
 			COALESCE(%s, '') as source_conversation_id,
 			COALESCE(%s, '') as title,
 			COALESCE(%s, 'email') as conversation_type
