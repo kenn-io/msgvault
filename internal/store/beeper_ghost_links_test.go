@@ -196,6 +196,24 @@ func TestBeeperGhostLinksProvenance(t *testing.T) {
 	assert.Zero(t, tableRowCount(t, s, "participant_links"))
 }
 
+func TestBeeperGhostLinksAmbiguousMeta(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	// An opaque account can register its bridge prefix as the service.
+	_, _, err := s.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
+		Slug: "sh-meta", DisplayLabel: "Opaque", ScopePolicy: store.ScopePolicyOptional,
+		Normalization: store.NormalizationNone, NormalizationVersion: 1,
+	})
+	require.NoError(t, err)
+	old := addGhost(t, s, "old", "@facebookgo_42:beeper.com", "facebook", "")
+	opaque := addGhost(t, s, "opaque", "@sh-meta_42:beeper.local", "sh-meta", "")
+	assert.Empty(t, ghostPreview(t, s).Clusters)
+
+	verified := addGhost(t, s, "verified", "@sh-meta_42:beeper.local", "messenger", "")
+	assert.Equal(t, 1, ghostApply(t, s).Links)
+	assert.True(t, linkedPair(t, s, old.id, verified.id))
+	assert.False(t, linkedPair(t, s, old.id, opaque.id))
+}
+
 func TestBeeperGhostLinksGroups(t *testing.T) {
 	s, a, b := twitterGhosts(t)
 	old := addGhost(t, s, "old", "@facebookgo_123:beeper.com", "facebook", "")
@@ -563,6 +581,43 @@ func TestBeeperGhostLinksUndoPromotedTracking(t *testing.T) {
 	assert.Equal(t, peoplesweep.EvidenceEffectIdentityReassigned, changes[0].EvidenceEffect)
 }
 
+func TestBeeperGhostLinksUndoAutomaticSameAccountLink(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+	require.NoError(t, err)
+	batch := ghostApply(t, s)
+	require.Equal(t, 1, batch.Memberships)
+
+	// A later import matches C to B by their account-scoped provider ID.
+	key := store.ProviderIdentityKey("x", "account", "new", "123")
+	c := addGhost(t, s, "new", "@twitter_123:beeper.com", "x", key)
+	candidate, _, err := s.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+		LeftKind: store.IdentityMatchParticipant, LeftID: b.id,
+		RightKind: store.IdentityMatchParticipant, RightID: c.id,
+		Basis: store.IdentityMatchStableProviderID, NormalizedValue: &key, ServiceSlug: new("x"),
+		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation, SourceID: &c.source,
+	})
+	require.NoError(t, err)
+	_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", nil)
+	require.NoError(t, err)
+	before, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []int64{a.id, b.id, c.id}, before.ParticipantIDs)
+
+	undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+	preview := ghostRun(t, s, undo)
+	undo.DryRun = false
+	assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+	assert.Equal(t, 1, preview.Links)
+	assert.Equal(t, 2, preview.Memberships)
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	assert.True(t, linkedPair(t, s, b.id, c.id))
+	after, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.id}, after.ParticipantIDs)
+}
+
 func TestBeeperGhostLinksUndoParticipantMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -787,6 +842,36 @@ func TestBeeperGhostLinksConsolidateSameBatch(t *testing.T) {
 	assert.Equal(t, 1, undo.Links)
 	assert.Equal(t, 1, undo.Memberships)
 	assert.False(t, linkedPair(t, s, a.id, third.id))
+}
+
+func TestBeeperGhostLinksUndoCollapsedDistinctKeys(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	left := addGhost(t, s, "old", "@telegram_123:beeper.com", "telegram", "")
+	right := addGhost(t, s, "new", "@sh-telegram_123:beeper.local", "telegram", "")
+	batch := ghostApply(t, s)
+	require.Equal(t, 2, batch.Links)
+	require.NoError(t, s.MergeParticipantsContext(ctx, left.id, a.id))
+	require.NoError(t, s.MergeParticipantsContext(ctx, right.id, b.id))
+
+	// Both provider assertions now support the same physical link.
+	require.True(t, linkedPair(t, s, a.id, b.id))
+	accepted, err := s.ListIdentityMatchCandidatesContext(ctx, []store.IdentityMatchState{store.IdentityMatchStateAccepted}, 0, 0)
+	require.NoError(t, err)
+	require.Len(t, accepted, 2)
+	require.NotEqual(t, accepted[0].NormalizedValue, accepted[1].NormalizedValue)
+
+	undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+	preview := ghostRun(t, s, undo)
+	undo.DryRun = false
+	assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+	assert.Equal(t, 1, preview.Links)
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	for _, candidate := range accepted {
+		got, err := s.GetIdentityMatchCandidateContext(ctx, candidate.ID)
+		require.NoError(t, err)
+		assert.Equal(t, store.IdentityMatchStateRejected, got.State)
+	}
 }
 
 func TestBeeperGhostLinksDeclineUntilRelink(t *testing.T) {

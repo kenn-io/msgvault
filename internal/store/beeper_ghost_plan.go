@@ -28,7 +28,9 @@ func (a *ghostAnchor) check() string {
 		return "unsupported_network"
 	case a.native == "":
 		return "unparsed"
-	case a.service == "":
+	// Instagram shares the opaque Meta bridge prefix, so only an explicit
+	// messenger or facebook service verifies that network.
+	case a.service == "" || a.service == "sh-meta":
 		return "service_unverified"
 	case a.service != a.network && beeperidentity.GhostNetwork(a.service) != a.network &&
 		(a.network != "messenger" || a.service != "facebook"):

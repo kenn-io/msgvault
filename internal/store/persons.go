@@ -995,21 +995,9 @@ func (s *Store) mergePersonBindingsTx(
 	// An importer can merge an unassigned component into a batch member
 	// in either direction. Only bindings created by this merge inherit the
 	// endpoint's claim. Existing peers can have independent assignments.
-	marks, args := sortedIDPlaceholders(members)
-	type binding struct{ id, candidate int64 }
-	existing, err := readContactLookupRows(ctx, tx, `SELECT p.participant_id, COALESCE(m.candidate_id,0)
-		FROM person_participants p LEFT JOIN beeper_ghost_link_members m
-		ON m.participant_id=p.participant_id AND m.person_id=p.person_id
-		WHERE p.participant_id IN (`+marks+`)`, func(row scanner) (*binding, error) {
-		var b binding
-		return &b, row.Scan(&b.id, &b.candidate)
-	}, args...)
+	bound, err := ghostMemberClaimsTx(ctx, tx, members)
 	if err != nil {
 		return false, err
-	}
-	bound := make(map[int64]int64, len(existing))
-	for _, b := range existing {
-		bound[b.id] = b.candidate
 	}
 	batchCandidate, absorbedBound := bound[absorbed]
 	if !absorbedBound {

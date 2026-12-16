@@ -19,25 +19,19 @@ import (
 )
 
 // upsertPairCandidate creates a participant-to-participant candidate with the
-// given basis and an optional normalized value.
+// given basis, so each test states only what it is about.
 func upsertPairCandidate(
 	t *testing.T, st *store.Store, left, right int64, basis store.IdentityMatchBasis,
-	normalized ...string,
 ) *store.IdentityMatchCandidate {
 	t.Helper()
 	require := require.New(t)
 
-	value := "beeper:@alice:beeper.local"
-	if len(normalized) > 0 {
-		require.Len(normalized, 1)
-		value = normalized[0]
-	}
 	candidate, _, err := st.UpsertIdentityMatchCandidateContext(
 		t.Context(), store.IdentityMatchCandidateInput{
 			LeftKind: store.IdentityMatchParticipant, LeftID: left,
 			RightKind: store.IdentityMatchParticipant, RightID: right,
 			Basis:           basis,
-			NormalizedValue: &value,
+			NormalizedValue: new("beeper:@alice:beeper.local"),
 			State:           store.IdentityMatchStateCandidate,
 			Source:          store.ProvenanceArchiveObservation,
 		})

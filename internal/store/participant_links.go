@@ -552,7 +552,7 @@ func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, h
 				return 0, err
 			}
 		}
-		changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+		changed, err := s.bindLinkMembersTx(ctx, tx, personID, unionMembers, owned, confirmMembership, ownerCandidateID, lo, hi)
 		if err != nil {
 			return 0, err
 		}
