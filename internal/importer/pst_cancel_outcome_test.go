@@ -62,7 +62,10 @@ func TestImportPstThenImportAnotherFile(t *testing.T) {
 			require.NoError(t, err)
 			if scenario == "abandoned" {
 				require.False(t, summary.WasResumed)
-				require.NotEqualValues(t, 42, summary.MessagesAdded)
+				run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
+				require.NoError(t, err)
+				require.Equal(t, store.SyncStatusCompleted, run.Status)
+				require.Zero(t, run.MessagesAdded)
 			}
 			if scenario == "canceled" {
 				summary, err = ImportPst(t.Context(), st, first, opts)
