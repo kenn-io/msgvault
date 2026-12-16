@@ -335,7 +335,7 @@ func ImportMbox(
 				return
 			}
 			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
-				runErr = errors.Join(runErr, fmt.Errorf("cancel mbox sync: %w", err))
+				runErr = errors.Join(runErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 			}
 		}
 	}

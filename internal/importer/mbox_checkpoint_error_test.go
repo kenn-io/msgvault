@@ -110,7 +110,11 @@ func TestImportMboxCancellationInjection(t *testing.T) {
 				require.NoError(t, err)
 				reached := false
 				require.NoError(t, conn.Raw(func(raw any) error {
-					raw.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, table, _, _ string) int {
+					connection, ok := raw.(*sqlite3.SQLiteConn)
+					if !ok {
+						return fmt.Errorf("unexpected SQLite connection type %T", raw)
+					}
+					connection.RegisterAuthorizer(func(action int, table, _, _ string) int {
 						if table == "labels" && ((point == "label insert" && action == sqlite3.SQLITE_INSERT) || (point == "label select" && action == sqlite3.SQLITE_READ)) {
 							var pcs [64]uintptr
 							frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs[:])])

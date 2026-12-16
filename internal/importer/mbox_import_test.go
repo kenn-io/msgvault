@@ -820,7 +820,7 @@ func TestImportMboxThenImportAnotherFile(t *testing.T) {
 				require.NoError(t, err)
 				id, err := execution.StartSyncContext(t.Context(), "import-mbox", "")
 				require.NoError(t, err)
-				require.NoError(t, saveMboxCheckpoint(st, id, first, first, &store.Checkpoint{MessagesAdded: 42}, false))
+				require.NoError(t, saveMboxCheckpoint(st, id, first, first, &store.Checkpoint{MessagesAdded: 42}))
 				require.NoError(t, execution.Release())
 				_, err = st.RecoverSyncRunsContext(t.Context(), time.Now())
 				require.NoError(t, err)

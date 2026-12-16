@@ -338,7 +338,7 @@ func importPstWithBatchSize(
 				}
 			}
 			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &final); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
-				retErr = errors.Join(retErr, fmt.Errorf("cancel pst sync: %w", err))
+				retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 			}
 		}
 	}()

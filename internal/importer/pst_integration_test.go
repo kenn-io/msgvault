@@ -443,47 +443,6 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 	}
 }
 
-func checkImportPstUncleanCancelClearsResumedCancelFlag(t *testing.T) {
-	st := openIntegrationStore(t)
-	path := filepath.Join(pstTestdataDir, "support.pst")
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	first, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{
-		Identifier: "owner@example.test",
-		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
-			cancel()
-			return context.Canceled
-		},
-	}, 1)
-	require.NoError(t, err)
-	ctx, cancel = context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	calls := 0
-	second, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{
-		Identifier: "owner@example.test",
-		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
-			calls++
-			if calls == 1 {
-				return errors.New("ingest failed")
-			}
-			cancel()
-			return context.Canceled
-		},
-	}, 2)
-	require.NoError(t, err)
-	require.True(t, second.WasResumed)
-	run, err := st.GetLatestSync(first.SourceID)
-	require.NoError(t, err)
-	require.Zero(t, run.MessagesProcessed)
-	require.EqualValues(t, 1, run.ErrorsCount)
-	other := filepath.Join(t.TempDir(), "other.pst")
-	data, err := os.ReadFile(path)
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(other, data, 0o600))
-	_, err = ImportPst(t.Context(), st, other, PstImportOptions{Identifier: "owner@example.test"})
-	require.ErrorContains(t, err, "active pst import is for")
-}
-
 // TestImportPst_32BitPST verifies that a 32-bit format PST is handled
 // gracefully. go-pst may fail to read sub-folder metadata in 32-bit files;
 // the importer skips those branches and completes without error.

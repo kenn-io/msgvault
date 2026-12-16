@@ -96,7 +96,7 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 					require.Zero(t, run.MessagesProcessed)
 					require.Equal(t, summary.Errors, run.ErrorsCount)
 					require.Equal(t, store.SyncStatusCancelled, run.Status)
-					require.NotContains(t, run.CursorBefore.String, `"cancelled":true`)
+					require.Contains(t, run.CursorBefore.String, `"cancelled":true`)
 				}
 				if tc.fail || tc.fallback {
 					require.Positive(t, summary.Errors)
@@ -118,7 +118,7 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 					require.Zero(t, run.MessagesProcessed)
 					require.Equal(t, summary.Errors, run.ErrorsCount)
 					require.Equal(t, store.SyncStatusCancelled, run.Status)
-					require.NotContains(t, run.CursorBefore.String, `"cancelled":true`)
+					require.Contains(t, run.CursorBefore.String, `"cancelled":true`)
 				}
 				if tc.fail || tc.fallback {
 					require.Positive(t, summary.Errors)
