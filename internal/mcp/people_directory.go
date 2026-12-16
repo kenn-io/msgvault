@@ -5,10 +5,11 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -23,8 +24,16 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 	sort.Default = jsontext.Value(`"last_contact_desc"`)
 	definition := readDefinition(
 		ToolListDirectoryPeople,
-		"List durable people from the Directory, with cadence filters and ordering by name, last contact, or due date. Search observed contacts separately with search_people.",
+		"List saved Directory people by contact, cadence or place. Exact locality never expands to a metro area. For nearby places supply a center and radius. No geocoding. Use search_people for observed contacts.",
 		closedObject(map[string]*jsonschema.Schema{
+			"locality":            stringSchema("Exact saved city or locality"),
+			"region":              stringSchema("Exact region with locality"),
+			"country":             stringSchema("Country name or code with locality"),
+			"near_latitude":       &jsonschema.Schema{Type: "number", Minimum: new(-90.0), Maximum: new(90.0), Description: "Center with near_longitude and radius_km"},
+			"near_longitude":      &jsonschema.Schema{Type: "number", Minimum: new(-180.0), Maximum: new(180.0)},
+			"radius_km":           &jsonschema.Schema{Type: "number", ExclusiveMinimum: new(0.0), Maximum: new(20000.0), Description: "Uses saved geo URIs only"},
+			"present_from":        stringSchema("Window start with present_until, RFC3339 or YYYY-MM-DD"),
+			"present_until":       stringSchema("Inclusive end, RFC3339 or whole UTC day"),
 			toolArgQuery:          stringSchema("Optional lexical query over durable person fields"),
 			"address":             stringSchema("Optional literal case-insensitive address or identifier substring. Sparse matches can scan all saved people."),
 			toolArgCursor:         stringSchema("Opaque cursor from the previous list_directory_people response"),
@@ -51,27 +60,36 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 
 func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
-	afterValue, hasAfter, err := parseDirectoryDate(args, "last_contact_after")
+	after, err := parseDirectoryDate(args, "last_contact_after")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	beforeValue, hasBefore, err := parseDirectoryDate(args, "last_contact_before")
+	before, err := parseDirectoryDate(args, "last_contact_before")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	var after, before *time.Time
-	if hasAfter {
-		after = &afterValue
-	}
-	if hasBefore {
-		before = &beforeValue
-	}
-
 	organizationID, err := nonnegativeInt64Arg(args, "organization_id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
+	location, err := store.ParseDirectoryLocation(func(key string) (string, bool) {
+		v, ok := args[key]
+		switch key {
+		case "near_latitude", "near_longitude", "radius_km":
+			if n, numeric := v.(float64); numeric {
+				return strconv.FormatFloat(n, 'g', -1, 64), true
+			}
+			return "", ok
+		default:
+			// A supplied non-string is invalid, just like an empty string.
+			return stringArgument(args, key), ok
+		}
+	})
+	if err != nil {
+		return toolErrorResult(err.Error()), nil
+	}
 	query := store.DirectoryPeopleQuery{
+		Location:          location,
 		OrganizationID:    organizationID,
 		Query:             stringArgument(args, toolArgQuery),
 		Address:           stringArgument(args, "address"),
@@ -122,23 +140,18 @@ func stringArgument(args map[string]any, key string) string {
 	return value
 }
 
-func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error) {
-	value := strings.TrimSpace(stringArgument(args, key))
-	if value == "" {
-		return time.Time{}, false, nil
-	}
-	layout := time.RFC3339
-	if len(value) == len(time.DateOnly) {
-		layout = time.DateOnly
-	}
-	parsed, err := time.Parse(layout, value)
+func parseDirectoryDate(args map[string]any, key string) (*time.Time, error) {
+	parsed, err := store.ParseDirectoryDate(stringArgument(args, key), false)
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("%s must be RFC3339 or YYYY-MM-DD", key)
+		return nil, fmt.Errorf("%s must be RFC3339 or YYYY-MM-DD", key)
 	}
-	return parsed, true, nil
+	return parsed, nil
 }
 
 func directoryDaemonError(err error) *toolResult {
+	if errors.Is(err, daemonclient.ErrDirectoryLocationUnsupported) {
+		return toolErrorResult(daemonclient.ErrDirectoryLocationUnsupported.Error())
+	}
 	var coded daemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
@@ -146,6 +159,8 @@ func directoryDaemonError(err error) *toolResult {
 	switch coded.APIErrorCode() {
 	case "invalid_cursor":
 		return toolErrorResult("invalid_cursor: directory cursor is invalid; restart the query")
+	case "ambiguous_locality":
+		return toolErrorResult("ambiguous_locality: multiple places match this locality. Specify region or country to narrow the search.")
 	case "invalid_query":
 		return toolErrorResult("invalid_query: directory query is invalid")
 	case "directory_projection_stale":

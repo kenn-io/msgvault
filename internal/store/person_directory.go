@@ -40,6 +40,8 @@ const (
 // Address preserves internal whitespace and matches literal substrings;
 // other text fields use the Directory's lexical normalization.
 type DirectoryPeopleQuery struct {
+	Location *DirectoryLocationFilter `json:"location,omitempty"`
+
 	Cadence           string     `json:"cadence,omitempty"`
 	DueWithinDays     *int       `json:"due_within_days,omitempty"`
 	Query             string     `json:"query,omitempty"`
@@ -60,6 +62,7 @@ type DirectoryPeopleQuery struct {
 // a durable person root. ContactState is "active" when a contact projection
 // has a last-contact timestamp and "inactive" otherwise.
 type DirectoryPersonSummary struct {
+	LocationMatches    []DirectoryLocationMatch  `json:"location_matches,omitempty" nullable:"false"`
 	Cadence            DirectoryCadence          `json:"cadence,omitzero"`
 	LastContactChannel string                    `json:"last_contact_channel,omitempty"`
 	ReachOutContext    *DirectoryReachOutContext `json:"reach_out_context,omitempty"`
@@ -77,13 +80,16 @@ type DirectoryPersonSummary struct {
 
 // DirectoryPeoplePage is one stable keyset page of directory people.
 type DirectoryPeoplePage struct {
-	CadencePresets  []contactcadence.Preset   `json:"cadence_presets,omitempty"`
-	CadenceCoverage *DirectoryCadenceCoverage `json:"cadence_coverage,omitempty"`
-	People          []DirectoryPersonSummary  `json:"people"`
-	NextCursor      string                    `json:"next_cursor,omitempty"`
+	Location         *DirectoryLocationFilter   `json:"location,omitempty"`
+	LocationCoverage *DirectoryLocationCoverage `json:"location_coverage,omitempty"`
+	CadencePresets   []contactcadence.Preset    `json:"cadence_presets,omitempty"`
+	CadenceCoverage  *DirectoryCadenceCoverage  `json:"cadence_coverage,omitempty"`
+	People           []DirectoryPersonSummary   `json:"people"`
+	NextCursor       string                     `json:"next_cursor,omitempty"`
 }
 
 type normalizedDirectoryPeopleQuery struct {
+	location          *DirectoryLocationFilter
 	cadence           string
 	dueWithinDays     int
 	all               bool
@@ -155,6 +161,16 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		primaryChannel: normalizeDirectoryText(query.PrimaryChannel),
 		sort:           strings.TrimSpace(query.Sort),
 	}
+	if query.Location != nil {
+		f := *query.Location
+		if err := f.Validate(); err != nil {
+			return normalized, err
+		}
+		f.Locality = normalizeDirectoryText(f.Locality)
+		f.Region = normalizeDirectoryText(f.Region)
+		f.Country = normalizeDirectoryText(f.Country)
+		normalized.location = &f
+	}
 	if normalized.organizationID < 0 {
 		return normalized, fmt.Errorf("%w: organization ID must not be negative", ErrInvalidDirectoryQuery)
 	}
@@ -203,6 +219,8 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		normalized.limit = MaxDirectoryPeopleLimit
 	}
 	encoded, err := json.Marshal(struct {
+		Location *DirectoryLocationFilter `json:"location,omitempty"`
+
 		Query             string `json:"query"`
 		Address           string `json:"address,omitempty"`
 		Cadence           string `json:"cadence"`
@@ -216,7 +234,7 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 		LastContactBefore string `json:"last_contact_before"`
 		Sort              string `json:"sort"`
 	}{
-		Query: normalized.query, Address: normalized.address, Cadence: normalized.cadence, DueWithinDays: normalized.dueWithinDays, ContactState: normalized.contactState,
+		Location: normalized.location, Query: normalized.query, Address: normalized.address, Cadence: normalized.cadence, DueWithinDays: normalized.dueWithinDays, ContactState: normalized.contactState,
 		Category: normalized.category, Organization: normalized.organization, OrganizationID: normalized.organizationID,
 		PrimaryChannel:   normalized.primaryChannel,
 		LastContactAfter: normalized.lastContactAfter, LastContactBefore: normalized.lastContactBefore,
@@ -248,9 +266,9 @@ func (s *Store) directoryPeoplePageContext(
 
 	var page *DirectoryPeoplePage
 	err := s.withFreshDirectorySnapshotContext(ctx, func(tx *loggedTx) error {
-		if query.cadence != "" || directoryCadenceSort(query.sort) {
+		if query.location != nil || query.cadence != "" || directoryCadenceSort(query.sort) {
 			var err error
-			page, err = s.directoryCadencePageTx(ctx, tx, query, after)
+			page, err = s.directoryFilteredPageTx(ctx, tx, query, after)
 			return err
 		}
 		if after != nil && after.EvaluatedAt != "" {

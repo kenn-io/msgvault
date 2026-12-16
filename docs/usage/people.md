@@ -409,6 +409,68 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 `person list` continues to show the full unpaginated profile collection, and its
 `--json` output remains an array of profiles.
 
+### Find people by saved location
+
+Use `person directory` or the read-only MCP tool `list_directory_people` with
+daemon API 5.123.0 or newer. For example, compare a city lookup with a
+40 km circle around central Toronto during a trip.
+
+```bash
+msgvault person directory --locality Toronto --region Ontario --country CA
+msgvault person directory --near 43.6532,-79.3832 --radius-km 40 \
+  --present-from 2027-03-12 --present-until 2027-03-16 --json
+```
+
+A locality matches the saved component after case and whitespace normalization.
+If eligible Toronto addresses have different regions or countries, even a
+one-person page returns `ambiguous_locality`. Retry with `--region Ontario`
+or `--country CA` to exclude Toronto in Ohio. Supply both when needed.
+Country accepts a saved name or code. The lookup also reports ambiguity if
+only some matches have a region or only some have a country. A code-only
+address and a name-only address need another matching address that stores
+the two together. A qualifier excludes addresses missing that component.
+Abbreviations such as `ON` do not expand to `Ontario`. A city lookup never
+expands to its metro area.
+
+The circle uses your coordinates and the saved postal address's WGS-84 geo URI.
+It can include King City while keeping that locality in the result. Distance is
+approximate, measured horizontally in kilometers, with the boundary included.
+`uncertainty_m` reports the saved uncertainty when present. Repeated queries
+from different centers can reveal a saved point through the distances.
+No addresses are geocoded and no profiles are updated. Results keep Directory
+order. The Web UI keeps coordinates for capitalization changes and removes
+them when you change a postal component, such as the street or city. Changing
+the country also removes the previous country code. Existing and imported
+coordinates may still be outdated.
+
+Without dates, the lookup checks the address at the first page's evaluation
+time. Supply both bounds to find addresses active during any part of a trip.
+Use RFC3339 timestamps or dates in UTC. A date-only end includes the whole day.
+An undated start is open. An address with an end is marked `dated`, including
+a visit or a home with a future end. An address without an end is `open`.
+Neither confirms someone's physical presence.
+
+JSON returns the applied `location` and each person's `location_matches`.
+Each match gives the address ID, source, recording time, available active dates,
+locality details, kind (`home`, `temporary` or `other`) and reason (`locality`
+or `radius`). Only an explicit temporary label or type marks a stay as
+`temporary`. An end date alone makes it `dated`.
+`conflicting` flags another overlapping home with different saved place
+components. Work addresses, employment, birth and death places, and observed
+contacts without saved profiles are excluded.
+
+`location_coverage` counts saved people after ordinary Directory filters,
+before cadence filtering and pagination. Compare `matched` with `total`.
+`past_only` counts people whose only matching evidence expired or was superseded.
+Other gaps include no eligible address (`no_address`) and missing requested
+components (`no_locality`). In radius mode, `no_coordinates` counts each person
+with at least one eligible postal address and no usable coordinates on any
+of those addresses. Missing and malformed geo URIs both count as unusable.
+Subtract `matched` and these four counts from `total` to find how many people
+have a known location outside the filter. This includes someone with a distant
+point and another address missing coordinates. Each page scans all candidates,
+so use a name or organization filter when you can.
+
 ### Keep in touch with contact lists
 
 Use the [Web UI’s Keep in touch filter](../web-ui.md#people-and-domains) to find people to contact.

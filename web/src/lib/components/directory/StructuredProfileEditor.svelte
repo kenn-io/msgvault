@@ -243,6 +243,17 @@
         };
       case 'addresses': {
         const street = streetAddress.trim();
+        // The editor cannot recompute a postal address's coordinates after a move.
+        const changed = (value: string, saved?: string) =>
+          value.trim().toLowerCase() !== (saved ?? '').trim().toLowerCase();
+        const countryChanged = addressKind === 'postal' && changed(countryName, currentAddress?.country_name);
+        const postalChanged =
+          addressKind === 'postal' &&
+          (countryChanged ||
+            changed(street, currentAddress?.street_address) ||
+            changed(locality, currentAddress?.locality) ||
+            changed(region, currentAddress?.region) ||
+            changed(postalCode, currentAddress?.postal_code));
         return {
           addresses: {
             add: [
@@ -253,11 +264,11 @@
                   'extended_components',
                   'free_text',
                   'label',
-                  'geo_uri',
                   'timezone',
-                  'country_code',
                   'place_uri',
                 ]),
+                ...(postalChanged ? {} : keep(currentAddress, ['geo_uri'])),
+                ...(countryChanged ? {} : keep(currentAddress, ['country_code'])),
                 address_kind: addressKind,
                 ...(street
                   ? { original_value: street, street_address: street }
@@ -268,7 +279,12 @@
                 ...(region.trim() ? { region: region.trim() } : {}),
                 ...(postalCode.trim() ? { postal_code: postalCode.trim() } : {}),
                 ...(countryName.trim() ? { country_name: countryName.trim() } : {}),
-                envelope: envelope(),
+                envelope: {
+                  ...envelope(),
+                  ...(addressKind === 'postal'
+                    ? keep(currentAddress?.envelope, ['type_label', 'type_tokens', 'active_from', 'active_until'])
+                    : {}),
+                },
               },
             ],
             supersede,

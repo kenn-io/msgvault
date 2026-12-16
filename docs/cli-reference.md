@@ -5294,6 +5294,8 @@ read-only and needs no semantic search.
 msgvault person directory
 msgvault person directory --query "Alex Example"
 msgvault person directory --address alex@example.test
+msgvault person directory --locality Toronto --region Ontario --country CA
+msgvault person directory --near 43.6532,-79.3832 --radius-km 40 --json
 msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 2026-07-01 --json
 msgvault person directory --sort last_contact_asc
 msgvault person directory --sort name
@@ -5306,6 +5308,13 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 |---|---|---|
 | `--query <text>` | absent | Lexical search over current curated names, contact points, and organizations |
 | `--address <text>` | absent | Literal, case-insensitive substring of current bound participant addresses/identifiers or curated contact points |
+| `--locality <text>` | absent | Exact saved city or locality, without metro expansion |
+| `--region <text>` | absent | Exact region with `--locality` |
+| `--country <text>` | absent | Saved country code or name with `--locality` |
+| `--near <LAT,LON>` | absent | Circle center in decimal degrees, requires `--radius-km` and excludes locality filters |
+| `--radius-km <km>` | absent | Positive radius up to 20,000 km, requires `--near` |
+| `--present-from <date>` | absent | Start of address overlap window, requires a location and `--present-until` |
+| `--present-until <date>` | absent | Inclusive end, RFC3339 or whole UTC day, requires `--present-from` |
 | `--organization-id <id>` | absent | Scope to current employees of one saved organization by ID |
 | `--organization <text>` | absent | Filter by organization name |
 | `--category <name>` | absent | Filter by profile category |
@@ -5319,7 +5328,13 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 | `--limit <count>` | `50` | Maximum rows per page; the daemon caps it at 100 |
 | `--json` | `false` | Output the full Directory page envelope |
 
-Date-only bounds mean midnight UTC on that date, while RFC3339 bounds accept
+[Saved location filters](usage/people.md#find-people-by-saved-location) require
+daemon API 5.123.0 or newer. They add locality, distance and coverage to the
+table. JSON includes matching postal evidence. A radius uses stored geo URIs
+only and counts people whose eligible addresses all lack usable coordinates.
+Narrow an ambiguous locality with `--region`, `--country` or both.
+
+For last contact, date-only bounds mean midnight UTC, while RFC3339 bounds accept
 offsets and fractional seconds. Both bounds are inclusive, so
 `--last-contact-before 2026-07-01` includes midnight at the start of July 1;
 pass a full timestamp if you want a different cutoff.

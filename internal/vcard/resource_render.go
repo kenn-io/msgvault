@@ -3,8 +3,10 @@ package vcard
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
 	"mime"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -705,23 +707,100 @@ func geoURICoordinates(value string) (string, string, bool) {
 	return v3GeoCoordinates(latitude + ";" + longitude)
 }
 
+// GeoPoint retains the original decimal coordinates alongside the WGS-84
+// values used for horizontal distance calculations.
+type GeoPoint struct {
+	LatitudeText, LongitudeText string
+	Latitude, Longitude         float64
+	UncertaintyM                *float64
+	HasAltitude                 bool
+	HasExtensions               bool
+}
+
+// RFC 5870 section 3.3 allows flag parameters and percent-encoded values.
+var geoExtension = regexp.MustCompile(`^[A-Za-z0-9-]+(=([A-Za-z0-9_.!~*'()\[\]:&+$-]|%[[:xdigit:]]{2})+)?$`)
+
+// ParseGeoURI accepts decimal WGS-84 geo URIs with optional altitude and uncertainty.
+func ParseGeoURI(value string) (GeoPoint, bool) {
+	scheme, rest, ok := strings.Cut(value, ":")
+	if !ok || !strings.EqualFold(scheme, "geo") {
+		return GeoPoint{}, false
+	}
+	coords, params, hasParams := strings.Cut(rest, ";")
+	lat, tail, ok := strings.Cut(coords, ",")
+	lon, altitude, hasAltitude := strings.Cut(tail, ",")
+	if !ok || strings.Contains(coords, "+") || !geoCoordinateWidth(lat, 2) || !geoCoordinateWidth(lon, 3) {
+		return GeoPoint{}, false
+	}
+	point := GeoPoint{LatitudeText: lat, LongitudeText: lon, HasAltitude: hasAltitude}
+	if point.Latitude, ok = geoDecimal(lat, 90); !ok {
+		return GeoPoint{}, false
+	}
+	if point.Longitude, ok = geoDecimal(lon, 180); !ok {
+		return GeoPoint{}, false
+	}
+	if hasAltitude {
+		if _, ok := geoDecimal(altitude, math.MaxFloat64); !ok {
+			return GeoPoint{}, false
+		}
+	}
+	if hasParams {
+		for i, param := range strings.Split(params, ";") {
+			name, raw, _ := strings.Cut(param, "=")
+			switch strings.ToLower(name) {
+			case "crs":
+				if i != 0 || !strings.EqualFold(raw, "wgs84") {
+					return GeoPoint{}, false
+				}
+			case "u":
+				u, valid := geoDecimal(raw, math.MaxFloat64)
+				if point.HasExtensions || point.UncertaintyM != nil || !valid || strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+") {
+					return GeoPoint{}, false
+				}
+				point.UncertaintyM = &u
+			default:
+				if !geoExtension.MatchString(param) {
+					return GeoPoint{}, false
+				}
+				point.HasExtensions = true
+			}
+		}
+	}
+	return point, true
+}
+
+// RFC 5870 limits integer digits even when leading zeros leave the value
+// in range. Keep this stricter check out of the legacy vCard 3 conversion.
+func geoCoordinateWidth(value string, width int) bool {
+	whole, _, _ := strings.Cut(strings.TrimPrefix(value, "-"), ".")
+	return len(whole) <= width
+}
+
 // geoCoordinate validates one coordinate against the plain decimal grammar
 // shared by RFC 2426 and RFC 5870 — neither admits an exponent — and returns
 // its RFC 5870 spelling. Only RFC 2426 permits a leading "+".
 func geoCoordinate(value string, limit float64) (string, bool) {
+	_, ok := geoDecimal(value, limit)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimPrefix(value, "+"), true
+}
+
+func geoDecimal(value string, limit float64) (float64, bool) {
 	digits := value
 	if strings.HasPrefix(digits, "+") || strings.HasPrefix(digits, "-") {
 		digits = digits[1:]
 	}
 	whole, fraction, hasFraction := strings.Cut(digits, ".")
 	if !isDecimalDigits(whole) || (hasFraction && !isDecimalDigits(fraction)) {
-		return "", false
+		return 0, false
 	}
 	number, err := strconv.ParseFloat(value, 64)
 	if err != nil || number < -limit || number > limit {
-		return "", false
+		return 0, false
 	}
-	return strings.TrimPrefix(value, "+"), true
+	return number, true
 }
 
 func isDecimalDigits(value string) bool {
