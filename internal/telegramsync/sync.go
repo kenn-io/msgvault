@@ -14,7 +14,6 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
 )
@@ -68,7 +67,6 @@ type SyncSummary struct {
 	MediaDownloaded int64
 	MediaFailed     int64
 	LimitReached    bool
-	Preempted       bool
 	Paused          *FloodWaitError
 	NoAccess        []string
 	Failures        []string
@@ -110,7 +108,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
 				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
 			)
-		case summary.LimitReached || summary.Preempted || summary.Paused != nil:
+		case summary.LimitReached || summary.Paused != nil:
 			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
 		default:
 			if retErr = scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp); retErr != nil {
@@ -153,10 +151,6 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	for i, dialog := range selected {
 		if err := ctx.Err(); err != nil {
 			return summary, err
-		}
-		if jobctx.PreemptionRequested(ctx) {
-			summary.Preempted = true
-			break
 		}
 		progress := func(status string) {
 			if opts.Progress != nil {
@@ -425,10 +419,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		if err := media.page(ctx, dialog.Key, withMedia, writeRes.Inserted); err != nil {
 			return err
 		}
-		if jobctx.PreemptionRequested(ctx) {
-			summary.Preempted = true
-		}
-		if summary.LimitReached || summary.Preempted {
+		if summary.LimitReached {
 			return nil
 		}
 	}

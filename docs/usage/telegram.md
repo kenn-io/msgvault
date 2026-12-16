@@ -120,9 +120,9 @@ downloaded.
 
 Media of messages that were stored before you turned media on, or during a
 run with `--no-media`, is not downloaded. A failed download is not retried.
-If a sync stops while it downloads a page's media (rate limit, Ctrl-C, or
-storage error), the rest of that page's media is not downloaded, and the next
-sync does not get it.
+If a sync stops while it downloads a page's media (rate limit, Ctrl-C,
+storage error, or the daemon pauses it for other work), the rest of that
+page's media is not downloaded, and the next sync does not get it.
 
 ```toml
 [telegram]

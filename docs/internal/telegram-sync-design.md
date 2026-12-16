@@ -268,9 +268,8 @@ remote daemon.
    FLOOD_WAIT, so the sync wraps `upload.getFile` and returns a FLOOD_WAIT
    longer than the middleware wait as a pause. The page cursor moves before
    its media, so a resumed run does not read the page again, and the rest of
-   the page's media stays pending. For the same reason the daemon job uses
-   cooperative preemption: it yields only after a page's media, not in the
-   middle of it. Matrix is cancelled and reads its events again.
+   the page's media stays pending. As in Slack, a run that stops
+   in the middle of a page leaves the rest for the backfill command.
 4. A failed or short download marks the slot `failed`, counts as a run
    error, and the sync continues. A file storage or database error stops the
    sync. Matrix does not count media errors because it retries them; Telegram

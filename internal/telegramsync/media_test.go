@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -33,7 +32,6 @@ type fakeMediaServer struct {
 	files    map[int64][]byte
 	fileErr  map[int64]error
 	getFiles int
-	onFile   func()
 }
 
 func newFakeMediaServer(t *testing.T, messages ...tg.MessageClass) *fakeMediaServer {
@@ -73,9 +71,6 @@ func (f *fakeMediaServer) invoke(input bin.Encoder) (bin.Encoder, error) {
 		return res, nil
 	case *tg.UploadGetFileRequest:
 		f.getFiles++
-		if f.onFile != nil {
-			f.onFile()
-		}
 		var id int64
 		switch loc := req.Location.(type) {
 		case *tg.InputPhotoFileLocation:
@@ -367,33 +362,6 @@ func TestStorageErrorKeepsCancellation(t *testing.T) {
 	assert.NotErrorIs(t, storageError(fmt.Errorf("query: %w", context.Canceled)), ErrMediaStorage)
 	assert.ErrorIs(t, storageError(errors.New("disk full")), ErrMediaStorage)
 	assert.NoError(t, storageError(nil))
-}
-
-func TestSyncYieldsAfterPageMedia(t *testing.T) {
-	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
-	server.files[documentID] = []byte("%PDF-")
-	ctx, preempt := jobctx.WithPreemption(t.Context())
-	server.onFile = preempt
-
-	summary, err := Sync(ctx, server.client(), st, sourceID, mediaOptions(t))
-	require.NoError(t, err)
-	assert.True(t, summary.Preempted)
-	assert.Equal(t, int64(1), summary.MediaDownloaded)
-	status, _ := lastSyncRun(t, st, sourceID)
-	assert.Equal(t, "paused", status)
-}
-
-func TestSyncYieldsBeforeNextChat(t *testing.T) {
-	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
-	ctx, preempt := jobctx.WithPreemption(t.Context())
-	preempt()
-
-	summary, err := Sync(ctx, server.client(), st, sourceID, mediaOptions(t))
-	require.NoError(t, err)
-	assert.True(t, summary.Preempted)
-	assert.Zero(t, summary.MessagesAdded)
 }
 
 func lastSyncRun(t *testing.T, st *store.Store, sourceID int64) (string, int) {
