@@ -837,10 +837,11 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
 		return nil
 	}
 
-	for _, component := range []map[int64]struct{}{left, right} {
-		if err := retireUnlinkedGhostMembersTx(ctx, tx, component); err != nil {
-			return err
-		}
+	if err := retireUnlinkedGhostMembersTx(ctx, tx, a, left); err != nil {
+		return err
+	}
+	if err := retireUnlinkedGhostMembersTx(ctx, tx, b, right); err != nil {
+		return err
 	}
 
 	clusters := make(map[int64]int64, len(original))

@@ -276,6 +276,36 @@ func TestBeeperGhostLinksConflicts(t *testing.T) {
 	}
 }
 
+func TestBeeperGhostLinksGeneratedPeerConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		kind  store.ContactAddressKind
+		value string
+	}{
+		{store.ContactAddressEmail, "shared@example.test"},
+		{store.ContactAddressPhone, "+12025550123"},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			s, a, b := twitterGhosts(t)
+			for i, ghost := range []ghostFixture{a, b} {
+				peer, err := s.EnsureParticipantByIdentifier("example", fmt.Sprintf("peer-%d", i), "Peer")
+				require.NoError(t, err)
+				_, err = s.LinkParticipants(ghost.id, peer)
+				require.NoError(t, err)
+				result, err := s.RecordContactObservationContext(t.Context(), peer, store.ParticipantContactObservationInput{
+					AddressKind: tc.kind, OriginalValue: tc.value,
+					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+				})
+				require.NoError(t, err)
+				require.Equal(t, i == 1, result.Conflicting)
+			}
+			preview := ghostPreview(t, s)
+			require.Len(t, preview.Clusters, 1)
+			assert.Equal(t, "declined", preview.Clusters[0].Conflict)
+			assert.Zero(t, preview.Links)
+		})
+	}
+}
+
 func TestBeeperGhostLinksUndoPreservesLaterDecisions(t *testing.T) {
 	for _, action := range []string{"confirm", "accept", "promote", "merge", "unlink", "replace", "reconnect", "reinsert"} {
 		t.Run(action, func(t *testing.T) {

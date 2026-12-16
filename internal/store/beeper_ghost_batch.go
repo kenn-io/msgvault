@@ -235,9 +235,9 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	return err
 }
 
-// Manual unlink preserves assignments. Once a resulting component has no
-// batch links, later batches must treat those assignments as independent.
-func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, component map[int64]struct{}) error {
+// Manual unlink preserves the endpoint's assignment. If no batch link
+// remains on this side of the split, all its assignments are independent.
+func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, endpoint int64, component map[int64]struct{}) error {
 	ids := slices.Sorted(maps.Keys(component))
 	var pending bool
 	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT 1 FROM participant_links l
@@ -246,8 +246,11 @@ func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, component m
 		pending = true
 		return nil
 	})
-	if err != nil || pending {
+	if err != nil {
 		return err
+	}
+	if pending {
+		ids = []int64{endpoint}
 	}
 	return execInChunksContext(ctx, tx, ids, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)")
 }
@@ -268,12 +271,10 @@ func (s *Store) retireRejectedGhostMembersTx(ctx context.Context, tx *loggedTx, 
 	if _, joined := left[before.RightID]; joined {
 		return nil
 	}
-	for _, component := range []map[int64]struct{}{left, componentOf(before.RightID, edges)} {
-		if err := retireUnlinkedGhostMembersTx(ctx, tx, component); err != nil {
-			return err
-		}
+	if err := retireUnlinkedGhostMembersTx(ctx, tx, before.LeftID, left); err != nil {
+		return err
 	}
-	return nil
+	return retireUnlinkedGhostMembersTx(ctx, tx, before.RightID, componentOf(before.RightID, edges))
 }
 
 func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split map[int64]bool, dryRun bool) error {
