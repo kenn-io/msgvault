@@ -242,7 +242,7 @@ it('shows the handshake failure and security guidance when adding an IMAP mailbo
   const client = createAPIClient(async input => {
     const request = input as Request;
     if (new URL(request.url).pathname === '/api/v1/cli/run') {
-      const stderr = "Error: connect to IMAP: tls: first record does not look like a TLS handshake\nhint: Check that the Security choice and port match your mail server's settings\n";
+      const stderr = "Error: connect to IMAP: tls: first record does not look like a TLS handshake\nhint: check that the Security choice and port match your mail server's settings\n";
       return new Response(`${JSON.stringify({ type: 'stderr', data: stderr })}\n${JSON.stringify({ type: 'error', error: 'exit status 1' })}\n`);
     }
     return fake.client.fetch(input);
@@ -252,7 +252,7 @@ it('shows the handshake failure and security guidance when adding an IMAP mailbo
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain('first record does not look like a TLS handshake');
-  expect(alert.textContent).toContain("Check that the Security choice and port match your mail server's settings");
+  expect(alert.textContent).toContain("check that the Security choice and port match your mail server's settings");
   expect(fake.posts('/imports')).toHaveLength(0);
 });
 

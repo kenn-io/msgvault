@@ -100,7 +100,7 @@ Examples:
 				}
 				if recordErr, ok := errors.AsType[tls.RecordHeaderError](err); imapCfg.TLS && ok && recordErr.Conn != nil {
 					return withHint(fmt.Errorf("connection test failed: %w", err),
-						"Check that the Security choice and port match your mail server's settings")
+						"check that the Security choice and port match your mail server's settings")
 				}
 				return fmt.Errorf("connection test failed: %w", err)
 			}
