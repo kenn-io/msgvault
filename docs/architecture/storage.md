@@ -157,8 +157,8 @@ and the replacement time whenever a write changes the decoded raw bytes.
 Changing only the format or compression adds no history. Each replacement
 keeps a copy, even if the message reverts to an earlier version. There is no
 retention cap. A bulk format conversion that changes the bytes keeps one
-copy per converted message. Subset copies include history for selected
-messages, and purging a message removes its history.
+copy per converted message. `create-subset` copies only the current raw
+payload for each selected message. Purging a message removes its history.
 
 The archive starts recording history after upgrade. It cannot recover bytes
 overwritten before then. `show-message` and `GET /api/v1/messages/{id}` list

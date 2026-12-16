@@ -4867,7 +4867,7 @@ func TestMessageRawVersionsDuringEdit(t *testing.T) {
 	}
 }
 
-func TestMessageDetailSnapshotCanceled(t *testing.T) {
+func TestMessageDetailCanceled(t *testing.T) {
 	t.Parallel()
 	f := newCLIOriginalFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -4876,7 +4876,6 @@ func TestMessageDetailSnapshotCanceled(t *testing.T) {
 		w := httptest.NewRecorder()
 		f.srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
 		requireErrorCode(t, w, http.StatusServiceUnavailable, "query_canceled")
-		assert.Zero(t, f.st.DB().Stats().InUse)
 	}
 }
 

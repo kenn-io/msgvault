@@ -969,7 +969,7 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("copy message_raw: %w", err)
 	}
 
-	for _, table := range []string{"message_raw_history", "email_link_keys", "import_message_links"} {
+	for _, table := range []string{"email_link_keys", "import_message_links"} {
 		present, err := sourceTableExists(ctx, tx, table)
 		if err != nil {
 			return nil, fmt.Errorf("check %s: %w", table, err)

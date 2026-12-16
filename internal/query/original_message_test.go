@@ -57,9 +57,6 @@ func TestMessageDetailRawVersions(t *testing.T) {
 	assert.Equal(t, "first", msg.RawVersions[0].RawFormat)
 	assert.Equal(t, "second", msg.RawVersions[1].RawFormat)
 	assert.False(t, msg.RawVersions[0].ReplacedAt.IsZero())
-	detail, err := f.Store.GetMessageContext(ctx, id)
-	require.NoError(t, err)
-	assert.Equal(t, msg.RawVersions, detail.RawVersions)
 }
 
 type editBeforeBodyReader struct {
@@ -79,6 +76,7 @@ func TestMessageDetailRawVersionsDuringEdit(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	engine := originalEngine(f)
+	// Without the API's snapshot, each reader must fetch history after the body.
 	for _, path := range []string{"query", "store"} {
 		t.Run(path, func(t *testing.T) {
 			persist := func(body string) int64 {

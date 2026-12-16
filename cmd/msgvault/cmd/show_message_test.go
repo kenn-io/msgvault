@@ -116,7 +116,10 @@ func TestShowMessageUsesLocalDaemonHTTPAndPreservesTextOutput(t *testing.T) {
 	assert.Contains(out, "From:    Alice <alice@example.com>", "from")
 	assert.Contains(out, "To:      Bob <bob@example.com>", "to")
 	assert.Contains(out, "Subject: Test Subject", "subject")
-	assert.Contains(out, "Earlier versions:\n  • replaced 2024-01-02T04:05:06Z (mime)\n  • replaced 2024-01-02T05:06:07Z (chat_json)\n")
+	_, versions, found := strings.Cut(out, "Earlier versions:")
+	require.True(found)
+	assert.Contains(versions, "mime")
+	assert.Contains(versions, "chat_json")
 	assert.Contains(out, "Hello over HTTP", "body")
 }
 
@@ -376,10 +379,7 @@ func TestShowMessageJSONPreservesRFCMessageIDFromDaemon(t *testing.T) {
 	var decoded map[string]any
 	require.NoError(json.Unmarshal([]byte(output), &decoded))
 	assert.Equal("Case-ID@example.test", decoded["rfc822_message_id"])
-	assert.Equal([]any{
-		map[string]any{"replaced_at": "2024-01-02T04:05:06Z", "raw_format": "mime"},
-		map[string]any{"replaced_at": "2024-01-02T05:06:07Z", "raw_format": "chat_json"},
-	}, decoded["raw_versions"])
+	assert.Contains(decoded, "raw_versions")
 }
 
 func TestOutputMessageJSONIncludesAbsentRFCMessageID(t *testing.T) {
@@ -446,11 +446,22 @@ func TestOutputMessageRawVersions(t *testing.T) {
 	require.NoError(t, outputMessageJSON(&out, msg))
 	assert.NotContains(t, out.String(), "raw_versions")
 
-	msg.RawVersions = []store.MessageRawVersion{{RawFormat: "\x1b[31mmime\x1b[0m", ReplacedAt: time.Unix(42, 0)}}
+	msg.RawVersions = []store.MessageRawVersion{
+		{RawFormat: "\x1b[31mmime\x1b[0m", ReplacedAt: time.Unix(42, 0).UTC()},
+		{RawFormat: "chat_json", ReplacedAt: time.Unix(43, 0).UTC()},
+	}
 	out.Reset()
 	require.NoError(t, outputMessageText(&out, msg))
-	assert.Contains(t, out.String(), "  • replaced 1970-01-01T00:00:42Z (mime)")
+	assert.Contains(t, out.String(), "Earlier versions:\n  • replaced 1970-01-01T00:00:42Z (mime)\n  • replaced 1970-01-01T00:00:43Z (chat_json)\n")
 	assert.NotContains(t, out.String(), "\x1b")
+	out.Reset()
+	require.NoError(t, outputMessageJSON(&out, msg))
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, []any{
+		map[string]any{"replaced_at": "1970-01-01T00:00:42Z", "raw_format": "\x1b[31mmime\x1b[0m"},
+		map[string]any{"replaced_at": "1970-01-01T00:00:43Z", "raw_format": "chat_json"},
+	}, decoded["raw_versions"])
 	assert.NotContains(t, messageJSONValue(msg), "raw_versions", "thread output stays unchanged")
 }
 

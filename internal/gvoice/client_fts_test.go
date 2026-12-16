@@ -74,10 +74,15 @@ func TestImportRawHistoryFailure(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	write("")
 	require.Equal(t, 3, importVoice(t, st, voice, "").MessagesImported)
+	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{}, 3)
+	require.NoError(t, err)
+	before, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	require.Len(t, before, 3)
 
 	// Change the raw HTML without changing the identities of the two texts or call.
 	write("<!-- edited -->")
-	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE message_raw_history`)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE message_raw_history`)
 	require.NoError(t, err)
 	var logs bytes.Buffer
 	client := newVoiceClient(t, voice, "", WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -86,6 +91,9 @@ func TestImportRawHistoryFailure(t *testing.T) {
 	assert.Zero(t, summary.MessagesImported)
 	assert.Equal(t, 3, summary.Skipped)
 	assert.Contains(t, logs.String(), "archive previous raw payload")
+	after, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 func TestImportFTSFailureContinues(t *testing.T) {
