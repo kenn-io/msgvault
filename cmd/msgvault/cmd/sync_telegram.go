@@ -150,6 +150,9 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, fl
 			case summary.Paused != nil:
 				anyPaused = true
 				_, _ = fmt.Fprintf(out, "Paused: %v. %s\n", summary.Paused, resume)
+				if cfg.Telegram.MediaEnabled() && !flags.noMedia {
+					_, _ = fmt.Fprintln(out, "Media of the stopped page is not downloaded.")
+				}
 			case summary.LimitReached:
 				anyPaused = true
 				_, _ = fmt.Fprintf(out, "Paused at --limit. %s\n", resume)

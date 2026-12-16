@@ -67,8 +67,10 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 		flags   telegramSyncFlags
 		summary telegramsync.SyncSummary
 		want    string
+		media   bool
 	}{
 		{name: "no flags", summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\n"},
+		{name: "media", media: true, summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\nMedia of the stopped page is not downloaded.\n"},
 		{name: "account and limit", flags: telegramSyncFlags{account: "user42", limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Paused at --limit. Run msgvault sync-telegram --account user42 --limit 5 to continue.\n"},
 		{name: "date", flags: telegramSyncFlags{after: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Run msgvault sync-telegram --after 2026-11-01 --limit 5 to continue.\n"},
 		{name: "time", flags: telegramSyncFlags{after: time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)}, summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram --after 2026-11-01T09:30:00Z to continue.\n"},
@@ -77,6 +79,7 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, s := newAddTelegramTestConfig(t)
+			cfg.Telegram.Media = &tt.media
 			_, err := s.GetOrCreateSource(telegramsync.SourceType, "user42")
 			require.NoError(t, err)
 			syncer := func(context.Context, string, int64, *store.Store, int64, telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
@@ -89,6 +92,9 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, paused)
 			assert.Contains(t, out.String(), tt.want)
+			if !tt.media {
+				assert.NotContains(t, out.String(), "Media of the stopped page")
+			}
 		})
 	}
 
