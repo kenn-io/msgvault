@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Timeline now shows an accepted date example when an Around entry has an unsupported format.
+- Timeline's Around view now picks its date from a calendar or typed text like `Dec 15`, and the CLI and API name an accepted date format when an `around` value isn't one.
