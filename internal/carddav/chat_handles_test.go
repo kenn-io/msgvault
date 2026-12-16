@@ -253,6 +253,46 @@ func TestChatHandlePublishedConflictCreateRetry(t *testing.T) {
 	assert.True(t, current.Desired)
 }
 
+func TestChatHandleKeepRemoteAfterUnpublishAcceptsNextRemoteEdit(t *testing.T) {
+	ctx := t.Context()
+	fixture := &conflictMutationServer{delete412: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, book := seededMutationServiceForServer(t, server)
+	linkTelegramHandle(t, st, personID)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{
+		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+	}))
+	require.NoError(t, service.PublishPerson(ctx, personID))
+
+	fixture.mu.Lock()
+	first := strings.Replace(string(fixture.body), "END:VCARD", "NOTE:first\r\nEND:VCARD", 1)
+	fixture.body, fixture.etag = []byte(first), `"first"`
+	fixture.mu.Unlock()
+	require.Contains(t, first, "type=telegram:alice")
+	var conflict *ConflictError
+	require.ErrorAs(t, service.UnpublishPerson(ctx, personID), &conflict)
+	require.NoError(t, service.ResolveConflict(ctx, conflict.ID, ResolutionKeepRemote))
+	pub, err := st.GetCardDAVPublicationContext(ctx, personID)
+	require.NoError(t, err)
+	require.True(t, pub.Desired)
+
+	// The address book changes again before publication reconciliation.
+	fixture.mu.Lock()
+	fixture.body = []byte(strings.Replace(first, "NOTE:first", "NOTE:second", 1))
+	fixture.etag = `"second"`
+	fixture.mu.Unlock()
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, conflicts)
+	resource, err := st.GetCardDAVResourceContext(ctx, book.ID, pub.Href)
+	require.NoError(t, err)
+	assert.Contains(t, string(resource.RemoteBody), "NOTE:second")
+	assert.Contains(t, string(resource.RemoteBody), "type=telegram:alice")
+}
+
 func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 	ctx := t.Context()
 	fixture := &mutationFixture{body: conflictCard("alice", "Alice Example"), etag: `"base"`, exactGet: true}

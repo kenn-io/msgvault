@@ -1403,13 +1403,8 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 					return fmt.Errorf("accept remote ownership of cleared imported display name: %w", err)
 				}
 			}
-			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote, &cardDAVParticipantHolders{})
-			if err != nil {
-				return err
-			}
-			if !changed {
-				return ErrCardDAVConflictStale
-			}
+			// Restore publishing before applyCardDAVResourceTx hashes the local
+			// projection so it includes the book's enabled chat handles.
 			if publicationPersonID != nil {
 				if _, err := tx.ExecContext(ctx, `UPDATE carddav_publications SET
 					desired = TRUE, pending_operation = NULL, outgoing_body = NULL,
@@ -1423,6 +1418,13 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 					*publicationPersonID, conflict.AddressBookID, conflict.Href); err != nil {
 					return fmt.Errorf("retain CardDAV remote publication choice: %w", err)
 				}
+			}
+			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote, &cardDAVParticipantHolders{})
+			if err != nil {
+				return err
+			}
+			if !changed {
+				return ErrCardDAVConflictStale
 			}
 		}
 		resolved, err = s.resolveCardDAVConflictAuditTx(ctx, tx, s.dialect, conflict.ID,
