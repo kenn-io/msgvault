@@ -8,6 +8,14 @@ import (
 	"slices"
 )
 
+const conversationGroupingRevisionKey = "conversation_grouping_revision"
+
+// ConversationGroupingRevision reads the navigation revision from a live
+// SQLite archive or the cache builder's pinned SQLite snapshot.
+func ConversationGroupingRevision(ctx context.Context, q contextRowQuerier) (int64, error) {
+	return readArchiveMetadataRevisionContext(ctx, q, conversationGroupingRevisionKey, "conversation grouping")
+}
+
 // BeeperReplacementPair names archive conversation IDs, never provider keys.
 type BeeperReplacementPair struct{ OldID, NewID int64 }
 
@@ -77,6 +85,15 @@ func (s *Store) BeeperReplacementsContext(ctx context.Context, req BeeperReplace
 		return report, err
 	}
 	defer func() { retErr = errors.Join(retErr, s.abandonSyncExecutionLock(req.SourceID, lock)) }()
+	// Cache readers and publishers hold the shared fence while checking
+	// navigation keys. Keep the link write and its revision inside it.
+	if !s.IsPostgreSQL() {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyExclusive)
+		if err != nil {
+			return report, err
+		}
+		defer release()
+	}
 	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		if err := lockSourceMaintenance(ctx, tx); err != nil {
 			return err
@@ -140,9 +157,11 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 			return err
 		}
 	}
-	// The conversation metadata and roster fingerprints include links, even
-	// for empty rooms. No message facts need to be exported again.
-	return nil
+	// Old Explore anchors may no longer belong to their cached conversation.
+	// Invalidate navigation without changing room policy or message facts.
+	_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES (?,'1')
+		ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationGroupingRevisionKey)
+	return err
 }
 
 func readReplacementRooms(ctx context.Context, tx *loggedTx, req BeeperReplacementRequest) (

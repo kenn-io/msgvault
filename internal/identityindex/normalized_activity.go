@@ -30,6 +30,14 @@ func OwnerCanonicalsSQL(owners, canon string) string {
 	JOIN %s c ON c.participant_id = o.participant_id`, owners, canon)
 }
 
+// ConversationRosterSQL unions eligible physical memberships once per
+// logical conversation. Both arguments are trusted cache relations.
+func ConversationRosterSQL(roster, conversations string) string {
+	return `(SELECT c.group_id::BIGINT AS conversation_id, cp.participant_id::BIGINT AS participant_id
+		FROM ` + roster + ` cp JOIN ` + conversations + ` c ON c.id = cp.conversation_id
+		WHERE c.group_visible GROUP BY 1, 2)`
+}
+
 // buildSparseRelationshipActivitySQL writes message facts once and keeps only
 // direct canonical edges beside them. Conversation membership stays in the
 // conversation_participants base dataset, where it is stored once per thread.

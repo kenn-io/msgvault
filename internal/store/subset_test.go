@@ -6356,4 +6356,10 @@ func TestBeeperReplacementSubset(t *testing.T) {
 	require.NoError(t, err)
 	_, err = CopySubset(ctx, path, filepath.Join(t.TempDir(), "future"), 2, false)
 	require.ErrorContains(t, err, "newer")
+	for _, value := range []string{"0", "-1", "bad"} {
+		_, err = src.DB().ExecContext(ctx, "UPDATE archive_metadata SET value=? WHERE key='schema_version'", value)
+		require.NoError(t, err)
+		_, err = CopySubset(ctx, path, filepath.Join(t.TempDir(), "invalid"), 2, false)
+		require.ErrorContains(t, err, "invalid archive schema version")
+	}
 }

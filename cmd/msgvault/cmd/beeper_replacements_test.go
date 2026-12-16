@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -35,6 +36,8 @@ func TestBeeperReplacementsMaintenance(t *testing.T) {
 	}{
 		{nil, false}, {[]string{"--pair=1=2"}, false}, {[]string{"--pair=1=2", "--yes=false"}, false},
 		{[]string{"--pair=1=2", "--yes"}, true}, {[]string{"--pair=1=2", "--undo", "--yes=true"}, true},
+		{[]string{"--pair=1=2", "--yes=1"}, true}, {[]string{"--pair=1=2", "--yes=TRUE"}, true},
+		{[]string{"--pair=1=2", "--yes", "--yes=0"}, false}, {[]string{"--", "--yes"}, false},
 	} {
 		args := append([]string{"sync-beeper", "replacements", "--source-id=7"}, tc.args...)
 		assert.False(t, manualSyncCLICommand(args))
@@ -67,6 +70,71 @@ func TestBeeperReplacementsCLI(t *testing.T) {
 	assert.Contains(t, run(), "empty")
 }
 
+func TestBeeperReplacementDuringAppend(t *testing.T) {
+	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			ctx := t.Context()
+			cfg, st := policyCacheFixture(t)
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "cold-room", "full"))
+			_, err := buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(ctx, `INSERT INTO messages
+				(id,source_id,source_message_id,conversation_id,message_type,sent_at,sender_id)
+				VALUES(3,1,'new',2,'beeper','2025-01-01 00:00:00',1)`)
+			require.NoError(t, err)
+			plan := cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir())
+			require.True(t, plan.HasNew)
+			require.False(t, plan.FullRebuild)
+			_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+				SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 2}},
+			})
+			require.NoError(t, err)
+			result, err := buildCacheImpl(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), plan.FullRebuild, false)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, result.StagedCount)
+			cached, err := openDaemonDuckDBEngine(ctx, cfg, st)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, cached.Close()) })
+			person, err := cached.GetPerson(ctx, 1, query.Context{}, nil)
+			require.NoError(t, err)
+			require.NotNil(t, person)
+			assert.EqualValues(t, 1, person.ActivityCount)
+			assert.False(t, cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
+		})
+	}
+}
+
+func TestBeeperReplacementDuringPublication(t *testing.T) {
+	ctx := t.Context()
+	cfg, st := policyCacheFixture(t)
+	_, err := buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.NoError(t, err)
+	req := store.BeeperReplacementRequest{
+		SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 2, NewID: 1}},
+	}
+	t.Cleanup(func() { buildCacheBeforeStateWriteHook = nil })
+	buildCacheBeforeStateWriteHook = func() {
+		_, err := st.BeeperReplacementsContext(ctx, req)
+		require.NoError(t, err)
+	}
+	_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.ErrorContains(t, err, "conversation grouping changed")
+	buildCacheBeforeStateWriteHook = nil
+
+	// Undo restores the original fingerprints, but the serving check must
+	// reject the old revision until the builder acknowledges the snapshot.
+	req.Undo = true
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.NoError(t, err)
+	stale, err := cacheNeedsBuildForServing(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+	require.NoError(t, err)
+	assert.False(t, stale.HasUsablePublication)
+	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
+	require.NoError(t, err)
+	assert.False(t, cacheNeedsBuild(cfg.DatabaseDSN(), cfg.AnalyticsDir()).NeedsBuild)
+}
+
 func TestBeeperReplacementCache(t *testing.T) {
 	ctx := t.Context()
 	cfg, st := policyCacheFixture(t)
@@ -78,7 +146,7 @@ func TestBeeperReplacementCache(t *testing.T) {
  INSERT INTO participants(id,email_address,display_name,domain) VALUES(3,'member@example.test','First Room','example.test');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type) VALUES(3,1,'from'),(4,1,'from'),(1,3,'to');
  UPDATE message_recipients SET email_address='member@example.test' WHERE participant_id=3;
- INSERT INTO conversation_participants(conversation_id, participant_id) VALUES(1,3),(2,2);`)
+ INSERT INTO conversation_participants(conversation_id, participant_id) VALUES(1,3),(2,2),(3,1);`)
 	require.NoError(t, err)
 	for _, key := range []string{"new", "other"} {
 		require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, key, "full"))
@@ -94,7 +162,7 @@ func TestBeeperReplacementCache(t *testing.T) {
 	refresh, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
 	require.NoError(t, err)
 	assert.True(t, refresh.IdentityOnly)
-	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
+	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil, query.DuckDBOptions{PolicyStore: st})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, cached.Close()) })
 	live := query.NewSQLiteEngine(st.DB())
@@ -221,23 +289,43 @@ func TestBeeperReplacementCache(t *testing.T) {
 	require.NotNil(t, file)
 	assert.EqualValues(t, 1, file.ConversationID)
 	assert.EqualValues(t, 3, file.EntryConversationID)
-	files, err := cached.SearchFiles(ctx, query.FileSearchRequest{Person: &query.PersonFileScope{
-		ParticipantIDs: []int64{3}, Directions: []query.PersonFileDirection{query.PersonFileGroup},
-	}})
-	require.NoError(t, err)
-	if assert.Len(t, files.Files, 1) {
+	// The sender belongs to the successor roster only. Its membership
+	// cannot establish a group role on the predecessor's attachment.
+	for _, id := range []int64{1, 3} {
+		scope := &query.PersonFileScope{ParticipantIDs: []int64{id}, Directions: []query.PersonFileDirection{query.PersonFileGroup}}
+		files, err := cached.SearchFiles(ctx, query.FileSearchRequest{Person: scope})
+		require.NoError(t, err)
+		names, err := st.FilenameSuggestionRowsContext(ctx, []int64{1}, store.FilenameSuggestionScope{Person: scope})
+		require.NoError(t, err)
+		// Visual search applies this predicate before ranking attachments.
+		predicate, args := personscope.MessagePredicate(*scope, "m", "c")
+		var visualMatch bool
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+			WHERE m.id = 1 AND (`+predicate+`))`, args...).Scan(&visualMatch))
+		assert.Equal(t, visualMatch, len(files.Files) > 0)
+		if id == 1 {
+			assert.Empty(t, files.Files)
+			assert.Empty(t, names)
+			continue
+		}
+		require.Len(t, files.Files, 1)
+		require.Len(t, names, 1)
 		assert.Equal(t, "source:1:conversation:3", files.Files[0].EntryKey)
+		assert.Equal(t, names[0].PersonProvenance.Roles, files.Files[0].PersonProvenance.Roles)
 	}
 	_, linked, err := live.ListConversationMessagesSnapshot(ctx, 3, query.TextFilter{})
 	require.NoError(t, err)
 	req.Undo = true
 	_, err = st.BeeperReplacementsContext(ctx, req)
 	require.NoError(t, err)
+	_, err = cached.Explore(ctx, query.ExploreRequest{})
+	require.ErrorIs(t, err, query.ErrCacheUnavailable)
 	rows, split, err := live.ListConversationMessagesSnapshot(ctx, 3, query.TextFilter{})
 	require.NoError(t, err)
 	assert.NotEqual(t, linked, split)
 	assert.Len(t, rows, 1)
-	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
+	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
 	require.NoError(t, err)
 	chats, err := cached.ListConversations(ctx, query.TextFilter{})
 	require.NoError(t, err)
@@ -258,11 +346,7 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}, {OldID: 3, NewID: 2}}})
 	require.NoError(t, err)
-	later := func() time.Time { return time.Now().Add(2 * time.Hour) }
-	deferred, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
-	require.NoError(t, err)
-	assert.True(t, deferred.Skipped)
-	refreshed, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, later)
+	refreshed, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
 	require.NoError(t, err)
 	assert.True(t, refreshed.IdentityOnly)
 	assert.False(t, refreshed.Skipped)

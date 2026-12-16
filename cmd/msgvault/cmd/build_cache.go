@@ -1361,6 +1361,10 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, err
 	}
+	groupingRevision, err := store.ConversationGroupingRevision(ctx, sourceSnapshot)
+	if err != nil {
+		return nil, err
+	}
 	// If only pure conversation policy transitions occurred between reading
 	// identityStore and pinning sourceSnapshot, advance our baseline pair to
 	// match sourceSnapshot so the build already accounts for those transitions.
@@ -1638,7 +1642,10 @@ func buildCacheLockedAttempt(
 		if err != nil {
 			return nil, fmt.Errorf("fingerprint covered unsent messages: %w", err)
 		}
-		repairActivity = repairActivity || coveredFingerprint != previousState.UnsentFingerprint
+		// A link committed since append planning changes the grouping key
+		// baked into retained activity shards, even with an empty roster.
+		repairActivity = repairActivity || coveredFingerprint != previousState.UnsentFingerprint ||
+			groupingRevision != previousState.ConversationGroupingRevision
 	}
 
 	// Every COPY targets a same-filesystem sibling staging directory. Live
@@ -1906,6 +1913,7 @@ func buildCacheLockedAttempt(
 	// that occurs during or after the build is detected as stale.
 	state := syncState{
 		ConversationPolicyRevision:          conversationPolicyRevision,
+		ConversationGroupingRevision:        groupingRevision,
 		ArchivedMessageCount:                expectedTotalCount,
 		LastMessageID:                       maxID,
 		LastSyncAt:                          cacheWatermark,

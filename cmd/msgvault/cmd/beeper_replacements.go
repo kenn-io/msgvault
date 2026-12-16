@@ -41,7 +41,7 @@ Messages stay in their original rooms. No copies are hidden.`,
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			// Only the link table changes. No provider or policy initialization.
+			// Link maintenance needs no provider or policy initialization.
 			st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
 			if err != nil {
 				return err
@@ -85,7 +85,7 @@ func writeBeeperReplacements(w io.Writer, report store.BeeperReplacementReport, 
 	for _, conflict := range report.Conflicts {
 		fmt.Fprintf(&out, "  %s\n", conflict)
 	}
-	out.WriteString("0 copies hidden (no provider message ID archived)\n")
+	fmt.Fprintf(&out, "%d copies hidden (no provider message ID archived)\n", report.CopiesHidden)
 	_, err := io.WriteString(w, out.String())
 	return err
 }

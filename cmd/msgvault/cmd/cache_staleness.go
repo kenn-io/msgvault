@@ -43,7 +43,7 @@ type cacheStaleness struct {
 	// watermark. The index-only refresh can rebuild relationship_activity and
 	// its compact datasets without rewriting message facts.
 	HasConversationParticipantDrift bool
-	// HasConversationTypeDrift signals conversation_type or title changed for
+	// HasConversationTypeDrift signals a type, title or grouping change for
 	// a conversation already represented by the committed message watermark.
 	// This metadata is baked into committed relationship_activity rows (and
 	// the replaceable conversations base dataset), so like membership drift it
@@ -543,6 +543,15 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		result.FullRebuild = true
 		result.HasUsablePublication = false
 		reasons = append(reasons, "conversation policy changed")
+	}
+	grouping, err := store.ConversationGroupingRevision(ctx, db.DB())
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot verify conversation grouping revision")
+	}
+	if grouping != state.ConversationGroupingRevision {
+		result.HasConversationTypeDrift = true
+		result.HasUsablePublication = false
+		reasons = append(reasons, "conversation grouping changed")
 	}
 	accountIdentityRevision, err := db.AccountIdentityRevisionContext(ctx)
 	if err != nil {

@@ -433,9 +433,8 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("check archive metadata schema: %w", err)
 	}
 	if hasArchiveMetadata {
-		var version int
-		err := tx.QueryRowContext(ctx, "SELECT value FROM src.archive_metadata WHERE key='schema_version'").Scan(&version)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		version, err := readSchemaVersion(tx.QueryRowContext(ctx, "SELECT value FROM src.archive_metadata WHERE key='schema_version'"))
+		if err != nil {
 			return nil, fmt.Errorf("read source schema version: %w", err)
 		}
 		if version > SchemaVersion {

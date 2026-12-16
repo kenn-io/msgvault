@@ -85,10 +85,10 @@ func FingerprintConversationMetadata(rows FingerprintRows) (string, error) {
 		if err := rows.Scan(&conversationID, &conversationType, &title, &groupID, &visible); err != nil {
 			return fmt.Errorf("scan conversation metadata fingerprint: %w", err)
 		}
-		if conversationID < 0 {
+		if conversationID < 0 || groupID < 0 {
 			return fmt.Errorf(
-				"fingerprint conversation metadata: negative ID %d",
-				conversationID,
+				"fingerprint conversation metadata: negative IDs (%d, %d)",
+				conversationID, groupID,
 			)
 		}
 		if !utf8.ValidString(conversationType) {

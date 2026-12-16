@@ -402,7 +402,7 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 		},
 		{
 			def: viewDef{
-				name:        datasetConversationParticipants,
+				name:        "physical_conversation_participants",
 				pathPattern: tablePath(datasetConversationParticipants),
 				replaceCols: []string{
 					"CAST(conversation_id AS BIGINT) AS conversation_id",
@@ -452,6 +452,10 @@ func createBaseViews(ctx context.Context, db *sql.DB, analyticsDir string, optCo
 			return fmt.Errorf("create view %s: %w", d.def.name, err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, "CREATE OR REPLACE VIEW conversation_participants AS "+
+		identityindex.ConversationRosterSQL("physical_conversation_participants", datasetConversations)); err != nil {
+		return fmt.Errorf("create conversation roster view: %w", err)
+	}
 	return nil
 }
 
@@ -482,7 +486,7 @@ func createRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDi
 		}
 		relation := identityindex.ExpandedActivityRelation(
 			parquet(identityindex.DatasetActivity, true),
-			parquet(datasetConversationParticipants, false),
+			identityindex.ConversationRosterSQL(parquet(datasetConversationParticipants, false), parquet(datasetConversations, false)),
 			parquet(datasetParticipants, false),
 			parquet(datasetParticipantClusters, false),
 			parquet(datasetOwnerParticipants, false),

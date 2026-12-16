@@ -72,7 +72,7 @@ func (b builder) buildExploreGroupTotalsSQL() string {
 	}
 	activity := readParquetRelation(activityPaths, true)
 	prefix := `WITH participants AS (SELECT * FROM ` + stats.participants + `),
-conversation_participants AS (SELECT * FROM ` + base("conversation_participants") + `),
+conversation_participants AS ` + conversationRoster(b.base) + `,
 attachment_totals AS (SELECT message_id, COALESCE(SUM(TRY_CAST(size AS BIGINT)), 0) AS attachment_size FROM ` + stats.attachments + ` GROUP BY message_id),
 classified AS (
  SELECT m.id AS message_id, m.source_id, COALESCE(c.group_id, TRY_CAST(m.conversation_id AS BIGINT)) AS conversation_id, m.sent_at AS occurred_at,
@@ -118,7 +118,7 @@ func (b builder) buildDomainMembersSQL() string {
 	senderDomain := "lower(" + RelaySenderDomainExpr(relay, "p.domain") + ")"
 	return `WITH roster_domains AS (
  SELECT COALESCE(p.domain, '') AS domain, cp.conversation_id
- FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ FROM ` + conversationRoster(b.base) + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
  GROUP BY domain, cp.conversation_id
 ), activity_domains AS (
  SELECT participant_domain AS domain, conversation_id FROM ` + activity + ` WHERE is_direct

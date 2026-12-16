@@ -30,8 +30,12 @@ func (s *Store) SchemaVersionContext(ctx context.Context) (int, error) {
 	if !exists {
 		return 0, nil
 	}
+	return readSchemaVersion(s.db.QueryRowContext(ctx, "SELECT value FROM archive_metadata WHERE key = 'schema_version'"))
+}
+
+func readSchemaVersion(row *sql.Row) (int, error) {
 	var value string
-	err := s.db.QueryRowContext(ctx, "SELECT value FROM archive_metadata WHERE key = 'schema_version'").Scan(&value)
+	err := row.Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

@@ -319,10 +319,17 @@ func (b builder) expandedActivity(paths []string) string {
 func (b builder) expandSparseActivity(sparse string) string {
 	return buildActivityRelation(
 		sparse,
-		readParquetRelation([]string{b.base("conversation_participants")}, false),
+		conversationRoster(b.base),
 		readParquetRelation([]string{b.base("participants")}, false),
 		readParquetRelation([]string{b.base("participant_clusters")}, false),
 		readParquetRelation([]string{b.base("owner_participants")}, false),
+	)
+}
+
+func conversationRoster(path func(string) string) string {
+	return ConversationRosterSQL(
+		readParquetRelation([]string{path("conversation_participants")}, false),
+		readParquetRelation([]string{path("conversations")}, false),
 	)
 }
 

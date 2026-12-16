@@ -82,8 +82,15 @@ func manualSyncCLICommand(args []string) bool {
 
 // Link maintenance changes conversation metadata and rosters only.
 func beeperReplacementWriteCLICommand(args []string) bool {
-	return len(args) >= 2 && args[0] == "sync-beeper" && args[1] == "replacements" &&
-		(slices.Contains(args, "--yes") || slices.Contains(args, "--yes=true"))
+	if len(args) < 2 || args[0] != "sync-beeper" || args[1] != "replacements" {
+		return false
+	}
+	flags := newSyncBeeperReplacementsCmd().Flags()
+	if err := flags.Parse(args[2:]); err != nil {
+		return false
+	}
+	apply, _ := flags.GetBool("yes")
+	return apply
 }
 
 // commentWriteCLICommand reports a comment command that can change messages

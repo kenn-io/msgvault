@@ -110,7 +110,7 @@ func TestBeeperReplacementChain(t *testing.T) {
 	for _, merge := range []store.MergeSourcesRequest{{FromSourceID: src, IntoSourceID: other, DryRun: true}, {FromSourceID: other, IntoSourceID: src}} {
 		_, err := st.MergeSourcesContext(ctx, merge)
 		require.ErrorIs(t, err, store.ErrSourceMergeInvalid)
-		assert.ErrorContains(t, err, "--undo")
+		require.ErrorContains(t, err, "--undo")
 	}
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, src, "second", conversationpolicy.Cold))
 	window(b, mb, 1)
@@ -134,6 +134,9 @@ func TestBeeperReplacementChain(t *testing.T) {
 	run, err := st.StartSyncContext(ctx, src, "beeper")
 	require.NoError(t, err)
 	req.Undo = false
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.ErrorIs(t, err, store.ErrSyncAlreadyRunning)
+	req.Apply = false
 	_, err = st.BeeperReplacementsContext(ctx, req)
 	require.ErrorIs(t, err, store.ErrSyncAlreadyRunning)
 	require.NoError(t, st.FailSyncContext(ctx, run, "test"))

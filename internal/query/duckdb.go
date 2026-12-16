@@ -557,7 +557,11 @@ func (e *DuckDBEngine) validateLiveConversationPolicy(ctx context.Context) error
 	if err != nil {
 		return err
 	}
-	if state.ConversationPolicyRevision != live {
+	grouping, err := store.ConversationGroupingRevision(ctx, e.policyStore.DB())
+	if err != nil {
+		return err
+	}
+	if state.ConversationPolicyRevision != live || state.ConversationGroupingRevision != grouping {
 		return &CacheUnavailableError{Readiness: CacheDrifted}
 	}
 	return nil
@@ -1002,12 +1006,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		conv AS (
 			%s
 		),
-		cp AS (
-			SELECT
-				CAST(conversation_id AS BIGINT) AS conversation_id,
-				CAST(participant_id AS BIGINT) AS participant_id
-			FROM read_parquet('%s')
-		)
+		cp AS %s
 		`, msgCTE,
 		e.parquetPath("message_recipients"),
 		pCTE,
@@ -1016,7 +1015,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		e.parquetPath("attachments"),
 		srcCTE,
 		convCTE,
-		e.parquetPath(datasetConversationParticipants))
+		identityindex.ConversationRosterSQL("read_parquet('"+e.parquetPath(datasetConversationParticipants)+"')", "conv"))
 }
 
 // duckDBMessageTypeCondition builds a message_type predicate for the parquet
