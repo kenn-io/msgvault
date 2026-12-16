@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -23,6 +24,48 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestNewClientImportsEscapedChatDBWithoutWAL(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `
+		PRAGMA journal_mode=DELETE;
+		INSERT INTO message (date, text, is_from_me) VALUES (700000000, 'hello', 1);
+		INSERT INTO chat VALUES ('any;-;synthetic', '', 'peer@example.test');
+		INSERT INTO chat_message_join VALUES (1, 1);
+		INSERT INTO chat_handle_join VALUES (1, 1)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	dir := filepath.Join(filepath.Dir(path), "Messages # %41")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	escaped := filepath.Join(dir, "chat.db")
+	require.NoError(t, os.Rename(path, escaped))
+
+	client, err := NewClient(t.Context(), escaped)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	var mode string
+	require.NoError(t, client.db.QueryRowContext(t.Context(), `PRAGMA journal_mode`).Scan(&mode))
+	assert.Equal(t, "delete", mode)
+
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.MessagesAdded)
+}
+
+func TestNewClientRejectsMissingChatTable(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `DROP TABLE chat_message_join`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	if client != nil {
+		t.Cleanup(func() { _ = client.Close() })
+	}
+	require.ErrorContains(t, err, "chat_message_join")
+	assert.Nil(t, client)
+}
 
 func TestResumeAfterChecksMessageIdentity(t *testing.T) {
 	for _, tc := range []struct {

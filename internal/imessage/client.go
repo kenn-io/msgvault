@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3" // SQLite driver (database/sql)
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -83,21 +83,13 @@ func WithImessageLogger(l *slog.Logger) ClientOption {
 
 // NewClient opens a read-only connection to an iMessage chat.db file.
 func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Client, error) {
-	dsn := fmt.Sprintf(
-		"file:%s?mode=ro&_journal_mode=WAL&_busy_timeout=5000",
-		dbPath,
-	)
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sqliteutil.OpenReadOnlyDatabase(ctx, dbPath,
+		"message", "handle", "chat", "chat_message_join", "chat_handle_join")
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return nil, fmt.Errorf("open chat.db: %w (check Full Disk Access permissions)", err)
+		}
 		return nil, fmt.Errorf("open chat.db: %w", err)
-	}
-
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf(
-			"connect to chat.db: %w (check Full Disk Access permissions)",
-			err,
-		)
 	}
 
 	c := &Client{

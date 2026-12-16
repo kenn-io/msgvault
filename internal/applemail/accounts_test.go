@@ -260,7 +260,7 @@ func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 
 func TestOpenAccountsDBRejectsWrites(t *testing.T) {
 	dbPath := createTestAccountsDB(t, nil)
-	db, err := openAccountsDB(dbPath)
+	db, err := openAccountsDB(t.Context(), dbPath)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 
