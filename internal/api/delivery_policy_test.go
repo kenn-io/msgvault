@@ -38,7 +38,8 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, deliveryPolicyTestStore{mockStore: &mockStore{}, policy: st}, nil, testLogger())
+	home := t.TempDir()
+	srv := NewServer(&config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Server: config.ServerConfig{APIPort: 8080}}, deliveryPolicyTestStore{mockStore: &mockStore{}, policy: st}, nil, testLogger())
 
 	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Alice"})
 	require.NoError(err)
@@ -92,6 +93,33 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 	require.Equal(http.StatusOK, res.Code)
 	require.NoError(json.Unmarshal(res.Body.Bytes(), &receipt))
 	assert.Equal(store.DeliveryDraftOnly, receipt.After.EffectivePolicy)
+
+	source, err := st.GetOrCreateSourceContext(ctx, "imap", "owner@example.test")
+	require.NoError(err)
+	for _, q := range []store.DeliveryPolicyQuery{{SourceID: source.ID}, {Domain: "example.test"}} {
+		res = post("/api/v1/people/delivery-policy/write", store.DeliveryPolicyWrite{
+			SourceID: q.SourceID, Domain: q.Domain, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Reason: "allow",
+		})
+		require.Equal(http.StatusOK, res.Code, res.Body.String())
+		var changed store.DeliveryPolicyReceipt
+		require.NoError(json.Unmarshal(res.Body.Bytes(), &changed))
+		require.NotNil(changed.Audit)
+		assert.Equal("owner", changed.Audit.Actor)
+		res = post("/api/v1/people/delivery-policy/read", q)
+		require.Equal(http.StatusOK, res.Code)
+		var got store.DeliveryPolicyState
+		require.NoError(json.Unmarshal(res.Body.Bytes(), &got))
+		assert.Equal(changed.After, got)
+		assert.Equal(q.SourceID, got.SourceID)
+		assert.Equal(q.Domain, got.Domain)
+		assert.Equal(store.DeliverySendAllowed, got.EffectivePolicy)
+	}
+	res = post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{SourceID: source.ID + 1})
+	assert.Equal(http.StatusNotFound, res.Code)
+	assert.Contains(res.Body.String(), "unknown_source")
+	res = post("/api/v1/people/delivery-policy/write", map[string]any{"expected_revision": 1, "reason": "missing", "policy": "send_allowed"})
+	assert.Equal(http.StatusBadRequest, res.Code)
+	assert.Contains(res.Body.String(), "invalid_policy")
 
 	// Unknown person returns 404.
 	res = post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{PersonUID: "missing"})

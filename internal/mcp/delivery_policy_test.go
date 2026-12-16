@@ -63,10 +63,17 @@ func TestDeliveryPolicyMCPSeparateOptInAndDelegation(t *testing.T) {
 
 func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {
 	for _, tc := range []struct {
-		name, tool, prefix string
-		args               map[string]any
-		wantClear          bool
+		name, tool, prefix, target string
+		args                       map[string]any
+		wantClear                  bool
 	}{
+		{
+			name: "set account", tool: ToolSetDeliveryPolicy, prefix: "Set delivery policy: ", target: `"source_id":42`,
+			args: map[string]any{"source_id": 42, "policy": "off", "expected_revision": 1, "reason": "pause"},
+		},
+		{name: "clear domain", tool: ToolClearDeliveryPolicy, prefix: "Clear delivery policy: ", target: `"domain":"example.test"`,
+			args: map[string]any{"domain": "example.test", "expected_revision": 3, "reason": "restore"}, wantClear: true,
+		},
 		{
 			name: "set address", tool: ToolSetDeliveryPolicy, prefix: "Set delivery policy: ",
 			args: map[string]any{
@@ -93,6 +100,9 @@ func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {
 			res := confirmedCallTool(t, opts, tc.tool, tc.args, false, func(message string) { prompt = message })
 			require.Equal(true, res["isError"])
 			assert.Zero(backend.writes)
+			if tc.target != "" {
+				assert.Contains(prompt, tc.target)
+			}
 			assert.True(strings.HasPrefix(prompt, tc.prefix), "prompt: %s", prompt)
 			assert.True(strings.HasSuffix(prompt, ". No message will be sent."), "prompt: %s", prompt)
 

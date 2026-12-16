@@ -13,7 +13,12 @@ import (
 func (c *Client) GetDeliveryPolicy(ctx context.Context, q store.DeliveryPolicyQuery) (*store.DeliveryPolicyState, error) {
 	response, err := APIResponse(c, func(api *apiclient.Client) (*generated.GetDeliveryPolicyResp, error) {
 		return api.GetDeliveryPolicyWithResponse(ctx, &generated.GetDeliveryPolicyRequestOptions{
-			Body: &generated.GetDeliveryPolicyBody{PersonUID: q.PersonUID, Endpoint: optionalString(q.Endpoint)},
+			Body: &generated.GetDeliveryPolicyBody{
+				PersonUID: optionalString(q.PersonUID),
+				Endpoint:  optionalString(q.Endpoint),
+				SourceID:  optionalContactCursor(q.SourceID),
+				Domain:    optionalString(q.Domain),
+			},
 		})
 	})
 	if err != nil {
@@ -45,7 +50,9 @@ func (c *Client) writeDeliveryPolicy(ctx context.Context, w store.DeliveryPolicy
 	response, err := APIResponse(c, func(api *apiclient.Client) (*generated.WriteDeliveryPolicyResp, error) {
 		return api.WriteDeliveryPolicyWithResponse(ctx, &generated.WriteDeliveryPolicyRequestOptions{
 			Body: &generated.WriteDeliveryPolicyBody{
-				PersonUID:            w.PersonUID,
+				PersonUID:            optionalString(w.PersonUID),
+				SourceID:             optionalContactCursor(w.SourceID),
+				Domain:               optionalString(w.Domain),
 				Endpoint:             optionalString(w.Endpoint),
 				ExpectedRevision:     w.ExpectedRevision,
 				Policy:               optionalString(string(w.Policy)),

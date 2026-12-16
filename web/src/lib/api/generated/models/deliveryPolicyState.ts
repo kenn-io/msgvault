@@ -3,12 +3,14 @@
  */
 
 export interface DeliveryPolicyState {
+  domain?: string;
   effective_policy: string;
   endpoint?: string;
   inheritance_source: string;
   person_uid: string;
   reason: string;
   revision: number;
+  source_id?: number;
   stored_policy?: string;
   [key: string]: unknown;
 }

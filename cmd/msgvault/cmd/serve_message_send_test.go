@@ -126,7 +126,8 @@ func newMessageSendFixture(t *testing.T, conversationType string) messageSendFix
 	fake := &fakeBeeperSend{account: messageSendTestAccount}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	home := t.TempDir()
+	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
 	cfg.Beeper.URL = server.URL
 	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "test-token"))
 	adapter := &storeAPIAdapter{
@@ -160,8 +161,32 @@ func TestMessageSendDeliversAdmittedText(t *testing.T) {
 	assert.Equal(cliStreamStdout, events[0].Type)
 	assert.Equal("accepted", output.Status)
 	assert.Equal("pending-1", output.PendingMessageID)
+	assert.Equal(f.person.VCardUID, output.PersonUID)
+	assert.Equal("person_default", output.PolicyScope)
 	assert.Equal([]string{"GET /v1/chats/" + messageSendTestChat, "POST /v1/chats/" + messageSendTestChat + "/messages"}, f.beeper.requests)
 	assert.Equal(map[string]any{"text": "On my way"}, f.beeper.sent)
+}
+
+func TestMessageSendAccountFallbackRequiresGrant(t *testing.T) {
+	f := newMessageSendFixture(t, "direct_chat")
+	ctx := t.Context()
+	person, err := f.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: f.person.VCardUID})
+	require.NoError(t, err)
+	_, err = f.store.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{PersonUID: f.person.VCardUID, ExpectedRevision: person.Revision, Actor: "owner", Reason: "inherit"})
+	require.NoError(t, err)
+	_, err = f.store.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{SourceID: f.source.ID, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Actor: "owner", Reason: "allow"})
+	require.NoError(t, err)
+	grant := f.adapter.beeperDraftPolicy
+	f.adapter.beeperDraftPolicy = nil
+	_, _, err = f.run(t, api.CLIRunRequest{}, "--body", "Hello")
+	assertBeeperDraftCode(t, err, "draft_disabled")
+	require.Empty(t, f.beeper.requests)
+	f.adapter.beeperDraftPolicy = grant
+	output, _, err := f.run(t, api.CLIRunRequest{}, "--body", "Hello")
+	require.NoError(t, err)
+	assert.Equal(t, "source", output.PolicyScope)
+	assert.Equal(t, f.person.VCardUID, output.PersonUID)
+	assert.Equal(t, "Hello", f.beeper.sent["text"])
 }
 
 func TestMessageSendUploadsOneFileAndReplies(t *testing.T) {
@@ -200,6 +225,13 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		// reply names an archived --reply-to target outside the sent chat.
 		reply string
 	}{
+		{name: "account off", code: "draft_required", reason: "source_off",
+			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
+				t.Helper()
+				_, err := f.store.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliveryOff, Actor: "owner", Reason: "pause"})
+				require.NoError(t, err)
+				return api.CLIRunRequest{}
+			}},
 		{name: "person not approved", code: "draft_required", reason: "draft_required",
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
@@ -261,7 +293,15 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 				assert.Equal(tc.code, output.Status)
 				assert.Equal(tc.reason, output.Reason)
 			}
-			if tc.name == "person not approved" {
+			switch tc.name {
+			case "group chat":
+				assert.Empty(output.PolicyScope)
+				assert.Empty(output.PersonUID)
+			case "account off":
+				assert.Equal("source", output.PolicyScope)
+				assert.Equal(f.person.VCardUID, output.PersonUID)
+			case "person not approved":
+				assert.Equal("person_default", output.PolicyScope)
 				assert.Equal(f.person.VCardUID, output.PersonUID)
 			}
 			require.Empty(f.beeper.requests)

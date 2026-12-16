@@ -943,11 +943,11 @@ type ClientInterface interface {
 	CreateStandalonePerson(ctx context.Context, options *CreateStandalonePersonRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateStandalonePersonResponseJSON, error)
 	CreateStandalonePersonWithResponse(ctx context.Context, options *CreateStandalonePersonRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateStandalonePersonResp, error)
 
-	// GetDeliveryPolicy Inspect an exact contact delivery policy
+	// GetDeliveryPolicy Inspect a delivery policy
 	GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResponse, error)
 	GetDeliveryPolicyWithResponse(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResp, error)
 
-	// WriteDeliveryPolicy Set or clear a contact delivery policy
+	// WriteDeliveryPolicy Set or clear a delivery policy
 	WriteDeliveryPolicy(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResponse, error)
 	WriteDeliveryPolicyWithResponse(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResp, error)
 
@@ -15422,7 +15422,7 @@ func (c *Client) CreateStandalonePerson(ctx context.Context, options *CreateStan
 	return responseParser(ctx, resp)
 }
 
-// GetDeliveryPolicy Inspect an exact contact delivery policy
+// GetDeliveryPolicy Inspect a delivery policy
 func (c *Client) GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -15486,7 +15486,7 @@ func (c *Client) GetDeliveryPolicy(ctx context.Context, options *GetDeliveryPoli
 	return responseParser(ctx, resp)
 }
 
-// WriteDeliveryPolicy Set or clear a contact delivery policy
+// WriteDeliveryPolicy Set or clear a delivery policy
 func (c *Client) WriteDeliveryPolicy(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

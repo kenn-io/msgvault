@@ -636,19 +636,17 @@ these checks, in order, and the first failure stops it:
 3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
    otherwise `draft_lint_failed`. Warnings appear in the result.
 4. No sync or draft write holds the source; otherwise `sync_active`.
-5. The contact delivery policy admits the chat. The chat must be
-   an archive-verified direct route to exactly one person, and that person's
-   person-wide policy must be `send_allowed`. Group chats, chats with unbound
-   members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted.
+5. The archive verifies a direct route to exactly one person. The
+   [delivery policy](#person-delivery-policies) must allow that person or,
+   if they have no rule, the account. Account `off` always blocks sending.
+   A failed route or policy check returns `draft_required` before contacting Beeper.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
 
-Chats have no per-address policy. Approve a person for every route with
-`msgvault person set-delivery-policy <person-uid> send_allowed
---person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
-the `reason` and, when one person matched, the `person_uid`.
+When the archive verifies a recipient, both acceptance and refusal report
+`person_uid` and the deciding `policy_scope` (`person_default`, `source` or
+`system_default`). A refusal also reports the `reason`.
 
 | Flag | Contract |
 |---|---|
@@ -5201,6 +5199,41 @@ for the workflow and lifecycle boundaries.
 Setting or clearing a value closes the current history row instead of deleting
 it. See [People, Profiles, and Source Identities](/docs/usage/people/) for the
 shipped definitions and full workflow.
+
+---
+
+## person delivery policies
+
+Only the owner can manage delivery policies. Choose one target for
+`read-delivery-policy`, `set-delivery-policy` or `clear-delivery-policy`.
+Read the target first and use the returned revision in place of the example
+number. A stale revision fails with `revision_conflict`.
+
+```bash
+msgvault person read-delivery-policy --source-id 42
+msgvault person set-delivery-policy --source-id 42 off --expected-revision 1 --reason 'Drafts only on this account'
+msgvault person read-delivery-policy --domain example.com
+msgvault person set-delivery-policy --domain example.com send_allowed --expected-revision 1 --reason 'Company contacts'
+msgvault person clear-delivery-policy --domain example.com --expected-revision 2 --reason 'Review individually'
+```
+
+Each target accepts `send_allowed` or `draft_only`. Only an account accepts
+`off`, which blocks every send through that account and leaves drafting available.
+Otherwise the first explicit rule wins, in this order.
+
+1. A saved email address, selected by `<person-uid> --endpoint <email>`.
+2. A person, selected by `<person-uid>`. Approving all routes requires
+   `--person-all-routes`. Addresses added later need fresh approval.
+3. An exact lowercase ASCII email domain, selected by `--domain`. Use the
+   IDNA ASCII spelling for international names. List subdomains separately,
+   including `www`.
+4. One source account, selected by `--source-id`. The default is `draft_only`.
+
+An email address must still be saved, declared and bound to one person.
+A stale approval blocks sending even when a broader rule allows it.
+[Direct Beeper chats](#message-send) use only the person and account rules
+and still require the provider grant. Clearing a rule restores inheritance.
+Use `--json` to see the before and after states and the audit receipt for a change.
 
 ---
 

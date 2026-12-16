@@ -12,41 +12,61 @@ import (
 )
 
 func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
-	var endpoint, reason string
-	var revision int64
+	var endpoint, reason, domain string
+	var revision, sourceID int64
 	var jsonOutput, allRoutes bool
-	use := operation + "-delivery-policy <person-uid>"
+	use := operation + "-delivery-policy (<person-uid> | --source-id N | --domain D)"
 	if operation == "set" {
 		use += " <policy>"
 	}
 	command := &cobra.Command{
 		Use: use,
 		Short: map[string]string{
-			"read":  "Read a person's delivery policy",
-			"set":   "Set a person's delivery policy",
-			"clear": "Clear a person's delivery policy override",
+			"read":  "Read a delivery policy",
+			"set":   "Set a delivery policy",
+			"clear": "Clear a delivery policy override",
 		}[operation],
-		Long: "Use the canonical vcard_uid from 'person get' or 'person list --json'.\nOnly the owner can manage policies.\n",
-		Args: cobra.ExactArgs(map[string]int{"read": 1, "set": 2, "clear": 1}[operation]),
+		Long: "Choose a canonical vcard_uid from 'person get', a source ID or an exact email domain.\nOnly the owner can manage policies. Policies are draft_only, send_allowed and (for sources only) off.\n",
+		Args: func(cmd *cobra.Command, args []string) error {
+			n := 1
+			if operation == "set" {
+				n++
+			}
+			sourceSet, domainSet := cmd.Flags().Changed("source-id"), cmd.Flags().Changed("domain")
+			if sourceSet || domainSet {
+				if sourceSet && domainSet || sourceSet && sourceID <= 0 || domainSet && domain == "" {
+					return fmt.Errorf("give one positive --source-id or one nonempty --domain")
+				}
+				if cmd.Flags().Changed("endpoint") || cmd.Flags().Changed("person-all-routes") {
+					return fmt.Errorf("--endpoint and --person-all-routes require a person UID")
+				}
+				n--
+			}
+			return cobra.ExactArgs(n)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err
 			}
 			defer func() { _ = client.Close() }()
+			var uid string
+			if sourceID == 0 && domain == "" {
+				uid = args[0]
+			}
 			var result any
 			var state *store.DeliveryPolicyState
 			if operation == "read" {
-				state, err = client.GetDeliveryPolicy(cmd.Context(), store.DeliveryPolicyQuery{PersonUID: args[0], Endpoint: endpoint})
+				state, err = client.GetDeliveryPolicy(cmd.Context(), store.DeliveryPolicyQuery{PersonUID: uid, Endpoint: endpoint, SourceID: sourceID, Domain: domain})
 				result = state
 			} else {
-				write := store.DeliveryPolicyWrite{PersonUID: args[0], Endpoint: endpoint, ExpectedRevision: revision, Reason: reason}
+				write := store.DeliveryPolicyWrite{PersonUID: uid, Endpoint: endpoint, SourceID: sourceID, Domain: domain, ExpectedRevision: revision, Reason: reason}
 				if allRoutes {
 					write.ScopeAcknowledgement = store.DeliveryPersonAllRoutes
 				}
 				var receipt *store.DeliveryPolicyReceipt
 				if operation == "set" {
-					write.Policy = store.DeliveryPolicy(args[1])
+					write.Policy = store.DeliveryPolicy(args[len(args)-1])
 					receipt, err = client.SetDeliveryPolicy(cmd.Context(), write)
 				} else {
 					receipt, err = client.ClearDeliveryPolicy(cmd.Context(), write)
@@ -69,23 +89,38 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 				"system_default": "Default",
 				"person_default": "Person",
 				"contact_method": "Address",
+				"source":         "Account",
+				"domain":         "Domain",
 			}[state.InheritanceSource]
 			if source == "" {
 				source = state.InheritanceSource
 			}
 			writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			header := "PERSON UID\tENDPOINT\tREVISION\tSTORED POLICY\tEFFECTIVE POLICY\tSOURCE"
-			row := fmt.Sprintf("%s\t%s\t%d\t%s\t%s\t%s",
-				textutil.SanitizeTerminal(state.PersonUID), textutil.SanitizeTerminal(state.Endpoint),
+			targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
+			switch {
+			case state.SourceID != 0:
+				targetHeader, target = "SOURCE", fmt.Sprint(state.SourceID)
+			case state.PersonUID == "" && state.Domain != "":
+				targetHeader, target = "DOMAIN", textutil.SanitizeTerminal(state.Domain)
+			}
+			header := targetHeader + "\tREVISION\tSTORED POLICY\tEFFECTIVE POLICY\tSOURCE"
+			row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s", target,
 				state.Revision, textutil.SanitizeTerminal(stored),
 				textutil.SanitizeTerminal(string(state.EffectivePolicy)), textutil.SanitizeTerminal(source))
-			reasonText := map[string]string{
+			reasonText, known := map[string]string{
+				"draft_required":            "",
+				"explicit_approval":         "",
+				"explicit_person_default":   "",
+				"explicit_domain_default":   "",
+				"explicit_source_default":   "",
+				"source_off":                "Account sending is off",
+				"source_retired":            "Account was merged into another",
 				"detached_endpoint":         "Address no longer saved",
 				"ambiguous_endpoint":        "Address shared by multiple people",
 				"binding_changed":           "Address changed; approve again",
 				"approval_predates_address": "Address added after approval",
 			}[state.Reason]
-			if reasonText == "" && state.Reason != "" && state.Reason != "draft_required" && state.Reason != "explicit_approval" && state.Reason != "explicit_person_default" {
+			if !known {
 				reasonText = state.Reason
 			}
 			if reasonText != "" {
@@ -97,6 +132,8 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			return writer.Flush()
 		},
 	}
+	command.Flags().Int64Var(&sourceID, "source-id", 0, "One source account ID")
+	command.Flags().StringVar(&domain, "domain", "", "Exact lowercase ASCII email domain (list each subdomain separately)")
 	command.Flags().StringVar(&endpoint, "endpoint", "", "Saved email address; omit for the person default")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	if operation != "read" {

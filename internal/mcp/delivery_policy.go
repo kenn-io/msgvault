@@ -24,9 +24,9 @@ type DeliveryPolicyBackend interface {
 }
 
 var stableDeliveryPolicyDefinitions = []toolDefinition{
-	readDefinition(ToolGetDeliveryPolicy, "Inspect stored and effective delivery policy, inheritance, revision, and reason for a person UID (omit endpoint for person default).", outputSchemaFor[store.DeliveryPolicyQuery](), outputSchemaFor[store.DeliveryPolicyState](), (*handlers).getDeliveryPolicy),
-	explicitlyConfirmedWriteDefinition(ToolSetDeliveryPolicy, "Set a contact delivery policy after owner confirmation (requires expected_revision, reason; person default requires scope_acknowledgement=person_all_routes). Does not send messages.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).setDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
-	explicitlyConfirmedWriteDefinition(ToolClearDeliveryPolicy, "Clear a delivery policy override back to inheritance after owner confirmation (omit endpoint for person default; requires expected_revision and reason).", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).clearDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
+	readDefinition(ToolGetDeliveryPolicy, "Inspect stored and effective delivery policy, inheritance, revision, and reason for exactly one of person_uid (optional saved email endpoint), source_id or exact lowercase ASCII domain.", outputSchemaFor[store.DeliveryPolicyQuery](), outputSchemaFor[store.DeliveryPolicyState](), (*handlers).getDeliveryPolicy),
+	explicitlyConfirmedWriteDefinition(ToolSetDeliveryPolicy, "Set draft_only or send_allowed for a person, saved address, source or exact domain after owner confirmation. Only a source accepts off. Requires expected_revision and reason. Approving a person default requires scope_acknowledgement=person_all_routes. Does not send messages.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).setDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
+	explicitlyConfirmedWriteDefinition(ToolClearDeliveryPolicy, "Clear a person, address, source or exact domain policy after owner confirmation. Requires expected_revision and reason.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).clearDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
 }
 
 func decodeDeliveryToolArgs(req toolRequest, dst any) error {

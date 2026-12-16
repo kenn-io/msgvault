@@ -4119,6 +4119,14 @@ CREATE TABLE IF NOT EXISTS delivery_policies (
     approved_through_contact_point_id BIGINT,
     PRIMARY KEY (person_id, mailbox)
 );
+CREATE TABLE IF NOT EXISTS delivery_source_policies (
+    source_id BIGINT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_domain_policies (
+    domain TEXT PRIMARY KEY NOT NULL,
+    policy TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS delivery_policy_audit (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     person_uid TEXT NOT NULL,
