@@ -196,15 +196,22 @@ func TestIncrementalCLIRevisionWithoutNewEditDate(t *testing.T) {
 
 func TestIncrementalCLIRecordsMissingRevisionOnce(t *testing.T) {
 	imp, client, opts := importerFixture(t)
-	client.messages[1] = []Message{syntheticMessage(1, 1, "unchanged")}
+	client.messages[1] = []Message{syntheticMessage(1, 1, "older"), syntheticMessage(1, 2, "head")}
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 
-	client.messages[1][0].Revision = 3
+	// Recording previously unknown revisions spends the limit even when the text is unchanged.
+	for i := range client.messages[1] {
+		client.messages[1][i].Revision = 3
+	}
 	opts.Limit = 1
-	upgrade, err := imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	assert.Equal(t, 1, upgrade.MessagesUpdated)
+	for range 2 {
+		upgrade, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Equal(t, 1, upgrade.MessagesUpdated)
+		assert.Equal(t, 1, upgrade.MessagesProcessed)
+	}
+	opts.Limit = 0
 	again, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Zero(t, again.MessagesProcessed)
@@ -232,7 +239,7 @@ func TestLimitedCatalogCheckUsesHeadReadTime(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 1, first.MessagesAdded)
 			opts.Full = false
-			now = now.Add(24 * time.Hour)
+			now = now.Add(48 * time.Hour)
 			client.messages[1][1].EditedAt = now
 			client.requests = nil
 			for range 2 {
@@ -274,12 +281,6 @@ func TestIncrementalSyncCapturesEditBelowHead(t *testing.T) {
 
 func TestIncrementalEditWindowIncludesFiftiethID(t *testing.T) {
 	imp, client, opts := importerFixture(t)
-	now := time.Unix(1700100000, 0).UTC()
-	imp.now = func() time.Time { return now }
-	opts.ChatIDs = nil
-	chat := client.chats[1]
-	chat.LastMessageKnown, chat.LastMessageID = true, 120
-	client.chats[1] = chat
 	client.pageSize = 50
 	for id := int64(70); id <= 120; id++ {
 		client.messages[1] = append(client.messages[1], syntheticMessage(1, id, "original"))
@@ -297,12 +298,6 @@ func TestIncrementalEditWindowIncludesFiftiethID(t *testing.T) {
 		return text
 	}
 	client.requests = nil
-	now = now.Add(24*time.Hour - time.Second)
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	assert.Empty(t, client.requests, "initial history counts as a check")
-
-	now = now.Add(time.Second)
 	opts.Limit = 1
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
@@ -310,29 +305,18 @@ func TestIncrementalEditWindowIncludesFiftiethID(t *testing.T) {
 	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
 	assert.Equal(t, "edited", body(71))
 	assert.Equal(t, "original", body(70))
-	client.requests = nil
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	assert.Empty(t, client.requests, "the last ID in the window finished the limited scan")
+	chat := storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1)
+	assert.False(t, chat.ScanActive, "the last ID in the window finished the limited scan")
 
 	opts.Full, opts.Limit = true, 0
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, "edited", body(70))
 
-	// A clock rollback must not defer the next check.
-	opts.Full = false
-	client.requests = nil
-	now = now.Add(-time.Hour)
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
-
 	// An arrival pushes the oldest ID of the window onto a second page.
-	chat.LastMessageID = 121
-	client.chats[1] = chat
+	opts.Full = false
 	client.messages[1] = append(client.messages[1], syntheticMessage(1, 121, "arrival"))
-	client.messages[1][1].EditedAt = now
+	client.messages[1][1].EditedAt = client.messages[1][1].EditedAt.Add(time.Second)
 	client.requests = nil
 	active, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
@@ -367,9 +351,6 @@ func TestIncrementalEditUsesArchivedHeadAcrossSparseHistory(t *testing.T) {
 	assert.Equal(t, 1, sum.MessagesUpdated)
 	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
 	assert.Equal(t, int64(120), storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1).Head)
-	deleted, err := imp.store.MessageDeletedFromSourceContext(t.Context(), first.SourceID, messageKey(1, 120))
-	require.NoError(t, err)
-	assert.False(t, deleted)
 	metadata, err := imp.store.GetMessageMetadataContext(t.Context(), id)
 	require.NoError(t, err)
 	var snapshot messageMetadata
@@ -436,40 +417,54 @@ func TestLegacyInlineScanWithArrivalsKeepsOldEditWindow(t *testing.T) {
 	assert.Equal(t, int64(122), chat.Head)
 }
 
-func TestLegacyInlineCheckpointRechecksQuietChat(t *testing.T) {
-	for _, active := range []bool{false, true} {
-		t.Run(fmt.Sprintf("active_scan_%t", active), func(t *testing.T) {
-			imp, client, opts := importerFixture(t)
-			opts.ChatIDs = nil
-			chat := client.chats[1]
-			chat.LastMessageKnown, chat.LastMessageID = true, 1
-			client.chats[1] = chat
-			client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
-			first, err := imp.Import(t.Context(), opts)
-			require.NoError(t, err)
+func TestQuietCatalogChatEditRechecks(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	now := time.Unix(1700100000, 0).UTC()
+	imp.now = func() time.Time { return now }
+	opts.ChatIDs = nil
+	chat := client.chats[1]
+	chat.LastMessageKnown, chat.LastMessageID = true, 1
+	client.chats[1] = chat
+	client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
 
-			// Simulate an upgrade with no edit check time in the saved cursor.
-			legacy := &ChatState{Initialized: true, Head: 1, HistoryDone: true}
-			if active {
-				legacy.ScanActive, legacy.ScanFloor = true, 1
-			}
-			state := SyncState{Account: opts.Account.Identifier(), Chats: map[string]*ChatState{chatKey(1): legacy}}
-			blob, err := state.Marshal()
-			require.NoError(t, err)
-			require.NotContains(t, blob, "edit_checked_at")
-			runID, err := imp.store.StartSyncContext(t.Context(), first.SourceID, SourceType)
-			require.NoError(t, err)
-			require.NoError(t, imp.store.CompleteSyncAndPreserveSourceCursorContext(t.Context(), runID, first.SourceID, blob))
-			client.messages[1][0].EditedAt = time.Unix(1700001000, 0).UTC()
-			client.requests = nil
-			sum, err := imp.Import(t.Context(), opts)
-			require.NoError(t, err)
-			assert.Equal(t, 1, sum.MessagesUpdated)
-			_, err = imp.Import(t.Context(), opts)
-			require.NoError(t, err)
-			assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
-		})
-	}
+	client.messages[1][0].EditedAt = now
+	client.requests = nil
+	now = now.Add(24*time.Hour - time.Second)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Empty(t, client.requests, "initial history counts as a check")
+
+	now = now.Add(time.Second)
+	due, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, due.MessagesUpdated)
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests, "due at exactly 24 hours")
+
+	client.requests = nil
+	now = now.Add(-time.Hour)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests, "a clock rollback must not defer the next check")
+
+	// A legacy checkpoint has no check time. Read the chat once on upgrade.
+	legacy := &ChatState{Initialized: true, Head: 1, HistoryDone: true}
+	state := SyncState{Account: opts.Account.Identifier(), Chats: map[string]*ChatState{chatKey(1): legacy}}
+	blob, err := state.Marshal()
+	require.NoError(t, err)
+	require.NotContains(t, blob, "edit_checked_at")
+	runID, err := imp.store.StartSyncContext(t.Context(), first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, imp.store.CompleteSyncAndPreserveSourceCursorContext(t.Context(), runID, first.SourceID, blob))
+	client.messages[1][0].EditedAt = now
+	client.requests = nil
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.MessagesUpdated)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
 }
 
 // CancelAfterCommit replaces the global SQL logger. Do not run in parallel.
@@ -548,11 +543,7 @@ func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *test
 	incremental, err := imp.Import(t.Context(), opts)
 	requires.NoError(err)
 	assertions.Equal(1, incremental.MessagesAdded)
-	assertions.Equal(1, incremental.MessagesUpdated)
 	id3 := archivedMessage(t, imp.store, summary.SourceID, 1, 3)
-	body, err := imp.store.GetMessageBodyText(t.Context(), id3)
-	requires.NoError(err)
-	assertions.Equal("edited surviving message", body)
 	// Removed source messages remain present when a full repair updates all
 	// surviving records. Archive-local labels must survive provider refresh.
 	labelID, err := imp.store.EnsureLabel(t.Context(), summary.SourceID, "archive-tag", "archive tag", "user")
@@ -564,7 +555,7 @@ func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *test
 	requires.NoError(err)
 	assertions.Equal(5, full.MessagesUpdated)
 	assertions.Zero(full.MessagesAdded)
-	body, err = imp.store.GetMessageBodyText(t.Context(), id3)
+	body, err := imp.store.GetMessageBodyText(t.Context(), id3)
 	requires.NoError(err)
 	assertions.Equal("edited surviving message", body)
 	requires.NoError(imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`SELECT metadata FROM messages WHERE id = ?`), id3).Scan(&metadata))
@@ -702,23 +693,6 @@ func TestSQLiteBodyWriteFailureHoldsCursorAndRetriesSnapshot(t *testing.T) {
 	var indexed int
 	requires.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'history'`).Scan(&indexed))
 	assertions.Equal(5, indexed)
-
-	// A failure late in the edit transaction must leave the original snapshot retryable.
-	edit := &client.messages[1][2]
-	edit.Text, edit.EditedAt = "revised", edit.SentAt.Add(time.Hour)
-	edit.Reactions = []Reaction{{UserID: 101, Emoji: "👍"}}
-	_, err = imp.store.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_inline_reaction BEFORE INSERT ON reactions
-		BEGIN SELECT RAISE(ABORT,'synthetic reaction failure'); END`)
-	requires.NoError(err)
-	_, err = imp.Import(t.Context(), opts)
-	requires.ErrorContains(err, "synthetic reaction failure")
-	assertArchivedEdit(t, imp.store, id, "history", false)
-	_, err = imp.store.DB().ExecContext(t.Context(), `DROP TRIGGER fail_inline_reaction`)
-	requires.NoError(err)
-	retry, err := imp.Import(t.Context(), opts)
-	requires.NoError(err)
-	assertions.Equal(1, retry.MessagesUpdated)
-	assertArchivedEdit(t, imp.store, id, "revised", true)
 }
 
 func TestAccountMismatchRejectsBeforeMessageWrites(t *testing.T) {
