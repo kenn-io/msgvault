@@ -1225,38 +1225,11 @@ func TestImportPst_UnreadableBodyIsOmissionAndPreservesArchivedCopy(t *testing.T
 	require.Equal(archivedHTML, afterHTML, "archived body must survive a later read failure")
 }
 
-func TestImportPst_AttachmentLimitDeductsBodyBytes(t *testing.T) {
-	require := require.New(t)
-	st := openIntegrationStore(t)
-	pstPath := filepath.Join(pstTestdataDir, "support.pst")
-
-	var gotImportantLimit int64
-	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
-		if msg.Identifier == 2097540 {
-			gotImportantLimit = maxBytes
-		}
-		return pstreader.ReadAttachments(msg, maxBytes)
-	}
-	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
-
-	_, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-		Identifier:      "support@hackingteam.com",
-		NoResume:        true,
-		MaxMessageBytes: onlyImportantTooLarge,
-	})
-	require.NoError(err)
-	// supportImportantID has a 1732-byte HTML body, so attachment reads must get the
-	// remaining budget (8192 - 1732 = 6460), not the full 8192.
-	require.Equal(int64(onlyImportantTooLarge-1732), gotImportantLimit)
-}
-
 func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 
-	// 512 bytes is smaller than every binary HTML body in support.pst (1732-3622 bytes),
-	// so ExtractMessage rejects all 16 before building MIME while the 6-byte plain message imports.
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
 		Identifier:      "support@hackingteam.com",
 		NoResume:        true,

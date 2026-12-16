@@ -260,11 +260,9 @@ var ErrNotEmail = errors.New("not an email message")
 
 // ExtractMessage extracts email properties from a pstlib.Message.
 // Returns (nil, ErrNotEmail) if the item is not an email.
-// When maxBodyBytes > 0, binary and String8 body properties read directly from
-// PropertyContext are size-checked before allocation, and combined decoded body
-// length is bounded by maxBodyBytes (go-pst still hydrates Unicode strings
-// eagerly during iteration). Metadata fields (including EntryID and Subject)
-// are populated before reading bodies so callers can report omissions on error.
+// When maxBodyBytes > 0, binary HTML reads are size-checked before allocation
+// and combined body bytes are bounded by maxBodyBytes. Metadata fields are
+// populated before reading HTML so callers can report omissions on error.
 func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) (*MessageEntry, error) {
 	props, ok := msg.Properties.(*properties.Message)
 	if !ok {
@@ -294,6 +292,7 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		FolderPath:        folderPath,
 		Subject:           subject,
 		TransportHeaders:  props.GetTransportMessageHeaders(),
+		BodyText:          props.GetBody(),
 		SenderName:        props.GetSenderName(),
 		SenderEmail:       senderEmail,
 		SenderAddressType: props.GetSenderAddressType(),
@@ -308,11 +307,13 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
 	}
 
-	bodyText, bodyHTML, err := readMessageBodies(msg, props.GetBody(), props.GetBodyHtml(), maxBodyBytes)
+	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
 	if err != nil {
 		return entry, err
 	}
-	entry.BodyText = bodyText
+	if maxBodyBytes > 0 && int64(len(entry.BodyText))+int64(len(bodyHTML)) > maxBodyBytes {
+		return entry, ErrBodyTooLarge
+	}
 	entry.BodyHTML = bodyHTML
 	return entry, nil
 }

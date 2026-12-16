@@ -742,11 +742,7 @@ func importPstWithBatchSize(
 				continue
 			}
 
-			attachmentLimit := opts.MaxMessageBytes
-			if attachmentLimit > 0 {
-				attachmentLimit = max(attachmentLimit-int64(len(entry.BodyText))-int64(len(entry.BodyHTML)), 1)
-			}
-			attachments, err := readPstAttachments(msg, attachmentLimit)
+			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
 			attachmentKind := ""
 			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
 				attachmentKind = "pst_attachments_too_large"
