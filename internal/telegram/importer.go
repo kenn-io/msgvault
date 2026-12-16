@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,7 +172,8 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 	summary.ChatsProcessed++
 	direct := chat.Type == "personal_chat" || chat.Type == "bot_chat"
 	var peerPID int64
-	existing, edits, err := prepareChat(ctx, st, sourceID, peer, chat)
+	edits := chat.exportEdits()
+	existing, stored, err := prepareChat(ctx, st, sourceID, peer, chat, edits)
 	if err != nil {
 		return 0, err
 	}
@@ -240,6 +240,12 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 			}
 			return lastFlushedID, errLimitReached
 		}
+		key := fmt.Sprintf("%s:%d", peer, m.ID)
+		// A superseded revision must not fill a missing media slot.
+		if edit := edits[m.ID]; edit != nil && (edit != m || m.olderThan(stored[key].Raw)) {
+			summary.MessagesSkipped++
+			continue
+		}
 		sender, err := resolve(m.FromID, m.FromName)
 		if err != nil {
 			return lastFlushedID, err
@@ -250,7 +256,6 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 				return lastFlushedID, err
 			}
 		}
-		key := fmt.Sprintf("%s:%d", peer, m.ID)
 		if queued[key] {
 			if err := flush(); err != nil {
 				return lastFlushedID, err
@@ -267,7 +272,7 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 					return lastFlushedID, err
 				}
 			}
-			if data := m.exportUpdate(sourceID, key, edits); data != nil {
+			if data := m.exportUpdate(sourceID, key, stored[key]); data != nil {
 				pendingUpdates++
 				if err := queue(m.ID, data); err != nil {
 					return lastFlushedID, err
@@ -355,22 +360,16 @@ func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistD
 	}
 }
 
-func (m *Message) exportUpdate(sourceID int64, key string, edits map[string]store.StoredMessage) *store.MessagePersistData {
-	if !m.exportEdit() {
+func (m *Message) exportUpdate(sourceID int64, key string, prior store.StoredMessage) *store.MessagePersistData {
+	if prior.ID == 0 {
 		return nil
 	}
-	prior, ok := edits[key]
-	if !ok {
-		return nil
-	}
-	// The first marked occurrence wins, including on replay.
-	delete(edits, key)
 	data := m.persistData(sourceID, key)
 	data.Message.ConversationID = prior.ConversationID
 	data.Message.SenderID = prior.SenderID
 	data.Message.SentAt = prior.SentAt
 	data.Message.IsFromMe = prior.SourceIsFromMe.Bool
-	if prior.Matches(data.Message, m.RawPayload) || m.olderThan(prior.Raw) {
+	if prior.Matches(data.Message, m.RawPayload) {
 		return nil
 	}
 	data.Message.PreserveAttachmentStats = true
@@ -379,28 +378,32 @@ func (m *Message) exportUpdate(sourceID int64, key string, edits map[string]stor
 }
 
 // Keep even empty conversations, but load raw only for archived export edits.
-func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat) (map[string]int64, map[string]store.StoredMessage, error) {
+func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat, edits map[int64]*Message) (map[string]int64, map[string]store.StoredMessage, error) {
 	if _, err := st.EnsureConversationWithTypeContext(ctx, sourceID, peer, chat.ConvType(), chat.Name); err != nil {
 		return nil, nil, fmt.Errorf("telegram: ensure conversation %s: %w", peer, err)
 	}
 	ids := make([]string, 0, len(chat.Messages))
-	var edited []string
+	edited := make([]string, 0, len(edits))
 	for i := range chat.Messages {
 		m := &chat.Messages[i]
-		if m.supported() {
-			key := fmt.Sprintf("%s:%d", peer, m.ID)
+		if !m.supported() {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d", peer, m.ID)
+		if edit := edits[m.ID]; edit == nil {
 			ids = append(ids, key)
-			if m.exportEdit() {
-				edited = append(edited, key)
-			}
+		} else if edit == m {
+			edited = append(edited, key)
 		}
 	}
 	existing, err := st.MessageExistsBatchContext(ctx, sourceID, ids)
-	if err != nil || len(edited) == 0 || len(existing) == 0 {
+	if err != nil || len(edited) == 0 {
 		return existing, nil, err
 	}
-	edited = slices.DeleteFunc(edited, func(key string) bool { return existing[key] == 0 })
 	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, edited)
+	for key, row := range prior {
+		existing[key] = row.ID
+	}
 	return existing, prior, err
 }
 

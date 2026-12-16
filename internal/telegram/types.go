@@ -96,23 +96,40 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 
 func (m *Message) edited() bool { return m.Edited != "" || m.EditedUnixtime != "" }
 
-// Live sync also supplies edit markers, but only Desktop exports replace text.
-func (m *Message) exportEdit() bool { return m.RawFormat == exportRawFormat && m.edited() }
+// Pick one Desktop edit per ID before deciding whether to insert or update.
+// The first marked occurrence wins ties and edits without a usable Unix time.
+func (c *Chat) exportEdits() map[int64]*Message {
+	edits := make(map[int64]*Message)
+	for i := range c.Messages {
+		m := &c.Messages[i]
+		if m.RawFormat != exportRawFormat || !m.edited() || !m.supported() {
+			continue
+		}
+		if best := edits[m.ID]; best == nil || editTime(m.EditedUnixtime) > editTime(best.EditedUnixtime) {
+			edits[m.ID] = m
+		}
+	}
+	return edits
+}
+
+func editTime(value string) int64 {
+	unix, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || unix <= 0 {
+		return 0
+	}
+	return unix
+}
 
 // Only comparable Unix times prove an edit is older. Legacy rows lack raw JSON.
 func (m *Message) olderThan(raw []byte) bool {
-	incoming, err := strconv.ParseInt(m.EditedUnixtime, 10, 64)
-	if err != nil || incoming <= 0 || len(raw) == 0 {
+	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) {
 		return false
 	}
 	var prior struct {
 		EditedUnixtime string `json:"edited_unixtime"`
 	}
-	if json.Unmarshal(raw, &prior) != nil {
-		return false
-	}
-	stored, err := strconv.ParseInt(prior.EditedUnixtime, 10, 64)
-	return err == nil && stored > incoming
+	incoming := editTime(m.EditedUnixtime)
+	return incoming > 0 && json.Unmarshal(raw, &prior) == nil && editTime(prior.EditedUnixtime) > incoming
 }
 
 type textEntity struct {

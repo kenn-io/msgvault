@@ -734,9 +734,15 @@ summary.
 
 A later export adds new messages and fills in missing media. For messages
 marked as edited, msgvault updates the archived text and search results.
-If both exports include a positive `edited_unixtime`, msgvault ignores older
-edits. Original senders, sent times, stored media, and messages missing from
-the export stay in the archive.
+If the archive and the incoming message both have a positive `edited_unixtime`,
+msgvault ignores older edits, including their media. Original senders, sent
+times, stored media, and messages missing from the export stay in the archive.
+
+Messages archived before msgvault supported Telegram edits have no stored
+edit time. Start with your newest export. The first time an export marks
+one of these messages as edited, msgvault saves its JSON and counts it as
+updated even if the text is unchanged. An older export can overwrite newer
+text on that first import. Re-import the newer export to restore it.
 
 Replies link once their parent arrives in a later export. Telegram export users
 link to Beeper users who share the same numeric Telegram user ID. For Beeper
@@ -753,6 +759,8 @@ name when that name is non-empty.
 
 If an import is interrupted, rerunning it resumes after the last completed chat
 as long as `result.json` is in the same directory and its contents have not changed.
+Imports paused before edit support restart from the first chat so msgvault
+can check earlier chats for edits.
 Pass `--no-resume` to scan every chat again, or `--limit N`
 to cap how many messages one run adds.
 
