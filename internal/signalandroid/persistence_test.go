@@ -137,7 +137,66 @@ func TestCurrentDeletedMessageIsSkipped(t *testing.T) {
 	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id, remote_deleted = 0 WHERE _id = 300`)
 	summary := runImport(t, st, dir, t.TempDir())
 	assert.Equal(t, int64(6), summary.MessagesAdded)
-	assert.Equal(t, 0, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE snippet = 'Carol here'`))
+	assert.Equal(t, int64(4), summary.MessagesSkipped)
+	assert.Equal(t, 6, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+}
+
+func TestReimportRemoteDeletedMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		layout signalfixture.Layout
+		mark   string
+	}{
+		{"current", signalfixture.Current, "deleted_by = from_recipient_id"},
+		{"v215", signalfixture.V215, "remote_deleted = 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+			signalfixture.Write(t, dir, tc.layout, 0)
+			changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`,
+				`UPDATE recipient SET aci = NULL, e164 = '+15555550102' WHERE _id = 3`)
+			require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+			var id int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+			check := func(deleted bool, text string) {
+				t.Helper()
+				var marked bool
+				var snippet string
+				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+					`SELECT deleted_from_source_at IS NOT NULL, COALESCE(snippet, '') FROM messages WHERE id = ?`), id).Scan(&marked, &snippet))
+				body, err := st.GetMessageBodyText(t.Context(), id)
+				require.NoError(err)
+				assert.Equal(deleted, marked)
+				assert.Equal(text, body)
+				assert.Equal(text, snippet)
+			}
+			const original = "Hi @Alice Example, look\n\nBeach"
+			check(false, original)
+
+			// The sender gained an ACI since the phone-keyed message was archived.
+			unsent := t.TempDir()
+			signalfixture.Write(t, unsent, tc.layout, 0)
+			changeFixture(t, unsent, `DELETE FROM thread WHERE _id <> 11`,
+				`UPDATE recipient SET e164 = '+15555550102' WHERE _id = 3`,
+				`UPDATE message SET body = NULL, `+tc.mark+` WHERE _id = 200`,
+				`DELETE FROM reaction`, `DELETE FROM attachment`)
+			summary := runImport(t, st, unsent, storage)
+			assert.Zero(summary.Errors)
+			assert.Zero(summary.MessagesAdded)
+			assert.Equal(int64(1), summary.MessagesUpdated)
+			check(true, "")
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM reactions WHERE message_id = ?`, id))
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM attachments WHERE message_id = ?`, id))
+
+			// A missing long-text file must not prefer the cleared body over the live preview.
+			changeFixture(t, dir, `INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 200, 'text/x-signal-plain')`)
+			summary = runImport(t, st, dir, storage)
+			assert.Zero(summary.Errors)
+			assert.Zero(summary.MessagesAdded)
+			check(false, original)
+		})
+	}
 }
 
 func TestRerunPreservesGroupRecipients(t *testing.T) {

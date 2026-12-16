@@ -643,7 +643,7 @@ type pendingMessage struct {
 func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvID string, messages []sigMessage, conversation store.ConversationPersistData, members []int64) (int64, error) {
 	var pending []pendingMessage
 	var ids []string
-	var lookupRows []int64
+	var lookupRows, roots []int64
 	for _, m := range messages {
 		r.summary.MessagesProcessed++
 		if skipReason(m) != "" {
@@ -669,7 +669,10 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		candidates := messageIDs(sourceConvID, tokens, m.DateSent)
 		pending = append(pending, pendingMessage{row: m, chatID: sourceConvID, id: candidates[0], aliases: candidates[1:], rootID: rootID, senderID: author})
 		ids = append(ids, candidates...)
-		lookupRows = append(lookupRows, m.RowID)
+		if m.RemoteDeleted == 0 {
+			lookupRows = append(lookupRows, m.RowID)
+			roots = append(roots, rootID)
+		}
 	}
 	if len(pending) == 0 {
 		return 0, nil
@@ -683,12 +686,6 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	if err != nil {
 		return 0, fmt.Errorf("read Signal attachments: %w", err)
 	}
-	roots := make([]int64, len(pending))
-	visible := make([]int64, len(pending))
-	for i, p := range pending {
-		roots[i] = p.rootID
-		visible[i] = p.row.RowID
-	}
 	reactions, err := fetchReactions(ctx, r.db, roots)
 	reactionsRead := err == nil
 	if err != nil {
@@ -697,7 +694,7 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		r.summary.Errors++
 		r.imp.progress.OnError(err)
 	}
-	mentions, err := fetchMentions(ctx, r.db, visible)
+	mentions, err := fetchMentions(ctx, r.db, lookupRows)
 	if err != nil {
 		return 0, fmt.Errorf("read Signal mentions: %w", err)
 	}
@@ -711,6 +708,10 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		archivedID, isExisting, err := r.resolveArchivedID(ctx, existing, &p)
 		if err != nil {
 			return added, err
+		}
+		if p.row.RemoteDeleted != 0 && !isExisting {
+			r.summary.MessagesSkipped++
+			continue
 		}
 		var rowReactions []sigReaction
 		if reactionsRead {
@@ -741,12 +742,12 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	return added, nil
 }
 
-// resolveArchivedID finds p in the archive and moves an archived alias to
-// p's preferred ID.
+// resolveArchivedID finds p in the archive and moves a live message's alias
+// to its preferred ID. An unsend only updates the existing row.
 func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, p *pendingMessage) (int64, bool, error) {
 	preferredID := p.id
 	archivedID, isExisting := keepArchivedID(existing, p)
-	if !isExisting || p.id == preferredID {
+	if !isExisting || p.id == preferredID || p.row.RemoteDeleted != 0 {
 		return archivedID, isExisting, nil
 	}
 	rekeyed, err := r.imp.store.RekeyMessageSourceID(ctx, archivedID, p.id, preferredID)
@@ -780,6 +781,16 @@ func (r *run) writeMessage(
 ) (int64, error) {
 	m := p.row
 	st := r.imp.store
+	if m.RemoteDeleted != 0 {
+		if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
+			return 0, fmt.Errorf("mark Signal message deleted: %w", err)
+		}
+		// Keep attachments, reactions and reply metadata when clearing the text.
+		if err := st.RepairMessageBodyContext(ctx, archivedID, sql.NullString{}, sql.NullString{}); err != nil {
+			return archivedID, fmt.Errorf("clear unsent Signal message text: %w", err)
+		}
+		return archivedID, st.SetMessageSizeEstimate(ctx, archivedID, 0)
+	}
 	var previous sigMessage
 	var archivedBody string
 	var previousValid bool
@@ -820,10 +831,8 @@ func (r *run) writeMessage(
 				}
 			}
 			missing++
-			if archivedID != 0 {
-				if previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body {
-					body, preservedBody = archivedBody, true
-				}
+			if archivedBody != "" && previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body {
+				body, preservedBody = archivedBody, true
 			}
 		}
 	}
@@ -935,9 +944,14 @@ func (r *run) writeMessage(
 	if err != nil {
 		return 0, err
 	}
-	if archivedID != 0 && mediaMissing == 0 {
-		if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
-			return messageID, err
+	if archivedID != 0 {
+		if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
+			return messageID, fmt.Errorf("clear Signal message deletion: %w", err)
+		}
+		if mediaMissing == 0 {
+			if err := r.reconcileAttachments(ctx, messageID, prepared); err != nil {
+				return messageID, err
+			}
 		}
 	}
 	r.summary.AttachmentsFound += found + mediaFound

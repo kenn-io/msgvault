@@ -464,7 +464,7 @@ func TestSkipReason(t *testing.T) {
 		{"story", sigMessage{Type: signalfixture.TypeIncoming, StoryType: 1}, "story"},
 		{"group story reply", sigMessage{Type: signalfixture.TypeIncoming, ParentStoryID: 9}, "story"},
 		{"direct story reply", sigMessage{Type: signalfixture.TypeIncoming, ParentStoryID: -9}, ""},
-		{"deleted for everyone", sigMessage{Type: signalfixture.TypeIncoming, RemoteDeleted: 1}, "deleted"},
+		{"scheduled deletion", sigMessage{Type: signalfixture.TypeOutgoing, RemoteDeleted: 1, ScheduledDate: 1}, "scheduled"},
 		{"scheduled", sigMessage{Type: signalfixture.TypeOutgoing, ScheduledDate: 1}, "scheduled"},
 	}
 	for _, tt := range tests {
