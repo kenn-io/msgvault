@@ -1374,7 +1374,12 @@ func TestMediaSearchDocumentModes(t *testing.T) {
 			first, second := f.document(t, server)
 			_, imageErr := f.f.Store.DB().ExecContext(t.Context(), `UPDATE docbank_attachment_deliveries SET mime_type='image/png' WHERE destination_key='attachments'`)
 			require.NoError(imageErr)
-			server.docbankAttachments.SearchProfile = "existing-profile"
+			cfg := &server.cfg.Integrations.Docbank
+			cfg.Enabled, cfg.AttachmentUploadConsent = true, true
+			cfg.DocumentProfile = "extract-index"
+			cfg.AttachmentSearchProfile = "file-search"
+			server.docbankAttachments.SearchProfile = cfg.AttachmentSearchProfile
+			require.NoError(f.f.Store.SaveDocbankAttachmentProcessingFingerprint(t.Context(), "attachments", cfg.DocumentProfile, "document-fingerprint"))
 			f.documentReport.RequestedMode, f.documentReport.ActualMode = mode, mode
 			f.documentReport.Coverage = docbankmedia.SearchCoverage{State: "complete", BindingRequired: true, ScopedDocuments: 1, CompleteDocuments: 1}
 			f.documentReport.Results[0].Evidence = []docbankmedia.SearchEvidence{{Kind: "embedding"}}
@@ -1389,7 +1394,9 @@ func TestMediaSearchDocumentModes(t *testing.T) {
 			assert.Equal(mode, response.Attachments.ActualMode)
 			assert.False(response.Attachments.Partial)
 			require.Len(f.documentRequests, 1)
-			assert.Equal("existing-profile", f.documentRequests[0].Profile)
+			assert.Equal("file-search", f.documentRequests[0].Profile)
+			require.NotNil(f.documentRequests[0].Fence)
+			assert.Equal([]string{f.documentReport.Results[0].ContentVersionID}, f.documentRequests[0].Fence.ContentVersionIDs)
 			assert.Empty(response.Attachments.Results[0].Excerpt)
 			// Recordings have no search profile configured.
 			if mode == "semantic" {

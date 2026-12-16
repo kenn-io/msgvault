@@ -80,6 +80,48 @@ existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
 
+## Use Nemotron for message search
+
+On SQLite, you can choose Nemotron 3.5 Embed 8B Q4_K_M on a running local or
+shared Kennembed server. Granite remains the built-in default. This preset
+never installs a server or downloads the model. Use the exact model name
+below. The Kit version pinned by msgvault names this artifact under
+`maternion/`, while Kit documentation also refers to `W4D/`.
+
+```bash
+msgvault setup providers --embedding-server http://127.0.0.1:4600 \
+  --embedding-model 'maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M' --dry-run
+```
+
+Review the destination and backfill estimate, then remove `--dry-run` and
+accept the server prompt. A root URL uses `/v1/embed`. Loopback works without
+a key. For a shared server, configure a credential bound to its origin first.
+Setup refuses the switch if it cannot resolve a required key or if people
+search has active consent for the current provider. To proceed in the latter
+case, revoke that consent with `msgvault person provider revoke --semantic-embeddings`.
+Review people search separately after the switch.
+
+- On first use, setup enables message search, restarts the daemon and builds
+  the index. For an existing index the daemon keeps serving searches with the
+  old provider while building a separate generation. It saves the new recipe
+  at activation and then removes any superseded key. Repeating an already
+  configured preset leaves the index alone. Check progress with
+  `msgvault embeddings status`.
+- The client sends up to eight chunks per batch. It adds `passage: ` to each
+  chunk and `query: ` to each search once. Chunks cover up to 2,048 source
+  runes with 68 runes of overlap. The 64-chunk cap reaches at most 126,788
+  runes. Earlier breaks can shorten that reach. Synthetic long-thread and
+  CJK tests check tail coverage. Real-model retrieval quality is unmeasured.
+- Each 4,096-dimensional float32 vector uses 16 KiB, compared with 1.5 KiB
+  for Granite. Setup estimates raw storage at the current chunk count when
+  available and up to 1 MiB per in-scope message. Allow additional space for
+  the old generation, SQLite and index overhead. PostgreSQL setup refuses
+  this preset because HNSW supports up to 2,000 dimensions. Msgvault keeps
+  the full width.
+- Attachment processing and search stay in [Docbank](../configuration.md#search-document-text-through-docbank).
+  `document_profile` controls extraction and indexing. `attachment_search_profile`
+  selects the retrieval profile. Existing consent and scope still apply.
+
 ## Prerequisites
 
 1. **An embedding provider.** Run `msgvault setup providers --local-embeddings`

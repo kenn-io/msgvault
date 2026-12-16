@@ -103,9 +103,10 @@ type laneReport struct {
 // incompatibility, PostgreSQL unreachable) and every consent is reported as
 // unknown rather than missing.
 type setupConsentState struct {
-	Visual          bool
-	PersonInference bool
-	PersonSemantic  bool
+	Visual            bool
+	PersonInference   bool
+	PersonSemantic    bool
+	personSemanticErr error
 }
 
 // setupEnvironment is what the report needs beyond the loaded config: the
@@ -251,11 +252,9 @@ func setupConsentFromStore(ctx context.Context, cfg *config.Config, st *store.St
 			}
 		}
 	}
-	if cfg.Vector.Enabled && cfg.Vector.People.Enabled {
+	if cfg.Vector.Enabled {
 		if profile, err := cfg.Vector.SemanticPersonEmbeddingProfile(); err == nil {
-			if active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint); err == nil {
-				state.PersonSemantic = active
-			}
+			state.PersonSemantic, state.personSemanticErr = st.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 		}
 	}
 	return state

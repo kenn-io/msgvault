@@ -230,6 +230,15 @@ func (b *Backend) WithBuildScope(scope vector.BuildScope) vector.Backend {
 	return &next
 }
 
+// ChunkCount counts physical message chunks, including multiple rows for long messages.
+func (b *Backend) ChunkCount(ctx context.Context, gen vector.GenerationID) (int, error) {
+	var count int
+	if err := b.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM embeddings WHERE generation_id = ?", int64(gen)).Scan(&count); err != nil {
+		return 0, fmt.Errorf("lookup chunk count: %w", err)
+	}
+	return count, nil
+}
+
 // DB returns the underlying *sql.DB for vectors.db. Exposed for callers
 // that need to share the pool (e.g. the embed worker's VectorsDB field).
 func (b *Backend) DB() *sql.DB { return b.db }
@@ -1294,11 +1303,9 @@ func (b *Backend) searchExact(ctx context.Context, gen vector.GenerationID, quer
 		// embeddings rows uses the existing idx_embeddings_gen_msg
 		// index — O(rows-for-gen) but in practice fast because
 		// SQLite optimises COUNT(*) on a covered index.
-		var chunkCeiling int
-		if err := b.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM embeddings WHERE generation_id = ?`,
-			int64(gen)).Scan(&chunkCeiling); err != nil {
-			return nil, normalizeContextErr(ctx, fmt.Errorf("lookup chunk count: %w", err))
+		chunkCeiling, err := b.ChunkCount(ctx, gen)
+		if err != nil {
+			return nil, normalizeContextErr(ctx, err)
 		}
 		if chunkCeiling == 0 {
 			return nil, nil

@@ -215,25 +215,40 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	recovery, err := graniteMigrationPending(snapshot)
+	digest, marker, err := graniteMigrationDigest(snapshot)
 	if err != nil {
 		return err
 	}
-	if !recovery {
-		_, marker, err := graniteMigrationDigest(snapshot)
-		if err != nil {
+	if marker != nil && marker["settings"] != digest {
+		if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
 			return err
 		}
-		if marker != "" {
-			if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
+		// The settings changed independently of the request.
+		return nil
+	}
+	nemotron := marker["target"] == "nemotron"
+	recovery := marker != nil && marker["state"] != "requested"
+	if loaded.Vector.Enabled && (nemotron || recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
+		if nemotron {
+			if err := checkNemotronBackend(loaded); err != nil {
 				return err
 			}
 		}
-	}
-	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
-		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
+		if nemotron && !recovery {
+			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
+			if profileErr == nil {
+				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+				if err != nil {
+					return fmt.Errorf("check people search consent: %w", err)
+				}
+				if active {
+					return errNemotronPeopleConsent
+				}
+			}
+		}
+		err := c.migrateTextIndex(ctx, report, snapshot, loaded, marker, recovery)
 		if err != nil {
-			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
+			loggerFromContext(ctx).Warn("Message search migration failed", "error", err)
 		}
 		return err
 	}

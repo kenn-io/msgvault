@@ -371,6 +371,7 @@ type setupInferencePlan struct {
 
 type setupProvidersPlan struct {
 	server            string
+	migrateText       bool
 	serverCredentials map[string]string
 	restarted         bool
 	Lanes             []setupLanePlan
@@ -467,6 +468,12 @@ func (p *setupProvidersPlan) mergedEdits() []config.TableEdit {
 }
 
 func validateSetupProvidersOptions(options setupProvidersOptions) error {
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		if options.embeddingDimensions != info.Dimensions {
+			return fmt.Errorf("Nemotron requires --embedding-dimensions %d", info.Dimensions)
+		}
+	}
 	if options.embeddingServer != "" || options.embeddingModel != "" || options.embeddingDimensions != 0 {
 		if options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0 {
 			return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
@@ -502,6 +509,16 @@ func validateSetupProvidersOptions(options setupProvidersOptions) error {
 
 // planSetupProviders chooses unset lanes and applies an explicit server switch.
 func planSetupProviders(loaded *config.Config, detection setupDetection, options setupProvidersOptions, now time.Time) setupProvidersPlan {
+	// This preset authorizes message text alone. Leave other providers and
+	// their consent, including attachment processing, entirely alone.
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		text := planServerText(loaded, options)
+		if !loaded.Vector.Enabled {
+			text.edits = append(text.edits, setupScheduleEdits(detection.configKeys, "embed")...)
+		}
+		return setupProvidersPlan{server: options.embeddingServer, Lanes: []setupLanePlan{text},
+			migrateText: loaded.Vector.Enabled && text.Action == planActionEnable}
+	}
 	// People search depends on the text lane, so plan it next.
 	text := planTextSearch(loaded, detection)
 	if options.embeddingServer != "" {
@@ -880,6 +897,10 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	lines := localSwitchDisclosure(gate)
 	switch gate {
 	case gateServer:
+		if plan.migrateText {
+			lines = append(lines, "Setup restarts the daemon. The old index keeps serving searches while the new index builds. The daemon switches settings at activation, then removes any superseded key.")
+			break
+		}
 		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.",
 			"Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
 		if textLaneGate(plan) == gateServer {
@@ -1036,6 +1057,11 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && options.embeddingServer == "" && options.embeddingModel == "" && options.embeddingDimensions == 0 {
 		return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 	}
+	nemotron := options.embeddingModel == embedlocal.Nemotron35Embed8BModel
+	if nemotron && !command.Flags().Changed("embedding-dimensions") {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		options.embeddingDimensions = info.Dimensions
+	}
 	if err := validateSetupProvidersOptions(options); err != nil {
 		return err
 	}
@@ -1064,7 +1090,16 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	if nemotron {
+		if err := checkNemotronBackend(loaded); err != nil {
+			return err
+		}
+		options.embeddingServer = kitServerBase(options.embeddingServer)
+		if options.providerID != "" {
+			return errors.New("configure the people provider separately from the Nemotron message preset")
+		}
+	}
+options.missingPeoplePostures = !nemotron && options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
 	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
@@ -1085,11 +1120,23 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if deps.now != nil {
 		now = deps.now()
 	}
-	detection := detectSetupProviders(ctx, loaded, deps, options)
+	var detection setupDetection
+	if !nemotron {
+		detection = detectSetupProviders(ctx, loaded, deps, options)
+	}
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
-	if options.embeddingServer != "" {
-		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
+	if options.embeddingServer != "" && (!nemotron || plan.migrateText || plan.writes()) {
+		credentials, err := providercredentials.Read(loaded.TokensDir())
+		if err != nil {
+			return fmt.Errorf("read provider credentials: %w", err)
+		}
+		if nemotron {
+			if err := prepareNemotron(ctx, deps, before, loaded, &plan, credentials); err != nil {
+				return err
+			}
+		}
+		if err := planServerCredentialRemoval(credentials, &plan); err != nil {
 			return err
 		}
 	}
@@ -1291,6 +1338,14 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
+	if plan.migrateText {
+		for i := range report.Lanes {
+			if report.Lanes[i].Lane == lanePersonSearch && loaded.Vector.People.Enabled {
+				report.Lanes[i].Next = nil
+				report.Lanes[i].Reason = "Review people search consent after the new message index is active."
+			}
+		}
+	}
 	for _, lane := range plan.Lanes {
 		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
 			for i := range report.Lanes {
@@ -1489,6 +1544,27 @@ func consentSetupInferenceProfile(
 func planServerText(loaded *config.Config, options setupProvidersOptions) setupLanePlan {
 	e := loaded.Vector.Embeddings
 	lane := setupLanePlan{Lane: laneTextSearch, Label: "Search by meaning", Provider: "custom", Model: options.embeddingModel}
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		target := nemotronRecipe(e, options.embeddingServer)
+		if loaded.Vector.Enabled && e == target {
+			lane.Action, lane.Reason = planActionKeep, "Nemotron message search is already configured"
+			return lane
+		}
+		lane.Action, lane.Gate = planActionEnable, gateServer
+		lane.Reason = "sends message text to " + serverEmbedURL(target.Endpoint)
+		if loaded.Vector.Enabled {
+			lane.Reason += ". The old index keeps serving searches during backfill"
+		} else {
+			lane.edits = []config.TableEdit{
+				{Path: []string{tomlTableVector}, Values: map[string]any{"enabled": true}},
+				serverRecipeEdit(target),
+			}
+		}
+		if target.APIKeyEnv == "" && e.APIKeyEnv != "" {
+			lane.Reason += ". Setup clears api_key_env " + e.APIKeyEnv
+		}
+		return lane
+	}
 	if !loaded.Vector.Enabled {
 		lane.Action, lane.Reason = planActionSkip, "search by meaning is disabled"
 		return lane
@@ -1642,10 +1718,10 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		plan.restarted = true
 		return nil
 	}}}
-	if textMoved && loaded.Vector.People.Enabled {
+	if textMoved && !plan.migrateText && loaded.Vector.Enabled && loaded.Vector.People.Enabled {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
-	if textMoved {
+	if textMoved && !plan.migrateText {
 		steps = append(steps, step{setupServerTextBuild, func() error { return deps.textBuild(progress) }})
 	}
 	if visualMoved {
@@ -1665,8 +1741,10 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		}
 		return fmt.Errorf("%s failed: %w; run the same `msgvault setup providers` command again to finish the switch", name, err)
 	}
-	if err := removeServerCredentials(loaded, plan); err != nil {
-		return fail(0, "removing stored credentials", err)
+	if !plan.migrateText {
+		if err := removeServerCredentials(loaded, plan); err != nil {
+			return fail(0, "removing stored credentials", err)
+		}
 	}
 	for i, item := range steps {
 		_, _ = fmt.Fprintln(command.ErrOrStderr(), item.command)
@@ -1693,11 +1771,7 @@ func serverCredentialID(lane string) string {
 
 // planServerCredentialRemoval names each moved lane's stored key bound to
 // another origin and captures its revision, so only that record is removed.
-func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan) error {
-	snapshot, err := providercredentials.Read(loaded.TokensDir())
-	if err != nil {
-		return fmt.Errorf("read provider credentials: %w", err)
-	}
+func planServerCredentialRemoval(snapshot providercredentials.Snapshot, plan *setupProvidersPlan) error {
 	origin, err := providercredentials.EndpointOrigin(plan.server)
 	if err != nil {
 		return fmt.Errorf("embedding server origin: %w", err)
@@ -1718,7 +1792,10 @@ func planServerCredentialRemoval(loaded *config.Config, plan *setupProvidersPlan
 				return fmt.Errorf("read %s credential revision: %w", id, err)
 			}
 			plan.serverCredentials[id] = revision
-			lane.Reason += "; stored credential for " + id + " will be removed; add a key with `msgvault credentials set " + id + " --stdin`"
+			lane.Reason += "; stored credential for " + id + " will be removed"
+			if lane.Model != embedlocal.Nemotron35Embed8BModel {
+				lane.Reason += "; add a key with `msgvault credentials set " + id + " --stdin`"
+			}
 		}
 	}
 	return nil
@@ -1731,9 +1808,16 @@ func removeServerCredentials(loaded *config.Config, plan *setupProvidersPlan) er
 		if !ok || lane.Gate != gateServer || lane.Action != planActionEnable {
 			continue
 		}
-		if _, err := providercredentials.DeleteIfRevision(loaded.TokensDir(), revision, id, func() error { return nil }); err != nil {
-			return fmt.Errorf("remove stored credential for %s: %w", id, err)
+		if err := removeServerCredential(loaded, id, revision); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func removeServerCredential(cfg *config.Config, id, revision string) error {
+	if _, err := providercredentials.DeleteIfRevision(cfg.TokensDir(), revision, id, func() error { return nil }); err != nil {
+		return fmt.Errorf("remove stored credential for %s: %w", id, err)
 	}
 	return nil
 }

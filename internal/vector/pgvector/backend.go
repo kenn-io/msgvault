@@ -1108,7 +1108,7 @@ func generationCandidates(dim int, vecArg, genArg, limitArg, from, where string)
 			ORDER BY %s LIMIT %s
 		) candidates`, distance, from, genArg, dim, where, guard, order, limitArg)
 	}
-	if dim > maxHNSWDimensions {
+	if dim > MaxHNSWDimensions {
 		// No graph to share: rank only the requested generation and scope.
 		return branch("TRUE", "distance")
 	}

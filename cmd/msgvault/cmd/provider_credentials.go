@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -101,5 +102,12 @@ func resolveTextEmbeddingCredentialWithLookup(snapshot providercredentials.Snaps
 		return "", nil
 	}
 	credential, _, err := snapshot.Resolve(providercredentials.VectorEmbeddingsID, cfg.Embeddings.Endpoint, cfg.Embeddings.APIKeyEnv, lookup)
+	// A loopback cutover leaves the old origin's stored key in place until
+	// activation. Never send that key to the local server.
+	e := cfg.Embeddings
+	if errors.Is(err, providercredentials.ErrOriginMismatch) && e.Model == embedlocal.Nemotron35Embed8BModel &&
+		e.APIFormat == vector.APIFormatKit && e.APIKeyEnv == "" && embeddingProviderName(e.Endpoint) == "local" {
+		return "", nil
+	}
 	return credential, err
 }

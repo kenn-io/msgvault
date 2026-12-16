@@ -66,6 +66,11 @@ func Open(_ context.Context, _ Options) (*Backend, error) {
 	return nil, ErrNotBuilt
 }
 
+// ChunkCount is a stub that always returns ErrNotBuilt.
+func (b *Backend) ChunkCount(context.Context, vector.GenerationID) (int, error) {
+	return 0, ErrNotBuilt
+}
+
 // DB returns nil; satisfies call-site compilation for the pgvector-only path.
 func (b *Backend) DB() *sql.DB { return nil }
 

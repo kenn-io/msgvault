@@ -157,6 +157,8 @@ func TestDocbankAttachmentStatus(t *testing.T) {
 	assert.Nil(withoutProfile.Processing)
 
 	cfg.Integrations.Docbank.DocumentProfile = "documents"
+	cfg.Integrations.Docbank.AttachmentSearchProfile = "file-search"
+	server.docbankAttachments.SearchProfile = cfg.Integrations.Docbank.AttachmentSearchProfile
 	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 7, VersionID: "a"}, ""))
 	require.NoError(f.Store.SaveDocbankAttachmentProcessingFingerprint(t.Context(), "destination", "documents", "fp"))
 	require.NoError(f.Store.RecordDocbankAttachmentProcessing(t.Context(), "destination", store.DocbankAttachmentProcessing{ContentHash: hash, VersionID: "a", Fingerprint: "fp", Outcome: "requested", JobID: docbanktest.ProcessingJobID("a", "fp")}, time.Now().UTC().Add(time.Minute)))
