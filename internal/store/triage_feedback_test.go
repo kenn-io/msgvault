@@ -57,13 +57,102 @@ func TestTriageFeedbackExactHandle(t *testing.T) {
 	assert.Equal(t, person.VCardUID, row.PersonUID)
 	assert.Len(t, triageLookup(t, f.Store, "signal", "signal-id"), 1)
 	assert.Empty(t, triageLookup(t, f.Store, "signal", "SIGNAL-ID"))
-	assert.Empty(t, triageLookup(t, f.Store, "slack", "signal-id"))
+	assert.Empty(t, triageLookup(t, f.Store, "discord", "signal-id"))
 	duplicate, err := f.Store.RecordTriageFeedbackContext(ctx, in)
 	require.NoError(t, err)
 	assert.Equal(t, "existing", duplicate.Outcome)
 	var count int
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM triage_feedback WHERE removed_at IS NOT NULL").Scan(&count))
 	assert.Equal(t, 1, count)
+}
+
+func TestTriageIPv6Mailbox(t *testing.T) {
+	st := storetest.New(t).Store
+	row, err := st.RecordTriageFeedbackContext(t.Context(), correction("Ann@[IPv6:2001:db8::1]"))
+	require.NoError(t, err)
+	got := triageLookup(t, st, "email", "ann@[ipv6:2001:db8::1]")
+	require.Len(t, got, 1)
+	assert.Equal(t, row.ID, got[0].ID)
+	assert.Empty(t, triageLookup(t, st, "email", "ann@[IPv6:2001:db8::2]"))
+}
+
+func TestTriageRelayTypeWithColon(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	for kind, value := range map[string]string{"org:relay": "ann", "org": "relay:ann"} {
+		_, err := st.EnsureParticipantByIdentifierContext(ctx, kind, value, "Ann")
+		require.NoError(t, err)
+	}
+	in := correction("ann")
+	in.IdentifierType = "org:relay"
+	row, err := st.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Empty(t, row.PersonUID)
+	got := triageLookup(t, st, "org:relay", "ann")
+	require.Len(t, got, 1)
+	assert.Equal(t, row.ID, got[0].ID)
+	assert.Empty(t, triageLookup(t, st, "org", "relay:ann"))
+}
+
+func TestTriageSlackScope(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	in := correction("T1:U1")
+	in.IdentifierType = "slack"
+	_, err := st.RecordTriageFeedbackAt(ctx, in, at)
+	require.NoError(t, err)
+	assert.Len(t, triageLookup(t, st, "slack", "T1:U1"), 1)
+	assert.Empty(t, triageLookup(t, st, "slack", "T2:U1"))
+	for i := 1; i < store.TriageSweepThreshold-1; i++ {
+		_, err := st.RecordTriageFeedbackAt(ctx, correction(fmt.Sprintf("ann%d@example.com", i)), at)
+		require.NoError(t, err)
+	}
+	for _, handle := range []string{"U1", "T1:", ":U1"} {
+		in.Identifier = handle
+		_, err := st.RecordTriageFeedbackAt(ctx, in, at)
+		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
+		_, err = st.TriageExclusionsContext(ctx, store.TriageFilter{IdentifierType: "slack", Identifier: in.Identifier})
+		assert.ErrorIs(t, err, store.ErrInvalidTriageFeedback, in.Identifier)
+	}
+	assert.Len(t, triageLookup(t, st, "", ""), store.TriageSweepThreshold-1)
+}
+
+func TestTriageSavedPhoneEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, original, kind, number string
+		service                      *string
+	}{
+		{"extension", "+49 30 555123 ext 4", "phone", "+49305551234", nil},
+		{"whatsapp", "+1 (202) 555-0123", "whatsapp", "+12025550123", new("whatsapp")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			ctx := t.Context()
+			const email = "ann@example.com"
+			person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{
+				Name: "Ann Example", Emails: []store.PersonCreateContact{{Value: email}},
+			})
+			require.NoError(t, err)
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, ServiceSlug: tc.service, OriginalValue: tc.original,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(t, err)
+			in := correction(tc.number)
+			in.IdentifierType = tc.kind
+			row, err := st.RecordTriageFeedbackContext(ctx, in)
+			require.NoError(t, err)
+			if tc.service == nil {
+				assert.Empty(t, row.PersonUID)
+				assert.Empty(t, triageLookup(t, st, "email", email))
+				assert.Len(t, triageLookup(t, st, "phone", tc.number), 1)
+			} else {
+				assert.Equal(t, person.VCardUID, row.PersonUID)
+				assert.Len(t, triageLookup(t, st, "email", email), 1)
+			}
+		})
+	}
 }
 
 func TestTriageExactContactOwners(t *testing.T) {
@@ -312,14 +401,15 @@ func TestTriagePhoneOnlyMatchesPhoneBearingServices(t *testing.T) {
 	st := storetest.New(t).Store
 	ctx := t.Context()
 	const phone = "+16045550123"
-	bindTriageIdentifier(t, st, "slack", phone)
+	bindTriageIdentifier(t, st, "discord", phone)
 	in := store.TriageFeedbackInput{Source: "human", Category: "newsletters", IdentifierType: "phone", Identifier: "+1 (604) 555-0123"}
 	person := bindTriageIdentifier(t, st, "signal", phone)
 	row, err := st.RecordTriageFeedbackContext(ctx, in)
 	require.NoError(t, err)
 	assert.Equal(t, person.VCardUID, row.PersonUID)
 	assert.Len(t, triageLookup(t, st, "signal", phone), 1)
-	assert.Empty(t, triageLookup(t, st, "slack", phone))
+	assert.Empty(t, triageLookup(t, st, "discord", phone))
+	assert.Empty(t, triageLookup(t, st, "whatsapp", phone))
 	bindTriageIdentifier(t, st, "whatsapp", phone)
 	assert.Empty(t, triageLookup(t, st, "phone", phone))
 	row, err = st.RecordTriageFeedbackContext(ctx, in)

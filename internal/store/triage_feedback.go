@@ -78,8 +78,8 @@ func triageAddress(kind ContactAddressKind, raw string) (string, error) {
 	if kind == ContactAddressPhone {
 		return textimport.NormalizeInternationalPhone(raw)
 	}
-	value, err := NormalizeServiceValue(nil, kind, raw)
-	if err != nil || !isExactMailbox(value) {
+	value := deliveryMailbox(strings.TrimSpace(raw))
+	if value == "" {
 		return "", errors.New("must be one exact mailbox")
 	}
 	return value, nil
@@ -90,8 +90,7 @@ func triageAddress(kind ContactAddressKind, raw string) (string, error) {
 func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (ContactAddressKind, string, error) {
 	invalid := fmt.Errorf("%w: exact identifier type and value required", ErrInvalidTriageFeedback)
 	raw = strings.TrimSpace(raw)
-	if kind == "" || len(kind) > 128 || strings.Contains(kind, ":") || strings.ContainsFunc(kind, unicode.IsControl) ||
-		raw == "" || len(raw) > 1024 || strings.ContainsFunc(raw, unicode.IsControl) {
+	if kind == "" || len(kind) > 128 || strings.ContainsFunc(kind, unicode.IsControl) || !deliveryStringValid(raw) {
 		return "", "", invalid
 	}
 	switch kind {
@@ -104,6 +103,10 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 	case "imazing_csv":
 		if strings.HasPrefix(raw, "synthetic:") {
 			return "", "", invalid
+		}
+	case "whatsapp":
+		if phone, err := textimport.NormalizeInternationalPhone(raw); err == nil {
+			return ContactAddressPhone, phone, nil
 		}
 	case "email", PhoneIdentifierType:
 		value, err := triageAddress(ContactAddressKind(kind), raw)
@@ -133,20 +136,17 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 	if err != nil {
 		return "", "", err
 	}
-	// Scope is part of a username. Only a complete provider key (such as
-	// a Matrix ID with its server) can carry it through this interface.
-	atHandle := strings.HasPrefix(raw, "@")
-	if svc.ScopePolicy == ScopePolicyRequired && (atHandle || svc.Normalization == NormalizationStripAtLower) {
-		if classified, ok := classifyParticipantIdentifier(kind, raw); ok && classified.ScopeValue != nil {
+	// A workspace prefix alone does not identify a user.
+	if svc.ScopePolicy == ScopePolicyRequired {
+		if classified, ok := classifyParticipantIdentifier(kind, raw); ok && classified.ScopeValue != nil && !strings.HasSuffix(raw, ":") {
 			return ContactAddressProviderIdentity, raw, nil
 		}
 		return "", "", fmt.Errorf("%w: a scoped username requires a complete provider identifier", ErrInvalidTriageFeedback)
 	}
-	// Reddit imports logins directly. Telegram and similar services keep
-	// @usernames separate from case-sensitive peer IDs.
+	// Only Reddit imports logins directly. Elsewhere @names and peer IDs differ.
 	if kind == "reddit" {
 		raw = textimport.RedditHandle(strings.TrimPrefix(raw, "@"))
-	} else if !atHandle || svc.Normalization != NormalizationStripAtLower {
+	} else if !strings.HasPrefix(raw, "@") || svc.Normalization != NormalizationStripAtLower {
 		return ContactAddressProviderIdentity, raw, nil
 	}
 	value, err := NormalizeServiceValue(svc, ContactAddressUsername, raw)
@@ -180,7 +180,7 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 			return f, nil, err
 		}
 	}
-	keys := []string{"handle:" + kind + ":" + f.Identifier}
+	keys := []string{"handle:" + addressIdentityKey(kind, "", "", f.Identifier)}
 	if id == 0 {
 		return f, keys, nil
 	}
@@ -200,26 +200,26 @@ func (s *Store) triageContactOwnerQuery(kind ContactAddressKind, service, value 
 	const current = `address_kind=? AND active_until IS NULL AND superseded_at IS NULL AND `
 	contact := current + `normalized_value=?`
 	args := []any{kind, value}
-	if kind == ContactAddressUsername {
+	serviceSpecific := kind == ContactAddressUsername || service != string(kind)
+	if serviceSpecific {
 		contact += ` AND service_id=(SELECT id FROM communication_services WHERE slug=?)
 			AND scope_kind IS NULL AND scope_value IS NULL`
 		args = append(args, service)
 	}
-	const saved = `SELECT person_id, TRUE, normalized_value FROM person_contact_points WHERE `
-	const observation = `SELECT o.participant_id, o.normalized_value FROM participant_contact_observations o WHERE `
+	const saved = `SELECT person_id, TRUE, original_value FROM person_contact_points WHERE `
+	const observation = `SELECT o.participant_id, o.original_value FROM participant_contact_observations o WHERE `
 	eligible := ` AND ` + FullObservationWhere("o")
 	curatedSQL := saved + contact
 	observed := observation + contact + eligible
-	if kind != ContactAddressUsername {
-		// Keep the exact lookup indexed. Only service-specific spellings
-		// (Matrix email case, formatted Telegram phones) need a second pass.
+	if !serviceSpecific {
+		// Generic lookups also cover Matrix email case and formatted Telegram phones.
 		formatted := current + serviceFormattedTriageContact + ` AND normalized_value<>?`
 		curatedSQL += ` UNION ALL ` + saved + formatted
 		observed += ` UNION ALL ` + observation + formatted + eligible
 		args = append(args, kind, value)
 	}
 	args = append(args, args...)
-	if kind != ContactAddressUsername {
+	if !serviceSpecific {
 		primary := `LOWER(p.email_address)=? AND ` + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
 		identifier := `i.identifier_type IN ('email','apple_id','imessage','synctech_sms') AND LOWER(i.identifier_value)=?`
 		if kind == ContactAddressPhone {
@@ -230,13 +230,13 @@ func (s *Store) triageContactOwnerQuery(kind ContactAddressKind, service, value 
 			UNION ALL SELECT i.participant_id, NULL FROM participant_identifiers i
 			WHERE ` + identifier + ` AND i.scope_kind IS NULL AND i.scope_value IS NULL AND ` + s.fullParticipantIdentifierWhere("i")
 		args = append(args, value, value)
-	} else if service == "reddit" {
+	} else if kind == ContactAddressPhone || service == "reddit" {
 		observed += ` UNION ALL SELECT i.participant_id, NULL FROM participant_identifiers i
-			WHERE i.identifier_type='reddit' AND i.identifier_value=? AND ` + s.fullParticipantIdentifierWhere("i")
-		args = append(args, value)
+			WHERE i.identifier_type=? AND i.identifier_value=? AND ` + s.fullParticipantIdentifierWhere("i")
+		args = append(args, service, value)
 	}
 	return curatedSQL + `
-		UNION ALL SELECT pp.person_id, FALSE, matches.normalized_value FROM (` + observed + `) matches
+		UNION ALL SELECT pp.person_id, FALSE, matches.original_value FROM (` + observed + `) matches
 		LEFT JOIN person_participants pp ON pp.participant_id=matches.participant_id`, args
 }
 
@@ -258,7 +258,7 @@ func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind Conta
 		if err := rows.Scan(&person, &saved, &stored); err != nil {
 			return 0, err
 		}
-		if stored.Valid && stored.String != value {
+		if kind != ContactAddressUsername && stored.Valid && stored.String != value {
 			canonical, err := triageAddress(kind, stored.String)
 			if err != nil || canonical != value {
 				continue
