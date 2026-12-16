@@ -43,7 +43,7 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.68.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
 
       - name: Install test dependencies
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
