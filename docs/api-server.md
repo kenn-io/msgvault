@@ -2214,11 +2214,13 @@ Owners can use `GET /api/v1/people/changes` or the MCP tool
 The endpoint requires API schema 5.126.0 or later.
 
 - Omit `cursor` or send it empty to replay the journal in commit order. The
-  initial migration adds a `created` row for each existing person. One person
-  can appear several times, including on the same page.
-- To follow only future changes, send `start=now` without a cursor. The empty
-  page gives you a cursor at the latest committed person change. Other start
-  values and combining `start` with `cursor` return `400 invalid_start`.
+  migration adds a `created` row for each existing person who has no journal
+  entry. If setup already recorded an update, the first row for that person
+  can be `updated`. One person can appear several times on the same page.
+- To follow only future changes, send `start=now` and omit `cursor` entirely.
+  The empty page gives you a cursor at the latest committed person change.
+  The server returns `400 invalid_start` if you use another `start` value
+  or include `cursor` with `start=now`, even as `cursor=`.
 - Set `limit` to request up to 500 changes. The default is 100, including for
   values below 1. A non-integer returns `400 invalid_limit`.
 
@@ -2234,9 +2236,15 @@ Process the `changes` array in order. Each row carries `sequence`, `person_id`,
 The response includes `count`, `has_more` and a nonempty `next_cursor`. Save
 `next_cursor` after processing the page and send it unchanged as `cursor`.
 Continue immediately while `has_more` is true. An empty poll echoes the
-cursor. Restart from the beginning after restoring an archive or receiving
-`400 invalid_cursor`. The server rejects malformed or incompatible cursors,
-cursors from another archive and positions ahead of the journal.
+cursor. Restart from the beginning if you receive `400 invalid_cursor`. The
+server rejects malformed or incompatible cursors, cursors from another
+archive and positions ahead of the journal.
+
+After restoring a backup, discard the saved cursor and rebuild your local
+state from scratch by replaying the journal, even if the server accepts
+the old cursor. The restored archive keeps its identity but has no record
+of profiles created after the backup. Replaying over your existing copy
+can leave those profiles behind.
 
 Only changes to a person's `revision` produce `updated` rows. Changes to
 facts, briefs or delivery policy alone do not appear.

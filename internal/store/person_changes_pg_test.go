@@ -1,9 +1,9 @@
 package store_test
 
 import (
+	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -13,29 +13,35 @@ func TestPersonChangesPostgreSQLCommitOrder(t *testing.T) {
 	skipUnlessPostgres(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	first, err := st.DB().BeginTx(ctx, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = first.Rollback() })
 	second, err := st.DB().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = second.Rollback() })
-	_, err = second.ExecContext(ctx, "INSERT INTO persons (vcard_uid) VALUES ('early-commit')")
-	require.NoError(t, err)
+	var writer sync.WaitGroup
+	t.Cleanup(writer.Wait)
 
-	// Readers still see the previous clock, but no writer can allocate
-	// a later sequence until the second transaction releases the row.
-	assert.Empty(t, personChangesAfter(t, st, 0))
-	_, err = st.DB().ExecContext(ctx, "SELECT sequence FROM person_change_clock FOR UPDATE NOWAIT")
-	var lockErr *pgconn.PgError
-	require.ErrorAs(t, err, &lockErr)
-	assert.Equal(t, "55P03", lockErr.Code)
-	require.NoError(t, second.Commit())
-	_, err = first.ExecContext(ctx, "INSERT INTO persons (vcard_uid) VALUES ('late-commit')")
+	first, err := st.DB().BeginTx(ctx, nil)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Rollback() })
+	var firstPID int
+	require.NoError(t, first.QueryRowContext(ctx,
+		"INSERT INTO persons (vcard_uid) VALUES ('early-commit') RETURNING pg_backend_pid()").Scan(&firstPID))
+
+	// A plain sequence would let the second writer publish ahead of the first.
+	var insertErr error
+	writer.Go(func() {
+		_, insertErr = second.ExecContext(ctx, "INSERT INTO persons (vcard_uid) VALUES ('late-commit')")
+	})
+	waitForPostgreSQLBlockedPID(ctx, t, st, firstPID, "INSERT INTO persons",
+		"second writer must wait for the first to release the clock")
 	require.NoError(t, first.Commit())
+	writer.Wait()
+	require.NoError(t, insertErr)
 
 	changes := personChangesAfter(t, st, 0)
-	require.Len(t, changes, 2)
+	require.Len(t, changes, 1)
 	assert.Equal(t, "early-commit", changes[0].VCardUID)
-	assert.Equal(t, "late-commit", changes[1].VCardUID)
+	require.NoError(t, second.Commit())
+	resumed := personChangesAfter(t, st, changes[0].Sequence)
+	require.Len(t, resumed, 1)
+	assert.Equal(t, "late-commit", resumed[0].VCardUID)
 }

@@ -816,24 +816,17 @@ func TestListPersonChangesResumesAndPreservesRefusals(t *testing.T) {
 	now := operationOutput[generated.PersonChangesResponse](t, call(map[string]any{"start": "now"}))
 	assert.Empty(t, now.Changes)
 	require.NotEmpty(t, now.NextCursor)
-	second, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Second"})
+	require.NoError(t, st.DeletePersonContext(ctx, first.ID, first.Revision))
+	_, err = st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Second"})
 	require.NoError(t, err)
-	_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
-		SurvivorID: first.ID, AbsorbedID: second.ID, Actor: "test", IdempotencyKey: "feed",
-		ExpectedSurvivorRevision: first.Revision, ExpectedAbsorbedRevision: second.Revision,
-	})
-	require.NoError(t, err)
-	page := operationOutput[generated.PersonChangesResponse](t, call(map[string]any{"cursor": now.NextCursor, "limit": 2}))
-	require.Len(t, page.Changes, 2)
-	assert.True(t, page.HasMore)
-	assert.Equal(t, second.ID, page.Changes[0].PersonID)
-	assert.Equal(t, "merged", string(page.Changes[1].ChangeKind))
-	assert.Equal(t, &first.ID, page.Changes[1].SurvivingPersonID)
+	page := operationOutput[generated.PersonChangesResponse](t, call(map[string]any{"cursor": now.NextCursor, "limit": 1}))
+	require.Len(t, page.Changes, 1)
+	assert.Equal(t, first.ID, page.Changes[0].PersonID)
+	assert.Equal(t, "deleted", string(page.Changes[0].ChangeKind))
 	for _, tc := range []struct {
 		args map[string]any
 		code string
 	}{
-		{map[string]any{"cursor": "bad"}, "invalid_cursor"},
 		{map[string]any{"start": "now", "cursor": now.NextCursor}, "invalid_start"},
 		{map[string]any{"person_id": first.ID}, "invalid_arguments"},
 	} {

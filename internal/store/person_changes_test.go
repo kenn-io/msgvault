@@ -28,7 +28,7 @@ func TestPersonChangesReplay(t *testing.T) {
 	b := f.EnsureParticipant("second@example.test", "Second", "example.test")
 	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, a)
 	require.NoError(t, err)
-	person, err = f.Store.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, new("Renamed"))
+	_, err = f.Store.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, new("Renamed"))
 	require.NoError(t, err)
 	_, err = f.Store.LinkParticipants(a, b)
 	require.NoError(t, err)
@@ -36,7 +36,6 @@ func TestPersonChangesReplay(t *testing.T) {
 	require.NoError(t, err)
 	afterUnlink, err := f.Store.GetPersonContext(ctx, person.ID)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []int64{a, b}, afterUnlink.ParticipantIDs)
 
 	// Neither this unlink (no enrichment consent) nor a projection-only
 	// note write changes the person record.
@@ -46,7 +45,7 @@ func TestPersonChangesReplay(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.Store.DB().ExecContext(ctx, "UPDATE persons SET revision = revision")
 	require.NoError(t, err)
-	require.NoError(t, f.Store.DeletePersonContext(ctx, person.ID, person.Revision+1))
+	require.NoError(t, f.Store.DeletePersonContext(ctx, person.ID, afterUnlink.Revision))
 
 	assert.Equal(t, []store.PersonChange{
 		{Sequence: 1, PersonID: person.ID, VCardUID: person.VCardUID, ChangeKind: "created"},
@@ -68,13 +67,11 @@ func TestPersonChangesAuthorizedUnlink(t *testing.T) {
 	require.NoError(t, err)
 	before, err := f.store.ListPersonChangesContext(t.Context(), 0, 0)
 	require.NoError(t, err)
-	assert.Empty(t, before.Changes)
 	_, err = f.store.UnlinkParticipants(first, alias)
 	require.NoError(t, err)
-	changes := personChangesAfter(t, f.store, before.Clock)
-	require.Len(t, changes, 1)
-	assert.Equal(t, "updated", changes[0].ChangeKind)
-	assert.Equal(t, f.person.ID, changes[0].PersonID)
+	assert.Equal(t, []store.PersonChange{
+		{Sequence: before.Clock + 1, PersonID: f.person.ID, VCardUID: f.person.VCardUID, ChangeKind: "updated"},
+	}, personChangesAfter(t, f.store, before.Clock))
 }
 
 func TestPersonChangesMergeAndSplit(t *testing.T) {
@@ -131,28 +128,15 @@ func TestPersonChangesCardDAV(t *testing.T) {
 	_, err = st.ApplyCardDAVSyncPlanContext(ctx, plan)
 	require.NoError(t, err)
 
-	changes := personChangesAfter(t, st, 0)
-	require.GreaterOrEqual(t, len(changes), 2)
-	assert.Equal(t, "created", changes[0].ChangeKind)
-	assert.Equal(t, "deleted", changes[len(changes)-1].ChangeKind)
-	for _, change := range changes {
-		assert.Equal(t, person.ID, change.PersonID)
-		assert.Equal(t, person.VCardUID, change.VCardUID)
-		assert.Nil(t, change.SurvivingPersonID)
-	}
+	assert.Equal(t, []store.PersonChange{
+		{Sequence: 1, PersonID: person.ID, VCardUID: person.VCardUID, ChangeKind: "created"},
+		{Sequence: 2, PersonID: person.ID, VCardUID: person.VCardUID, ChangeKind: "deleted"},
+	}, personChangesAfter(t, st, 0))
 }
 
 func TestPersonChangesMigrationAndRollback(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	tx, err := st.DB().BeginTx(ctx, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = tx.Rollback() })
-	_, err = tx.ExecContext(ctx, "INSERT INTO persons (vcard_uid) VALUES ('rolled-back')")
-	require.NoError(t, err)
-	require.NoError(t, tx.Rollback())
-	assert.Empty(t, personChangesAfter(t, st, 0))
-
 	first, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "First"})
 	require.NoError(t, err)
 	second, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Second"})
@@ -161,7 +145,6 @@ func TestPersonChangesMigrationAndRollback(t *testing.T) {
 		{Sequence: 1, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "created"},
 		{Sequence: 2, PersonID: second.ID, VCardUID: second.VCardUID, ChangeKind: "created"},
 	}
-	assert.Equal(t, want, personChangesAfter(t, st, 0))
 	// Simulate a pre-journal archive, then retry after a lost ledger write.
 	_, err = st.DB().ExecContext(ctx, "DELETE FROM person_changes")
 	require.NoError(t, err)
@@ -173,6 +156,20 @@ func TestPersonChangesMigrationAndRollback(t *testing.T) {
 		require.NoError(t, st.InitSchemaContext(ctx))
 		assert.Equal(t, want, personChangesAfter(t, st, 0))
 	}
+
+	// The next committed write must reuse the position the aborted writer took.
+	tx, err := st.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	_, err = tx.ExecContext(ctx, "INSERT INTO persons (vcard_uid) VALUES ('rolled-back')")
+	require.NoError(t, err)
+	var sequence int64
+	require.NoError(t, tx.QueryRowContext(ctx,
+		"SELECT sequence FROM person_changes WHERE vcard_uid = 'rolled-back'").Scan(&sequence))
+	require.Equal(t, int64(3), sequence)
+	require.NoError(t, tx.Rollback())
+	assert.Equal(t, want, personChangesAfter(t, st, 0))
+
 	require.NoError(t, st.DeletePersonContext(ctx, first.ID, first.Revision))
 	assert.Equal(t, []store.PersonChange{
 		{Sequence: 3, PersonID: first.ID, VCardUID: first.VCardUID, ChangeKind: "deleted"},

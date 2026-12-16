@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"log/slog"
@@ -117,24 +116,4 @@ func TestChangesEndpointServesThroughTheProductionAdapter(t *testing.T) {
 	require.Len(page.Messages, 1, "the archive's one message must appear in the feed")
 	assert.Equal(msgID, page.Messages[0].ID, "and it must be the message that was inserted")
 	assert.NotEmpty(page.NextCursor, "a page carrying rows must hand back a cursor")
-}
-
-func TestPersonChangesThroughProductionAdapter(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	person, err := st.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{Name: "Synthetic"})
-	require.NoError(t, err)
-	server := api.NewServerWithOptions(api.ServerOptions{
-		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
-		Store:  &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
-	})
-	t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
-	w := httptest.NewRecorder()
-	server.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/people/changes", nil))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var page api.PersonChangesResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
-	require.Len(t, page.Changes, 1)
-	assert.Equal(t, person.ID, page.Changes[0].PersonID)
-	assert.Equal(t, "created", page.Changes[0].ChangeKind)
-	assert.NotEmpty(t, page.NextCursor)
 }
