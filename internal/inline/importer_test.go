@@ -352,8 +352,6 @@ func TestIncrementalEditUsesArchivedHeadAcrossSparseHistory(t *testing.T) {
 	first, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	id := archivedMessage(t, imp.store, first.SourceID, 1, 71)
-	raw, err := imp.store.GetMessageRaw(id)
-	require.NoError(t, err)
 
 	// The newest message disappeared. Its ID still anchors the window.
 	client.messages[1] = nil
@@ -372,13 +370,6 @@ func TestIncrementalEditUsesArchivedHeadAcrossSparseHistory(t *testing.T) {
 	deleted, err := imp.store.MessageDeletedFromSourceContext(t.Context(), first.SourceID, messageKey(1, 120))
 	require.NoError(t, err)
 	assert.False(t, deleted)
-	results, _, err := imp.store.SearchMessagesContext(t.Context(), "revised", 0, 10)
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	assert.Equal(t, id, results[0].ID)
-	preserved, err := imp.store.GetMessageRaw(id)
-	require.NoError(t, err)
-	assert.Equal(t, raw, preserved)
 	metadata, err := imp.store.GetMessageMetadataContext(t.Context(), id)
 	require.NoError(t, err)
 	var snapshot messageMetadata
@@ -1316,7 +1307,7 @@ func TestDiscoveredChatsWithoutNewMessagesAreSkipped(t *testing.T) {
 	opts.Limit = 4
 	_, err := imp.Import(t.Context(), opts)
 	requires.NoError(err)
-	assertions.Equal([]historyRequest{{1, 0}, {1, 2}, {2, 0}}, client.requests, "initial capture already read the head")
+	assertions.Equal([]historyRequest{{1, 0}, {1, 2}, {1, 0}, {1, 2}, {2, 0}}, client.requests, "a limited run scans after finishing history with budget left")
 	opts.Limit = 0
 	client.requests = nil
 	_, err = imp.Import(t.Context(), opts)

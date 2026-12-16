@@ -134,9 +134,9 @@ over new arrivals.
 In all-chat mode, msgvault reads a chat again when the MCP catalog lists a
 newer message ID or a changed title. For quiet chats, it checks for edits on
 the first sync at least 24 hours after it last read the newest messages.
-Finishing older history doesn't restart that clock. If an older checkpoint
-has no check time, the next sync checks the chat. A chat filter or a catalog
-without newest message IDs makes msgvault read every selected chat on each run.
+If an older checkpoint has no check time, the next sync checks the chat.
+A chat filter or a catalog without newest message IDs makes msgvault read
+every selected chat on each run.
 
 ```bash
 # Sync every registered Inline account.
@@ -159,8 +159,7 @@ msgvault backfill-inline-media --no-build-cache
 Normal and scheduled syncs capture new messages and check for recent edits.
 In each chat it reads, msgvault checks a range of 50 IDs ending at the newest
 message it had already archived. If that ID is 120, the check covers IDs 71
-through 120, even if some are missing. New arrivals can push the oldest IDs
-in that range onto another page.
+through 120, even if some are missing.
 
 Both connections refresh searchable text and available reactions when the
 edit timestamp changes. The CLI also reports revision numbers, so msgvault

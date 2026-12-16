@@ -268,15 +268,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		} else {
 			// Limited capture pays its finite, pinned history debt before newer
 			// arrivals. Otherwise a busy chat can starve its own older messages.
-			// Initial history already reads the head. Only previously archived
-			// chats need a separate scan for arrivals and edits.
-			wasInitialized := chat.Initialized
 			historyFirst := opts.Limit > 0 && !chat.HistoryDone
 			if historyFirst {
 				err = scoped.walk(ctx, source.ID, runID, conversationID, conversation, chat, state, sum, opts, "history")
 			}
 			canScan := opts.Limit == 0 || (chat.HistoryDone && sum.MessagesProcessed < opts.Limit)
-			if err == nil && wasInitialized && canScan {
+			if err == nil && chat.Initialized && canScan {
 				// Head stays pinned until completion. Recompute even on resume:
 				// older scans stopped at Head, before checking any edits.
 				chat.ScanFloor = max(chat.Head-editRescanSpan, 0)
