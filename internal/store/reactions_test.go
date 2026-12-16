@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +11,63 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestReplaceParticipantReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSourceContext(ctx, "discord", "200")
+	require.NoError(err)
+	conversation, err := st.EnsureConversationWithType(source.ID, "300", "channel", "Example")
+	require.NoError(err)
+	message := insertStoreTestMessage(t, st, source.ID, conversation, "101")
+	last := insertStoreTestMessage(t, st, source.ID, conversation, "601")
+	other, err := st.GetOrCreateSourceContext(ctx, "discord", "201")
+	require.NoError(err)
+	otherConversation, err := st.EnsureConversationWithType(other.ID, "301", "channel", "Other")
+	require.NoError(err)
+	otherMessage := insertStoreTestMessage(t, st, other.ID, otherConversation, "101")
+	a, err := st.EnsureParticipantByIdentifierContext(ctx, "discord_user_id", "700", "")
+	require.NoError(err)
+	b, err := st.EnsureParticipantByIdentifierContext(ctx, "discord_user_id", "701", "")
+	require.NoError(err)
+	require.NoError(st.ReplaceReactionsContext(ctx, message, []store.ReactionRef{
+		{ParticipantID: a, Type: "emoji", Value: "👍"},
+		{ParticipantID: a, Type: "emoji", Value: "🔥"},
+		{ParticipantID: a, Type: "like", Value: "like"},
+		{ParticipantID: b, Type: "emoji", Value: "🎉"},
+	}))
+	require.NoError(st.UpsertReaction(ctx, last, a, "emoji", "👀", time.Now()))
+	require.NoError(st.UpsertReaction(ctx, otherMessage, a, "emoji", "⭐", time.Now()))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE reactions SET removed_at = ? WHERE message_id = ? AND reaction_value = ?`), time.Now(), message, "🔥")
+	require.NoError(err)
+	ids := make([]string, 501) // The last message falls in the second query chunk.
+	for i := range ids {
+		ids[i] = strconv.Itoa(101 + i)
+	}
+	values := func(participant int64) map[string][]string {
+		t.Helper()
+		got, err := st.ParticipantReactionValuesContext(ctx, source.ID, participant, ids)
+		require.NoError(err)
+		return got
+	}
+	assert.Equal(map[string][]string{"101": {"👍"}, "601": {"👀"}}, values(a))
+	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, 0, nil))
+	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
+		{ParticipantID: b, Type: "emoji", Value: "🔥"},
+	}))
+	run, err := st.StartSyncContext(ctx, source.ID, "discord")
+	require.NoError(err)
+	scoped := st.ScopedToSync(source.ID, run)
+	require.ErrorContains(scoped.ReplaceParticipantReactionsContext(ctx, otherMessage, a, nil), "scoped to source")
+	require.NoError(scoped.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
+		{ParticipantID: a, Type: "emoji", Value: "🔥"},
+	}))
+	assert.Equal(map[string][]string{"101": {"🔥"}, "601": {"👀"}}, values(a))
+	require.NoError(scoped.ReplaceParticipantReactionsContext(ctx, message, a, nil))
+	assert.Equal(map[string][]string{"601": {"👀"}}, values(a))
+	assert.Equal(map[string][]string{"101": {"🎉"}}, values(b))
+}
 
 func TestReplaceReactionsPreservesKnownTimestampAndStoresUnknownAsNull(t *testing.T) {
 	assertions := assert.New(t)

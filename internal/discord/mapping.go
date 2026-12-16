@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -196,6 +197,26 @@ func buildMessageMetadata(message *Message) messageMetadata {
 		metadata.ReactionSummaries = append(metadata.ReactionSummaries, summary)
 	}
 	return metadata
+}
+
+// ownReactionValues returns the authenticated bot's sorted, unique emoji.
+// Custom emoji can share a name, so retain Discord's name:id form.
+func ownReactionValues(message *Message) []string {
+	var values []string
+	for _, reaction := range message.Reactions {
+		if !reaction.Me {
+			continue
+		}
+		value := reaction.Emoji.Name
+		if reaction.Emoji.ID != "" {
+			value += ":" + reaction.Emoji.ID
+		}
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 func discordSnippet(text string) string {

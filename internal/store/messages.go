@@ -670,6 +670,32 @@ func (s *Store) StoredMessagesContext(
 	return result, nil
 }
 
+// ParticipantReactionValuesContext returns one participant's active emoji
+// reactions, keyed by source message ID.
+func (s *Store) ParticipantReactionValuesContext(
+	ctx context.Context, sourceID, participantID int64, sourceMessageIDs []string,
+) (map[string][]string, error) {
+	result := make(map[string][]string)
+	err := queryInChunksContext(ctx, s.db, sourceMessageIDs, []any{sourceID, participantID}, `
+		SELECT m.source_message_id, r.reaction_value
+		FROM messages m JOIN reactions r ON r.message_id = m.id
+		WHERE m.source_id = ? AND r.participant_id = ?
+		  AND r.reaction_type = 'emoji' AND r.removed_at IS NULL
+		  AND m.source_message_id IN (%s)`,
+		func(rows *loggedRows) error {
+			var id, value string
+			if err := rows.Scan(&id, &value); err != nil {
+				return err
+			}
+			result[id] = append(result[id], value)
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("load participant reactions: %w", err)
+	}
+	return result, nil
+}
+
 // ArchivedMessageRaw identifies one archived message and its decoded raw payload.
 type ArchivedMessageRaw struct {
 	MessageID       int64
@@ -2717,7 +2743,7 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 		}
 	}
 	if data.Reactions != nil {
-		added, err := s.replaceReactionsWith(ctx, tx, id, *data.Reactions)
+		added, err := s.replaceReactionsWith(ctx, tx, id, 0, *data.Reactions)
 		if err != nil {
 			return err
 		}
@@ -7863,7 +7889,27 @@ func (s *Store) ReplaceReactions(messageID int64, reactions []ReactionRef) error
 // ReplaceReactionsContext honors cancellation during ReplaceReactions.
 func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, reactions []ReactionRef) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		_, err := s.replaceReactionsWith(ctx, tx, messageID, reactions)
+		_, err := s.replaceReactionsWith(ctx, tx, messageID, 0, reactions)
+		return err
+	})
+}
+
+// ReplaceParticipantReactionsContext replaces only the named participant's
+// reactions when the provider cannot report a whole-message snapshot.
+func (s *Store) ReplaceParticipantReactionsContext(ctx context.Context, messageID, participantID int64, reactions []ReactionRef) error {
+	if participantID <= 0 {
+		return errors.New("reaction participant ID is required")
+	}
+	for _, r := range reactions {
+		if r.ParticipantID != participantID {
+			return errors.New("reaction belongs to a different participant")
+		}
+	}
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
+			return err
+		}
+		_, err := s.replaceReactionsWith(ctx, tx, messageID, participantID, reactions)
 		return err
 	})
 }
@@ -7901,9 +7947,15 @@ func diffReactions(existing map[reactionIdentity]bool, desired []ReactionRef) (u
 	return upserts, deletes, added
 }
 
-func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageID int64, reactions []ReactionRef) (int64, error) {
+func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageID, onlyParticipant int64, reactions []ReactionRef) (int64, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
-	rows, err := tx.QueryContext(ctx, `SELECT participant_id, reaction_type, reaction_value FROM reactions WHERE message_id = ?`, messageID)
+	query := `SELECT participant_id, reaction_type, reaction_value FROM reactions WHERE message_id = ?`
+	args := []any{messageID}
+	if onlyParticipant != 0 {
+		query += " AND participant_id = ?"
+		args = append(args, onlyParticipant)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}

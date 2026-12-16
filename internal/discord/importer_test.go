@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -54,6 +55,10 @@ func TestImporterSchedulerYieldResumesWithoutFailure(t *testing.T) {
 type importerFakeAPI struct {
 	mu sync.Mutex
 
+	me      User
+	meErr   error
+	meCalls int
+
 	guild         Guild
 	guildMembers  int
 	guildCountErr error
@@ -85,7 +90,16 @@ func newImporterFakeAPI(channels ...Channel) *importerFakeAPI {
 	}
 }
 
-func (f *importerFakeAPI) Me(context.Context) (User, error) { return User{}, nil }
+func (f *importerFakeAPI) Me(ctx context.Context) (User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.meCalls++
+	if err := ctx.Err(); err != nil {
+		return User{}, err
+	}
+	return f.me, f.meErr
+}
+
 func (f *importerFakeAPI) Guilds(context.Context) ([]Guild, error) {
 	return []Guild{f.guild}, nil
 }
@@ -1280,6 +1294,8 @@ func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
 	}
 	// Pages run newest first: [105 104], [103 102], [101]. Message 103 is
 	// written before 102 fails, and carries every per-message write.
+	api.me = User{ID: "700", Bot: true}
+	api.messages["300"][2].Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "👍"}}}
 	api.messages["300"][2].Attachments = []Attachment{{ID: "401", Filename: "page.bin", Size: 1}}
 	api.messages["300"][2].MessageReference = &MessageReference{MessageID: "101", ChannelID: "300"}
 	api.messages["300"][2].EditedTimestamp = &api.messages["300"][2].Timestamp
@@ -1305,6 +1321,7 @@ func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
 	}
 	assert.Equal(2, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ?`))
 	assert.Zero(countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = '103'`))
+	assert.Zero(countRows(`SELECT COUNT(*) FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.source_id = ?`))
 	assert.Zero(countRows(`SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_id = ?`))
 	assert.Zero(countRows(`SELECT COUNT(*) FROM conversation_participants cp
 		JOIN conversations c ON c.id = cp.conversation_id
@@ -1317,6 +1334,7 @@ func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
 	assert.Equal(int64(3), summary.MessagesAdded)
 	assert.Equal(int64(1), summary.MediaPending)
 	assert.Equal(5, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ?`))
+	assert.Equal(1, countRows(`SELECT COUNT(*) FROM reactions r JOIN messages m ON m.id = r.message_id WHERE m.source_id = ?`))
 	assert.Equal(1, countRows(`SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_id = ?`))
 	assert.Equal(1, countRows(`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = '103' AND is_edited`))
 	assert.Equal(5, countRows(`SELECT COUNT(*) FROM conversation_participants cp
@@ -1324,6 +1342,183 @@ func TestImporterPageFailureWritesNoneOfThePageAndResumes(t *testing.T) {
 	assert.Equal(2, countRows(`SELECT COUNT(*) FROM messages child
 		JOIN messages parent ON parent.id = child.reply_to_message_id
 		WHERE child.source_id = ? AND parent.source_message_id = '101'`))
+}
+
+func TestImporterBotReactions(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "updates"))
+	api.me = User{ID: "700", Username: "archive-bot", Bot: true}
+	const raw = `{"id":"101","channel_id":"300","author":{"id":"800","username":"example"},
+		"timestamp":"2026-07-19T12:00:00Z","future":true,"reactions":[
+		{"count":3,"me":true,"emoji":{"name":"👍"}},
+		{"count":5,"me":false,"emoji":{"name":"🎉"}},
+		{"count":1,"me_burst":true,"emoji":{"name":"🔥"}},
+		{"count":2,"me":true,"emoji":{"name":"party","id":"401"}},
+		{"count":1,"me":true,"emoji":{"name":"party","id":"402"}}]}`
+	var message Message
+	require.NoError(json.Unmarshal([]byte(raw), &message))
+	api.messages["300"] = []Message{message}
+	authored := importerTestMessage("102", "301", "status")
+	authored.Author = api.me
+	api.messages["301"] = []Message{authored}
+	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200"})
+	require.NoError(err)
+	assert.Equal(1, api.meCalls)
+	bot, _, err := st.ParticipantByIdentifierContext(ctx, discordUserIdentifier, api.me.ID)
+	require.NoError(err)
+	require.NotZero(bot)
+	var sender int64
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT sender_id FROM messages WHERE source_message_id = '102'`).Scan(&sender))
+	assert.Equal(sender, bot)
+	var memberships int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, bot).Scan(&memberships))
+	assert.Equal(1, memberships, "only the channel where the bot wrote a message")
+
+	id := messageIDBySource(t, st, summary.SourceID, message.ID)
+	rows, err := st.DB().QueryContext(ctx, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions`)
+	require.NoError(err)
+	defer rows.Close()
+	var values []string
+	for rows.Next() {
+		var messageID, participantID int64
+		var kind, value string
+		var created sql.NullTime
+		require.NoError(rows.Scan(&messageID, &participantID, &kind, &value, &created))
+		assert.Equal(id, messageID)
+		assert.Equal(bot, participantID)
+		assert.Equal("emoji", kind)
+		assert.False(created.Valid)
+		values = append(values, value)
+	}
+	require.NoError(rows.Err())
+	assert.ElementsMatch([]string{"👍", "party:401", "party:402"}, values)
+	assert.Equal(raw, string(mustRaw(t, st, id)))
+	metadata, err := st.GetMessageMetadataContext(ctx, id)
+	require.NoError(err)
+	assert.JSONEq(`{"discord_message_type":0,"author_kind":"user","author_display_name":"example",
+		"reaction_summaries":[{"emoji":"👍","count":3},{"emoji":"🎉","count":5},{"emoji":"🔥","count":1},
+		{"emoji":"party","emoji_id":"401","animated":false,"count":2},
+		{"emoji":"party","emoji_id":"402","animated":false,"count":1}]}`, metadata.String)
+}
+
+func TestImporterBotReactionsReconcileAcrossCredentials(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	imp := newTestImporter(st, api)
+	now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+	imp.now = func() time.Time { return now }
+	first := importerTestMessage(importerTestSnowflake(t, now.Add(-time.Hour), 1), "300", "shared")
+	second := importerTestMessage(importerTestSnowflake(t, now.Add(-time.Hour), 2), "300", "removed")
+	api.messages["300"] = []Message{first, second}
+	thumb := Reaction{Count: 2, Me: true, Emoji: Emoji{Name: "👍"}}
+	api.messages["300"][0].Reactions = []Reaction{thumb, thumb} // Duplicates must not cause repeated updates.
+	api.messages["300"][1].Reactions = []Reaction{thumb}
+	syncAs := func(user User) *ImportSummary {
+		t.Helper()
+		api.me = user
+		summary, err := imp.Import(ctx, ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+		require.NoError(err)
+		return summary
+	}
+	// A pre-feature archive has raw evidence but no authenticated attribution.
+	sourceID := syncAs(User{}).SourceID
+	_, err := imp.RepairSource(ctx, sourceID, nil)
+	require.NoError(err)
+	var count int
+	require.NoError(st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM reactions").Scan(&count))
+	assert.Zero(count)
+	botA, botB := User{ID: "700", Bot: true}, User{ID: "701", Bot: true}
+	assert.Equal(int64(2), syncAs(botA).MessagesUpdated, "backfill identical payloads")
+	assert.Zero(syncAs(botA).MessagesProcessed)
+	other, err := st.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, "702", "")
+	require.NoError(err)
+	require.NoError(st.UpsertReaction(ctx, messageIDBySource(t, st, sourceID, second.ID), other, "emoji", "🎉", now))
+	values := func(userID string) map[string][]string {
+		t.Helper()
+		id, _, err := st.ParticipantByIdentifierContext(ctx, discordUserIdentifier, userID)
+		require.NoError(err)
+		require.NotZero(id)
+		got, err := st.ParticipantReactionValuesContext(ctx, sourceID, id, []string{first.ID, second.ID})
+		require.NoError(err)
+		return got
+	}
+	// Both bots see identical JSON on the first message. Only A reacted to the second.
+	api.messages["300"][1].Reactions[0].Me = false
+	assert.Equal(int64(2), syncAs(botB).MessagesUpdated)
+	assert.Equal(map[string][]string{first.ID: {"👍"}, second.ID: {"👍"}}, values(botA.ID))
+	assert.Equal(map[string][]string{first.ID: {"👍"}}, values(botB.ID))
+	// A has removed its second reaction. Its view now matches B's archived JSON.
+	assert.Equal(int64(1), syncAs(botA).MessagesUpdated)
+	assert.Equal(map[string][]string{first.ID: {"👍"}}, values(botA.ID))
+	assert.Equal(map[string][]string{first.ID: {"👍"}}, values(botB.ID))
+	assert.Equal(map[string][]string{second.ID: {"🎉"}}, values("702"))
+	assert.Zero(syncAs(botA).MessagesProcessed)
+}
+
+func TestImporterBotReactionsRemoval(t *testing.T) {
+	for _, tc := range []struct{ name, field string }{{"omitted", ""}, {"empty", `,"reactions":[]`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewSQLiteTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "general"))
+			api.me = User{ID: "700", Bot: true}
+			imp := newTestImporter(st, api)
+			now := time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)
+			imp.now = func() time.Time { return now }
+			id := importerTestSnowflake(t, now.Add(-time.Hour), 1)
+			syncWith := func(field string, want int) {
+				t.Helper()
+				var message Message
+				raw := fmt.Sprintf(`{"id":"%s","channel_id":"300","author":{"id":"800"},
+					"timestamp":"2026-07-19T11:00:00Z"%s}`, id, field)
+				require.NoError(json.Unmarshal([]byte(raw), &message))
+				api.messages["300"] = []Message{message}
+				_, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour})
+				require.NoError(err)
+				var count int
+				require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM reactions").Scan(&count))
+				assert.Equal(want, count)
+			}
+			syncWith(tc.field, 0)
+			bot, _, err := st.ParticipantByIdentifierContext(t.Context(), discordUserIdentifier, api.me.ID)
+			require.NoError(err)
+			assert.Zero(bot, "a bot that has never reacted needs no participant")
+			syncWith(`,"reactions":[{"count":1,"me":true,"emoji":{"name":"👍"}}]`, 1)
+			syncWith(tc.field, 0)
+		})
+	}
+}
+
+func TestImporterBotReactionsRequireIdentity(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	api.me = User{ID: "700", Bot: true}
+	message := importerTestMessage("101", "300", "example")
+	message.Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "👍"}}}
+	api.messages["300"] = []Message{message}
+	imp := newTestImporter(st, api)
+	opts := ImportOptions{GuildID: "200", Full: true}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	api.messages["300"][0].Reactions = []Reaction{{Me: true, Emoji: Emoji{Name: "🎉"}}}
+	for _, user := range []User{{}, {Bot: true}, {ID: "700"}} {
+		api.me = user
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(err)
+	}
+	for _, failure := range []error{errors.New("identity unavailable"), context.Canceled} {
+		api.meErr = failure
+		_, err := imp.Import(t.Context(), opts)
+		require.ErrorIs(err, failure)
+	}
+	var value string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT GROUP_CONCAT(reaction_value) FROM reactions`).Scan(&value))
+	assert.Equal("👍", value)
 }
 
 func TestImporterRepeatedIDsRefreshContentRawMetadataRecipientsAndAttachments(t *testing.T) {
@@ -1926,6 +2121,8 @@ func TestImporterEmptyContainerKeepsAForwardCursorForFutureMessages(t *testing.T
 	var afterCursors []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
+		case "/users/@me":
+			writeDiscordJSON(w, http.StatusOK, User{ID: "700", Bot: true})
 		case "/guilds/200":
 			writeDiscordJSON(w, http.StatusOK, map[string]any{"id": "200", "name": "Test Guild"})
 		case "/guilds/200/channels":
