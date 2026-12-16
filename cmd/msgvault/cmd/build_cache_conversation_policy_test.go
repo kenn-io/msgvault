@@ -481,11 +481,7 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := s.BeeperReplacementsContext(t.Context(), store.BeeperReplacementRequest{
-		SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 2, NewID: 1}},
-	})
-	requirements.NoError(err)
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
 	buildCacheAfterSnapshotHook = func() {

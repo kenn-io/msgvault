@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,16 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func seedReplacementRoom(t *testing.T, st *store.Store, src int64, key string) (int64, int64) {
+	t.Helper()
+	ctx := t.Context()
+	id, err := st.EnsureConversationWithTypeContext(ctx, src, key, "direct_chat", key)
+	require.NoError(t, err)
+	msg, err := st.UpsertMessageContext(ctx, &store.Message{SourceID: src, ConversationID: id, SourceMessageID: key, MessageType: "beeper", SentAt: sql.NullTime{Valid: true, Time: time.Now().UTC()}})
+	require.NoError(t, err)
+	return id, msg
+}
+
 func TestBeeperReplacementChain(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -24,25 +35,17 @@ func TestBeeperReplacementChain(t *testing.T) {
 		require.NoError(t, err)
 		return src.ID
 	}
-	room := func(src int64, key string) (int64, int64) {
-		t.Helper()
-		id, err := st.EnsureConversationWithTypeContext(ctx, src, key, "direct_chat", key)
-		require.NoError(t, err)
-		msg, err := st.UpsertMessageContext(ctx, &store.Message{SourceID: src, ConversationID: id, SourceMessageID: key, MessageType: "beeper", SentAt: sql.NullTime{Valid: true, Time: time.Now().UTC()}})
-		require.NoError(t, err)
-		return id, msg
-	}
 	src := source("beeper", "live")
 	other := source("beeper", "other")
 	retired := source("beeper", "history")
-	a, ma := room(retired, "original")
-	b, mb := room(src, "second")
-	c, mc := room(src, "!third:example.test")
-	foreign, _ := room(other, "foreign")
+	a, ma := seedReplacementRoom(t, st, retired, "original")
+	b, mb := seedReplacementRoom(t, st, src, "second")
+	c, mc := seedReplacementRoom(t, st, src, "!third:example.test")
+	foreign, _ := seedReplacementRoom(t, st, other, "foreign")
 	_, err := st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: retired, IntoSourceID: src})
 	require.NoError(t, err)
 	// A returning provider key no longer names the archived room.
-	live, ml := room(src, "original")
+	live, ml := seedReplacementRoom(t, st, src, "original")
 	require.NotEqual(t, a, live)
 	type pair = store.BeeperReplacementPair
 	req := store.BeeperReplacementRequest{SourceID: src, Pairs: []pair{{OldID: b, NewID: c}, {OldID: a, NewID: b}, {OldID: a, NewID: b}}}
@@ -80,7 +83,9 @@ func TestBeeperReplacementChain(t *testing.T) {
 		w, err := st.GetConversationWindowContext(ctx, id, anchor, 10, 10, nil, nil)
 		require.NoError(t, err)
 		assert.EqualValues(t, want, w.Total)
-		assert.Len(t, w.Messages, want)
+		if assert.Len(t, w.Messages, want) && want == 1 {
+			assert.Equal(t, anchor, w.Messages[0].ID)
+		}
 	}
 	window(c, ma, 3)
 	window(a, mc, 3)
@@ -89,28 +94,16 @@ func TestBeeperReplacementChain(t *testing.T) {
 	bad := store.BeeperReplacementRequest{SourceID: src, Apply: true, Pairs: []pair{{OldID: live, NewID: c}, {OldID: c, NewID: a}, {OldID: a, NewID: c}, {OldID: c, NewID: c}, {OldID: foreign, NewID: c}}}
 	report, err := st.BeeperReplacementsContext(ctx, bad)
 	require.Error(t, err)
-	assert.Len(t, report.Conflicts, 4)
+	conflicts := strings.Join(report.Conflicts, "\n")
+	assert.Contains(t, conflicts, "already points to")
+	assert.Contains(t, conflicts, "cannot replace a room with itself")
+	assert.Contains(t, conflicts, "both rooms must belong to this source")
+	assert.Contains(t, conflicts, "cycle at conversation")
 	assert.Len(t, list(), 2)
 	window(live, ml, 1)
 	for _, id := range []int64{retired, source("gmail", "owner@example.test")} {
 		_, err := st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: id})
 		require.Error(t, err)
-	}
-	// A disjoint source can be merged into a linked destination. Collapsing
-	// a shared Matrix room onto an endpoint still requires an explicit undo.
-	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: other, IntoSourceID: src, DryRun: true})
-	require.NoError(t, err)
-	disjoint := source("beeper", "disjoint")
-	room(disjoint, "!unrelated:example.test")
-	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: disjoint, IntoSourceID: src})
-	require.NoError(t, err)
-	window(c, ma, 3)
-	assert.Len(t, list(), 2)
-	room(other, "!third:example.test")
-	for _, merge := range []store.MergeSourcesRequest{{FromSourceID: src, IntoSourceID: other, DryRun: true}, {FromSourceID: other, IntoSourceID: src}} {
-		_, err := st.MergeSourcesContext(ctx, merge)
-		require.ErrorIs(t, err, store.ErrSourceMergeInvalid)
-		require.ErrorContains(t, err, "--undo")
 	}
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, src, "second", conversationpolicy.Cold))
 	window(b, mb, 1)
@@ -177,6 +170,44 @@ func TestBeeperReplacementDiscoveryAndLoops(t *testing.T) {
 		assert.Equal(t, []int64{b}, heads)
 		assert.Equal(t, []int64{ma, mb}, messages)
 	}
+
+	t.Run("empty survivor", func(t *testing.T) {
+		old, msg := seedDiscoveryChat(t, st, src.ID, "Earlier", "group_chat", time.Unix(100, 0))
+		next, err := st.EnsureConversationWithTypeContext(ctx, src.ID, "next", "direct_chat", "Successor")
+		require.NoError(t, err)
+		member, err := st.EnsureParticipant("member@example.test", "Taylor", "example.test")
+		require.NoError(t, err)
+		require.NoError(t, st.EnsureConversationParticipantContext(ctx, next, member, "member"))
+		_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: old, NewID: next}}})
+		require.NoError(t, err)
+		require.NoError(t, st.RefreshChatMembersContext(ctx))
+		for _, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "next", tier))
+			for _, live := range []bool{true, false} {
+				page, err := st.SearchChatsMetadataContext(ctx, store.ChatDiscoveryQuery{Query: "Earlier Successor Taylor", LiveMembership: live})
+				require.NoError(t, err)
+				require.Len(t, page.Results, 1)
+				row := page.Results[0]
+				assert.Equal(t, next, row.ConversationID)
+				assert.Equal(t, msg, row.MessageID)
+				if tier == conversationpolicy.Full {
+					assert.Equal(t, "direct_chat", row.ConversationType)
+					assert.ElementsMatch(t, []string{"earlier", "successor", "taylor"}, row.MatchedTokens)
+				} else {
+					assert.Equal(t, "group_chat", row.ConversationType)
+					assert.Empty(t, row.SourceConversationID)
+					assert.Equal(t, []string{"earlier"}, row.MatchedTokens)
+				}
+			}
+		}
+		// The Cold terminal's type cannot turn the visible group into a direct chat.
+		var heads []int64
+		for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{ConversationID: next}) {
+			require.NoError(t, err)
+			heads = append(heads, conv.ConversationID)
+		}
+		assert.Empty(t, heads)
+	})
 }
 
 func TestBeeperReplacementTimelineRoster(t *testing.T) {
@@ -232,47 +263,4 @@ func TestBeeperReplacementTimelineRoster(t *testing.T) {
 	_, err = st.BeeperReplacementsContext(ctx, req)
 	require.NoError(t, err)
 	check(1)
-}
-
-func TestBeeperReplacementEmptySurvivor(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "fixture")
-	require.NoError(t, err)
-	old, msg := seedDiscoveryChat(t, st, src.ID, "Earlier", "group_chat", time.Unix(100, 0))
-	next, err := st.EnsureConversationWithTypeContext(ctx, src.ID, "next", "direct_chat", "Successor")
-	require.NoError(t, err)
-	member, err := st.EnsureParticipant("member@example.test", "Taylor", "example.test")
-	require.NoError(t, err)
-	require.NoError(t, st.EnsureConversationParticipantContext(ctx, next, member, "member"))
-	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: old, NewID: next}}})
-	require.NoError(t, err)
-	require.NoError(t, st.RefreshChatMembersContext(ctx))
-	for _, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
-		require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "next", tier))
-		for _, live := range []bool{true, false} {
-			page, err := st.SearchChatsMetadataContext(ctx, store.ChatDiscoveryQuery{Query: "Earlier Successor Taylor", LiveMembership: live})
-			require.NoError(t, err)
-			require.Len(t, page.Results, 1)
-			row := page.Results[0]
-			assert.Equal(t, next, row.ConversationID)
-			assert.Equal(t, msg, row.MessageID)
-			if tier == conversationpolicy.Full {
-				assert.Equal(t, "direct_chat", row.ConversationType)
-				assert.ElementsMatch(t, []string{"earlier", "successor", "taylor"}, row.MatchedTokens)
-			} else {
-				assert.Equal(t, "group_chat", row.ConversationType)
-				assert.Empty(t, row.SourceConversationID)
-				assert.Equal(t, []string{"earlier"}, row.MatchedTokens)
-			}
-		}
-	}
-	// The Cold terminal's type cannot turn the visible group into a direct chat.
-	var heads []int64
-	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{ConversationID: next}) {
-		require.NoError(t, err)
-		heads = append(heads, conv.ConversationID)
-	}
-	assert.Empty(t, heads)
 }

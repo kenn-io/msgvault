@@ -3427,8 +3427,8 @@ func copyConversationReplacements(ctx context.Context, tx *sql.Tx) error {
 		return errors.New(cycles[0])
 	}
 	for id, end := range ends {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_replacements(conversation_id,replacement_id,terminal_id,created_at)
- SELECT conversation_id,replacement_id,?,created_at FROM src.conversation_replacements WHERE conversation_id=?`, end, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_replacements(conversation_id, replacement_id, terminal_id)
+ VALUES (?, ?, ?)`, id, links[id], end); err != nil {
 			return err
 		}
 	}

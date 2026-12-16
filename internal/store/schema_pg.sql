@@ -3915,8 +3915,7 @@ CREATE TRIGGER source_retired_messages BEFORE INSERT OR UPDATE OF source_id ON m
 CREATE TABLE IF NOT EXISTS conversation_replacements (
     conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     replacement_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    terminal_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    terminal_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_conversation_replacements_terminal ON conversation_replacements(terminal_id);
 

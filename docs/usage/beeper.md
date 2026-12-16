@@ -170,8 +170,10 @@ and message IDs Beeper supplies. Cold rooms contribute no messages to the
 group. To read a Cold message in context, open its conversation window with
 its original room ID and message ID. That window includes only its own room.
 
-Person and participant filters use the combined roster of all eligible rooms.
-A member of one room can therefore match files from another linked room.
+Chat and activity filters use the combined roster of eligible rooms.
+File searches use the roster of the room where the file was shared.
+Joining a replacement room does not associate someone with files from
+an earlier room.
 Matching text and timestamps cannot prove that a backfill is a copy, so both
 messages remain visible.
 

@@ -607,7 +607,7 @@ func (e *SQLiteEngine) ListConversations(
 	query += " LIMIT ? OFFSET ?"
 	args = append(args, limit, filter.Pagination.Offset)
 
-	rows, err := e.db.QueryContext(ctx, e.dialect.Rebind(query), args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -771,7 +771,7 @@ func (e *SQLiteEngine) ListConversationMessages(
 ) ([]MessageSummary, error) {
 	query, args := e.sqliteConversationMessagesQuery(convID, filter)
 
-	rows, err := e.db.QueryContext(ctx, e.dialect.Rebind(query), args...)
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list conversation messages: %w", err)
 	}
@@ -803,7 +803,7 @@ func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter Text
 			%s AS from_phone,
 			m.sent_at,
 			COALESCE(m.size_estimate, 0) AS size_estimate,
-			COALESCE(m.has_attachments, FALSE) AS has_attachments,
+			COALESCE(m.has_attachments, 0) AS has_attachments,
 			m.hidden_text_present,
 			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,

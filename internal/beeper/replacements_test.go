@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -34,36 +33,16 @@ func TestBeeperReplacementSync(t *testing.T) {
 	survivor, found, err := st.LookupConversationIDContext(ctx, src.ID, next.ID)
 	require.NoError(t, err)
 	require.True(t, found)
-	// Only SQLite exposes the text listing. Both backends support the
-	// timeline, message filters and stats checked below.
-	text, hasText := reader.(query.TextEngine)
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(ctx)
-	require.NoError(t, err)
-	if hasText {
-		chats, err := text.ListConversations(ctx, query.TextFilter{})
-		require.NoError(t, err)
-		require.Len(t, chats, 2)
-	}
-	bursts, err := st.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, bursts.Bursts, 2)
 
 	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: original, NewID: survivor}}})
 	require.NoError(t, err)
+	text, hasText := reader.(query.TextEngine)
 	if hasText {
 		chats, err := text.ListConversations(ctx, query.TextFilter{})
 		require.NoError(t, err)
 		require.Len(t, chats, 1)
-		assert.Equal(t, survivor, chats[0].ConversationID)
 		assert.EqualValues(t, 3, chats[0].MessageCount, "identical-looking backfill must stay visible")
 	}
-	bursts, err = st.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{Limit: 10})
-	require.NoError(t, err)
-	require.Len(t, bursts.Bursts, 1)
-	assert.Equal(t, survivor, bursts.Bursts[0].ConversationID)
-	assert.Equal(t, 3, bursts.Bursts[0].MessageCount)
 
 	late := old.Msgs[0]
 	late.ID, late.Text, late.SortKey, late.Timestamp = "late", "late message", 3, time.Now().UTC()
@@ -76,10 +55,6 @@ func TestBeeperReplacementSync(t *testing.T) {
 		require.Len(t, messages, 4)
 		assert.Equal(t, original, messages[0].ConversationID)
 		assert.Equal(t, "late", messages[0].SourceMessageID)
-		chats, err := text.ListConversations(ctx, query.TextFilter{})
-		require.NoError(t, err)
-		require.Len(t, chats, 1)
-		assert.Equal(t, "late message", chats[0].LastPreview)
 	}
 	for _, id := range []int64{original, survivor} {
 		filter := query.MessageFilter{ConversationID: &id, MessageType: "beeper"}

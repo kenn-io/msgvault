@@ -2569,10 +2569,6 @@ activity group eligible messages under the final room. Each physical room
 retains its own policy. Search and individual message records keep the
 original room IDs.
 
-Before `merge-account` retires a source, undo its links. Links in the
-destination can stay unless the merge would combine an incoming room with
-a linked room there.
-
 ---
 
 ## backfill-beeper-media

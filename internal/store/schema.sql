@@ -4312,8 +4312,7 @@ END;
 CREATE TABLE IF NOT EXISTS conversation_replacements (
     conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
     replacement_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    terminal_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+    terminal_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_conversation_replacements_terminal ON conversation_replacements(terminal_id);
 
