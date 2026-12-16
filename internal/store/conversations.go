@@ -80,7 +80,7 @@ func conversationRangeClause(start, end *time.Time) (clause string, args []any) 
 // conversationID (exists) and, if so, whether its timestamp
 // (COALESCE(sent_at, received_at, internal_date)) falls within [start, end).
 // dated reports SQL nullness independently of timestamp parsing.
-// physicalOnly restricts a directly addressed Cold anchor to its own room.
+// physicalOnly restricts unlinked rooms and directly addressed Cold anchors to their own room.
 // A Full anchor can still open the group under a Cold terminal's archive ID.
 // A nil bound leaves that side unrestricted. exists is false when the anchor
 // is not a live message of the conversation, mirroring the visibility rules
@@ -91,13 +91,15 @@ func (s *Store) anchorTimestampInRangeContext(
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	query := fmt.Sprintf(`
 		SELECT COALESCE(m.sent_at, m.received_at, m.internal_date),
-			COALESCE(m.sent_at, m.received_at, m.internal_date) IS NOT NULL, NOT `+GroupRoomVisibleSQL("room")+`
+			COALESCE(m.sent_at, m.received_at, m.internal_date) IS NOT NULL,
+			NOT `+GroupRoomVisibleSQL("room")+` OR NOT EXISTS
+				(SELECT 1 FROM conversation_replacements cr WHERE cr.conversation_id = ? OR cr.terminal_id = ?)
 		FROM messages m JOIN conversations room ON room.id=m.conversation_id
 		WHERE (m.conversation_id = ? OR m.conversation_id IN (`+ConversationMembersSQL("?")+`)) AND m.id = ? AND %s%s
 	`, LiveMessagesWhere("m", false), scope)
 
 	var ts nullableTimestamp
-	scanErr := s.db.QueryRowContext(ctx, s.dialect.Rebind(query), append([]any{conversationID, conversationID, anchorID}, scopeArgs...)...).Scan(&ts, &dated, &physicalOnly)
+	scanErr := s.db.QueryRowContext(ctx, s.dialect.Rebind(query), append([]any{conversationID, conversationID, conversationID, conversationID, anchorID}, scopeArgs...)...).Scan(&ts, &dated, &physicalOnly)
 	if errors.Is(scanErr, sql.ErrNoRows) {
 		return false, false, false, false, nil
 	}

@@ -256,9 +256,21 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				s.db.rebind = rebind
 				requirements.NotEmpty(countSQL)
 				requirements.NotEmpty(hydrateSQL)
+				assertions.NotContains(countSQL, "conversation_replacements")
+				assertions.NotContains(hydrateSQL, "conversation_replacements")
 
-				before := s.conversationWindowSegments(t.Context(), 1, anchor, dated, true, false, bound, nil)
-				after := s.conversationWindowSegments(t.Context(), 1, anchor, dated, false, false, bound, nil)
+				before := s.conversationWindowSegments(t.Context(), 1, anchor, dated, true, true, bound, nil)
+				after := s.conversationWindowSegments(t.Context(), 1, anchor, dated, false, true, bound, nil)
+				for _, segment := range []struct {
+					segment   conversationWindowSegment
+					direction string
+				}{{before[0], "DESC"}, {after[0], "ASC"}} {
+					plan := explainPlan(t, s, segment.segment.selection(segment.direction), append(segment.segment.args, limit)...)
+					assertions.Contains(plan, "SEARCH m USING INDEX idx_messages_conversation_timeline")
+					if dated {
+						assertions.NotContains(plan, "TEMP B-TREE")
+					}
+				}
 				_, beforeArgs := conversationSegmentCounts(before)
 				_, afterArgs := conversationSegmentCounts(after)
 				countPlan := explainPlan(t, s, countSQL, append(beforeArgs, afterArgs...)...)
