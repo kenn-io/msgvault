@@ -23,13 +23,21 @@ func TestMessageBodyTextBatch(t *testing.T) {
 
 func createBatchBodies(f *storetest.Fixture) ([]int64, map[int64]string) {
 	f.T.Helper()
-	ids := f.CreateMessages(502) // Cross the 500-ID query boundary.
+	real := f.CreateMessages(4)
+	// Cross the 500-ID query boundary with mostly nonexistent IDs.
+	ids := make([]int64, 502)
+	for i := range ids {
+		ids[i] = real[3] + 1000 + int64(i)
+	}
+	for i, at := range []int{0, 499, 500, 501} {
+		ids[at] = real[i]
+	}
 	want := make(map[int64]string)
-	for _, id := range ids[1:] {
+	for _, id := range real[1:] {
 		want[id] = fmt.Sprintf(" body %d ", id)
 		require.NoError(f.T, f.Store.UpsertMessageBody(id, sql.NullString{String: want[id], Valid: true}, sql.NullString{}))
 	}
-	require.NoError(f.T, f.Store.UpsertMessageBody(ids[0], sql.NullString{}, sql.NullString{}))
+	require.NoError(f.T, f.Store.UpsertMessageBody(real[0], sql.NullString{}, sql.NullString{}))
 	return ids, want
 }
 
