@@ -21,6 +21,8 @@ func TestMailImportCancellationWithIndependentFailure(t *testing.T) {
 	}{
 		{"mbox attachment", "mbox", emlxRetryable(&attachmentCompletionError{errors.New("disk full")})},
 		{"pst attachment", "pst", emlxRetryable(&attachmentCompletionError{errors.New("disk full")})},
+		{"mbox image", "mbox", emlxRetryable(&remoteImageCompletionError{errors.New("image host unavailable")})},
+		{"pst image", "pst", emlxRetryable(&remoteImageCompletionError{errors.New("image host unavailable")})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, dir := openTestStore(t)

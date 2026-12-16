@@ -42,7 +42,7 @@ export function readCompletedCLIRun(stream: string): { stdout: string; stderr: s
     }
     if (event.type === 'complete') completed = true;
   }
-  if (!completed) throw new CLIRunLost('The connection to the import was lost.');
+  if (!completed) throw new CLIRunLost('The operation did not complete.');
   return { stdout, stderr };
 }
 

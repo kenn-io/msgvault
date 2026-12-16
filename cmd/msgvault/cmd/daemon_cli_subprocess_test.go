@@ -81,12 +81,13 @@ func TestDaemonCLIImportCancellation(t *testing.T) {
 			defer cancel()
 			var stdout, stderr strings.Builder
 			err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": tc.mode}, "", func(stream, data string) error {
-				if stream == "stdout" {
+				switch stream {
+				case "stdout":
 					stdout.WriteString(data)
 					if strings.Contains(stdout.String(), "ready") {
 						cancel()
 					}
-				} else if stream == "stderr" {
+				case "stderr":
 					stderr.WriteString(data)
 				}
 				return nil

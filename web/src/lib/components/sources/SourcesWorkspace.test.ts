@@ -203,16 +203,15 @@ describe('SourcesWorkspace', () => {
         expect((screen.getByRole('button', { name: 'Stop import' }) as HTMLButtonElement).disabled).toBe(false);
       });
 
-      it('keeps Stop import with the reason when no running import is found, then says it cannot confirm the stop', async () => {
-        render(SourcesWorkspace, { client: createAPIClient(lostFetch([404, 202])) });
+      it('allows dismissal when no running import is found', async () => {
+        render(SourcesWorkspace, { client: createAPIClient(lostFetch([404])) });
         await startImport();
         await screen.findByText('Importing a.mbox… a large file can take a while');
         finish('');
         await fireEvent.click(await screen.findByRole('button', { name: 'Stop import' }));
-        await screen.findByText('Lost contact with the import of a.mbox. It may still be running.');
-        screen.getByText("No running import was found for this request. It may have finished or never started. This page can't confirm which.");
-        await fireEvent.click(screen.getByRole('button', { name: 'Stop import' }));
-        await screen.findByText("Asked to stop importing a.mbox. This page can't confirm it stopped. Check Sources before importing again.");
+        await screen.findByText("This page can't confirm whether importing a.mbox stopped. Check Sources before importing again.");
+        await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(screen.queryByText(/can't confirm whether importing/)).toBeNull();
       });
 
       it('says it cannot confirm the stop when contact is lost while stopping', async () => {

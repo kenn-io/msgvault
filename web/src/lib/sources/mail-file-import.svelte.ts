@@ -79,8 +79,7 @@ class MailFileImport {
           return;
         }
         if (this.lost && this.state === 'stopping' && this.#runId === runId) {
-          this.error = "No running import was found for this request. It may have finished or never started. This page can't confirm which.";
-          this.state = 'running';
+          this.#finish('unconfirmed');
           return;
         }
       } catch (err) {

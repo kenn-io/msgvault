@@ -65,24 +65,44 @@ func TestMailImportCancelAndOtherFiles(t *testing.T) {
 					require.NoError(t, err)
 					second, err := filepath.Abs("../pst/testdata/32-bit.pst")
 					require.NoError(t, err)
-					opts := PstImportOptions{Identifier: "owner@example.com", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
+					var failedID string
+					opts := PstImportOptions{Identifier: "owner@example.com", IngestFunc: func(_ context.Context, _ *store.Store, _ int64, _, _ string, _ []int64, sourceID, _ string, _ []byte, _ time.Time, _ *slog.Logger) error {
+						if calls == 0 {
+							failedID = sourceID
+						}
 						return failThenCancel()
 					}}
 					summary, err := importPstWithBatchSize(ctx, st, first, opts, 1)
 					require.NoError(t, err)
 					require.True(t, summary.HardErrors)
+					items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+					require.NoError(t, err)
+					require.NotEmpty(t, failedID)
+					found := false
+					for _, item := range items {
+						if item.SourceMessageID == failedID {
+							found = true
+						}
+					}
+					require.True(t, found)
 					opts.IngestFunc = nil
 					_, err = ImportPst(t.Context(), st, second, opts)
 					require.NoError(t, err)
-					items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+					items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 					require.NoError(t, err)
-					require.NotEmpty(t, items)
+					found = false
+					for _, item := range items {
+						if item.SourceMessageID == failedID {
+							found = true
+						}
+					}
+					require.True(t, found)
 					_, err = ImportPst(t.Context(), st, first, opts)
 					require.NoError(t, err)
 					items, err = st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 					require.NoError(t, err)
 					for _, item := range items {
-						require.NotContains(t, item.SourceMessageID, "pst-e892af7026d8-")
+						require.NotEqual(t, failedID, item.SourceMessageID)
 					}
 				}
 			})

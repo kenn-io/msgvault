@@ -44,7 +44,7 @@ describe('mail file cancellation', () => {
     expect(mailFileImport.state).toBe('unconfirmed');
   });
 
-  it('keeps Stop available after a lost stream and a 404, then reports an unconfirmed stop', async () => {
+  it('allows another import after a lost stream and a 404', async () => {
     const reject = pendingImport();
     vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const started = mailFileImport.start(client);
@@ -53,11 +53,9 @@ describe('mail file cancellation', () => {
     expect(mailFileImport.state).toBe('running');
     expect(mailFileImport.lost).toBe(true);
     await mailFileImport.cancel(client);
-    expect(mailFileImport.state).toBe('running');
-    expect(mailFileImport.lost).toBe(true);
-    expect(mailFileImport.error).toContain("can't confirm");
-    await mailFileImport.cancel(client);
     expect(mailFileImport.state).toBe('unconfirmed');
+    mailFileImport.dismiss();
+    expect(mailFileImport.state).toBe('idle');
   });
 
   it('reports an unconfirmed stop when the stream is lost after acceptance', async () => {
