@@ -1214,6 +1214,63 @@ func recentChat() *fakeChat {
 	return ch
 }
 
+func TestImportReconcileRestoresReturningMessages(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	ch := recentChat()
+	ch.Msgs[2].LinkedMessageID = "s1"
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	t.Cleanup(done)
+
+	opts := ImportOptions{AccountID: "signal"}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	stored := func() map[string]store.StoredMessage {
+		t.Helper()
+		rows, err := st.StoredMessagesContext(t.Context(), first.SourceID, rawArchiveFormat, []string{"s1", "s2", "s3"})
+		require.NoError(err)
+		require.Len(rows, 3)
+		return rows
+	}
+	original := stored()
+	for i := 1; i <= 3; i++ {
+		ch.Msgs[i].IsDeleted = true
+	}
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	for _, row := range stored() {
+		require.True(row.DeletedFromSourceAt.Valid)
+	}
+
+	// A failed clear must abort the rewrite and leave the reply retryable.
+	ch.Msgs[2].IsDeleted = false
+	ch.Msgs[2].Text = "edited reply"
+	release := failWritesWhen(t, st, "messages", "UPDATE",
+		"OLD.deleted_from_source_at IS NOT NULL AND NEW.deleted_from_source_at IS NULL")
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(err, "forced write failure")
+	release()
+	require.True(stored()["s2"].DeletedFromSourceAt.Valid)
+
+	// The parent also returns, with exactly its original JSON.
+	ch.Msgs[1].IsDeleted = false
+	restored, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	rows := stored()
+	assert.False(rows["s1"].DeletedFromSourceAt.Valid)
+	assert.False(rows["s2"].DeletedFromSourceAt.Valid)
+	assert.True(rows["s3"].DeletedFromSourceAt.Valid)
+	assert.Equal(original["s1"].ID, rows["s1"].ID)
+	assert.Equal(original["s2"].ID, rows["s2"].ID)
+	assert.Equal(sql.NullInt64{Int64: original["s1"].ID, Valid: true}, rows["s2"].ReplyToMessageID)
+	assert.EqualValues(2, restored.MessagesUpdated)
+	assert.EqualValues(2, restored.MessagesUnchanged)
+}
+
 func TestImportReconcileSkipsUnchangedMessages(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
