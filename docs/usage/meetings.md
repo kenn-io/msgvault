@@ -951,6 +951,10 @@ msgvault sync-notion-meetings --full
 msgvault sync-notion-meetings --after 2026-01-01
 ```
 
+If a saved Notion cursor comes from an unsupported version, sync stops and names
+the problem. `msgvault sync-notion-meetings --full` discards that cursor and
+rescans the visible meetings; archived meetings stay.
+
 Notion's Meeting Notes query currently returns at most 50 records and can
 indicate that more exist without returning a cursor. msgvault makes one
 maximum-size query per run, never loops the same page, and reports partial

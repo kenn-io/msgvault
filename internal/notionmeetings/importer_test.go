@@ -915,40 +915,6 @@ func TestImporterStopsAndReopensExpiredTranscriptRetry(t *testing.T) {
 	assert.Contains(body, "Transcript arrived after expiry.")
 }
 
-func TestImporterMigratesVersionOneWithoutReplacingArchive(t *testing.T) {
-	for _, checkpoint := range []bool{false, true} {
-		name := "successful"
-		if checkpoint {
-			name = "checkpoint"
-		}
-		t.Run(name, func(t *testing.T) {
-			st, source, imp := newImporterFixture(t)
-			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-			require.NoError(t, err)
-			var before string
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&before))
-			run, err := st.StartSync(first.SourceID, SourceType)
-			require.NoError(t, err)
-			cursor := `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
-			if checkpoint {
-				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
-			} else {
-				require.NoError(t, st.CompleteSync(run, cursor))
-			}
-			source.query.Results = nil
-			summary, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-			require.NoError(t, err)
-			state := lastNotionState(t, st, summary.SourceID)
-			assert.Equal(t, 2, state.Version)
-			require.Len(t, state.Pending, 1)
-			assert.Equal(t, "2026-08-31T12:00:00Z", state.TranscriptRetryUntil["meeting-1"])
-			var after string
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&after))
-			assert.Equal(t, before, after)
-		})
-	}
-}
-
 func TestSyncStateValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, cursor, wantErr string
@@ -992,29 +958,11 @@ func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	assert.Equal(t, "2026-08-31T12:00:00Z", state.TranscriptRetryUntil["meeting-1"])
 }
 
-func TestImporterMigratesVersionOneCheckpointOnFailure(t *testing.T) {
-	st, source, imp := newImporterFixture(t)
-	sourceRecord, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
-	require.NoError(t, err)
-	run, err := st.StartSync(sourceRecord.ID, SourceType)
-	require.NoError(t, err)
-	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`}))
-	source.queryErr = errors.New("query failed")
-	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-	require.ErrorContains(t, err, "query failed")
-	checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), sourceRecord.ID, SourceType)
-	require.NoError(t, err)
-	var state syncState
-	require.NoError(t, json.Unmarshal([]byte(checkpoint.CursorBefore.String), &state))
-	assert.Equal(t, 2, state.Version)
-	require.Len(t, state.Pending, 1)
-	assert.Equal(t, "2026-08-31T12:00:00Z", state.Pending[0].RetryUntil)
-}
-
 func TestImporterRejectsUnsupportedCursorVersions(t *testing.T) {
 	for _, cursor := range []struct {
 		name, value, version string
 	}{
+		{"version one", `{"version":1}`, "1"},
 		{"future version", `{"version":3}`, "3"},
 		{"missing version", `{}`, "0"},
 	} {
@@ -1038,6 +986,39 @@ func TestImporterRejectsUnsupportedCursorVersions(t *testing.T) {
 				require.ErrorContains(t, err, "unsupported Notion sync cursor version "+cursor.version)
 			})
 		}
+	}
+}
+
+func TestImporterFullRescanDiscardsUnsupportedCursorKeepingArchive(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		name := "successful"
+		if checkpoint {
+			name = "checkpoint"
+		}
+		t.Run(name, func(t *testing.T) {
+			st, _, imp := newImporterFixture(t)
+			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			var before string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&before))
+			run, err := st.StartSync(first.SourceID, SourceType)
+			require.NoError(t, err)
+			cursor := `{"version":1,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`
+			if checkpoint {
+				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+			} else {
+				require.NoError(t, st.CompleteSync(run, cursor))
+			}
+			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.ErrorContains(t, err, "unsupported Notion sync cursor version 1")
+			require.ErrorContains(t, err, "--full")
+			summary, err := imp.Import(t.Context(), ImportOptions{Identifier: "work", Full: true})
+			require.NoError(t, err)
+			assert.Equal(t, 2, lastNotionState(t, st, summary.SourceID).Version)
+			var after string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&after))
+			assert.Equal(t, before, after)
+		})
 	}
 }
 

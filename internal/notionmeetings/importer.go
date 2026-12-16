@@ -112,7 +112,7 @@ func (s syncState) marshal() (string, error) {
 }
 
 func (s syncState) validate() error {
-	if s.Version != 1 && s.Version != syncStateVersion {
+	if s.Version != syncStateVersion {
 		return fmt.Errorf("unsupported Notion sync cursor version %d", s.Version)
 	}
 	seen := make(map[string]struct{}, len(s.Pending))
@@ -147,6 +147,26 @@ func (s syncState) validate() error {
 	return nil
 }
 
+// decodeCursor parses and validates a saved cursor. A rescan (--full) drops a
+// cursor of an unsupported version, since it needs no saved state to rebuild
+// the archive's retry and verification state from the provider.
+func decodeCursor(raw string, full bool) (syncState, error) {
+	var state syncState
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return syncState{}, fmt.Errorf("decode: %w", err)
+	}
+	if err := state.validate(); err != nil {
+		if state.Version != syncStateVersion {
+			if full {
+				return syncState{}, nil
+			}
+			return syncState{}, fmt.Errorf("validate: %w; run msgvault sync-notion-meetings --full to discard it and rescan without losing archived meetings", err)
+		}
+		return syncState{}, fmt.Errorf("validate: %w", err)
+	}
+	return state, nil
+}
+
 func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *ImportSummary, retErr error) {
 	if imp == nil || imp.store == nil || imp.client == nil {
 		return nil, errors.New("notion meeting importer is unavailable")
@@ -166,11 +186,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	state := syncState{}
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
-		if err := json.Unmarshal([]byte(previous.CursorAfter.String), &state); err != nil {
-			return sum, fmt.Errorf("decode previous Notion sync cursor: %w", err)
-		}
-		if err := state.validate(); err != nil {
-			return sum, fmt.Errorf("validate previous Notion sync cursor: %w", err)
+		if state, err = decodeCursor(previous.CursorAfter.String, opts.Full); err != nil {
+			return sum, fmt.Errorf("previous Notion sync cursor: %w", err)
 		}
 	} else if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return sum, fmt.Errorf("load previous Notion sync cursor: %w", err)
@@ -182,7 +199,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if state.TranscriptRetryUntil == nil {
 		state.TranscriptRetryUntil = map[string]string{}
 	}
-	checkpointPage, err := imp.loadPendingState(ctx, source.ID, &state)
+	checkpointPage, err := imp.loadPendingState(ctx, source.ID, &state, opts.Full)
 	if err != nil {
 		return sum, err
 	}
@@ -609,7 +626,7 @@ func cannotPreserveIncomplete(archived archivedMeetingState, hydrated *HydratedM
 
 // loadPendingState restores retry state from the latest checkpointed sync and
 // returns that checkpoint's cursor so a failed run can carry it forward.
-func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState) (string, error) {
+func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState, full bool) (string, error) {
 	previous, err := imp.store.GetLatestCheckpointedSyncByType(ctx, sourceID, SourceType)
 	if errors.Is(err, store.ErrSyncRunNotFound) {
 		return "", nil
@@ -618,19 +635,15 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 		return "", err
 	}
 	page := previous.CursorBefore.String
-	var pending syncState
-	if err := json.Unmarshal([]byte(page), &pending); err != nil {
-		return "", fmt.Errorf("decode pending Notion sync state: %w", err)
+	pending, err := decodeCursor(page, full)
+	if err != nil {
+		return "", fmt.Errorf("pending Notion sync state: %w", err)
 	}
-	if err := pending.validate(); err != nil {
-		return "", fmt.Errorf("validate pending Notion sync state: %w", err)
+	if pending.Version != syncStateVersion {
+		return "", nil
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
-	if pending.Version == 1 {
-		pending.Version = syncStateVersion
-		return pending.marshal()
-	}
 	return page, nil
 }
 
