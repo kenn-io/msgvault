@@ -768,7 +768,15 @@ func TestDraftChatReplyGates(t *testing.T) {
 	require.NoError(t, err)
 	id, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
 	require.NoError(t, err)
-	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "target", MessageType: "chat", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
+	_, err = st.EnsureParticipantByIdentifier("slack", src.Identifier, "Owner")
+	require.NoError(t, err)
+	peer, err := st.EnsureParticipantByIdentifier("slack", "T1:U2", "Peer")
+	require.NoError(t, err)
+	target, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "target", MessageType: "slack",
+			SenderID: sql.NullInt64{Int64: peer, Valid: true}, SentAt: sql.NullTime{Time: time.Now(), Valid: true}},
+		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{peer}, DisplayNames: []string{"Peer"}}},
+	})
 	require.NoError(t, err)
 	a := &storeAPIAdapter{store: st}
 	args := []string{"draft-compose", "--conversation", strconv.FormatInt(id, 10), "--body", "Thanks", "--json", "--strict"}
@@ -839,7 +847,11 @@ func TestDraftOverrideRequiresReply(t *testing.T) {
 		_, err := parseDraftComposeArgs([]string{"draft-compose", "--source-id", "1", "--to", to, "--body", "Thanks", "--override-reply-gates"})
 		require.EqualError(t, err, "invalid_args")
 	}
-	_, err := parseDraftForwardArgs([]string{"draft-forward", "1", "--source-id", "1", "--to", "recipient@example.test", "--override-reply-gates"})
+	_, err := parseDraftComposeArgs([]string{"draft-compose", "--conversation", "1", "--body", "Thanks", "--override-reply-gates=false"})
+	require.NoError(t, err)
+	_, err = parseDraftForwardArgs([]string{"draft-forward", "1", "--source-id", "1", "--to", "recipient@example.test", "--override-reply-gates=false"})
+	require.NoError(t, err)
+	_, err = parseDraftForwardArgs([]string{"draft-forward", "1", "--source-id", "1", "--to", "recipient@example.test", "--override-reply-gates"})
 	require.EqualError(t, err, "invalid_args")
 }
 
@@ -891,6 +903,9 @@ func TestDraftReplyOriginalEnvelope(t *testing.T) {
 		role, snapshot, headers string
 		ccOnly                  bool
 	}{
+		{"cc", "shop@example.test", "To: peer@example.test", true},
+		{"to", "shop@example.test", "Cc: SHOP@example.test", false},
+		{"to", "", "To: peer@example.test\r\nCc: SHOP@example.test", true},
 		{"to", "peer@example.test", "To: peer@example.test\r\nCc: SHOP@example.test", true},
 		{"cc", "shop@example.test", "To: peer@example.test\r\nTo: SHOP@example.test", false},
 	} {
@@ -931,4 +946,67 @@ func TestDraftReplyDelegatedOfflineParent(t *testing.T) {
 	assert.Contains(t, events[0].Data, "latest_message_is_mine")
 	assert.NotContains(t, events[0].Data, "thread_check_partial")
 	assertDraftRows(t, f.store)
+}
+
+func TestDraftReplyIMAPSent(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	id := addReplyThreadMessage(t, f, "historical@example.test")
+	require.NoError(t, f.store.SetMessageMetadata(id, sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}))
+	events, err := f.run(t, f.grantedAdapter(), "--body", "Thanks", "--strict", "--json")
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "latest_message_is_mine")
+	assertDraftRows(t, f.store)
+}
+
+func TestDraftReplyGrantAliases(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	other, err := f.store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	raw, err := f.store.GetMessageRaw(f.parentID)
+	require.NoError(t, err)
+	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("To: "), []byte("To: alias@example.test\r\nCc: "), 1)))
+	ref := draftSourceRef(f.source)
+	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
+	preview := func() string {
+		t.Helper()
+		events, err := f.runAs(t, f.grantedAdapter(), grant, "--body", "Thanks", "--strict", "--validate-only", "--json")
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		return events[0].Data
+	}
+	before := preview()
+	require.Contains(t, before, "cc_only")
+	require.NoError(t, f.store.AddAccountIdentity(other.ID, "ALIAS@example.test", "manual"))
+	assert.Equal(t, before, preview())
+	// A grant follows a re-added source by type and identifier, not its old ID.
+	grant.Sources = append(grant.Sources, agentgrant.SourceRef{ID: other.ID + 1, Type: other.SourceType, Identifier: other.Identifier})
+	assert.NotContains(t, preview(), "cc_only")
+	grant.Sources[1].IncomingSenderKeys = []string{"peer@example.test"}
+	assert.Equal(t, before, preview())
+}
+
+func TestDraftChatUnknownIdentity(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "owner@example.test")
+	require.NoError(t, err)
+	id, err := st.EnsureConversationWithType(src.ID, "group", "group_chat", "Group")
+	require.NoError(t, err)
+	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "chat:group:1", MessageType: "teams", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st}
+	args := []string{"draft-compose", "--conversation", strconv.FormatInt(id, 10), "--reply-to", strconv.FormatInt(target, 10), "--body", "Thanks", "--json"}
+	events, err := lintRun(t, a, nil, append(args, "--strict", "--override-reply-gates")...)
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "your identity on this source")
+	assert.NotContains(t, events[0].Data, "not_addressed")
+	assertDraftRows(t, st)
+	events, err = lintRun(t, a, nil, args...)
+	require.NoError(t, err)
+	var receipt chatDraftOutput
+	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
+	assert.Equal(t, "created", receipt.Status)
+	require.Len(t, receipt.Warnings, 1)
+	assert.Equal(t, "thread_check_partial", receipt.Warnings[0].Code)
+	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
 }

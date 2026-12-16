@@ -13,13 +13,13 @@ import (
 // DraftThreadFacts describes the visible thread and the message being answered.
 // No message content or identifiers leave the store.
 type DraftThreadFacts struct {
-	MissingThread, MissingLatest  bool
-	LatestMine, OnTo, OnCc        bool
-	Group, Mentioned, ReplyToMine bool
+	MissingThread, MissingLatest, MissingIdentity bool
+	LatestMine, OnTo, OnCc                        bool
+	Group, Mentioned, ReplyToMine                 bool
 }
 
-// DraftReplyEnvelope supplements stored recipients with the original headers
-// and the confirmed addresses of the authorized sending account.
+// DraftReplyEnvelope carries the original headers and confirmed addresses
+// available to the caller. A missing header retains its stored recipients.
 type DraftReplyEnvelope struct {
 	To, Cc, SelfAddresses []string
 }
@@ -43,8 +43,8 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
-			AND p.source_id = m.source_id AND `+s.liveMessageSQL("p", "src")+parentScope+`
-		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.liveMessageSQL("m", "src")+scope,
+			AND p.source_id = m.source_id AND `+s.draftThreadMessageSQL("p")+parentScope+`
+		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.draftThreadMessageSQL("m")+scope,
 		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftThreadFacts{MissingThread: true}, nil
@@ -77,6 +77,7 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
+	facts.MissingIdentity = len(self.selfIDs) == 0
 	// Only the explicit mention and authors matter. A channel's membership
 	// list says nothing about who was addressed.
 	rows, err := s.db.QueryContext(ctx, `
@@ -109,29 +110,25 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 }
 
 func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, sourceID, targetID, latestID int64, envelope *DraftReplyEnvelope) error {
-	// An owner can match any account. Grants can only use the parent source
-	// and the already authorized reply destination, even on imported mail.
-	query := "SELECT address FROM account_identities"
-	var args []any
+	var addresses map[string]struct{}
+	var err error
 	if sourcescope.IncomingRestricted(ctx) {
-		query += " WHERE source_id = ?"
-		args = append(args, sourceID)
+		// The parent is authorized even for a sender-limited grant. Other
+		// accounts contribute identities only with source-wide read access.
+		ids := sourcescope.UnrestrictedIncomingSourceIDs(ctx)
+		if !slices.Contains(ids, sourceID) {
+			ids = append(ids, sourceID)
+		}
+		addresses, err = s.GetIdentitiesForScope(ctx, ids)
+	} else {
+		addresses, err = s.identityAddressesContext(ctx, "")
 	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	owners := newStoredIdentityIndex()
-	for rows.Next() {
-		var address string
-		if err := rows.Scan(&address); err != nil {
-			_ = rows.Close()
-			return err
-		}
+	for address := range addresses {
 		owners.add(address)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
 	}
 
 	candidates, err := messageIdentityCandidatesWith(ctx, s.db, []int64{targetID, latestID})
@@ -143,12 +140,10 @@ func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, so
 		for _, address := range envelope.SelfAddresses {
 			owners.add(address)
 		}
-		for _, address := range envelope.To {
-			target.to.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
-		}
-		for _, address := range envelope.Cc {
-			target.cc.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
-		}
+		// An original header supersedes mutable participant attribution.
+		// Imported mail can omit either header independently.
+		target.to = draftHeaderCandidates(envelope.To, target.to)
+		target.cc = draftHeaderCandidates(envelope.Cc, target.cc)
 	}
 	facts.OnTo = len(intersectStoredIdentities(owners, target.to)) > 0
 	facts.OnCc = len(intersectStoredIdentities(owners, target.cc)) > 0
@@ -158,9 +153,30 @@ func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, so
 	return nil
 }
 
+func draftHeaderCandidates(addresses []string, fallback *identityCandidateSet) *identityCandidateSet {
+	if len(addresses) == 0 {
+		return fallback
+	}
+	set := newIdentityCandidateSet()
+	for _, address := range addresses {
+		set.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
+	}
+	return set
+}
+
+// Discord links system references (including pins) just like replies. Match
+// discord.isAuthoredMessageType and retain legacy rows without type metadata.
+func (s *Store) draftThreadMessageSQL(m string) string {
+	kind := m + ".metadata ->> 'discord_message_type'"
+	if !s.IsPostgreSQL() {
+		kind = "CASE WHEN json_valid(" + m + ".metadata) THEN " + kind + " END"
+	}
+	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(CAST(" + kind + " AS TEXT), '0') IN ('0','19','20','23'))"
+}
+
 func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, linked bool) (int64, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
-	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.liveMessageSQL("m", "src") + scope
+	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.draftThreadMessageSQL("m") + scope
 	args := append([]any{sourceID, conversationID}, senderArgs...)
 	var prefix string
 	if linked {
@@ -185,7 +201,7 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 	key := s.loopTimeKey(conversationTimelineKey)
 	var id int64
 	var mine bool
-	err := s.db.QueryRowContext(ctx, prefix+`SELECT CASE WHEN `+key+` IS NULL THEN 0 ELSE m.id END, COALESCE(m.source_is_from_me,FALSE)
+	err := s.db.QueryRowContext(ctx, prefix+`SELECT CASE WHEN `+key+` IS NULL THEN 0 ELSE m.id END, (`+s.senderNativeOwnershipSQL()+`)
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		WHERE `+where+`
 		ORDER BY `+key+` DESC NULLS FIRST, m.id DESC LIMIT 1`, args...).Scan(&id, &mine)

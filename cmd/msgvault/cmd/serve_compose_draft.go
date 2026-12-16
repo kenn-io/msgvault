@@ -138,7 +138,7 @@ func parseDraftComposeArgs(args []string) (draftComposeIntent, error) {
 			return invalidDraftComposeArgs("unknown flag --%s", name)
 		}
 	}
-	if lintSeen[overrideReplyGatesFlag] && intent.ReplyTo == 0 {
+	if intent.OverrideReplyGates && intent.ReplyTo == 0 {
 		return invalidDraftComposeArgs("--override-reply-gates requires a reply parent")
 	}
 	if intent.ConversationID != 0 {

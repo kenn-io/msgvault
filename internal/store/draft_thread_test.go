@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,16 +50,12 @@ func TestDraftThreadChat(t *testing.T) {
 			require.NoError(t, err)
 			add := func(key string, sender, parent int64, mention bool) int64 {
 				t.Helper()
-				from := "peer@example.test"
-				if sender == me {
-					from = "owner@example.test"
-				}
 				data := &store.MessagePersistData{
 					Message: &store.Message{
 						SourceID: src.ID, ConversationID: conv, SourceMessageID: kind + key, MessageType: "slack",
 						SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true},
 					},
-					Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
+					Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{"Member"}}},
 				}
 				if mention {
 					data.Recipients = append(data.Recipients, store.RecipientSet{Type: "mention", ParticipantIDs: []int64{me}})
@@ -89,7 +87,7 @@ func TestDraftThreadChat(t *testing.T) {
 			ctx := sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{src.ID: {"peer@example.test"}})
 			facts, err = st.DraftThreadFactsContext(ctx, src.ID, conv, target, nil)
 			require.NoError(t, err)
-			assert.Equal(t, store.DraftThreadFacts{Group: group}, facts)
+			assert.Equal(t, store.DraftThreadFacts{MissingThread: true}, facts)
 		})
 	}
 }
@@ -104,6 +102,14 @@ func TestDraftThreadDiscord(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "answer", MessageType: "discord", SentAt: sql.NullTime{Time: loopNow, Valid: true}, IsFromMe: true})
 	require.NoError(t, err)
+	owner, err := st.EnsureParticipantByIdentifier("discord_user_id", "123", "Owner")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "123", "manual"))
+	pin, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "pin", MessageType: "discord",
+		SenderID: sql.NullInt64{Int64: owner, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, st.SetMessageMetadata(pin, sql.NullString{String: `{"discord_message_type":6,"referenced_message_id":"question"}`, Valid: true}))
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), pin, target))
 	for _, tc := range []struct {
 		metadata string
 		mine     bool
@@ -117,6 +123,11 @@ func TestDraftThreadDiscord(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.mine, facts.LatestMine, tc.metadata)
 	}
+	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":0}`, Valid: true}))
+	require.NoError(t, st.SetMessageMetadata(pin, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"question"}`, Valid: true}))
+	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+	require.NoError(t, err)
+	assert.True(t, facts.LatestMine)
 }
 
 func TestDraftThreadEnvelopeBeforeParticipant(t *testing.T) {
@@ -149,4 +160,64 @@ func TestDraftThreadExcludesInactiveReplies(t *testing.T) {
 	facts, err := f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, conv, target, nil)
 	require.NoError(t, err)
 	assert.Equal(t, store.DraftThreadFacts{OnTo: true}, facts)
+}
+
+func TestDraftThreadGmailSent(t *testing.T) {
+	f := storetest.New(t)
+	target := f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, SentAt: loopNow})
+	reply := f.PersistEmail(storetest.EmailSpec{From: "old@example.test", To: []string{loopAlex}, SentAt: loopNow})
+	sent := f.EnsureLabels(map[string]string{"SENT": "Sent"}, "system")
+	require.NoError(t, f.Store.LinkMessageLabel(t.Context(), reply, sent["SENT"]))
+	facts, err := f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, f.ConvID, target, nil)
+	require.NoError(t, err)
+	assert.True(t, facts.LatestMine)
+}
+
+func TestDraftThreadTeamsDeletedAtSource(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "account@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "channel:T:C", "channel", "General")
+	require.NoError(t, err)
+	me, err := st.EnsureParticipantByIdentifier("teams", "owner-id", "Owner")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "owner-id", "manual"))
+	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "channel:T:C:1", MessageType: "teams", SentAt: sql.NullTime{Time: loopNow, Valid: true}})
+	require.NoError(t, err)
+	reply, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "channel:T:C:2", MessageType: "teams",
+		SenderID: sql.NullInt64{Int64: me, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), reply, target))
+	require.NoError(t, st.MarkMessageDeletedContext(t.Context(), src.ID, "channel:T:C:2"))
+	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+	require.NoError(t, err)
+	assert.True(t, facts.LatestMine)
+}
+
+func TestDraftThreadChatWriteCheck(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "account@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "group", "group_chat", "Group")
+	require.NoError(t, err)
+	id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "chat:group:1", MessageType: "teams"})
+	require.NoError(t, err)
+	refused := errors.New("refused")
+	calls := 0
+	authorize := func(string, string) ([]string, error) {
+		calls++
+		return nil, nil
+	}
+	check := func(ctx context.Context, sourceID int64) error {
+		assert.Equal(t, 1, calls)
+		assert.Equal(t, src.ID, sourceID)
+		assert.NotSame(t, st.DB(), store.ReadDBContext(ctx, st.DB()))
+		return refused
+	}
+	_, err = st.CreateChatDraftWithCheckContext(t.Context(), conv, id, "Thanks", authorize, check)
+	require.ErrorIs(t, err, refused)
+	assert.Equal(t, 1, calls)
+	drafts, err := st.ListChatDraftsContext(t.Context(), conv, allowChatDraft)
+	require.NoError(t, err)
+	assert.Empty(t, drafts)
 }

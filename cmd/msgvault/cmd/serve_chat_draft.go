@@ -110,7 +110,24 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 		return senders, err
 	}
 	in := draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}
-	if intent.ValidateOnly || intent.ReplyTo != 0 {
+	var lint draftlint.Result
+	check := func(ctx context.Context, sourceID int64) error {
+		var err error
+		if intent.ReplyTo != 0 {
+			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, sourceID, intent.ConversationID, intent.ReplyTo, nil)
+			if err != nil {
+				return err
+			}
+		}
+		lint, _, err = a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
+		return err
+	}
+	if intent.ValidateOnly {
+		ctx, release, err := a.store.BeginReadSnapshotContext(ctx)
+		if err != nil {
+			return chatDraftStoreError(err, grant)
+		}
+		defer release()
 		dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
 		if err != nil {
 			if sourceFullyAuthorized {
@@ -118,18 +135,18 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 			}
 			return chatDraftStoreError(err, grant)
 		}
-		if intent.ReplyTo != 0 {
-			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
-			if err != nil {
-				return err
-			}
+		return check(ctx, dest.SourceID)
+	}
+	var draft store.ChatDraft
+	var err error
+	if intent.ReplyTo != 0 {
+		draft, err = a.store.CreateChatDraftWithCheckContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize, check)
+	} else {
+		if err := check(ctx, 0); err != nil {
+			return err
 		}
+		draft, err = a.store.CreateChatDraftContext(ctx, intent.ConversationID, 0, intent.Body, authorize)
 	}
-	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
-	if done || err != nil {
-		return err
-	}
-	draft, err := a.store.CreateChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize)
 	if err != nil {
 		if sourceFullyAuthorized {
 			grant = nil // the grant covers this source, so later errors reveal nothing to hide

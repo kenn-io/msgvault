@@ -220,12 +220,20 @@ The four thread checks apply to `draft_reply` and local chat `draft_compose`
 with `reply_to`. Ordinary compose, Beeper, forwards and edits keep their
 existing checks.
 
-The daemon skips deleted messages and unsent drafts. It follows reply links
-in Slack channels and DMs, Teams channels and ordinary Discord channels.
-A Discord thread or forum post is its own conversation, so even posts
-without a reply link count. Email and other chats use the conversation on
-the parent source. For imported mail, the check also recognizes confirmed
-aliases on the authorized sending account.
+The daemon skips unsent drafts and messages deleted from the archive. A
+message deleted at the provider still counts if the archive retains it.
+For example, a Teams reply you deleted upstream can still be your newest
+reply. The daemon follows reply links in Slack channels and DMs, Teams
+channels and ordinary Discord channels. Discord system notices such as
+pins do not count. A Discord thread or forum post is its own conversation,
+so even posts without a reply link count. Email and other chats use the
+conversation on the parent source.
+
+For email, the daemon checks Sent evidence and confirmed aliases. A grant
+can use aliases on the parent and sending accounts and on other accounts
+it can read without an incoming-sender limit. If the daemon cannot match
+your chat identity to a participant on the source, it reports a partial
+check and omits `not_addressed`.
 
 Messages are ordered by sent time, falling back to received time and then
 the provider's internal date. If any visible message in the thread has

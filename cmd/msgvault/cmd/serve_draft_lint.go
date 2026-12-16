@@ -134,7 +134,27 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 			thread.Partial = newest + " or who the message was addressed to"
 			return thread, nil
 		}
-		ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{sourceID: incoming})
+		senders := map[int64][]string{sourceID: incoming}
+		if envelope != nil && len(grant.Sources) > 1 {
+			// Match current sources in the same snapshot as their identities.
+			// Grant IDs are diagnostic and can change after a re-add.
+			readCtx, release, err := a.store.BeginReadSnapshotContext(ctx)
+			if err != nil {
+				return nil, draftReplyError("local_store_failed", err)
+			}
+			defer release()
+			ctx = readCtx
+			sources, err := a.store.ListSourcesContext(ctx, "")
+			if err != nil {
+				return nil, draftReplyError("local_store_failed", err)
+			}
+			for _, src := range sources {
+				if ref, ok := grant.MatchingSource(draftSourceRef(src)); ok && len(ref.IncomingSenderKeys) == 0 {
+					senders[src.ID] = nil
+				}
+			}
+		}
+		ctx = sourcescope.WithIncomingSenders(ctx, senders)
 		if len(incoming) > 0 {
 			thread.Partial = newest
 		}
@@ -145,11 +165,17 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 	}
 	thread.LatestMine = facts.LatestMine
 	thread.CcOnly = facts.OnCc && !facts.OnTo
-	thread.NotAddressed = facts.Group && !facts.Mentioned && !facts.ReplyToMine
+	thread.NotAddressed = facts.Group && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
 	if facts.MissingThread {
 		thread.Partial = "the thread this message belongs to"
 	} else if facts.MissingLatest {
 		thread.Partial = newest
+	}
+	if facts.MissingIdentity {
+		if thread.Partial != "" {
+			thread.Partial += " or "
+		}
+		thread.Partial += "your identity on this source"
 	}
 	return thread, nil
 }
