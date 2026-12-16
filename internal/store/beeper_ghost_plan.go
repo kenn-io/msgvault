@@ -30,7 +30,8 @@ func (a *ghostAnchor) check() string {
 		return "unparsed"
 	case a.service == "":
 		return "service_unverified"
-	case a.service != a.network && beeperidentity.GhostNetwork(a.service) != a.network && !(a.network == "messenger" && a.service == "facebook"):
+	case a.service != a.network && beeperidentity.GhostNetwork(a.service) != a.network &&
+		(a.network != "messenger" || a.service != "facebook"):
 		return "service_mismatch"
 	case len(a.sources) == 0:
 		return "account_unproven"

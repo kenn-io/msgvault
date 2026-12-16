@@ -109,8 +109,8 @@ func IsPhoneGhost(userID string) bool {
 		return false
 	}
 	token := local[:i]
-	if token != "imessagecloud" && token != "signal" && token != "sh-signal" &&
-		!(strings.HasPrefix(token, "_") && (strings.HasSuffix(token, "_imessagecloud") || strings.HasSuffix(token, "_signal"))) {
+	legacy := strings.HasPrefix(token, "_") && (strings.HasSuffix(token, "_imessagecloud") || strings.HasSuffix(token, "_signal"))
+	if token != "imessagecloud" && token != "signal" && token != "sh-signal" && !legacy {
 		return false
 	}
 	digits := strings.TrimPrefix(local[i+1:], "+")

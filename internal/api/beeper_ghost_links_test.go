@@ -15,6 +15,7 @@ import (
 
 type beeperBatchStore struct {
 	*stubIdentityCacheStore
+
 	options []store.BeeperGhostLinkOptions
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 type beeperGhostLinkStore interface {
-	LinkBeeperGhostParticipantsContext(context.Context, store.BeeperGhostLinkOptions) (*store.BeeperGhostLinkResult, error)
+	LinkBeeperGhostParticipantsContext(ctx context.Context, options store.BeeperGhostLinkOptions) (*store.BeeperGhostLinkResult, error)
 }
 
 func (s *Server) registerBeeperGhostLinkRoute(api huma.API) {

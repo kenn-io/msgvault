@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -62,7 +63,7 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 	clean := textutil.SanitizeTerminal
 	if dryRun {
 		if _, err := fmt.Fprintln(tw, "Dry run. No changes written."); err != nil {
-			return err
+			return fmt.Errorf("write Beeper dry run header: %w", err)
 		}
 	}
 	for _, cluster := range r.Clusters {
@@ -72,25 +73,25 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 		}
 		if _, err := fmt.Fprintf(tw, "%s · %d participants%s\nPARTICIPANT\tMESSAGES SENT\tSOURCES\tPERSON\tCOMPONENT\n",
 			clean(cluster.Network), len(cluster.Participants), status); err != nil {
-			return err
+			return fmt.Errorf("write Beeper cluster header: %w", err)
 		}
 		for _, p := range cluster.Participants {
 			person := "–"
 			if p.PersonID > 0 {
-				person = fmt.Sprint(p.PersonID)
+				person = strconv.FormatInt(p.PersonID, 10)
 			}
 			if _, err := fmt.Fprintf(tw, "%d\t%d\t%v\t%s\t%d\n", p.ParticipantID, p.MessagesSent, p.SourceIds, person, p.ComponentID); err != nil {
-				return err
+				return fmt.Errorf("write Beeper participant row: %w", err)
 			}
 		}
 	}
 	for _, item := range r.Skipped {
 		if _, err := fmt.Fprintf(tw, "Skipped %d %s\n", item.Count, strings.TrimSpace(clean(stringOrEmpty(item.Network))+" "+clean(item.Reason))); err != nil {
-			return err
+			return fmt.Errorf("write Beeper skip count: %w", err)
 		}
 	}
 	if err := tw.Flush(); err != nil {
-		return err
+		return fmt.Errorf("flush Beeper link table: %w", err)
 	}
 	var err error
 	switch {

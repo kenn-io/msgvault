@@ -78,7 +78,7 @@ func (c *Client) LinkBeeperGhostParticipants(ctx context.Context, options genera
 		return nil, err
 	}
 	if response.JSON200 == nil {
-		return nil, errors.New("Beeper link response was empty")
+		return nil, errors.New("beeper link response was empty")
 	}
 	return response.JSON200, nil
 }

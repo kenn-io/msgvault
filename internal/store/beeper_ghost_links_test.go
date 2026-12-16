@@ -17,20 +17,20 @@ import (
 
 type ghostFixture struct{ id, source, room int64 }
 
-func addGhost(t testing.TB, s *store.Store, account, user, service, provider string) ghostFixture {
-	t.Helper()
-	ctx := t.Context()
+func addGhost(tb testing.TB, s *store.Store, account, user, service, provider string) ghostFixture {
+	tb.Helper()
+	ctx := tb.Context()
 	src, err := s.GetOrCreateSource("beeper", account)
-	require.NoError(t, err)
-	room := fullObservationTestRoom(t, s, src.ID)
+	require.NoError(tb, err)
+	room := fullObservationTestRoom(tb, s, src.ID)
 	value := beeperidentity.Fallback(account, user)
 	id, err := s.EnsureParticipantByIdentifierContext(ctx, "beeper", value, "Same name")
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	var slug *string
 	if service != "" {
 		svc, err := s.ResolveCommunicationServiceContext(ctx, service)
-		require.NoError(t, err)
-		require.NoError(t, s.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", value, &svc.ID, nil, nil))
+		require.NoError(tb, err)
+		require.NoError(tb, s.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", value, &svc.ID, nil, nil))
 		slug = &service
 	}
 	if provider == "" {
@@ -41,7 +41,7 @@ func addGhost(t testing.TB, s *store.Store, account, user, service, provider str
 		ProviderUserID: &provider, OriginalValue: provider, Envelope: store.ValueEnvelopeInput{
 			Source: store.ProvenanceArchiveObservation, SourceRef: new(beeperidentity.ObservationSourceRef(account, user))},
 	})
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	return ghostFixture{id, src.ID, room}
 }
 
@@ -53,22 +53,22 @@ func twitterGhosts(t *testing.T) (*store.Store, ghostFixture, ghostFixture) {
 	return s, a, b
 }
 
-func ghostRun(t testing.TB, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
-	t.Helper()
-	r, err := s.LinkBeeperGhostParticipantsContext(t.Context(), o)
-	require.NoError(t, err)
+func ghostRun(tb testing.TB, s *store.Store, o store.BeeperGhostLinkOptions) *store.BeeperGhostLinkResult {
+	tb.Helper()
+	r, err := s.LinkBeeperGhostParticipantsContext(tb.Context(), o)
+	require.NoError(tb, err)
 	return r
 }
 
-func ghostPreview(t testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
-	t.Helper()
-	return ghostRun(t, s, store.BeeperGhostLinkOptions{DryRun: true})
+func ghostPreview(tb testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
+	tb.Helper()
+	return ghostRun(tb, s, store.BeeperGhostLinkOptions{DryRun: true})
 }
 
-func ghostApply(t testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
-	t.Helper()
-	r := ghostPreview(t, s)
-	return ghostRun(t, s, store.BeeperGhostLinkOptions{ReviewToken: r.ReviewToken})
+func ghostApply(tb testing.TB, s *store.Store) *store.BeeperGhostLinkResult {
+	tb.Helper()
+	r := ghostPreview(tb, s)
+	return ghostRun(tb, s, store.BeeperGhostLinkOptions{ReviewToken: r.ReviewToken})
 }
 
 func assertGhostUndo(t *testing.T, s *store.Store, preview, actual *store.BeeperGhostLinkResult) {
@@ -94,7 +94,7 @@ func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
 		{DryRun: true, BatchID: 3},
 		{DryRun: true, ReviewToken: "token"},
 	} {
-		assert.ErrorIs(t, opts.Validate(), store.ErrBeeperLinkOptions, "%+v", opts)
+		require.ErrorIs(t, opts.Validate(), store.ErrBeeperLinkOptions, "%+v", opts)
 	}
 
 	s, a, b := twitterGhosts(t)
@@ -664,6 +664,7 @@ func BenchmarkBeeperGhostLinks(b *testing.B) {
 	require.Equal(b, 1, batch.Links)
 	undo := store.BeeperGhostLinkOptions{Undo: true, DryRun: true, BatchID: batch.BatchID}
 	previewUndo := func(b *testing.B) {
+		b.Helper()
 		b.ReportAllocs()
 		for b.Loop() {
 			r, err := s.LinkBeeperGhostParticipantsContext(b.Context(), undo)

@@ -16,7 +16,7 @@ type BeeperGhostLinkOptions struct {
 
 var (
 	ErrBeeperLinkOptions   = errors.New("use dry_run to preview, review_token to apply, or undo with a positive batch_id")
-	ErrBeeperBatchNotFound = errors.New("Beeper link batch not found")
+	ErrBeeperBatchNotFound = errors.New("beeper link batch not found")
 )
 
 func (o BeeperGhostLinkOptions) Validate() error {
