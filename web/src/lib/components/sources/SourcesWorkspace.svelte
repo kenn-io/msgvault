@@ -228,7 +228,7 @@
       const { data, error: responseError } = await generatedListSourceStatus(undefined, { ...client, signal });
       if (requestGeneration !== generation || disposed) return;
       if (!data) throw new Error(messageFor(responseError, 'Unable to load source status.'));
-      const next = data.sources ?? [];
+      const next = (data.sources ?? []).filter(source => !source.retired);
       sources = next;
       // A newer run for the failed source supersedes its start error.
       if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) triggerError = undefined;

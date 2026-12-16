@@ -19,6 +19,8 @@ export interface SourceStatus {
   latest_sync: SyncRunStatus | null;
   /** @nullable */
   next_sync_at: string | null;
+  /** This source was merged into another source. */
+  retired?: boolean;
   schedule?: string;
   scheduled: boolean;
   scheduler_last_error?: string;

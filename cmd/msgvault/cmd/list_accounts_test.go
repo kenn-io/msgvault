@@ -64,6 +64,51 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	assert.Contains(out, "2024-01-02 03:04", "last sync formatting")
 }
 
+func TestListAccountsRetired(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	home := t.TempDir()
+	server, _ := accountsHTTPDaemon(t)
+	writeStatsHTTPDaemonRuntime(t, home, server)
+	run := func(args ...string) string {
+		t.Helper()
+		done := captureStdout(t)
+		output, err := runRootForTest(t, home, append([]string{"--local"}, args...)...)
+		out := output + done()
+		require.NoError(t, err)
+		return out
+	}
+
+	table := run("list-accounts")
+	assert.NotContains(t, table, "old@example.com")
+	assert.Contains(t, table, "history@example.com")
+	assert.Contains(t, table, "history-only")
+
+	var accounts []daemonclient.CLIAccount
+	require.NoError(t, json.Unmarshal([]byte(run("account", "list", "--json")), &accounts))
+	require.Len(t, accounts, 3)
+	assert.Equal(t, "history@example.com", accounts[2].Email)
+	assert.True(t, accounts[2].HistoryOnly)
+
+	table = run("account", "list", "--include-retired")
+	assert.Regexp(t, `(?m)^9\s+old@example\.com\s+.*retired.*Alice.*7`, table)
+	require.NoError(t, json.Unmarshal([]byte(run("list-accounts", "--json", "--include-retired")), &accounts))
+	require.Len(t, accounts, 4)
+	assert.Equal(t, int64(7), accounts[2].MergedIntoSourceID)
+	assert.True(t, accounts[2].HistoryOnly)
+}
+
+func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
+	done := captureStdout(t)
+	outputAccountsTable([]accountStats{
+		{ID: 6, Email: "old@example.com", MergedIntoSourceID: 7},
+		{ID: 7, Email: "current@example.com", DisplayName: "\x1b[0m"},
+	})
+	assert.Contains(t, done(), "retired (merged into current@example.com, ID 7)")
+}
+
 func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
@@ -94,6 +139,18 @@ func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 				"display_name": "Bob",
 				"message_count": 42,
 				"last_sync": null
+			}, {
+				"id": 9,
+				"email": "old@example.com",
+				"type": "gmail",
+				"history_only": true,
+				"merged_into_source_id": 7
+			}, {
+				"id": 10,
+				"email": "history@example.com",
+				"type": "beeper",
+				"history_only": true,
+				"merged_into_source_id": 0
 			}]
 		}`))
 	})
