@@ -164,6 +164,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 
 	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
+	rescan := false
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
 		if err := json.Unmarshal([]byte(previous.CursorAfter.String), &state); err != nil {
@@ -172,7 +173,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		if state.Version == 1 {
 			state.Pending = nil
 			state.TranscriptRetryUntil = nil
-			opts.Full = true
+			rescan = true
 		} else if err := state.validate(); err != nil {
 			return sum, fmt.Errorf("validate previous Notion sync cursor: %w", err)
 		}
@@ -186,11 +187,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if state.TranscriptRetryUntil == nil {
 		state.TranscriptRetryUntil = map[string]string{}
 	}
-	checkpointPage, rescan, err := imp.loadPendingState(ctx, source.ID, &state)
+	checkpointPage, checkpointRescan, err := imp.loadPendingState(ctx, source.ID, &state)
 	if err != nil {
 		return sum, err
 	}
-	opts.Full = opts.Full || rescan
+	rescan = rescan || checkpointRescan
+	if rescan {
+		opts.Full = true
+		opts.Limit = 0
+		opts.CreatedAfter = time.Time{}
+	}
 
 	syncID, err := imp.store.StartSync(source.ID, SourceType)
 	if err != nil {
@@ -561,6 +567,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 	if len(hardErrors) > 0 {
+		if rescan {
+			// Keep the old cursor until the entire rescan succeeds.
+			return sum, errors.Join(hardErrors...)
+		}
 		state.Pending = next.Pending
 		state.TranscriptRetryUntil = next.TranscriptRetryUntil
 		checkpointPage, err = state.marshal()
@@ -584,8 +594,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	checkpointPage = cursor
-	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(cursor)); err != nil {
+	if !rescan {
+		checkpointPage = cursor
+	}
+	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(checkpointPage)); err != nil {
 		return sum, err
 	}
 	if err := scopedStore.CompleteSync(syncID, cursor); err != nil {
@@ -630,7 +642,7 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 	if pending.Version == 1 {
 		state.Pending = nil
 		state.TranscriptRetryUntil = nil
-		return "", true, nil
+		return page, true, nil
 	}
 	if err := pending.validate(); err != nil {
 		return "", false, fmt.Errorf("validate pending Notion sync state: %w", err)
