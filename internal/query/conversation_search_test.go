@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -183,6 +184,57 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
 	assert.Equal(t, bodyWinner, result.Conversations[0].ID)
+}
+
+func TestConversationSearchSenderOccurrence(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	// Slack can have a username on the message but no directory entry.
+	sender, err := f.Store.EnsureParticipantByIdentifier("slack", "T001:U001", "")
+	require.NoError(t, err)
+	for range 2 {
+		id := f.NewMessage().Create(t, f.Store)
+		require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from", []int64{sender}, []string{"Skyler"}))
+	}
+	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(query.ConversationSearcher)
+	require.True(t, ok)
+	page, err := grouped.SearchFastConversations(t.Context(), search.Parse("skyler"), query.MessageFilter{}, 1, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, int64(2), page.Conversations[0].MatchedCount)
+	assert.Equal(t, []string{"Skyler"}, page.Conversations[0].Participants)
+}
+
+type bodyUpdateDialect struct {
+	query.Dialect
+	afterReadiness func()
+}
+
+func (d bodyUpdateDialect) BuildFTSBodyTerm(terms []string) (string, string) {
+	d.afterReadiness()
+	return d.Dialect.BuildFTSBodyTerm(terms)
+}
+
+func TestConversationSearchBodyReadinessSnapshot(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: "writer@example.org", Body: "needle"})
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	var dialect query.Dialect = query.SQLiteQueryDialect{}
+	if f.Store.IsPostgreSQL() {
+		dialect = query.PostgreSQLQueryDialect{}
+	}
+	// A concurrent edit invalidates the index after the readiness probe.
+	engine := query.NewEngineWithDialect(f.Store.DB(), bodyUpdateDialect{dialect, func() {
+		require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), id, sql.NullString{String: "revised", Valid: true}, sql.NullString{}))
+	}})
+	page, err := engine.SearchBodyConversations(t.Context(), search.Parse("needle"), 1, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, id, page.Conversations[0].ID)
+	require.NotEmpty(t, page.Conversations[0].BodyContextSnippets)
+	assert.Contains(t, page.Conversations[0].BodyContextSnippets[0], "needle")
 }
 
 func TestConversationSearchBodyProbeBudget(t *testing.T) {

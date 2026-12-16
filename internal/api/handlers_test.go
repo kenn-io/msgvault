@@ -10155,3 +10155,20 @@ func TestConversationSearchHTTP(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusOK, doGet(ctx, srv, "/api/v1/search/fast?q=budget&limit=-1").Code)
 }
+
+func TestConversationSearchUnavailable(t *testing.T) {
+	// The analytics engine advertises grouped search but needs a direct engine.
+	st := testutil.NewSQLiteTestStore(t)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: st,
+		Engine: &query.DuckDBEngine{}, Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	srv.ftsIndexComplete.Store(true)
+	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=project", "/api/v1/search/deep?q=project&scope=body"} {
+		w := doGet(t.Context(), srv, path+"&group_by=conversation")
+		require.Equal(t, http.StatusNotImplemented, w.Code, "%s: %s", path, w.Body.String())
+		assert.Contains(t, w.Body.String(), "conversation_search_unavailable")
+	}
+}

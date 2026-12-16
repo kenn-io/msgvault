@@ -138,6 +138,7 @@ func TestConversationSearchTableNoHits(t *testing.T) {
 		var out bytes.Buffer
 		require.NoError(t, writeConversationSearchTableWidth(&out, hits, 80))
 		assert.Equal(t, "No conversations found.\n", out.String())
+		require.ErrorIs(t, writeConversationSearchTableWidth(&searchTableFailAfterWriter{}, hits, 80), io.ErrClosedPipe)
 	}
 }
 
@@ -156,14 +157,4 @@ func TestConversationSubjectTextFallsBackToTitleThenSnippet(t *testing.T) {
 			assert.Equal(t, tt.want, conversationSubjectText(query.ConversationHit{MessageSummary: tt.hit}))
 		})
 	}
-}
-
-func TestConversationSearchTablePropagatesEveryWriteError(t *testing.T) {
-	// Header, rule, one row and the footer are four writes; none may be swallowed.
-	for writes := range 4 {
-		err := writeConversationSearchTableWidth(&searchTableFailAfterWriter{remaining: writes}, conversationTestHits()[:1], 80)
-		require.ErrorIs(t, err, io.ErrClosedPipe, "writes %d", writes)
-	}
-	err := writeConversationSearchTableWidth(&searchTableFailAfterWriter{remaining: 0}, nil, 80)
-	require.ErrorIs(t, err, io.ErrClosedPipe)
 }

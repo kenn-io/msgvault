@@ -1226,7 +1226,7 @@ func TestSearchCmdConversation(t *testing.T) {
 		assert.Equal(t, "/api/v1/cli/search", r.URL.Path)
 		assert.Equal(t, "conversation", r.URL.Query().Get("group_by"))
 		assert.Equal(t, "2", r.URL.Query().Get("offset"))
-		_, _ = w.Write([]byte(`{"results":[],"conversations":[{"newest_match_at":"2026-01-03T00:00:00Z","message":{"id":42,"conversation_id":9,"source_conversation_id":"thread","subject":"Project","match_snippet":"estimated cost","sent_at":"2026-01-02T03:04:05Z"},"matched_count":12,"participants":["writer@example.org","reader@example.org"]}],"has_more":true,"hybrid_available":true}`))
+		_, _ = w.Write([]byte(`{"results":[],"conversations":[{"newest_match_at":"2026-01-03T00:00:00Z","message":{"id":42,"conversation_id":9,"source_conversation_id":"thread","subject":"","conversation_title":"Project chat","match_snippet":"estimated cost","sent_at":"2026-01-02T03:04:05Z"},"matched_count":12,"participants":["writer@example.org","reader@example.org"]}],"has_more":true,"hybrid_available":true}`))
 	}))
 	t.Cleanup(srv.Close)
 	cfg := &config.Config{HomeDir: t.TempDir()}
@@ -1250,6 +1250,8 @@ func TestSearchCmdConversation(t *testing.T) {
 	assert.Equal(t, "2026-01-03T00:00:00Z", rows[0]["newest_match_at"])
 	assert.Equal(t, "2026-01-02T03:04:05Z", rows[0]["sent_at"])
 	assert.Equal(t, "thread", rows[0]["source_conversation_id"])
+	assert.Equal(t, "", rows[0]["subject"])
+	assert.Equal(t, "Project chat", rows[0]["conversation_title"])
 	assert.InDelta(t, 12, rows[0]["matched_count"], 0)
 	assert.Equal(t, []any{"writer@example.org", "reader@example.org"}, rows[0]["participants"])
 	assert.Equal(t, "estimated cost", rows[0]["match_snippet"])

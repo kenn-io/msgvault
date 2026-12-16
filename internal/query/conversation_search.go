@@ -37,27 +37,47 @@ type ConversationSearcher interface {
 }
 
 func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	conditions, args, join := e.buildSearchQueryParts(ctx, q)
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	terms := q.TextTerms
-	if q.HasOR() {
-		// Branches match independently, with no shared FTS score.
-		terms = nil
-	}
-	return e.searchConversations(ctx, conditions, args, join, terms, false, limit, offset)
+	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
+		conditions, args, join := e.buildSearchQueryParts(ctx, q)
+		conditions, args = e.appendIncomingScope(ctx, conditions, args)
+		terms := q.TextTerms
+		if q.HasOR() {
+			// Branches match independently, with no shared FTS score.
+			terms = nil
+		}
+		return e.searchConversations(ctx, conditions, args, join, terms, false, limit, offset)
+	})
 }
 
 func (e *SQLiteEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
-	conditions, args, join := e.fastSearchParts(ctx, q, filter)
-	return e.searchConversations(ctx, conditions, args, join, nil, false, limit, offset)
+	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
+		conditions, args, join := e.fastSearchParts(ctx, q, filter)
+		return e.searchConversations(ctx, conditions, args, join, nil, false, limit, offset)
+	})
 }
 
 func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	conditions, args, join, err := e.bodySearchParts(ctx, q)
-	if err != nil {
-		return nil, err
+	return e.withConversationSnapshot(ctx, func(ctx context.Context) (*SearchFastResult, error) {
+		conditions, args, join, err := e.bodySearchParts(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		return e.searchConversations(ctx, conditions, args, join, q.TextTerms, true, limit, offset)
+	})
+}
+
+// Pin index readiness, matching, hydration and excerpts to the same snapshot.
+// Agent reads and CLI excerpt lookups may already own one.
+func (e *SQLiteEngine) withConversationSnapshot(ctx context.Context, read func(context.Context) (*SearchFastResult, error)) (*SearchFastResult, error) {
+	if store.ReadDBContext(ctx, e.db) == e.db {
+		tx, err := e.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("begin conversation search: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
 	}
-	return e.searchConversations(ctx, conditions, args, join, q.TextTerms, true, limit, offset)
+	return read(ctx)
 }
 
 // Use the store's ascending relevance expression. SQLite's MATCH binds the
@@ -109,28 +129,29 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 			SELECT r.cid, r.id, r.rn FROM ranked r JOIN page ON page.cid = r.cid
 		), occurrences AS (
 			SELECT s.cid, s.rn, mr.participant_id,
-				CASE WHEN mr.recipient_type = 'from' AND mr.is_relayed THEN
-					COALESCE(NULLIF(TRIM(mr.email_address), ''), CASE WHEN %s THEN mr.display_name END, '')
-				END AS relay_label,
+				CASE WHEN mr.recipient_type = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
+				CASE WHEN NULLIF(TRIM(mr.display_name), '') IS NOT NULL AND %s THEN TRIM(mr.display_name) END AS occurrence_name,
 				CASE mr.recipient_type WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END AS role_order
 			FROM selected s JOIN message_recipients mr ON mr.message_id = s.id
 			WHERE mr.recipient_type IN ('from','to','cc')
 			UNION ALL
-			SELECT s.cid, s.rn, m.sender_id, NULL, 0
+			SELECT s.cid, s.rn, m.sender_id, NULL, NULL, 0
 			FROM selected s JOIN messages m ON m.id = s.id
 			WHERE m.sender_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM message_recipients mr WHERE mr.message_id = s.id AND mr.recipient_type = 'from'
 			)
 		), actors AS (
-			SELECT cid, participant_id, relay_label, MIN(rn) AS first_seen, MIN(role_order) AS priority
-			FROM occurrences GROUP BY cid, participant_id, relay_label
+			SELECT cid, participant_id, relay_address, MIN(occurrence_name) AS occurrence_name,
+				MIN(rn) AS first_seen, MIN(role_order) AS priority
+			FROM occurrences GROUP BY cid, participant_id, relay_address
 		)
 		SELECT page.rep, page.n, page.more, newest.sent_at,
-			COALESCE(a.relay_label, NULLIF(TRIM(%s), ''), %s)
+			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
+				ELSE COALESCE(NULLIF(TRIM(%s), ''), NULLIF(%s, ''), a.occurrence_name, '') END
 		FROM page JOIN messages newest ON newest.id = page.id
 		LEFT JOIN actors a ON a.cid = page.cid
 		LEFT JOIN participants p ON p.id = a.participant_id
-		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_label`,
+		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
 		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
@@ -138,16 +159,6 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 
 func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, body bool, limit, offset int) (*SearchFastResult, error) {
 	rank, args := e.conversationRank(ctx, join, terms, args, body)
-	// Agent reads already own a snapshot. Keep owner and embedded reads
-	// consistent across aggregation, representative hydration and contexts too.
-	if store.ReadDBContext(ctx, e.db) == e.db {
-		tx, err := e.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-		if err != nil {
-			return nil, fmt.Errorf("begin conversation search: %w", err)
-		}
-		defer func() { _ = tx.Rollback() }()
-		ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
-	}
 	rows, err := e.queryContext(ctx, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, limit+1, offset, limit, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
@@ -155,7 +166,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	defer func() { _ = rows.Close() }()
 
 	result := &SearchFastResult{Conversations: []ConversationHit{}, TotalCount: -1}
-	var ids []any
+	var ids []int64
 	byID := make(map[int64]int)
 	for rows.Next() {
 		var id, count int64
@@ -184,8 +195,8 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	// Chunk large local pages without splitting the body context budget.
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
-		where := "m.id IN (" + strings.Repeat("?,", len(chunk)-1) + "?)"
-		page, err := e.executeSearchQuery(ctx, []string{where}, chunk, "", len(chunk), 0)
+		conditions, args := appendIDFilter(nil, nil, "m.id", nil, chunk)
+		page, err := e.executeSearchQuery(ctx, conditions, args, "", len(chunk), 0)
 		if err != nil {
 			return nil, err
 		}

@@ -3949,8 +3949,9 @@ msgvault search <query> [flags]
 | `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
 
 On newer `main` builds, `--group-by conversation` makes `--limit` and
-`--offset` count conversations. JSON adds `newest_match_at`, `matched_count` and
-`participants` to the best matching message in each conversation. See
+`--offset` count conversations. JSON adds `newest_match_at`, `matched_count`,
+`participants` and, when available, `conversation_title` to the best matching
+message. A chat can have a title even when its `subject` is empty. See
 [Find conversations](usage/searching.md#find-conversations) for an example.
 
 Both `search` and `stats` reject an explicitly empty collection with

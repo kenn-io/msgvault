@@ -2518,7 +2518,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		s.logger.Error("CLI search failed", "error", err)

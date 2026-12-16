@@ -438,6 +438,9 @@ func outputConversationSearchJSON(hits []query.ConversationHit) error {
 	output := make([]map[string]any, len(hits))
 	for i, hit := range hits {
 		row := searchResultJSONRow(hit.MessageSummary)
+		if hit.ConversationTitle != "" {
+			row["conversation_title"] = hit.ConversationTitle
+		}
 		row["matched_count"] = hit.MatchedCount
 		row["newest_match_at"] = hit.NewestMatchAt.Format(time.RFC3339)
 		row["participants"] = hit.Participants

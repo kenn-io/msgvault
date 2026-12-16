@@ -2710,7 +2710,8 @@ API schema 5.122.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
 `GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
 Each endpoint applies its usual filters before grouping. Omit `group_by` for
 individual messages. Empty, repeated or unsupported `group_by` values return
-`400 invalid_group_by`.
+`400 invalid_group_by`. Engines without grouped search return
+`501 conversation_search_unavailable`.
 
 `limit` and `offset` count conversations. The `conversations` array contains
 one entry per conversation, ordered by `newest_match_at` descending. Each
@@ -2725,9 +2726,11 @@ An omitted `has_more` means the page is final.
 The ordinary `messages` or `results` array is empty. Body search
 returns `body_contexts` for those message IDs. It uses the body index for
 counts, participants and dates, and checks stored text only for the returned
-messages when extracting excerpts. CLI search includes available match
-excerpts automatically. Grouped fast search returns `total_count: -1` and
-requires a positive page size with no `view_type`.
+messages when extracting excerpts. An undetected stale index entry for another
+message can affect these fields and pagination until the index is rebuilt.
+CLI search includes available match excerpts automatically. Grouped fast
+search returns `total_count: -1` and requires a positive page size with no
+`view_type`.
 
 ### Find archived chats {#find-archived-chats}
 

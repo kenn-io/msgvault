@@ -72,7 +72,8 @@ JSON keeps the representative’s `sent_at` and adds `newest_match_at`.
 `MATCHES` counts matching messages. `WITH` lists their senders and To/Cc
 recipients, excluding Bcc. Two people with the same display name can
 appear separately. Other messages in the thread do not contribute.
-Search groups all matches before paging, so broad queries can take longer.
+Each page groups all matches, so broad queries can take longer even with a
+small limit. A large thread can also return a long list of participants.
 Vector and hybrid searches do not support grouping.
 
 ## Search metadata

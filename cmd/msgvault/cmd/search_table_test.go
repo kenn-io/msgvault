@@ -214,6 +214,8 @@ func TestSearchTablePropagatesEveryWriteError(t *testing.T) {
 	for _, writes := range []int{0, 1, 2, 3} {
 		err := writeSearchResultsTableWidth(&searchTableFailAfterWriter{remaining: writes}, []query.MessageSummary{{ID: 1}}, 80)
 		require.ErrorIs(t, err, io.ErrClosedPipe)
+		err = writeConversationSearchTableWidth(&searchTableFailAfterWriter{remaining: writes}, conversationTestHits()[:1], 80)
+		require.ErrorIs(t, err, io.ErrClosedPipe)
 	}
 	for _, writes := range []int{0, 1, 2} {
 		err := writeHybridResultsTableWidth(&searchTableFailAfterWriter{remaining: writes}, []daemonclient.CLIHybridSearchResult{{ID: 1}}, true, 80)

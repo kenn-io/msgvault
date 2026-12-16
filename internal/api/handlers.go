@@ -4820,8 +4820,20 @@ func conversationSearch[T any](w http.ResponseWriter, r *http.Request, engine qu
 	if searcher, ok := engine.(T); ok {
 		return searcher, true
 	}
-	writeError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
+	writeConversationSearchUnavailable(w)
 	return none, false
+}
+
+func writeConversationSearchUnavailable(w http.ResponseWriter) {
+	writeError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
+}
+
+func (s *Server) writeIfSearchUnavailable(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, query.ErrConversationSearchUnavailable) {
+		writeConversationSearchUnavailable(w)
+		return true
+	}
+	return s.writeIfContextError(w, err)
 }
 
 func representatives(hits []query.ConversationHit) []query.MessageSummary {
@@ -4904,7 +4916,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		result, err = engine.SearchFastWithStats(r.Context(), q, queryStr, filter, statsGroupBy, limit, offset)
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		if query.IsEncodingError(err) {
@@ -5077,7 +5089,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
 		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
