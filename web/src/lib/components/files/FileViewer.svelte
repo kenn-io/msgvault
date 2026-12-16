@@ -456,7 +456,7 @@
         {:else if text === undefined}
           <p role="status">Loading preview…</p>
         {:else if delimited}
-          <Table unsorted stickyHeader zebra ariaLabel="File contents">
+          <Table unsorted stickyHeader zebra aria-label="File contents">
             {#snippet header()}{#each delimited?.header ?? [] as cell}<TableHeaderCell><span title={cell}>{cell}</span></TableHeaderCell>{/each}{/snippet}
             {#each delimited.rows as row}<tr>{#each row as cell}<td title={cell}>{cell}</td>{/each}</tr>{/each}
           </Table>

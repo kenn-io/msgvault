@@ -35,7 +35,7 @@
     <section class="evidence-section" aria-labelledby={`${headingID}-duration-evidence`}>
       <h4 id={`${headingID}-duration-evidence`}>Duration evidence</h4>
       <div class="table-scroll" {@attach overlayScrollbars({ axis: 'x' })}>
-        <Table unsorted bare ariaLabel="Duration evidence">
+        <Table unsorted bare aria-label="Duration evidence">
           <thead><tr><th scope="col">Evidence</th><th scope="col">Meetings</th><th scope="col">Known time</th></tr></thead>
           <tbody>{#each metrics.duration_by_basis as basis (basis.basis)}
             <tr><th scope="row">{basisLabels[basis.basis] ?? basis.basis}</th><td>{basis.count}</td><td>{basis.basis === 'unknown' ? 'Unavailable' : formatMeetingDuration(basis.total_seconds)}</td></tr>
@@ -48,7 +48,7 @@
     <section class="evidence-section" aria-labelledby={`${headingID}-monthly`}>
       <h4 id={`${headingID}-monthly`}>Monthly activity</h4>
       <div class="table-scroll" {@attach overlayScrollbars({ axis: 'x' })}>
-        <Table unsorted bare ariaLabel="Monthly meeting activity">
+        <Table unsorted bare aria-label="Monthly meeting activity">
           <thead><tr><th scope="col">Month</th><th scope="col">Meetings</th><th scope="col">Known</th><th scope="col">Unknown</th><th scope="col">Known time</th><th scope="col">Average</th></tr></thead>
           <tbody>{#each metrics.months as month (month.month)}
             <tr><th scope="row">{month.month}</th><td>{month.totals.meeting_count}</td><td>{month.totals.known_duration_count}</td><td>{month.totals.unknown_duration_count}</td><td>{formatMeetingDuration(month.totals.total_known_seconds)}</td><td>{formatMeetingDuration(month.totals.average_known_seconds)}</td></tr>

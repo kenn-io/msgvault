@@ -280,7 +280,7 @@
         <p class="helper">Review archive-wide binding conflicts with <code>msgvault carddav bind-participants --dry-run</code>.</p>
       {/if}
       <ScrollBox class="history-scroll" axis="x" label="Scrollable CardDAV sync history">
-        <Table ariaLabel="CardDAV sync history" zebra={false} class="history-table" unsorted>
+        <Table aria-label="CardDAV sync history" zebra={false} class="history-table" unsorted>
           {#snippet header()}
             <TableHeaderCell label="Connection" />
             <TableHeaderCell label="Result" />

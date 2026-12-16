@@ -450,7 +450,7 @@
   {:else if sources.length === 0 && contacts.length === 0}
     {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog {client} inline onchoose={openAddSource} {onOpenSettings} />{/if}
   {:else}
-    <Table ariaLabel="Sources" zebra={false} class="source-table" unsorted>
+    <Table aria-label="Sources" zebra={false} class="source-table" unsorted>
       {#snippet header()}
         <TableHeaderCell label="Source" />
         <TableHeaderCell label="Status" />
