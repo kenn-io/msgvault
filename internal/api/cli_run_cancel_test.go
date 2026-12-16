@@ -44,9 +44,9 @@ func TestCLIRunCancel(t *testing.T) {
 	select {
 	case <-started:
 	case <-finished:
-		t.Fatal("run exited before starting")
+		require.FailNow(t, "run exited before starting")
 	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
+		require.NoError(t, t.Context().Err())
 	}
 	duplicate := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(`{"args":["logs"],"run_id":"r1"}`))
 	duplicate.Header.Set("Content-Type", "application/json")
@@ -60,16 +60,16 @@ func TestCLIRunCancel(t *testing.T) {
 	select {
 	case <-cancelled:
 	case <-finished:
-		t.Fatal("run exited before cancellation")
+		require.FailNow(t, "run exited before cancellation")
 	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
+		require.NoError(t, t.Context().Err())
 	}
 	close(release)
 	released = true
 	select {
 	case <-finished:
 	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
+		require.NoError(t, t.Context().Err())
 	}
 	missing := httptest.NewRecorder()
 	srv.Router().ServeHTTP(missing, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/runs/r1", nil))

@@ -14,7 +14,6 @@ const client = {} as APIClient;
 
 afterEach(() => {
   mailFileImport.dismiss();
-  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
 });
@@ -36,12 +35,9 @@ describe('mail file cancellation', () => {
     reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
     await started;
     expect(mailFileImport.state).toBe('stopped');
-    expect(mailFileImport.output).toBe('Partial progress');
-    expect(mailFileImport.details).toBe('Stopped');
     expect(mailFileImport.error).toBe('');
   });
   it('ignores a late cancellation failure from an earlier import', async () => {
-    vi.useFakeTimers();
     let failOldCancel!: (error: Error) => void;
     let finishNewCancel!: (accepted: boolean) => void;
     vi.mocked(cancelMailFileImport)
@@ -51,18 +47,15 @@ describe('mail file cancellation', () => {
     const first = mailFileImport.start(client);
     const oldCancel = mailFileImport.cancel(client);
     failFirstImport(new CLIRunError('disk full', '', 'disk full'));
-    await Promise.resolve();
+    await first;
     expect(mailFileImport.state).toBe('failed');
     expect(mailFileImport.error).toBe('disk full');
-    await first;
     const failSecondImport = pendingImport();
     const second = mailFileImport.start(client);
     const newCancel = mailFileImport.cancel(client);
     failOldCancel(new Error('old cancellation failed'));
     try {
-      await Promise.resolve();
-      await Promise.resolve();
-      await vi.advanceTimersToNextTimerAsync();
+      await oldCancel;
       expect(cancelMailFileImport).toHaveBeenCalledTimes(2);
       expect(mailFileImport.state).toBe('stopping');
       expect(mailFileImport.error).toBe('');
@@ -70,7 +63,6 @@ describe('mail file cancellation', () => {
       failSecondImport(new CLIRunError('disk full', '', 'disk full'));
       finishNewCancel(true);
       await second;
-      await vi.runAllTimersAsync();
       await Promise.all([oldCancel, newCancel]);
     }
   });

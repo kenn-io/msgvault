@@ -14,11 +14,11 @@ describe('requireCompletedCLIRun', () => {
     expect(() => requireCompletedCLIRun(stream)).toThrow(expect.objectContaining({ message: 'import failed', stdout: 'Imported 2\n', stderr: 'Could not save message: disk full\nError: import failed\n', interrupted: false }));
   });
   it.each([
-    ['error event', [{ type: 'stdout', data: 'started\n' }, { type: 'error', error: 'embedding endpoint failed' }], /failed/i],
-    ['failed completion', [{ type: 'complete', error: 'generation activation failed' }], /activation/i],
-    ['interrupted import', [{ type: 'stdout', data: 'Import interrupted\n' }, { type: 'outcome', data: 'interrupted' }, { type: 'error', error: 'interrupted' }], /interrupted/i],
-  ] as const)('rejects a streamed %s', (name, events, expected) => {
+    ['error event', [{ type: 'stdout', data: 'started\n' }, { type: 'error', error: 'embedding endpoint failed' }], /failed/i, false],
+    ['failed completion', [{ type: 'complete', error: 'generation activation failed' }], /activation/i, false],
+    ['interrupted import', [{ type: 'stdout', data: 'Import interrupted\n' }, { type: 'outcome', data: 'interrupted' }, { type: 'error', error: 'interrupted' }], /interrupted/i, true],
+  ] as const)('rejects a streamed %s', (_name, events, expected, interrupted) => {
     const stream = events.map(event => JSON.stringify(event)).join('\n') + '\n';
-    expect(() => requireCompletedCLIRun(stream)).toThrow(expect.objectContaining({ message: expect.stringMatching(expected), ...(name === 'interrupted import' ? { interrupted: true } : {}) }));
+    expect(() => requireCompletedCLIRun(stream)).toThrow(expect.objectContaining({ message: expect.stringMatching(expected), interrupted }));
   });
 });

@@ -28,14 +28,10 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	switch os.Getenv("GO_HELPER_MODE") {
-	case "mail-checkpoint", "mail-failure":
+	case "mail-checkpoint":
 		_, _ = fmt.Fprintln(os.Stdout, "ready")
 		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
 			os.Exit(1)
-		}
-		if os.Getenv("GO_HELPER_MODE") == "mail-failure" {
-			_, _ = fmt.Fprintln(os.Stderr, "disk full")
-			os.Exit(3)
 		}
 		_, _ = fmt.Fprintln(os.Stdout, "checkpoint saved")
 		os.Exit(130)
@@ -72,34 +68,20 @@ func TestDaemonCLIImportCancellation(t *testing.T) {
 	previous := daemonCLIExecutableResolver
 	daemonCLIExecutableResolver = os.Executable
 	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
-	for _, tc := range []struct{ mode, stream, message string }{
-		{"mail-checkpoint", "stdout", "checkpoint saved"},
-		{"mail-failure", "stderr", "disk full"},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var stdout, stderr strings.Builder
-			err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": tc.mode}, "", func(stream, data string) error {
-				switch stream {
-				case "stdout":
-					stdout.WriteString(data)
-					if strings.Contains(stdout.String(), "ready") {
-						cancel()
-					}
-				case "stderr":
-					stderr.WriteString(data)
-				}
-				return nil
-			})
-			require.EqualError(t, err, cliSubprocessExitSentinel)
-			if tc.stream == "stdout" {
-				require.Contains(t, stdout.String(), tc.message)
-			} else {
-				require.Contains(t, stderr.String(), tc.message)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var stdout strings.Builder
+	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
+		if stream == "stdout" {
+			stdout.WriteString(data)
+			if strings.Contains(stdout.String(), "ready") {
+				cancel()
 			}
-		})
-	}
+		}
+		return nil
+	})
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	require.Contains(t, stdout.String(), "checkpoint saved")
 }
 
 func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {

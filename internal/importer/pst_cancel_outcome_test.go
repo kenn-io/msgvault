@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func checkImportPstCancelThenImportAnotherFile(t *testing.T) {
+func TestImportPstCancelThenImportAnotherFile(t *testing.T) {
 	st := openTestStorePst(t)
 	first, err := filepath.Abs("../pst/testdata/support.pst")
 	require.NoError(t, err)
@@ -38,7 +38,7 @@ func checkImportPstCancelThenImportAnotherFile(t *testing.T) {
 	require.Positive(t, summary.MessagesAdded)
 }
 
-func checkImportPstFailureAfterCancelBlocksAnotherFile(t *testing.T) {
+func TestImportPstFailureAfterCancelBlocksAnotherFile(t *testing.T) {
 	st := openTestStorePst(t)
 	first, err := filepath.Abs("../pst/testdata/support.pst")
 	require.NoError(t, err)

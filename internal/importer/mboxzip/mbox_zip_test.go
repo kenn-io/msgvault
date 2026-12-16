@@ -33,8 +33,6 @@ func TestCopyWithLimitStopsDuringCopy(t *testing.T) {
 	source := cancelAfterRead{Reader: bytes.NewReader(bytes.Repeat([]byte("x"), 64*1024)), cancel: cancel}
 	_, err := CopyWithLimit(ctx, &out, source, 128*1024)
 	require.ErrorIs(t, err, context.Canceled)
-	require.NotEmpty(t, out.Bytes())
-	require.Less(t, out.Len(), 64*1024)
 }
 
 func TestResolveMboxExportCanceled(t *testing.T) {

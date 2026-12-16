@@ -802,7 +802,7 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	}
 }
 
-func checkImportMboxCancelThenImportAnotherFile(t *testing.T) {
+func TestImportMboxCancelThenImportAnotherFile(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	st, dir := openTestStore(t)
 	first := filepath.Join(dir, "first.mbox")
@@ -841,7 +841,7 @@ func checkImportMboxCancelThenImportAnotherFile(t *testing.T) {
 	require.Equal(t, 3, count)
 }
 
-func checkImportMboxFailureAfterCancelBlocksAnotherFile(t *testing.T) {
+func TestImportMboxFailureAfterCancelBlocksAnotherFile(t *testing.T) {
 	st, dir := openTestStore(t)
 	first := filepath.Join(dir, "first.mbox")
 	second := filepath.Join(dir, "second.mbox")
