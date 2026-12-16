@@ -35,8 +35,8 @@ storing the message again clears it. A copy whose headers couldn't be read stays
 marked, and indexing again won't change that. A copy with no stored Message-ID
 says so; replies that name it cannot find it.
 
-While any email in the archive is still waiting to be indexed, a note on stderr
-says so, because that email could be a related copy the lookup cannot see yet.
+A note on stderr counts messages shown that still need indexing. If only other
+archived emails need indexing, the note explains that they may be related.
 Rows are in ascending message ID order, and the row marked "this message" is
 the email you gave. The lookup stops at 500 emails or 5,000 identifiers and
 says which on stderr.
@@ -137,13 +137,13 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 			unreadable++
 			label += " (" + relatedUnreadableLabel(member.LinkageOutcome) + ")"
 		}
-		if _, err := fmt.Fprintf(out, "%d\t%s\t%s\t%s\t%s\t%s\n", member.MessageID,
+		if _, err := fmt.Fprintf(out, "%d\tAccount: %s\t%s\t%s\t%s\t%s\n", member.MessageID,
 			textutil.SanitizeTerminal(account), relatedDirection(member), date, label, textutil.SanitizeTerminal(member.Subject)); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}
 	if pending > 0 {
-		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "%d copies are not indexed yet, so related emails may be missing; sync or run repair-derived, then retry\n", pending); err != nil {
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Awaiting indexing: %d of %d messages shown. Related emails may be missing. Sync or run repair-derived, then retry.\n", pending, len(family.Members)); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}
@@ -153,7 +153,11 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 		}
 	}
 	if family.PendingLinkage && pending == 0 {
-		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Some archived emails haven't been indexed yet, so related emails may be missing; sync or run repair-derived, then retry"); err != nil {
+		note := "Other archived emails are awaiting indexing and may be related."
+		if unreadable == 0 {
+			note = "All messages shown are indexed. " + note
+		}
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), note); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
 	}

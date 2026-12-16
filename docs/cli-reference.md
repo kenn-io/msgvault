@@ -6778,7 +6778,8 @@ reference it, across accounts and conversations.
 msgvault family show <message-id> [--json]
 ```
 
-Each row prints a message ID, account, role (sent, received, or draft), date,
+Each row labels the account holding the copy with `Account:`. The row also
+shows a message ID, direction (sent, received, or draft), date, subject,
 and the header evidence tying it to the anchor email: the same message, a reply,
 a reply it answers, a forward, a forwarded original, shared references, a
 relation through another copy, or only the same provider thread. Rows appear in
@@ -6801,14 +6802,17 @@ Copies can carry status notes explaining missing links:
 - **no stored Message-ID.** The message was indexed, but replies that name it
   cannot match it.
 
-If any email in the archive is still waiting to be indexed, stderr notes that
-related emails may be missing because that email could be one the lookup cannot
-see yet. Lookup stops at 500 emails or 5,000 identifiers and prints which cap it hit
-on stderr.
+If any messages shown await indexing, stderr reports how many. Otherwise, if
+any email in the sources you can access awaits indexing, stderr explains that
+it may be related. The lookup cannot identify unseen emails that belong to
+this family. Lookup stops at 500 emails or 5,000
+identifiers and prints which cap it hit on stderr.
 
 JSON output includes `anchor_message_id`, `members`, `truncated`,
 `truncated_reason`, and `pending_linkage`, with `linkage_outcome` and `evidence`
-on each member. This command uses your selected daemon and requires API schema
+on each member. `pending_linkage` is true if any email in the sources you can
+access awaits indexing, including emails outside the results.
+This command uses your selected daemon and requires API schema
 5.12.0 or newer. Only the owner can run it; delegated grants are refused.
 
 ---
