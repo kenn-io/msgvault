@@ -115,6 +115,8 @@ msgvault import-mbox <identifier> <export-file>
 The identifier is the email address associated with the export (for example,
 `you@example.com`), and it does not need to be a Gmail address.
 
+For an Apple Mail `.mbox` export folder, pass the `mbox` file inside the folder.
+
 ### Examples
 
 ```bash
