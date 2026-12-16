@@ -154,10 +154,15 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 			}
 			defer func() { _ = conn.Close() }()
 			// Read the ClientHello, then answer with a fatal handshake_failure alert.
-			if _, err := conn.Read(make([]byte, 4096)); err != nil {
+			var header [5]byte
+			if _, err := io.ReadFull(conn, header[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(header[3:]))); err != nil {
 				return
 			}
 			_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+			_, _ = io.Copy(io.Discard, conn)
 		}()
 		alertHost, alertPort, err := net.SplitHostPort(ln.Addr().String())
 		require.NoError(t, err)
