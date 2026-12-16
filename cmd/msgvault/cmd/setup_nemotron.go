@@ -117,11 +117,10 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 		plan.migrateText = false
 		return nil
 	}
-	if _, err := loaded.Vector.SemanticPersonEmbeddingProfile(); err == nil {
-		// A disabled lane can retain consent. Check that profile without
-		// changing ordinary setup reports or granting consent to the target.
+	if _, err := loaded.Vector.SemanticPersonEmbeddingProfile(); loaded.Vector.Enabled && err == nil {
+		// A disabled people lane can retain consent. Start checks it too.
 		current := *loaded
-		current.Vector.Enabled, current.Vector.People.Enabled = true, true
+		current.Vector.People.Enabled = true
 		var consent *setupConsentState
 		if deps.consentState != nil {
 			consent = deps.consentState(ctx, &current)

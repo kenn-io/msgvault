@@ -108,8 +108,9 @@ inherits a shared provider, save that provider in `[vector.embeddings]` and
 enable `[vector]` before switching. The daemon needs those settings to keep
 serving the current index.
 
-Setup stops if it cannot resolve a required key or if people search has
-active consent for the current provider. Revoke that consent with
+Setup stops if it cannot resolve a required key. When vector search is
+enabled, setup also stops if people search has active consent for the
+current provider. Revoke that consent with
 `msgvault person provider revoke --semantic-embeddings` and review people
 search separately after the switch.
 
@@ -130,9 +131,8 @@ search separately after the switch.
   and retry in smaller batches. It adds `passage: ` to each chunk and
   `query: ` to each search once. Chunks cover up to 2,048 source runes
   with 68 runes of overlap. The 64-chunk cap reaches at most 126,788 runes.
-  Earlier breaks can shorten that reach. The window is untuned. Synthetic
-  long-thread and CJK tests compare tail retrieval at 32,768 and 2,048
-  runes under a simulated input limit. Real-model quality is unmeasured.
+  Earlier breaks can shorten that reach. The window is untuned, and
+  real-model quality is unmeasured.
 - Each 4,096-dimensional float32 vector uses 16 KiB, compared with 1.5 KiB
   for Granite. One million new chunks use about 15.3 GiB. Setup counts
   in-scope messages and shows raw storage at one chunk per message and at

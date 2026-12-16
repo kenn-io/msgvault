@@ -1418,18 +1418,34 @@ func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
 }
 
 func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
-	f := stockNomicFixture(t)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"version": 2, "settings": "future"}}})
-	require.NoError(t, err)
-	before, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
-	require.ErrorContains(t, err, "unsupported Granite migration marker version")
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
+	const marker = "vector.granite_migration."
+	for _, tc := range []struct {
+		name     string
+		nemotron bool
+		edits    []config.Edit
+		want     string
+	}{
+		{"unknown target", false, []config.Edit{{Key: marker + "version", Value: 2}, {Key: marker + "settings", Value: "future"}}, "unsupported Granite migration marker version"},
+		{"Nemotron as Granite", true, []config.Edit{{Key: marker + "version", Value: 1}}, "invalid Granite migration marker"},
+		{"unbound Nemotron", true, []config.Edit{{Key: marker + "archive_scope_digest", Remove: true}}, "invalid Nemotron migration marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			if tc.nemotron {
+				requestNemotron(t, f, "http://localhost:4600")
+			}
+			path := f.cfg.ConfigFilePath()
+			snapshot, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			before, err := config.EditConfigFile(path, snapshot.ETag, tc.edits)
+			require.NoError(t, err)
+			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			require.ErrorContains(t, err, tc.want)
+			after, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
 }
 
 func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
