@@ -19,8 +19,9 @@ const (
 	identityDisplayLabelField = "display_label"
 )
 
-// PersonIdentifier is explicit stored identity evidence. Provenance names the
-// canonical read model; it does not imply that two values are interchangeable.
+// PersonIdentifier is observed identity evidence from participants or
+// participant_identifiers. Provenance names the canonical read model; it does
+// not imply that two values are interchangeable.
 // ParticipantID names which raw participant this evidence was stored against
 // — for a linked cluster's person detail, identifiers span every member, so
 // this is the only field that tells the caller which chip belongs to which
@@ -37,6 +38,34 @@ type PersonIdentifier struct {
 	ScopeKind              string `json:"scope_kind,omitempty"`
 	ScopeValue             string `json:"scope_value,omitempty"`
 	ParticipantDisplayName string `json:"participant_display_name,omitempty"`
+}
+
+// observedIdentifiersJSONSQL keeps stored identifiers over matching fields on
+// the same participant. Strip phone formatting only for comparison: search and
+// copy use the archived spelling, including optional trunk prefixes like (0).
+func observedIdentifiersJSONSQL(participants, identifiers, memberFilter string) string {
+	phone := store.StrippedPhoneSQL("trim(coalesce(raw.phone_number, ''))")
+	storedPhone := store.StrippedPhoneSQL("trim(coalesce(pi.identifier_value, ''))")
+	return `COALESCE(CAST((SELECT to_json(list(struct_pack(
+		type := obs.type, value := obs.value, display_value := obs.display_value,
+		is_primary := obs.is_primary, provenance := obs.provenance, participant_id := obs.participant_id)
+		ORDER BY obs.is_primary DESC, obs.type, obs.value, obs.participant_id)) FROM (
+		SELECT pi.identifier_type AS type, pi.identifier_value AS value, pi.display_value,
+			pi.is_primary, 'participant_identifiers' AS provenance, try_cast(pi.participant_id AS BIGINT) AS participant_id
+		FROM ` + identifiers + ` pi
+		UNION ALL
+		SELECT 'email', lower(trim(raw.email_address)), '', true, 'participants', try_cast(raw.id AS BIGINT)
+		FROM ` + participants + ` raw WHERE trim(coalesce(raw.email_address, '')) <> ''
+		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
+			AND pi.identifier_type IN ('email','apple_id','imessage','synctech_sms')
+			AND lower(trim(pi.identifier_value)) = lower(trim(raw.email_address)))
+		UNION ALL
+		SELECT 'phone', trim(raw.phone_number), '', true, 'participants', try_cast(raw.id AS BIGINT)
+		FROM ` + participants + ` raw WHERE trim(coalesce(raw.phone_number, '')) <> ''
+		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
+			AND pi.identifier_type IN (` + store.PhoneIdentifierTypesSQL + `)
+			AND ` + storedPhone + ` = ` + phone + `)
+	) obs WHERE ` + memberFilter + `) AS VARCHAR), '[]')`
 }
 
 // PersonClusterEdge is one participant_links edge within a person's cluster,
@@ -445,17 +474,17 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 	// for the same row. GetPerson passes every cluster member explicitly so
 	// a linked participant's identifiers span the whole cluster; an exact-ID
 	// lookup without members stays scoped to the row's own person_id.
-	identifierFilter := "pi.participant_id = counted.person_id"
+	identifierFilter := "obs.participant_id = counted.person_id"
 	switch {
 	case exactID == nil:
-		identifierFilter = "pi.participant_id IN (SELECT cni.participant_id FROM canon cni WHERE cni.canonical_id = counted.person_id)"
+		identifierFilter = "obs.participant_id IN (SELECT cni.participant_id FROM canon cni WHERE cni.canonical_id = counted.person_id)"
 	case len(clusterMemberIDs) > 1:
 		placeholders := make([]string, len(clusterMemberIDs))
 		for i, memberID := range clusterMemberIDs {
 			placeholders[i] = "?"
 			args = append(args, memberID)
 		}
-		identifierFilter = "pi.participant_id IN (" + strings.Join(placeholders, ",") + ")"
+		identifierFilter = "obs.participant_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	// Exact detail rows retain the requested participant ID, but the compact
 	// relationship scores are keyed by the resolved cluster canonical ID.
@@ -494,11 +523,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 )
 SELECT person_id, display_label, display_name,
 	partial_label,
-	COALESCE(CAST((SELECT to_json(list(struct_pack(
-		type := pi.identifier_type, value := pi.identifier_value, display_value := pi.display_value,
-		is_primary := pi.is_primary, provenance := 'participant_identifiers', participant_id := pi.participant_id)
-		ORDER BY pi.is_primary DESC, pi.identifier_type, pi.identifier_value))
-		FROM participant_identifiers pi WHERE ` + identifierFilter + `) AS VARCHAR), '[]'),
+	` + observedIdentifiersJSONSQL("participants", "participant_identifiers", identifierFilter) + `,
 	activity_count, meeting_count, file_count,
 	COALESCE((SELECT rp.current_temperature FROM read_parquet('` + peopleRollup + `') rp
 		WHERE rp.canonical_id = ` + relationshipPersonExpr + `), 0),
