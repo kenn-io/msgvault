@@ -17,6 +17,23 @@ const validMbox = "From sender@example.com Mon Jan 1 12:00:00 2024\n" +
 	"\n" +
 	"Body.\n"
 
+func TestResolveMboxExport_MailboxFolder(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "Mailbox.mbox")
+	require.NoError(t, os.Mkdir(folder, 0700))
+
+	_, err := ResolveMboxExport(folder, dir, slog.Default())
+	require.ErrorContains(t, err, "is not a regular file")
+
+	inner := filepath.Join(folder, "mbox")
+	require.NoError(t, os.WriteFile(inner, []byte(validMbox), 0600))
+	_, err = ResolveMboxExport(folder, dir, slog.Default())
+	require.ErrorContains(t, err, "enter the path to the mbox file inside: "+inner)
+	files, err := ResolveMboxExport(inner, dir, slog.Default())
+	require.NoError(t, err)
+	assert.Equal(t, []string{inner}, files)
+}
+
 func TestResolveMboxExport_NoExtension(t *testing.T) {
 	require := require.New(t)
 	dir := t.TempDir()
