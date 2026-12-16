@@ -178,6 +178,14 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 		}
 	}
 
+	if len(msg.RawVersions) > 0 {
+		_, _ = fmt.Fprintln(output, "\nEarlier versions:")
+		for _, version := range msg.RawVersions {
+			_, _ = fmt.Fprintf(output, "  • replaced %s (%s)\n",
+				version.ReplacedAt.UTC().Format(time.RFC3339), textutil.SanitizeTerminal(version.RawFormat))
+		}
+	}
+
 	// Body
 	_, _ = fmt.Fprintln(output, "\n═══════════════════════════════════════════════════════════════════════════════")
 	if hasBody {
@@ -291,7 +299,11 @@ func outputMessageJSON(w io.Writer, msg *query.MessageDetail) error {
 		msg = readableMessageDetail(msg)
 	}
 	enc := jsontext.NewEncoder(w, jsontext.WithIndent("  "))
-	return json.MarshalEncode(enc, messageJSONValue(msg), json.Deterministic(true))
+	value := messageJSONValue(msg)
+	if len(msg.RawVersions) > 0 {
+		value["raw_versions"] = msg.RawVersions
+	}
+	return json.MarshalEncode(enc, value, json.Deterministic(true))
 }
 
 func formatAddresses(addrs []query.Address) string {

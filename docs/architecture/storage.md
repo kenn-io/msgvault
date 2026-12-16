@@ -152,6 +152,19 @@ resolved users, canonical text used for safe transcript preservation, and
 hydration warnings. Integration tokens and authorization headers are never
 part of the envelope.
 
+**message_raw_history** keeps the previous payload, its format and compression,
+and the replacement time whenever a write changes the decoded raw bytes.
+Changing only the format or compression adds no history. Each replacement
+keeps a copy, even if the message reverts to an earlier version. There is no
+retention cap. A bulk format conversion that changes the bytes keeps one
+copy per converted message. Subset copies include history for selected
+messages, and purging a message removes its history.
+
+The archive starts recording history after upgrade. It cannot recover bytes
+overwritten before then. `show-message` and `GET /api/v1/messages/{id}` list
+earlier versions by replacement time and format, oldest first. Neither
+interface displays the saved bytes.
+
 **source_import_items** -- Durable import receipts.
 
 Apple Mail imports keep two kinds of rows here:

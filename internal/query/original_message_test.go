@@ -35,6 +35,30 @@ func originalEngine(f *storetest.Fixture) *query.SQLiteEngine {
 	return query.NewSQLiteEngine(f.Store.DB())
 }
 
+func TestMessageDetailRawVersions(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := storetest.New(t)
+	engine := originalEngine(f)
+	id := f.CreateMessage("edited")
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("one"), "first"))
+	msg, err := engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	assert.Empty(t, msg.RawVersions)
+
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("two"), "second"))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte("three"), "third"))
+	msg, err = engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	require.Len(t, msg.RawVersions, 2)
+	assert.Equal(t, "first", msg.RawVersions[0].RawFormat)
+	assert.Equal(t, "second", msg.RawVersions[1].RawFormat)
+	assert.False(t, msg.RawVersions[0].ReplacedAt.IsZero())
+	detail, err := f.Store.GetMessageContext(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, msg.RawVersions, detail.RawVersions)
+}
+
 func TestReadOriginalMessage(t *testing.T) {
 	t.Parallel()
 	must := require.New(t)

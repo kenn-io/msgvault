@@ -440,7 +440,7 @@ func (s *Store) persistMessagesBatchPG(
 
 		var bodyIDs, embBumpIDs, rawIDs, newReactIDs []int64
 		var bodyTexts, bodyHTMLs []sql.NullString
-		var rawDatas [][]byte
+		var rawDatas, rawPlain [][]byte
 		var rawFormats []string
 		var recMsgIDs, recPartIDs []int64
 		var recTypes, recNames []string
@@ -487,6 +487,7 @@ func (s *Store) persistMessagesBatchPG(
 					rawFormat = emailLinkageRawFormat
 				}
 				rawIDs = append(rawIDs, id)
+				rawPlain = append(rawPlain, d.RawMIME)
 				rawDatas = append(rawDatas, bytes.Clone(compressed.Bytes()))
 				rawFormats = append(rawFormats, rawFormat)
 			}
@@ -557,6 +558,15 @@ func (s *Store) persistMessagesBatchPG(
 			execCount++
 		}
 		if len(rawIDs) > 0 {
+			// Wave 2 has locked the messages. A Wave 1 preload could be stale.
+			changed, err := changedRawIDsPG(ctx, conn, rawIDs, rawDatas, rawPlain)
+			if err != nil {
+				return fmt.Errorf("compare previous raw payloads: %w", err)
+			}
+			if len(changed) > 0 {
+				b.Queue(archiveRawSQL+"ANY($1::bigint[])", changed)
+				execCount++
+			}
 			b.Queue(
 				`INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 				 SELECT u.id, u.raw_data, u.raw_format, 'zlib'
@@ -674,4 +684,30 @@ func scanPGXRows(br pgx.BatchResults, scan func(pgx.Rows) error) error {
 		return fmt.Errorf("iterate batch rows: %w", err)
 	}
 	return nil
+}
+
+func changedRawIDsPG(ctx context.Context, conn *pgx.Conn, ids []int64, compressed, plain [][]byte) ([]int64, error) {
+	// Ordinality maps candidates back to the input even if the join reorders rows.
+	rows, err := conn.Query(ctx, `
+		SELECT u.pos, r.raw_data, r.compression FROM message_raw r
+		JOIN UNNEST($1::bigint[], $2::bytea[]) WITH ORDINALITY AS u(id, raw_data, pos)
+		  ON u.id = r.message_id
+		WHERE r.raw_data <> u.raw_data OR COALESCE(r.compression, '') <> 'zlib'`, ids, compressed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var changed []int64
+	for rows.Next() {
+		var pos int
+		var stored []byte
+		var compression sql.NullString
+		if err := rows.Scan(&pos, &stored, &compression); err != nil {
+			return nil, err
+		}
+		if rawPayloadChanged(stored, compression, plain[pos-1]) {
+			changed = append(changed, ids[pos-1])
+		}
+	}
+	return changed, rows.Err()
 }

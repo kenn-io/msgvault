@@ -233,7 +233,12 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.130.0**.
+
+Schema 5.130.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to

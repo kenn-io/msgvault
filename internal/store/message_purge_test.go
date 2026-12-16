@@ -210,6 +210,8 @@ func TestPurgeByIDsRetainsManagedDraftAndReportsUnmatchedIDs(t *testing.T) {
 	f := newSQLiteGCFixture(t)
 
 	purgedID := f.NewMessage().WithSourceMessageID("id-purge").Create(t, f.Store)
+	require.NoError(f.Store.UpsertMessageRaw(purgedID, []byte("original")))
+	require.NoError(f.Store.UpsertMessageRaw(purgedID, []byte("replacement")))
 	draftID := f.NewMessage().WithSourceMessageID("id-draft").Create(t, f.Store)
 	keptID := f.NewMessage().WithSourceMessageID("id-keep").Create(t, f.Store)
 
@@ -231,6 +233,9 @@ func TestPurgeByIDsRetainsManagedDraftAndReportsUnmatchedIDs(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int64(1), deleted)
 	assert.ElementsMatch([]int64{draftID, keptID}, remainingGCMessageIDs(t, f.Store))
+	var count int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	assert.Zero(count)
 }
 
 func TestExecutePurgeRejectsSubstitutionsWithoutDeleting(t *testing.T) {

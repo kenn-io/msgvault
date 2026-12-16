@@ -73,6 +73,7 @@ type APIMessage struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
 	RelatedMessageID     *int64
@@ -385,6 +386,10 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, "", m.ID)
+	if err != nil {
+		return nil, err
+	}
 	m.IsFromMe = isFromMe.Bool
 	if sentAt.Valid {
 		m.SentAt = sentAt.Time

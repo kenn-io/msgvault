@@ -589,6 +589,10 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	}
 	msg.RelatedMessageID = related[0].RelatedMessageID
 	msg.LinkedMessageIDs = related[0].LinkedMessageIDs
+	msg.RawVersions, err = store.MessageRawVersionsContext(ctx, db, rebind, tablePrefix, msg.ID)
+	if err != nil {
+		return nil, err
+	}
 	if msg.MessageType == messageTypeCalendar {
 		msg.Calendar = store.ParseCalendarProjection(metadata.String)
 	}

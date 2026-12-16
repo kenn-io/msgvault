@@ -1404,6 +1404,42 @@ func seedAcceptedSubsetParticipantLink(t *testing.T, srcDB string) int64 {
 	return accepted.ID
 }
 
+func TestCopySubsetRawHistory(t *testing.T) {
+	ctx := t.Context()
+	src := createTestSourceDB(t, t.TempDir(), 4)
+	st, err := Open(src)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	for id := int64(1); id <= 4; id++ {
+		require.NoError(t, st.UpsertMessageRaw(id, fmt.Appendf(nil, "original %d", id)))
+		require.NoError(t, st.UpsertMessageRaw(id, []byte("replacement")))
+	}
+	dst := filepath.Join(t.TempDir(), "dst")
+	_, err = CopySubset(ctx, src, dst, 2, false)
+	require.NoError(t, err)
+	subset, err := Open(filepath.Join(dst, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = subset.Close() })
+	rows, err := subset.DB().QueryContext(ctx, `
+		SELECT m.id, h.raw_data, h.compression FROM message_raw_history h
+		LEFT JOIN messages m ON m.id = h.message_id`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var data []byte
+		var compression sql.NullString
+		require.NoError(t, rows.Scan(&id, &data, &compression))
+		plain, err := decodeMessageRaw(data, compression)
+		require.NoError(t, err)
+		assert.Equal(t, fmt.Sprintf("original %d", id), string(plain))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Len(t, ids, 2)
+}
+
 func TestCopySubset_Basic(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
