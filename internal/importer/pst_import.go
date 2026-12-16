@@ -509,7 +509,7 @@ func importPstWithBatchSize(
 		}
 
 		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
-		if errWithRaw != nil && !(ctx.Err() != nil && errors.Is(errWithRaw, ctx.Err())) {
+		if errWithRaw != nil && (ctx.Err() == nil || !errors.Is(errWithRaw, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check failed", "error", errWithRaw)
@@ -520,7 +520,7 @@ func importPstWithBatchSize(
 		}
 
 		existingAny, errAny := st.MessageExistsBatchContext(ctx, src.ID, ids)
-		if errAny != nil && !(ctx.Err() != nil && errors.Is(errAny, ctx.Err())) {
+		if errAny != nil && (ctx.Err() == nil || !errors.Is(errAny, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check (any) failed", "error", errAny)

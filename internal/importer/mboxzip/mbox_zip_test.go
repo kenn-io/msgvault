@@ -16,11 +16,13 @@ import (
 
 type cancelAfterRead struct {
 	io.Reader
+
 	cancel context.CancelFunc
 }
 
 type cancelDuringExtraction struct {
 	context.Context
+
 	cancel context.CancelFunc
 	dir    string
 }

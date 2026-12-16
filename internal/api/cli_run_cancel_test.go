@@ -74,5 +74,4 @@ func TestCLIRunCancel(t *testing.T) {
 	missing := httptest.NewRecorder()
 	srv.Router().ServeHTTP(missing, httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/runs/r1", nil))
 	assert.Equal(t, http.StatusNotFound, missing.Code)
-
 }

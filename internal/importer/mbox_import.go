@@ -371,7 +371,7 @@ func ImportMbox(
 
 		existingWithRaw, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
 		batchOK := err == nil
-		if err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check failed", "error", err)
@@ -383,7 +383,7 @@ func ImportMbox(
 
 		existingAny, err := st.MessageExistsBatchContext(ctx, src.ID, ids)
 		anyOK := err == nil
-		if err != nil && !(ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check failed (any)", "error", err)

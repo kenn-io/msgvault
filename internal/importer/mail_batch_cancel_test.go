@@ -36,7 +36,9 @@ func TestMailImportCancelDuringBatchLookup(t *testing.T) {
 			conn, err := st.DB().Conn(t.Context())
 			require.NoError(t, err)
 			require.NoError(t, conn.Raw(func(raw any) error {
-				raw.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, table, _, _ string) int {
+				connection, ok := raw.(*sqlite3.SQLiteConn)
+				require.True(t, ok)
+				connection.RegisterAuthorizer(func(action int, table, _, _ string) int {
 					if action == sqlite3.SQLITE_READ && table == tc.table {
 						var pcs [64]uintptr
 						frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs[:])])
