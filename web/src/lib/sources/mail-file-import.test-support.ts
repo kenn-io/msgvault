@@ -13,14 +13,13 @@ export async function resetMailFileImport() {
   mailFileImport.ended = 0;
 }
 
-/** An import stream that stays open until `finish` sends its last event or the request is aborted. */
-export function openImportStream(request: Request) {
+/** An import stream that stays open until `finish` sends its last event. */
+export function openImportStream(_request: Request) {
   let finish!: (event: string) => void;
   const response = new Response(new ReadableStream({
     start(controller) {
       finish = event => { pending.delete(finish); controller.enqueue(new TextEncoder().encode(`${event}\n`)); controller.close(); };
       pending.add(finish);
-      request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
     },
   }));
   return { response, finish };

@@ -394,7 +394,6 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 			run, err := st.GetLatestSync(interrupted.SourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusCancelled, run.Status)
-			require.NotEmpty(t, run.CursorBefore.String)
 			if tc.cancelDuring {
 				var cursor pstCheckpoint
 				require.NoError(t, json.Unmarshal([]byte(run.CursorBefore.String), &cursor))

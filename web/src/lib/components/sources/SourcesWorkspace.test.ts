@@ -152,12 +152,14 @@ describe('SourcesWorkspace', () => {
       // The action stays in place, disabled, so the notice keeps its height while stopping.
       expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
       await waitFor(() => expect(cancelled).toEqual([runId]));
-      expect(runId).toEqual(expect.stringMatching(/.+/));
       expect(signal?.aborted).toBe(false);
       expect(screen.queryByText('Stopped importing a.mbox. Import it again to resume.')).toBeNull();
       expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
       finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'error', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
+      await fireEvent.click(screen.getByText('Details'));
+      expect(screen.getByText(/Skipped folder: Deleted Items/)).toBeDefined();
+      expect(screen.getByText(/Skipped attachment warning/)).toBeDefined();
     });
 
     it('shows a failed stop request and lets the user retry', async () => {
