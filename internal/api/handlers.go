@@ -411,8 +411,10 @@ type MessageDetail struct {
 	MessageSummary
 	senderclass.Readout
 
-	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
-	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
+	SourceConversationID string                       `json:"source_conversation_id,omitempty"`
+	SourceProvenance     *SourceProvenanceResponse    `json:"source_provenance,omitempty"`
+	ImportedRecords      []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
+	LinkedMessageIDs     []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
@@ -695,11 +697,13 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	}
 
 	return MessageDetail{
-		ImportedRecords:   qMsg.ImportedRecords,
-		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
-		RelatedMessageID:  qMsg.RelatedMessageID,
-		ConversationTitle: qMsg.ConversationTitle,
-		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
+		SourceConversationID: qMsg.SourceConversationID,
+		SourceProvenance:     sourceProvenanceResponse(qMsg.SourceProvenance),
+		ImportedRecords:      qMsg.ImportedRecords,
+		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		RelatedMessageID:     qMsg.RelatedMessageID,
+		ConversationTitle:    qMsg.ConversationTitle,
+		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
 		ID:                qMsg.ID,
 		SourceID:          qMsg.SourceID,
@@ -960,17 +964,19 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.maskStoreMessage(r, msg)
 	detail := MessageDetail{
-		ImportedRecords:   msg.ImportedRecords,
-		LinkedMessageIDs:  msg.LinkedMessageIDs,
-		RelatedMessageID:  msg.RelatedMessageID,
-		MessageSummary:    toMessageSummary(*msg),
-		ConversationTitle: msg.ConversationTitle,
-		TabTitle:          messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
-		Body:              msg.Body,
-		BodyText:          new(msg.BodyText),
-		BodyHTML:          msg.BodyHTML,
-		IsFromMe:          msg.IsFromMe,
-		Calendar:          msg.Calendar,
+		SourceConversationID: msg.SourceConversationID,
+		SourceProvenance:     sourceProvenanceResponse(msg.SourceProvenance),
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		RelatedMessageID:     msg.RelatedMessageID,
+		MessageSummary:       toMessageSummary(*msg),
+		ConversationTitle:    msg.ConversationTitle,
+		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
+		Body:                 msg.Body,
+		BodyText:             new(msg.BodyText),
+		BodyHTML:             msg.BodyHTML,
+		IsFromMe:             msg.IsFromMe,
+		Calendar:             msg.Calendar,
 	}
 
 	attachments := make([]AttachmentInfo, 0, len(msg.Attachments))

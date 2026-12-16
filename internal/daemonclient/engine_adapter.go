@@ -822,6 +822,7 @@ func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
 		HasAttachments:       msg.HasAttachments,
 		HiddenTextPresent:    msg.HiddenTextPresent,
 		Labels:               msg.Labels,
+		SourceProvenance:     msg.SourceProvenance,
 		BodyText:             msg.BodyText,
 		BodyHTML:             msg.BodyHTML,
 		From:                 apiMessageFromAddress(msg),

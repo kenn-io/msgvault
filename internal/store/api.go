@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceprovenance"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
@@ -108,6 +109,7 @@ type APIMessage struct {
 	BodyOmitted          bool
 	IsFromMe             bool
 	Headers              map[string]string
+	SourceProvenance     *sourceprovenance.Source
 	Attachments          []APIAttachment
 }
 
@@ -374,6 +376,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err != nil {
 		return nil, err
 	}
+	m.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(metadata.String))
 	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {

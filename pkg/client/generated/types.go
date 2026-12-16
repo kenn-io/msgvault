@@ -9113,13 +9113,15 @@ type MessageDetail struct {
 	SenderClassBasis *MessageDetailSenderClassBasis `json:"sender_class_basis,omitempty"`
 
 	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
-	SenderRelationship *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
-	SentAt             string                           `json:"sent_at" validate:"required"`
-	SizeBytes          int64                            `json:"size_bytes"`
-	Snippet            string                           `json:"snippet" validate:"required"`
-	SourceID           *int64                           `json:"source_id,omitempty"`
-	SourceMessageID    *string                          `json:"source_message_id,omitzero"`
-	Subject            string                           `json:"subject" validate:"required"`
+	SenderRelationship   *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt               string                           `json:"sent_at" validate:"required"`
+	SizeBytes            int64                            `json:"size_bytes"`
+	Snippet              string                           `json:"snippet" validate:"required"`
+	SourceConversationID *string                          `json:"source_conversation_id,omitzero"`
+	SourceID             *int64                           `json:"source_id,omitempty"`
+	SourceMessageID      *string                          `json:"source_message_id,omitzero"`
+	SourceProvenance     *SourceProvenanceResponse        `json:"source_provenance,omitempty"`
+	Subject              string                           `json:"subject" validate:"required"`
 
 	// TabTitle Title suitable for a browser tab; empty when unavailable.
 	TabTitle string   `json:"tab_title" validate:"omitempty"`
@@ -9197,6 +9199,13 @@ func (m MessageDetail) Validate() error {
 	}
 	if err := typesValidator.Var(m.Snippet, "required"); err != nil {
 		errors = errors.Append("Snippet", err)
+	}
+	if m.SourceProvenance != nil {
+		if v, ok := any(m.SourceProvenance).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("SourceProvenance", err)
+			}
+		}
 	}
 	if err := typesValidator.Var(m.Subject, "required"); err != nil {
 		errors = errors.Append("Subject", err)
@@ -17676,6 +17685,16 @@ type SourceMergeResult struct {
 	IdentitiesMerged    int64 `json:"identities_merged"`
 	IntoSourceID        int64 `json:"into_source_id"`
 	MessagesMoved       int64 `json:"messages_moved"`
+}
+
+type SourceProvenanceResponse struct {
+	ArchivePaths       []string `json:"archive_paths,omitempty"`
+	AuthorIdentity     *string  `json:"author_identity,omitzero"`
+	Commit             *string  `json:"commit,omitzero"`
+	Kind               *string  `json:"kind,omitzero"`
+	LifecycleAuthority *string  `json:"lifecycle_authority,omitzero"`
+	Repository         *string  `json:"repository,omitzero"`
+	RepositoryURL      *string  `json:"repository_url,omitzero"`
 }
 
 type SourceReference struct {

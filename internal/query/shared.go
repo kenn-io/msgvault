@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourceprovenance"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -581,6 +582,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		return nil, fmt.Errorf("get message: %w", err)
 	}
 
+	msg.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(metadata.String))
 	msg.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	msg.RelatedMessageID = store.RelatedMessageCandidate(msg.ID, msg.MessageType, metadata.String)
 	related := []store.APIMessage{{ID: msg.ID, SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}

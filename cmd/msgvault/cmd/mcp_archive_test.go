@@ -327,13 +327,15 @@ func TestMCPMeetingRecordDelegated(t *testing.T) {
 }
 
 func TestMCPArchiveCatalogBudgets(t *testing.T) {
+	// The typed source identity and provenance output adds 384 bytes to the
+	// catalog in both measured configurations. Retain the exact bound.
 	for _, tc := range []struct {
 		name   string
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 326_730},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_133},
+		{"mail only", []string{"mbox"}, 327_114},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_517},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

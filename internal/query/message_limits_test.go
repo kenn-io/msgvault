@@ -2,6 +2,7 @@ package query
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -36,7 +37,7 @@ func TestBoundedDuckDBMessageDetails(t *testing.T) {
  CREATE TABLE sqlite_db.labels (id BIGINT, name VARCHAR);
  CREATE TABLE sqlite_db.message_labels (message_id BIGINT, label_id BIGINT);
  CREATE TABLE sqlite_db.attachments (id BIGINT, message_id BIGINT, filename VARCHAR, mime_type VARCHAR, size BIGINT, content_hash VARCHAR, storage_path VARCHAR, source_attachment_id VARCHAR);
- INSERT INTO sqlite_db.messages (id, source_id, source_message_id, conversation_id, has_attachments) VALUES (1,1,'fixture',1,false);
+ INSERT INTO sqlite_db.messages (id, source_id, source_message_id, conversation_id, has_attachments, metadata) VALUES (1,1,'fixture',1,false,'{"mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","unknown":"not-exposed"}}');
  INSERT INTO sqlite_db.conversations (id, source_conversation_id, title, conversation_type) VALUES (1,'fixture-thread','Fixture thread','email_thread');`)
 	requirements.NoError(err)
 	body := strings.Repeat("é", 17)
@@ -53,6 +54,10 @@ func TestBoundedDuckDBMessageDetails(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, body, detail.BodyText)
 			assert.Equal(t, "email_thread", detail.ConversationType)
+			require.NotNil(t, detail.SourceProvenance)
+			projected, err := json.Marshal(detail.SourceProvenance)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"repository":"example/archive","commit":"0123456789abcdef"}`, string(projected))
 		}
 	})
 	raw := []byte("Subject: Fixture\r\n\r\nSynthetic body.")

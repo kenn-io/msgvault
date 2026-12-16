@@ -154,6 +154,8 @@ func TestAgentVerificationDetailAlternatives(t *testing.T) {
 			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, tc.text)
 			requirements.NoError(err)
 			requirements.NoError(st.UpsertMessageBody(id, sql.NullString{String: tc.text, Valid: true}, sql.NullString{String: tc.html, Valid: true}))
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET metadata = ? WHERE id = ?"), `{"mirror_provenance":{"repository":"example/archive","archive_paths":["synthetic/verification-482913.json"]}}`, id)
+			requirements.NoError(err)
 			if tc.name == "read summary" {
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET snippet = ? WHERE id = ?"), "…code is 4829", id)
 				requirements.NoError(err)

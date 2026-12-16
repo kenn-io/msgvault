@@ -9,6 +9,7 @@ import type { MessageDetailSenderClass } from "./messageDetailSenderClass";
 import type { MessageDetailSenderClassBasis } from "./messageDetailSenderClassBasis";
 import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelationship";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
+import type { SourceProvenanceResponse } from "./sourceProvenanceResponse";
 
 export interface MessageDetail {
   attachments: AttachmentInfo[];
@@ -52,8 +53,10 @@ export interface MessageDetail {
   sent_at: string;
   size_bytes: number;
   snippet: string;
+  source_conversation_id?: string;
   source_id?: number;
   source_message_id?: string;
+  source_provenance?: SourceProvenanceResponse;
   subject: string;
   /** Title suitable for a browser tab; empty when unavailable. */
   tab_title: string;

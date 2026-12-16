@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/sourceprovenance"
 	"go.kenn.io/msgvault/internal/store"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -122,10 +123,11 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 		}
 	}
 	msg := &store.APIMessage{
-		RelatedMessageID:  m.RelatedMessageID,
-		ImportedRecords:   importedRecordsFromGenerated(m.ImportedRecords),
-		LinkedMessageIDs:  m.LinkedMessageIds,
-		ConversationTitle: stringValue(m.ConversationTitle),
+		SourceConversationID: stringValue(m.SourceConversationID),
+		RelatedMessageID:     m.RelatedMessageID,
+		ImportedRecords:      importedRecordsFromGenerated(m.ImportedRecords),
+		LinkedMessageIDs:     m.LinkedMessageIds,
+		ConversationTitle:    stringValue(m.ConversationTitle),
 
 		ID:                m.ID,
 		IsFromMe:          boolValue(m.IsFromMe),
@@ -158,6 +160,17 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 	}
 	if m.BodyText != nil {
 		msg.BodyText = *m.BodyText
+	}
+	if m.SourceProvenance != nil {
+		msg.SourceProvenance = &sourceprovenance.Source{
+			Kind:               stringValue(m.SourceProvenance.Kind),
+			Repository:         stringValue(m.SourceProvenance.Repository),
+			RepositoryURL:      stringValue(m.SourceProvenance.RepositoryURL),
+			Commit:             stringValue(m.SourceProvenance.Commit),
+			ArchivePaths:       append([]string(nil), m.SourceProvenance.ArchivePaths...),
+			AuthorIdentity:     stringValue(m.SourceProvenance.AuthorIdentity),
+			LifecycleAuthority: stringValue(m.SourceProvenance.LifecycleAuthority),
+		}
 	}
 	return msg
 }
