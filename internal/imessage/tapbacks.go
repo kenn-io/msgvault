@@ -198,6 +198,22 @@ func (c *Client) flushTapbacks(
 			if err := data.apply(ctx, s, item.ID, groups[target], reactions[item.ID], c.ownerHandle, resolve, summary); err != nil {
 				return fmt.Errorf("apply tapbacks to message %d: %w", item.ID, err)
 			}
+			if c.attachmentQuery == "" {
+				continue
+			}
+			for _, event := range groups[target] {
+				// A resumed import may not have visited the target chat this run.
+				if event.ChatROWID != nil {
+					if _, err := c.chatParticipantCount(ctx, s, item.ConversationID, *event.ChatROWID); err != nil {
+						return err
+					}
+				}
+				if err := c.finishMessageAttachments(ctx, s, item.ID, &event, summary, true, false); err != nil {
+					if fatal := fatalImportError(ctx, err); fatal != nil {
+						return fatal
+					}
+				}
+			}
 		}
 	}
 	if summary.TapbacksDropped > 0 {
@@ -311,7 +327,7 @@ func (data *tapbackMetadata) apply(
 	owner := e.Owner
 	ownerID := actors[""]
 	if ownerID != 0 {
-		owner = tapbackActor(cmp.Or(ownerHandle, "me@imessage.local"))
+		owner = tapbackActor(cmp.Or(ownerHandle, defaultOwnerEmail))
 	}
 	retained := e.Events[:previous]
 	var oldState *store.ReactionRef

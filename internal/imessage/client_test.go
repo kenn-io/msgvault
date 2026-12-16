@@ -854,6 +854,10 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			client, err := NewClient(t.Context(), path)
 			require.NoError(err)
 			t.Cleanup(func() { _ = client.Close() })
+			if tt.failOwner {
+				// Leave the default owner absent so the retry must create it.
+				client.ownerHandle = "first@example.test"
+			}
 			_, err = client.Import(t.Context(), st, src.ID)
 			require.NoError(err)
 			query := `SELECT p.email_address FROM message_recipients r JOIN participants p ON p.id = r.participant_id WHERE r.recipient_type = ?`
@@ -861,7 +865,8 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			require.NoError(st.DB().QueryRowContext(t.Context(), query, tt.recipientType).Scan(&recipient))
 			originalRecipient := "peer@example.test"
 			if tt.failOwner {
-				originalRecipient = "me@imessage.local"
+				originalRecipient = "first@example.test"
+				client.ownerHandle = ""
 			}
 			require.Equal(originalRecipient, recipient)
 			_, err = db.ExecContext(t.Context(), `UPDATE handle SET id = 'new-peer@example.test'`)

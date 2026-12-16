@@ -278,3 +278,26 @@ func TestImportTapbacksRemovalAfterEmailMerge(t *testing.T) {
 		})
 	}
 }
+
+func TestImportTapbacksMergedDefaultOwner(t *testing.T) {
+	f := newTapbackFixture(t)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type)
+		VALUES ('add',700000001,1,'target',2000)`)
+	require.NoError(t, err)
+	c := f.client(t)
+	f.importChat(t, c)
+	me, err := f.st.EmailParticipantContext(t.Context(), "me@imessage.local")
+	require.NoError(t, err)
+	owner, err := f.st.EnsureParticipantContext(t.Context(), "owner@example.test", "Owner", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, f.st.MergeParticipants(me, owner))
+	first := f.importChat(t, c)
+	f.assertTapbacks(t, tapbackResult{"owner@example.test", "love"})
+
+	_, err = f.chat.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type)
+		VALUES ('remove',700000002,1,'target',3000)`)
+	require.NoError(t, err)
+	c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	f.importChat(t, c)
+	f.assertTapbacks(t)
+}

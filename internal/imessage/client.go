@@ -21,6 +21,7 @@ import (
 )
 
 const defaultPageSize = 500
+const defaultOwnerEmail = "me@imessage.local"
 
 // Client reads from macOS's iMessage chat.db and imports messages
 // directly into the msgvault store.
@@ -251,15 +252,14 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 		ownerPID = pid
 	} else {
-		// No --me flag: create a "Me" participant by email convention
-		pidMap, err := s.EnsureParticipantsBatch(
-			ctx,
-			[]mime.Address{{Email: "me@imessage.local", Name: "Me"}},
-		)
+		// A merge may have retained the default address as an alias.
+		ownerPID, err = s.EmailParticipantContext(ctx, defaultOwnerEmail)
+		if err == nil && ownerPID == 0 {
+			ownerPID, err = s.EnsureParticipantContext(ctx, defaultOwnerEmail, "Me", "")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve default owner: %w", err)
 		}
-		ownerPID = pidMap["me@imessage.local"]
 	}
 
 	// Track resolved participants to avoid repeated DB calls
@@ -338,7 +338,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				}
 				// Keep only the event fields while later pages import its target.
 				tapbacks[target] = append(tapbacks[target], messageRow{
-					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe,
+					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID,
 					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
 				})
 				continue
@@ -360,12 +360,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 					// Keep scanning later messages and report the count once the scan ends.
 					// importMessage has already persisted this message row.
 					imported++
-					// The first failure explains the run; the count covers the rest.
-					level := slog.LevelDebug
-					if summary.AttachmentFailures == 1 {
-						level = slog.LevelWarn
-					}
-					c.logger.Log(ctx, level, "failed to import message attachments", "rowid", msg.ROWID, "error", err)
 					continue
 				}
 				c.logger.Warn(
@@ -667,7 +661,9 @@ func (c *Client) importMessage(
 }
 
 func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, msgID int64, msg *messageRow, summary *ImportSummary, existing, countUpdate bool) error {
-	summary.MessagesImported++
+	if !isTapback(msg.AssocType) {
+		summary.MessagesImported++
+	}
 	changed, err := c.importAttachments(ctx, s, msgID, msg, summary, existing)
 	if countUpdate && changed {
 		summary.MessagesUpdated++
@@ -677,6 +673,12 @@ func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, m
 			return err
 		}
 		summary.AttachmentFailures++
+		// The first failure explains the run; the count covers the rest.
+		level := slog.LevelDebug
+		if summary.AttachmentFailures == 1 {
+			level = slog.LevelWarn
+		}
+		c.logger.Log(ctx, level, "failed to import message attachments", "rowid", msg.ROWID, "error", err)
 		return fmt.Errorf("%w: %w", ErrAttachmentImport, err)
 	}
 
