@@ -16,7 +16,10 @@ func TestMessageBodyTextBatch(t *testing.T) {
 	require.NoError(t, f.Store.UpsertMessageBody(second, sql.NullString{String: "second", Valid: true}, sql.NullString{}))
 	require.NoError(t, f.Store.UpsertMessageBody(empty, sql.NullString{}, sql.NullString{}))
 
-	texts, err := f.Store.MessageBodyTextBatch(t.Context(), []int64{second, empty, first})
+	texts := make(map[int64]string)
+	err := f.Store.ScanMessageBodyTextBatch(t.Context(), []int64{second, empty, first}, func(id int64, text string) {
+		texts[id] = text
+	})
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]string{first: " first ", second: "second"}, texts)
 }

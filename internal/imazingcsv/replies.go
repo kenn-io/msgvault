@@ -129,6 +129,7 @@ func loadArchivedReplyPlans(
 		return nil, fmt.Errorf("load archived reply timezone %q: %w", timezone, err)
 	}
 	conversations := make(map[string][]*plannedMessage)
+	blanks := make(map[int64]*Row)
 	const pageSize = 1000
 	for _, scopedKey := range conversationKeys {
 		var afterID int64
@@ -172,14 +173,16 @@ func loadArchivedReplyPlans(
 							item.MessageID, err)
 					}
 				}
-				conversations[chatKey] = append(conversations[chatKey], &plannedMessage{
-					row: row, sender: sender, messageID: item.MessageID,
-				})
+				plan := &plannedMessage{row: row, sender: sender, messageID: item.MessageID}
+				conversations[chatKey] = append(conversations[chatKey], plan)
+				if row.Text == "" {
+					blanks[item.MessageID] = &plan.row
+				}
 				afterID = item.MessageID
 			}
 		}
 	}
-	return conversations, nil
+	return conversations, reconcileMessageText(ctx, st, blanks)
 }
 
 func normalizeArchivedReplyRow(raw map[string]string, loc *time.Location) (Row, error) {

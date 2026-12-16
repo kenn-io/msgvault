@@ -879,21 +879,23 @@ func TestImporterReconcilesArchivedText(t *testing.T) {
 	_, err := importer.ImportPath(t.Context(), root)
 	require.NoError(t, err)
 	id := messageIDByBody(t, st, "original")
-	// The body must survive even if older occurrence metadata lacks text.
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET metadata = NULL WHERE id = ?"), id)
-	require.NoError(t, err)
 
 	for _, step := range []struct {
 		incoming, want string
 		edited         bool
+		metadata       *sql.NullString
 	}{
-		{"", "original", false},
-		{"   ", "original", false},
-		{"original", "original", false},
-		{"  revised  ", "  revised  ", true},
-		{"", "  revised  ", true},
-		{"  revised  ", "  revised  ", true},
+		// Occurrence metadata can be missing or stale. The archived body wins.
+		{"", "original", false, &sql.NullString{}},
+		{"   ", "original", false, &sql.NullString{String: `{"text":"stale"}`, Valid: true}},
+		{"original", "original", false, nil},
+		{"  revised  ", "  revised  ", true, nil},
+		{"", "  revised  ", true, nil},
+		{"  revised  ", "  revised  ", true, nil},
 	} {
+		if step.metadata != nil {
+			require.NoError(t, st.SetMessageMetadataContext(t.Context(), id, *step.metadata))
+		}
 		row[11] = step.incoming
 		writeTestCSV(t, filepath.Join(root, "csv", "messages.csv"), [][]string{row})
 		_, err := importer.ImportPath(t.Context(), root)
@@ -923,6 +925,37 @@ func TestImporterReconcilesArchivedText(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &fields))
 		assert.Contains(t, fields, "Text")
 		assert.Equal(t, step.incoming, fields["Text"])
+	}
+}
+
+func TestImporterReorderedDuplicatesKeepEditDateEvidence(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	const owner = "+15550000001"
+	importer := NewImporter(st, Options{Owner: owner, Timezone: "UTC"})
+	dir := t.TempDir()
+	const header = "Chat Session,Message Date,Service,Type,Text,Edited Date\n"
+	const row = "Chat,2024-06-01 12:00:00,iMessage,Outgoing,same,"
+	const plain, edited = row + "\n", row + "2024-06-01 12:01:00\n"
+	path := filepath.Join(dir, "messages.csv")
+	writeTestFile(t, path, header+plain+edited)
+	_, err := importer.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, owner)
+	require.NoError(t, err)
+	ids := messageRowIDs(t, st, source.ID)
+	require.Len(t, ids, 2)
+
+	for _, rows := range []string{edited + plain, edited, plain + edited} {
+		writeTestFile(t, path, header+rows)
+		_, err = importer.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assert.Equal(t, ids, messageRowIDs(t, st, source.ID))
+		for i, id := range ids {
+			var marked bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+				"SELECT is_edited FROM messages WHERE id = ?"), id).Scan(&marked))
+			assert.Equal(t, i == 1, marked)
+		}
 	}
 }
 
@@ -1060,6 +1093,19 @@ func TestImporterReorderedSameCoreRowsKeepTheirIDsByContentEvidence(t *testing.T
 	assert.Equal(secondSourceID, sourceMessageIDOfMessage(t, st, secondMessageID),
 		"the reordered row keeps its source ID")
 	assert.Equal(1, messageLabelCount(t, st, firstMessageID, labelID))
+
+	// A whitespace-only cell omits text evidence, leaving one possible match.
+	firstRow[11] = "  \t "
+	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{firstRow, secondRow})
+	_, err = importer.ImportPath(t.Context(), exportDir)
+	require.NoError(err)
+	assert.ElementsMatch([]string{firstSourceID, secondSourceID}, sourceMessageIDs(t, st, source.ID))
+	assert.Equal(firstMessageID, messageIDByBody(t, st, "first body"))
+	assert.Equal(secondMessageID, messageIDByBody(t, st, "second body"))
+	var edited int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT COUNT(*) FROM messages WHERE source_id = ? AND is_edited"), source.ID).Scan(&edited))
+	assert.Zero(edited)
 }
 
 func TestImporterReorderedDuplicatesKeepIDsWhenProviderEvidenceDisappears(t *testing.T) {

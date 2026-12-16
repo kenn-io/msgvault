@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,9 +153,6 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 	existingMessages, err := assignMessageIDs(ctx, syncStore, source.ID, plans)
 	if err != nil {
-		return Summary{}, err
-	}
-	if err := reconcileMessageText(ctx, syncStore, plans, existingMessages); err != nil {
 		return Summary{}, err
 	}
 	retainedConversations := retainedArchivedConversations(plans, existingMessages)
@@ -377,7 +375,8 @@ func chatHasDisplayName(chat *chatPlan, name string) bool {
 	return false
 }
 
-// assignMessageIDs gives every planned row a durable source message ID. Rows
+// assignMessageIDs gives every planned row a durable source message ID and
+// reconciles its text against the matched archived body. Rows
 // whose identity-bearing fields match share one base ID and are told apart by
 // an occurrence suffix. Because a later export can insert, reorder, or drop
 // physical rows, the suffix cannot follow the current row order alone: the
@@ -420,10 +419,17 @@ func assignMessageIDs(
 	if err != nil {
 		return nil, fmt.Errorf("load existing iMazing CSV messages: %w", err)
 	}
+	matched := make(map[int64]*Row)
 	for _, base := range groupOrder {
-		reconcileDuplicateOccurrences(groups[base].base, groups[base].plans, existing)
+		group := groups[base]
+		reconcileDuplicateOccurrences(group.base, group.plans, existing)
+		for _, plan := range group.plans {
+			if record, ok := existing[plan.sourceMessageID]; ok {
+				matched[record.ID] = &plan.row
+			}
+		}
 	}
-	return existing, nil
+	return existing, reconcileMessageText(ctx, st, matched)
 }
 
 func duplicateOccurrenceID(base string, occurrence int) string {
@@ -471,7 +477,7 @@ func storedEvidenceFingerprint(metadata sql.NullString) rowEvidenceFingerprint {
 	}
 	return rowEvidenceFingerprint{
 		status: decoded.Status, delivered: decoded.Delivered, read: decoded.Read,
-		replyingTo: decoded.ReplyingTo, subject: decoded.Subject, text: decoded.Text,
+		replyingTo: decoded.ReplyingTo, subject: decoded.Subject, text: nonBlankText(decoded.Text),
 		attachment: decoded.Attachment,
 	}
 }
@@ -516,8 +522,11 @@ func reconcileDuplicateOccurrences(
 ) {
 	occurrenceNumbers := archivedOccurrenceNumbers(base, existing)
 	fingerprints := make([]rowEvidenceFingerprint, len(occurrenceNumbers))
+	archivedEdited := make([]bool, len(occurrenceNumbers))
 	for index, number := range occurrenceNumbers {
-		fingerprints[index] = storedEvidenceFingerprint(existing[duplicateOccurrenceID(base, number)].Metadata)
+		record := existing[duplicateOccurrenceID(base, number)]
+		fingerprints[index] = storedEvidenceFingerprint(record.Metadata)
+		archivedEdited[index] = record.Edited
 	}
 
 	rowAssigned := make([]bool, len(plans))
@@ -532,13 +541,23 @@ func reconcileDuplicateOccurrences(
 	// Phase 1 preserves exact evidence classes before considering wildcard
 	// compatibility. This prevents a row with omitted evidence from taking an
 	// archived occurrence for which an exact current row still exists.
-	for index := range occurrenceNumbers {
-		for rowIndex := range plans {
-			if rowAssigned[rowIndex] || currentFingerprints[rowIndex] != fingerprints[index] {
+	// Prefer matching edit evidence within an exact class so a reordered
+	// Edited Date cannot mark a second copy. Older exports may omit the date.
+	for _, matchEdit := range []bool{true, false} {
+		for index := range occurrenceNumbers {
+			if occurrenceRow[index] >= 0 {
 				continue
 			}
-			occurrenceRow[index], rowAssigned[rowIndex] = rowIndex, true
-			break
+			for rowIndex, plan := range plans {
+				if rowAssigned[rowIndex] || currentFingerprints[rowIndex] != fingerprints[index] {
+					continue
+				}
+				if matchEdit && plan.row.Edited != archivedEdited[index] {
+					continue
+				}
+				occurrenceRow[index], rowAssigned[rowIndex] = rowIndex, true
+				break
+			}
 		}
 	}
 	// Phase 2 claims rows with one possible archived occurrence. Identical rows
@@ -635,42 +654,17 @@ func reconcileDuplicateOccurrences(
 	}
 }
 
-// Reconcile only after matching occurrences, so a blank stays a wildcard
-// during matching. All derived fields use the resolved text, while Raw keeps
-// the incoming CSV value. Bound the amount of archived text held at once.
-func reconcileMessageText(
-	ctx context.Context, st *store.Store, plans []*plannedMessage, existing map[string]store.MessageMetadataRecord,
-) error {
-	for batch := range slices.Chunk(plans, 500) {
-		if err := ctx.Err(); err != nil {
-			return err
+// Metadata identifies occurrences but can be stale. Resolve text from the
+// archived body only after matching, leaving the original CSV in Raw.
+func reconcileMessageText(ctx context.Context, st *store.Store, rows map[int64]*Row) error {
+	return st.ScanMessageBodyTextBatch(ctx, slices.Collect(maps.Keys(rows)), func(id int64, previous string) {
+		row := rows[id]
+		if row.Text == "" {
+			row.Text = previous
+		} else if row.Text != previous && nonBlankText(previous) != "" {
+			row.Edited = true
 		}
-		ids := make([]int64, 0, len(batch))
-		for _, plan := range batch {
-			if record, ok := existing[plan.sourceMessageID]; ok {
-				ids = append(ids, record.ID)
-			}
-		}
-		if len(ids) == 0 {
-			continue
-		}
-		texts, err := st.MessageBodyTextBatch(ctx, ids)
-		if err != nil {
-			return fmt.Errorf("load archived iMazing CSV text: %w", err)
-		}
-		for _, plan := range batch {
-			previous := texts[existing[plan.sourceMessageID].ID]
-			if previous == "" {
-				continue
-			}
-			if strings.TrimSpace(plan.row.Text) == "" {
-				plan.row.Text = previous
-			} else if plan.row.Text != previous {
-				plan.row.Edited = true
-			}
-		}
-	}
-	return nil
+	})
 }
 
 func persistMessages(

@@ -49,7 +49,8 @@ func TestRepliesContractedExportPreservesLinkToRetainedArchivedParent(t *testing
 	st := testutil.NewTestStore(t)
 	parent := []string{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Incoming", "+15550000002", "Alice", "", "", "", "original body", "", ""}
 	child := []string{"Alice", "2024-06-01 12:01:00", "", "", "iMessage", "Outgoing", "", "", "", "Replying to:\nAlice (+15550000002)\n2024-06-01 12:00:00\noriginal body", "", "my reply", "", ""}
-	exportDir := newTestExport(t, [][]string{parent, child})
+	other := []string{"Alice", "2024-06-01 12:02:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "later", "", ""}
+	exportDir := newTestExport(t, [][]string{parent, child, other})
 	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
 
 	first, err := importer.ImportPath(t.Context(), exportDir)
@@ -58,15 +59,21 @@ func TestRepliesContractedExportPreservesLinkToRetainedArchivedParent(t *testing
 	parentID := messageIDByBody(t, st, "original body")
 	childID := messageIDByBody(t, st, "my reply")
 
-	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{child})
-	contracted, err := importer.ImportPath(t.Context(), exportDir)
-	require.NoError(err)
-	assert.Equal(1, contracted.RepliesLinked)
-	assert.Zero(contracted.RepliesUnresolved)
-	var linkedParent sql.NullInt64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT reply_to_message_id FROM messages WHERE id = ?`), childID).Scan(&linkedParent))
-	assert.Equal(sql.NullInt64{Int64: parentID, Valid: true}, linkedParent)
+	// Both shorter exports search archived rows. The parent's latest raw
+	// CSV has blank text even after the parent drops out of the export.
+	parent[11] = ""
+	for _, rows := range [][][]string{{parent, child}, {child}} {
+		writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), rows)
+		contracted, err := importer.ImportPath(t.Context(), exportDir)
+		require.NoError(err)
+		assert.Equal(1, contracted.RepliesLinked)
+		assert.Zero(contracted.RepliesUnresolved)
+		assert.Equal(parentID, messageIDByBody(t, st, "original body"))
+		var linkedParent sql.NullInt64
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT reply_to_message_id FROM messages WHERE id = ?`), childID).Scan(&linkedParent))
+		assert.Equal(sql.NullInt64{Int64: parentID, Valid: true}, linkedParent)
+	}
 }
 
 func TestRepliesContractedExportDoesNotScanUnrelatedArchivedConversation(t *testing.T) {

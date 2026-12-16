@@ -198,6 +198,14 @@ func normalizeHeader(value string) string {
 	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(value, "\ufeff")))
 }
 
+// Whitespace alone supplies no evidence. Preserve all other text verbatim.
+func nonBlankText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	return text
+}
+
 func normalizeRow(values []string, indexes map[string]int, originals []string, file string, record int, loc *time.Location) (Row, error) {
 	raw := make(map[string]string, len(values))
 	for i, value := range values {
@@ -265,7 +273,7 @@ func normalizeRow(values []string, indexes map[string]int, originals []string, f
 		Status:         value("status"),
 		ReplyingTo:     rawValue("replying to"),
 		Subject:        rawValue("subject"),
-		Text:           rawValue("text"),
+		Text:           nonBlankText(rawValue("text")),
 		Edited:         edited,
 		Attachment:     value("attachment"),
 		AttachmentType: value("attachment type"),

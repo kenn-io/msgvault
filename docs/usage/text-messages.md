@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-16"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -434,9 +434,23 @@ source, and any later import for the same `--me` value must use the same zone
 to keep offset-free dates stable across machines and daylight-saving
 transitions.
 
-Running the command again converges on the same messages and attachment
-occurrences and adds new rows without moving existing message IDs. msgvault
-copies referenced files under `attachments/` into its content-addressed store
+### What happens on re-import
+
+Matched messages keep their IDs. If the `Text` cell is empty or contains
+only whitespace, msgvault keeps the archived text. A valid `Edited Date`
+marks a message as edited, as does replacing existing text with different
+nonblank text. The mark stays even if a later export omits the date.
+
+msgvault keeps `Deleted Date` in the raw row. It never infers that a message
+was unsent or deleted from that date, a blank cell, or a missing row.
+
+If several messages share the same chat, send time, direction, sender, and
+service, msgvault uses the other exported fields to tell them apart. When
+it cannot match a changed row to one of them, it adds a new message and
+leaves the archived messages intact.
+
+Re-imports reuse existing attachment occurrences. msgvault copies
+referenced files under `attachments/` into its content-addressed store
 up to 100 MiB per file, and records larger files as skipped. Missing files and
 filenames that match several files are reported as missing and can be resolved
 on a later rerun. None of those outcomes stop the import or contact enrichment
