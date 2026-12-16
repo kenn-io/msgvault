@@ -100,6 +100,7 @@ type syncState struct {
 	Pending              []pendingTranscript     `json:"pending,omitempty"`
 	TranscriptRetryUntil map[string]string       `json:"transcript_retry_until,omitempty"`
 	Coverage             Coverage                `json:"coverage"`
+	Rescan               bool                    `json:"rescan,omitempty"`
 }
 
 func (s syncState) marshal() (string, error) {
@@ -567,10 +568,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 	if len(hardErrors) > 0 {
-		if rescan {
-			// Keep the old cursor until the entire rescan succeeds.
-			return sum, errors.Join(hardErrors...)
-		}
+		state.Rescan = rescan
 		state.Pending = next.Pending
 		state.TranscriptRetryUntil = next.TranscriptRetryUntil
 		checkpointPage, err = state.marshal()
@@ -649,7 +647,7 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
-	return page, false, nil
+	return page, pending.Rescan, nil
 }
 
 func (imp *Importer) retrieveMeeting(ctx context.Context, id string) (MeetingNote, error) {
