@@ -179,9 +179,14 @@ func mapMessage(m *Message, channelID string, conversationID, storeSourceID int6
 func messageSizeEstimate(m *Message, body string) int64 {
 	size := int64(len(body))
 	for _, file := range m.Files {
-		if file.Size > 0 && file.Size <= math.MaxInt64-size {
-			size += file.Size
-		}
+		size = addFileSize(size, file.Size)
+	}
+	return size
+}
+
+func addFileSize(size, fileSize int64) int64 {
+	if fileSize > 0 && fileSize <= math.MaxInt64-size {
+		return size + fileSize
 	}
 	return size
 }

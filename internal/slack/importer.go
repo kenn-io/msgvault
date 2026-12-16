@@ -1320,14 +1320,11 @@ func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, mes
 	return existing, nil
 }
 
-func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Message, sum *ImportSummary) error {
-	return imp.processMessageWithExisting(ctx, cc, m, nil, sum)
-}
-
-func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
+func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) (int64, error) {
 	if m.Type != "message" || m.TS == "" {
-		return nil
+		return 0, nil
 	}
+	smid := sourceMessageID(cc.channelID, m.TS)
 	if m.Subtype == "tombstone" {
 		// A deleted thread root persists in history and replies as a
 		// tombstone row (USLACKBOT, reply_count kept — probed live). The
@@ -1342,33 +1339,58 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		// an interrupted attempt and must be retried. The probe cannot swallow
 		// its error toward "missing" — that direction overwrites — so store
 		// failure aborts like every other store op.
-		ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{sourceMessageID(cc.channelID, m.TS)})
+		ids, err := imp.store.MessageExistsWithRawBatchContext(ctx, cc.sourceID, []string{smid})
 		if err != nil {
-			return fmt.Errorf("tombstone existence check: %w", err)
+			return 0, fmt.Errorf("tombstone existence check: %w", err)
 		}
-		if len(ids) > 0 {
-			if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS)); err != nil {
-				return fmt.Errorf("mark Slack message deleted: %w", err)
+		if id := ids[smid]; id != 0 {
+			if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, smid); err != nil {
+				return 0, fmt.Errorf("mark Slack message deleted: %w", err)
 			}
-			return nil
+			return id, nil
 		}
+	}
+
+	if existing == nil {
+		var err error
+		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{smid})
+		if err != nil {
+			return 0, fmt.Errorf("check existing Slack message: %w", err)
+		}
+	}
+	if cc.slackdump {
+		if id := existing[smid]; id != 0 && m.Subtype != "tombstone" {
+			raw, err := imp.store.GetMessageRawContext(ctx, id)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
+				return 0, fmt.Errorf("read archived Slack message: %w", err)
+			}
+			if slackdumpHasNewerEdit(raw, m.Edited) {
+				// Still count toward the limit and recover files and thread links.
+				sum.countProcessed(cc, smid)
+				return id, nil
+			}
+		}
+		// Resolve all users together so a merge cannot leave a retired ID
+		// in the message, just as for a live page.
+		if err := imp.res.resolvePage(ctx, cc.convID, []Message{*m}); err != nil {
+			return 0, err
+		}
+		defer func() { imp.res.page = nil }()
 	}
 
 	p, err := imp.prepareSlackMessage(ctx, cc, m, existing, sum)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	messageID, err := imp.store.PersistMessageContext(ctx, p.data)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if existing != nil {
-		existing[p.data.Message.SourceMessageID] = messageID
-	}
+	existing[smid] = messageID
 
 	if !cc.slackdump && (len(m.Files) > 0 || p.wasExisting) {
 		if err := imp.stageOrPersistMessageFiles(ctx, cc, messageID, m, sum); err != nil {
-			return err
+			return 0, err
 		}
 	}
 
@@ -1376,8 +1398,8 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	// root was not already resolved in existing (or on an update, because
 	// ON CONFLICT DO UPDATE preserves reply_to_message_id).
 	if m.IsThreadReply() && !p.replyLinked {
-		if err := imp.store.SetReplyToContext(ctx, cc.sourceID, sourceMessageID(cc.channelID, m.TS), sourceMessageID(cc.channelID, m.ThreadTS)); err != nil {
-			return fmt.Errorf("link thread reply: %w", err)
+		if err := imp.store.SetReplyToContext(ctx, cc.sourceID, smid, sourceMessageID(cc.channelID, m.ThreadTS)); err != nil {
+			return 0, fmt.Errorf("link thread reply: %w", err)
 		}
 	}
 
@@ -1387,17 +1409,17 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	// stale marker, matching the Teams and Discord importers. Newly inserted
 	// live messages start with deleted_from_source_at NULL and need no clear.
 	if m.Subtype == "tombstone" {
-		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
-			return fmt.Errorf("mark Slack message deleted: %w", err)
+		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, smid); err != nil {
+			return 0, fmt.Errorf("mark Slack message deleted: %w", err)
 		}
 	} else if p.wasExisting && !cc.slackdump {
-		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
-			return fmt.Errorf("clear Slack message tombstone: %w", err)
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, smid); err != nil {
+			return 0, fmt.Errorf("clear Slack message tombstone: %w", err)
 		}
 	}
 
-	imp.recordProcessedMessage(cc, p.data.Message.SourceMessageID, p.wasExisting, sum)
-	return nil
+	imp.recordProcessedMessage(cc, smid, p.wasExisting, sum)
+	return messageID, nil
 }
 
 type preparedSlackMessage struct {
@@ -1414,13 +1436,6 @@ func (imp *Importer) prepareSlackMessage(
 	sum *ImportSummary,
 ) (preparedSlackMessage, error) {
 	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
-	if existing == nil {
-		var err error
-		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
-		if err != nil {
-			return preparedSlackMessage{}, fmt.Errorf("check existing Slack message: %w", err)
-		}
-	}
 	_, wasExisting := existing[msg.SourceMessageID]
 	// Raw JSON is mandatory and doubles as the final completeness marker.
 	// Validate it before starting any persistence writes.
@@ -1496,21 +1511,29 @@ func (imp *Importer) stageOrPersistMessageFiles(ctx context.Context, cc *convSco
 }
 
 func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExisting bool, sum *ImportSummary) {
+	if !sum.countProcessed(cc, smid) {
+		return
+	}
+	if wasExisting {
+		sum.MessagesUpdated++
+	} else {
+		sum.MessagesAdded++
+	}
+}
+
+func (sum *ImportSummary) countProcessed(cc *convScope, smid string) bool {
 	if sum.processedMessageIDs == nil {
 		sum.processedMessageIDs = make(map[string]struct{})
 	}
-	if _, counted := sum.processedMessageIDs[smid]; !counted {
-		sum.processedMessageIDs[smid] = struct{}{}
-		if cc.batchProcessed != nil {
-			*cc.batchProcessed = append(*cc.batchProcessed, smid)
-		}
-		sum.MessagesProcessed++
-		if wasExisting {
-			sum.MessagesUpdated++
-		} else {
-			sum.MessagesAdded++
-		}
+	if _, counted := sum.processedMessageIDs[smid]; counted {
+		return false
 	}
+	sum.processedMessageIDs[smid] = struct{}{}
+	if cc.batchProcessed != nil {
+		*cc.batchProcessed = append(*cc.batchProcessed, smid)
+	}
+	sum.MessagesProcessed++
+	return true
 }
 
 // buildMessageRecipients constructs the sender, direct-chat, and mention

@@ -187,13 +187,13 @@ func ImportSlackdump(
 		}
 		var folderExists bool
 		folderExists, err = export.walkMessages(*conversation, func(message *Message) error {
-			if message.ThreadTS != "" && message.ThreadTS != message.TS {
+			if message.IsThreadReply() {
 				replyLinks = append(replyLinks, [2]string{message.TS, message.ThreadTS})
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			messageID, err := importer.processSlackdumpMessage(ctx, cc, message, &summary.ImportSummary)
+			messageID, err := importer.processMessage(ctx, cc, message, nil, &summary.ImportSummary)
 			if err != nil {
 				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
 			}
@@ -268,42 +268,6 @@ func ImportSlackdump(
 		return summary, err
 	}
 	return summary, nil
-}
-
-func (imp *Importer) processSlackdumpMessage(ctx context.Context, cc *convScope, m *Message, sum *ImportSummary) (int64, error) {
-	if m.Type != "message" || m.TS == "" {
-		return 0, nil
-	}
-	smid := sourceMessageID(cc.channelID, m.TS)
-	stored, err := imp.store.StoredMessagesContext(ctx, cc.sourceID, "slack_json", []string{smid})
-	if err != nil {
-		return 0, err
-	}
-	existing := make(map[string]int64, 1)
-	if prior, ok := stored[smid]; ok {
-		existing[smid] = prior.ID
-		// Tombstones still need to mark the message deleted. An older
-		// snapshot can supply files and thread links even when its text,
-		// reactions and raw JSON must not replace the archived edit.
-		if m.Subtype != "tombstone" && slackdumpHasNewerEdit(prior.Raw, m.Edited) {
-			imp.recordProcessedMessage(cc, smid, true, sum)
-			return prior.ID, nil
-		}
-	}
-	// Resolve every user before writing, as a live page does, so a later
-	// merge cannot leave an earlier user's retired ID in the message.
-	if err := imp.res.resolvePage(ctx, cc.convID, []Message{*m}); err != nil {
-		return 0, err
-	}
-	err = imp.processMessageWithExisting(ctx, cc, m, existing, sum)
-	imp.res.page = nil
-	if err != nil {
-		return 0, err
-	}
-	if existing[smid] == 0 {
-		return 0, fmt.Errorf("imported Slackdump message %s was not persisted", smid)
-	}
-	return existing[smid], nil
 }
 
 func slackdumpHasNewerEdit(raw []byte, incoming *Edited) bool {
@@ -470,6 +434,9 @@ func persistSlackdumpAttachments(
 			continue
 		}
 		sourceAttachmentID := slackAttachmentID(file.ID)
+		if _, duplicate := seen[sourceAttachmentID]; duplicate {
+			continue
+		}
 		seen[sourceAttachmentID] = struct{}{}
 		if previous, ok := existing[sourceAttachmentID]; ok && previous.ContentHash != "" {
 			previous.Role = store.AttachmentRoleStandalone
@@ -557,7 +524,17 @@ func persistSlackdumpAttachments(
 	if err := st.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
 		return fmt.Errorf("recompute attachment stats: %w", err)
 	}
-	return nil
+	// The archived body can be newer than this export, and the reconciled
+	// files can include both retained downloads and metadata-only entries.
+	body, err := st.GetMessageBodyText(ctx, messageID)
+	if err != nil {
+		return fmt.Errorf("read archived message for size estimate: %w", err)
+	}
+	size := int64(len(body))
+	for _, ref := range refs {
+		size = addFileSize(size, int64(ref.Size))
+	}
+	return st.SetMessageSizeEstimate(ctx, messageID, size)
 }
 
 func slackdumpMetadataAttachment(file *File, fallbackPath string) store.AttachmentRef {
