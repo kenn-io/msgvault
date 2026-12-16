@@ -16,3 +16,20 @@ test('explains the date format when an Around date is not accepted', async ({ pa
   await view.getByRole('textbox', { name: 'Around' }).press('Enter');
   await expect(view.locator('[aria-current="true"]')).toContainText('Generic unknown duration');
 });
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+
+  test('keeps the example date on one line', async ({ page, daemon }) => {
+    await loginToMeetingArchive(page, daemon);
+    await selectWorkspace(page, 'Timeline');
+    const view = page.getByRole('main', { name: 'Timeline' });
+    await view.getByRole('tab', { name: 'Around' }).click();
+    await view.getByRole('textbox', { name: 'Around' }).fill('Dec 15');
+    await view.getByRole('textbox', { name: 'Around' }).press('Enter');
+    for (const date of ['YYYY-MM-DD', '2026-12-15']) {
+      const rects = await view.getByText(date, { exact: true }).evaluate((el) => el.getClientRects().length);
+      expect(rects, `${date} wraps`).toBe(1);
+    }
+  });
+});

@@ -16,6 +16,8 @@
   import TimelineEntryView from './TimelineEntry.svelte';
 
   const PEOPLE_SEARCH_DEBOUNCE_MS = 250;
+  // A date in a message stays on one line, so a phone never breaks 2026-12-15 after a hyphen.
+  const DATE_TEXT = /(\d{4}-\d{2}-\d{2}|YYYY-MM-DD)/;
   const OMITTED_SECTIONS: Record<string, string> = {
     meetings: 'meetings',
     upcoming: 'upcoming meetings',
@@ -393,7 +395,8 @@
       {:else if controller.loading}
         <p class="state" role="status"><span aria-hidden="true"><Spinner size={14} label="" /></span> Loading timeline…</p>
       {:else if controller.error}
-        <EmptyState title="Can't load the timeline" description={controller.error}>
+        <EmptyState class="load-error" title="Can't load the timeline">
+          <p class="error-text">{#each controller.error.split(DATE_TEXT) as part, i (i)}{#if i % 2}<span class="date">{part}</span>{:else}{part}{/if}{/each}</p>
           <Button label="Retry" onclick={() => void controller.reload()} />
         </EmptyState>
       {:else if controller.tab === 'around'}
@@ -486,6 +489,10 @@
   .anchor-field { flex: 1 1 9rem; max-width: 14rem; }
   .anchor, .neighbors { display: block; min-width: 0; }
   .neighbors { width: 5.5rem; }
+  /* The error reads as the empty state's description: muted, centered, and 380px at most, with the Retry button a step below it. */
+  .timeline :global(.load-error .kit-empty-state__actions) { flex-direction: column; align-items: center; gap: calc(var(--space-4) + var(--space-2)); margin-top: 0; }
+  .error-text { margin: 0; max-width: 380px; color: var(--text-muted); font-size: var(--font-size-sm); line-height: 1.45; text-wrap: balance; }
+  .date { white-space: nowrap; }
   .busy { display: inline-flex; align-items: center; height: var(--control-h); }
   .body { min-height: 0; flex: 1; overflow-y: auto; overflow-wrap: anywhere; }
   .content { box-sizing: border-box; max-width: 56rem; padding: var(--space-pane) var(--page-gutter) var(--space-section); container: timeline / inline-size; }
