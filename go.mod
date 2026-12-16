@@ -61,9 +61,9 @@ require (
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
-	go.kenn.io/docbank v0.20.0
-	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.68.1
+	go.kenn.io/docbank v0.21.0
+	go.kenn.io/kata v0.27.0
+	go.kenn.io/kit v0.69.1
 	go.kenn.io/kit/kennembed v0.2.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

@@ -125,7 +125,7 @@
   {:else if rows.length === 0}
     <EmptyState title="Nothing staged" />
   {:else}
-    <Table ariaLabel="Staged deletions" zebra={false} class="batch-table" unsorted>
+    <Table aria-label="Staged deletions" zebra={false} class="batch-table" unsorted>
       {#snippet header()}
         <TableHeaderCell label="Date" />
         <TableHeaderCell label="Messages" />
