@@ -65,11 +65,6 @@ func (r revisions) fullyRetracted() bool {
 // current rebuilds the plain text column, whose offsets still refer to the
 // original message even when a replacement changes the length of a part.
 func (r revisions) current(original string) (string, bool) {
-	for key, history := range r.Edits {
-		if _, ok := r.Parts[key]; !ok && hasEdit(history) {
-			return "", false
-		}
-	}
 	units := utf16.Encode([]rune(original))
 	// A boundary at a low surrogate would split an encoded rune.
 	splitsPair := func(i int) bool {
@@ -78,21 +73,19 @@ func (r revisions) current(original string) (string, bool) {
 	var body strings.Builder
 	end := 0
 	for i := range len(r.Parts) {
-		// Without original text, complete replacements need no withdrawn ranges.
-		if original == "" && r.retracted[i] {
+		key := strconv.Itoa(i)
+		part := r.Parts[key]
+		lo, le := part.Location, part.Length
+		valid := lo != nil && le != nil && *lo >= 0 && *le >= 0 && *le <= math.MaxInt-*lo
+		// Keep valid withdrawn ranges in the overlap check, even though we skip their text.
+		if r.retracted[i] && (!valid || original == "" || *lo+*le > len(units)) {
 			continue
 		}
-		key := strconv.Itoa(i)
-		part, ok := r.Parts[key]
-		if !ok || part.Location == nil || part.Length == nil {
+		if !valid || *lo < end {
 			return "", false
 		}
-		start, length := *part.Location, *part.Length
-		// Include withdrawn ranges so a surviving slice can't overlap them.
-		if start < end || length < 0 || length > math.MaxInt-start {
-			return "", false
-		}
-		end = start + length
+		start := *lo
+		end = start + *le
 		if r.retracted[i] {
 			continue
 		}

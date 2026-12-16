@@ -34,7 +34,8 @@ func TestParseRevisions(t *testing.T) {
 		42,
 		map[string]any{"t": makeAttributedBodyBlob("last")},
 	}}
-	broken := editHistory{"0": {{"t": []byte("invalid")}}}
+	withdrawn := originalParts{"0": parts["0"], "1": {"lo": -1, "le": 99}}
+	broken := editHistory{"1": {{"t": []byte("invalid")}}}
 	for _, tc := range []struct {
 		name                   string
 		blob                   []byte
@@ -45,7 +46,7 @@ func TestParseRevisions(t *testing.T) {
 		{"longer first part", revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("Hello")}}}), "Helloabc", true, false, false},
 		{"same length", revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("Hi")}}}), "Hiabc", true, false, false},
 		{"partial retraction", revisionBlob(t, parts, nil, -1, 0, 0, 2), "abc", false, true, false},
-		{"retracted edit", revisionBlob(t, parts, broken, 0), "abc", true, true, false},
+		{"retracted edit with negative location", revisionBlob(t, withdrawn, broken, 1), "😀", true, true, false},
 		{"retracted malformed history", revisionBlob(t, parts, map[string]any{"0": "invalid"}, 0), "abc", true, true, false},
 		{"full retraction", revisionBlob(t, parts, nil, 1, 0), "", false, true, true},
 	} {
@@ -54,11 +55,10 @@ func TestParseRevisions(t *testing.T) {
 			assert.Equal(t, tc.edits, r.hasEdits)
 			assert.Equal(t, tc.retracted, len(r.retracted) > 0)
 			assert.Equal(t, tc.full, r.fullyRetracted())
-			original := "😀abc"
 			if tc.full {
-				original = ""
+				return
 			}
-			got, ok := r.current(original)
+			got, ok := r.current("😀abc")
 			assert.True(t, ok)
 			assert.Equal(t, tc.want, got)
 		})
@@ -79,28 +79,35 @@ func TestParseRevisions(t *testing.T) {
 }
 
 func TestCurrentTextRejectsInvalidParts(t *testing.T) {
+	parts := originalParts{"0": {"lo": 0, "le": 1}, "1": {"lo": 1, "le": 1}}
+	overlap := originalParts{"0": {"lo": 0, "le": 2}, "1": parts["1"]}
 	edit := editHistory{"0": {{"t": makeStreamtypedBlob("x")}}}
 	for name, blob := range map[string][]byte{
-		"missing part":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}, "2": {"lo": 1, "le": 1}}, nil, 0),
-		"unknown edit":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"1": {{"t": makeStreamtypedBlob("x")}}}),
-		"invalid edit":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"0": {{"t": []byte("broken")}}}),
-		"missing edited location": revisionBlob(t, originalParts{"0": {"le": 1}}, edit),
-		"missing edited length":   revisionBlob(t, originalParts{"0": {"lo": 0}}, edit),
-		"negative edited length":  revisionBlob(t, originalParts{"0": {"lo": 0, "le": -1}}, edit),
-		"edited range overflow":   revisionBlob(t, originalParts{"0": {"lo": 1, "le": math.MaxInt}}, edit),
+		"missing part":             revisionBlob(t, originalParts{"0": parts["0"], "2": parts["1"]}, nil, 0),
+		"invalid edit":             revisionBlob(t, parts, editHistory{"0": {{"t": []byte("broken")}}}),
+		"malformed history":        revisionBlob(t, parts, map[string]any{"0": "invalid"}),
+		"scalar latest edit":       revisionBlob(t, parts, map[string][]any{"0": {42}}),
+		"malformed latest edit":    revisionBlob(t, parts, editHistory{"0": {{"t": map[string]any{}}}}),
+		"empty edit history":       revisionBlob(t, parts, editHistory{"0": {}, "1": edit["0"]}),
+		"overlapping retraction":   revisionBlob(t, overlap, nil, 1),
+		"overlap after retraction": revisionBlob(t, overlap, nil, 0),
+		"missing edited location":  revisionBlob(t, originalParts{"0": {"le": 1}}, edit),
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, ok := parseRevisions(blob).current("ab")
+			r := parseRevisions(blob)
+			require.True(t, r.changed())
+			body, ok := r.current("ab")
 			assert.False(t, ok)
 			assert.Empty(t, body)
 		})
 	}
 	for name, first := range map[string]map[string]int{
-		"negative location": {"lo": -1, "le": 1},
-		"negative length":   {"lo": 0, "le": -1},
-		"overflow":          {"lo": 1, "le": math.MaxInt},
-		"split surrogate":   {"lo": 0, "le": 1},
-		"missing length":    {"lo": 0},
+		"negative location":           {"lo": -1, "le": 1},
+		"negative length":             {"lo": 0, "le": -1},
+		"overflow":                    {"lo": 1, "le": math.MaxInt},
+		"split surrogate":             {"lo": 0, "le": 1},
+		"start inside surrogate pair": {"lo": 1, "le": 1},
+		"missing length":              {"lo": 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			parts := originalParts{"0": first, "1": {"lo": 2, "le": 3}}

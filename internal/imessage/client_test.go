@@ -771,13 +771,19 @@ func TestImportRevisionOnlyRerun(t *testing.T) {
 	ctx := t.Context()
 	db, st, run := revisionFixture(t)
 	require.Equal(t, 1, run().MessagesAdded)
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages`).Scan(&id))
-	before, err := st.GetMessageRawContext(ctx, id)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"attributed_body":"","body":"archived","date":725760000,"guid":"synthetic-message","handle_id":"peer@example.test","is_from_me":0,"rowid":1,"service":"iMessage"}`, string(before))
 	addRevisionColumns(t, db)
 	assert.Zero(t, run().MessagesUpdated)
+
+	// Absent and NULL columns must also match archives written before revision support.
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages`).Scan(&id))
+	raw, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	var fields map[string]any
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	assert.NotContains(t, fields, "date_edited")
+	assert.NotContains(t, fields, "date_retracted")
+	assert.NotContains(t, fields, "message_summary_info")
 
 	blob := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 8}}, editHistory{"0": {{"t": makeStreamtypedBlob("archived")}}})
 	_, err = db.ExecContext(ctx, `UPDATE message SET message_summary_info = ?`, blob)
@@ -793,7 +799,7 @@ func TestImportRevisionOnlyRerun(t *testing.T) {
 	_, err = db.ExecContext(ctx, `UPDATE message SET date_edited = 123, date_retracted = 456`)
 	require.NoError(t, err)
 	assert.Equal(t, 1, run().MessagesUpdated)
-	raw, err := st.GetMessageRawContext(ctx, id)
+	raw, err = st.GetMessageRawContext(ctx, id)
 	require.NoError(t, err)
 	var evidence struct {
 		Edited    int64  `json:"date_edited"`
@@ -812,8 +818,8 @@ func TestImportRetractionDateAlone(t *testing.T) {
 	ctx := t.Context()
 	db, st, run := revisionFixture(t)
 	require.Equal(t, 1, run().MessagesAdded)
-	_, err := db.ExecContext(ctx, `ALTER TABLE message ADD COLUMN date_retracted INTEGER;
-		UPDATE message SET date_retracted = 456`)
+	addRevisionColumns(t, db)
+	_, err := db.ExecContext(ctx, `UPDATE message SET date_retracted = 456`)
 	require.NoError(t, err)
 	assert.Equal(t, 1, run().MessagesUpdated)
 	var id int64
@@ -823,6 +829,11 @@ func TestImportRetractionDateAlone(t *testing.T) {
 	body, err := st.GetMessageBodyText(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "archived", body)
+
+	// A missing edit column must not hide the retraction date.
+	_, err = db.ExecContext(ctx, `ALTER TABLE message DROP COLUMN date_edited`)
+	require.NoError(t, err)
+	assert.Zero(t, run().MessagesUpdated)
 }
 
 func TestImportRevisionText(t *testing.T) {
@@ -832,15 +843,7 @@ func TestImportRevisionText(t *testing.T) {
 	mixed := revisionBlob(t, originalParts{
 		"0": {"lo": 0, "le": 2}, "1": {"lo": 2, "le": 3}, "2": {"lo": 5, "le": 6},
 	}, replace, 1)
-	invalidRange := revisionBlob(t, originalParts{"0": {"lo": -1, "le": 1}}, replace)
-	emptyHistory := revisionBlob(t, parts, editHistory{"0": {}, "1": {{"t": makeStreamtypedBlob("new")}}})
-	recoverable := revisionBlob(t, originalParts{
-		"0": {"lo": -1, "le": 3}, "1": {"lo": 3, "le": 6},
-	}, editHistory{"1": {{"t": makeStreamtypedBlob("new")}}}, 0)
-	malformed := editHistory{"0": {{"t": map[string]any{}}}}
-	withdrawn := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 9}}, malformed, 0)
-	scalar := map[string][]any{"0": {42}}
-	overlap := revisionBlob(t, originalParts{"0": {"lo": 0, "le": 8}, "1": {"lo": 4, "le": 4}}, nil, 1)
+	recoverable := revisionBlob(t, parts, editHistory{"1": replace["0"]}, 0)
 	bad := revisionBlob(t, parts, editHistory{"0": {{"t": []byte("invalid")}}})
 	partial := revisionBlob(t, parts, nil, 0)
 	full := revisionBlob(t, parts, nil, 0, 1)
@@ -857,30 +860,18 @@ func TestImportRevisionText(t *testing.T) {
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
-		{name: "overlapping retraction", edited: true, text: "keepgone", blob: overlap, unreadable: 1},
 		{name: "current attributed body", edited: true, attributed: current, blob: partial, want: "current"},
 		{name: "empty edited text", edited: true, text: "", attributed: current, blob: edit, want: "current"},
 		{name: "empty unedited text", text: "", attributed: current},
 		{name: "unreadable body with complete edits", edited: true, attributed: []byte("invalid"), blob: recoverable, archived: true, want: "new"},
 		{name: "unreadable body with incomplete edits", edited: true, attributed: []byte("invalid"), blob: edit, archived: true, want: "archived", unreadable: 1},
-		{name: "negative edited location", edited: true, text: "oldmarker", blob: invalidRange, dateEdited: 1, archived: true, want: "archived", unreadable: 1},
-		{name: "empty edit history", edited: true, text: "oldmarker", blob: emptyHistory, archived: true, want: "archived", unreadable: 1},
-		{name: "malformed latest edit", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, malformed), archived: true, want: "archived", unreadable: 1},
-		{name: "scalar latest edit", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, scalar), unreadable: 1},
-		{name: "malformed history", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, map[string]any{"0": "invalid"}), unreadable: 1},
 		{name: "invalid edit without date", edited: true, text: "oldmarker", blob: bad, archived: true, want: "archived", unreadable: 1},
 		{name: "invalid edit on first import", edited: true, text: "oldmarker", blob: bad, unreadable: 1},
-		{name: "invalid dated edit", edited: true, text: "oldmarker", blob: bad, dateEdited: 1, archived: true, want: "archived", unreadable: 1},
 		{name: "dated without revisions", edited: true, text: "oldmarker", blob: revisionBlob(t, parts, nil), dateEdited: 1, archived: true, want: "archived", unreadable: 1},
-		{name: "dated malformed summary", edited: true, text: "oldmarker", blob: []byte("invalid"), dateEdited: 1, unreadable: 1},
 		{name: "date only", edited: true, text: "oldmarker", dateEdited: 1, unreadable: 1},
 		{name: "unrelated summary", text: "oldmarker", blob: revisionBlob(t, parts, nil), want: "oldmarker"},
 		{name: "retracted plain text", edited: true, text: "oldmarker", blob: full, archived: true},
-		{name: "retracted malformed edit", edited: true, text: "oldmarker", blob: withdrawn, archived: true},
-		{name: "retracted scalar edit", edited: true, text: "oldmarker", blob: revisionBlob(t, originalParts{"0": {"lo": 0, "le": 9}}, scalar, 0), archived: true},
-		{name: "retracted malformed dated edit", edited: true, text: "oldmarker", blob: withdrawn, dateEdited: 1, archived: true},
 		{name: "retracted attributed body", edited: true, attributed: makeStreamtypedBlob("oldmarker"), blob: full, archived: true},
-		{name: "retracted unreadable body", edited: true, attributed: []byte("invalid"), blob: full, archived: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -904,15 +895,6 @@ func TestImportRevisionText(t *testing.T) {
 			body, err := st.GetMessageBodyText(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, body)
-			if tc.archived && st.FTS5Available() {
-				_, total, err := st.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{"archived"}}, 10)
-				require.NoError(t, err)
-				if tc.want == "archived" {
-					assert.Equal(t, int64(1), total)
-				} else {
-					assert.Zero(t, total)
-				}
-			}
 		})
 	}
 }

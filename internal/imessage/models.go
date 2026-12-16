@@ -20,7 +20,7 @@ type messageRow struct {
 	ROWID           int64
 	GUID            string
 	Text            *string // nullable - some messages only have attributedBody
-	AttributedBody  []byte  // Current text in streamtyped or NSKeyedArchiver format
+	AttributedBody  []byte  // NSKeyedArchiver blob; fallback when Text is nil (macOS Ventura+)
 	Date            int64   // Apple epoch timestamp (seconds or nanoseconds)
 	DateEdited      int64
 	DateRetracted   int64

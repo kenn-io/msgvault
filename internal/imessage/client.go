@@ -589,7 +589,7 @@ func (c *Client) importMessage(
 		if archived {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
 			if err != nil {
-				return fmt.Errorf("read archived body after text decode failure: %w", err)
+				return fmt.Errorf("read archived body: %w", err)
 			}
 		}
 		summary.BodiesUndecoded++
