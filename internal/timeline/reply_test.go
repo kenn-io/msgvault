@@ -372,7 +372,7 @@ func TestReplyContextCandidateLimits(t *testing.T) {
 		at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 		f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at})
 		f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "usable", SentAt: at})
-		for i := 0; i < 9; i++ {
+		for i := range 9 {
 			f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "> quoted", SentAt: at.Add(time.Duration(i+1) * time.Minute)})
 		}
 		out, err := timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
@@ -391,7 +391,7 @@ func TestReplyContextCandidateLimits(t *testing.T) {
 		f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at})
 		f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "old question", SentAt: at})
 		f.PersistEmail(storetest.EmailSpec{Thread: "old", From: owner, To: []string{peer}, Body: "old answer", SentAt: at.Add(time.Second)})
-		for i := 0; i < 50; i++ {
+		for i := range 50 {
 			thread := fmt.Sprintf("recent-%d", i)
 			when := at.Add(time.Duration(i+1) * time.Minute)
 			f.PersistEmail(storetest.EmailSpec{Thread: thread, From: peer, To: []string{owner}, Body: "> quoted", SentAt: when})
@@ -507,12 +507,12 @@ func TestReplyContextPendingProjectionStates(t *testing.T) {
 			require.NoError(t, err)
 			ctx := sourcescope.WithSourceIDs(t.Context(), []int64{otherSource.ID})
 			_, err = timeline.Build(ctx, archive, replyRequest(convID))
-			assert.ErrorIs(t, err, timeline.ErrUnknownReference)
+			require.ErrorIs(t, err, timeline.ErrUnknownReference)
 			for _, set := range []string{"hidden_text_present=TRUE", "deleted_at=CURRENT_TIMESTAMP", "deleted_from_source_at=CURRENT_TIMESTAMP"} {
 				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET `+set+` WHERE id=?`), id)
 				require.NoError(t, err)
 				_, err = timeline.Build(t.Context(), archive, replyRequest(convID))
-				assert.ErrorIs(t, err, timeline.ErrUnknownReference, set)
+				require.ErrorIs(t, err, timeline.ErrUnknownReference, set)
 				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET hidden_text_present=FALSE, deleted_at=NULL, deleted_from_source_at=NULL WHERE id=?`), id)
 				require.NoError(t, err)
 			}

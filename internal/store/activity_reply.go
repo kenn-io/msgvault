@@ -17,6 +17,7 @@ type ReplyMessages struct {
 
 type replyRow struct {
 	TimelineMessage
+
 	kind                     string
 	membership               membershipRecord
 	rosterSize               int
@@ -34,7 +35,7 @@ func (r replyRow) direct() bool {
 		// Native direct chats (e.g. Signal exports) need not store a
 		// provider member count. An explicit unknown or interrupted repair
 		// must never turn a partial group into a direct exchange.
-		return r.kind == "direct_chat" && !r.membership.unknown && !r.membership.repairPending &&
+		return r.kind == string(MessageExportConversationDirectChat) && !r.membership.unknown && !r.membership.repairPending &&
 			r.rosterSize <= 2 && (!r.membership.counted || (r.membership.memberCount > 0 && r.membership.memberCount <= 2))
 	default:
 		return false
@@ -185,7 +186,7 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 
 func (r replyRow) audiencePredicate() (string, string, []any) {
 	if !r.direct() {
-		if len(r.Counterparts) == 0 && (r.kind == "email_thread" || r.kind == "direct_chat") {
+		if len(r.Counterparts) == 0 && (r.kind == "email_thread" || r.kind == string(MessageExportConversationDirectChat)) {
 			return "", "", nil
 		}
 		// A channel is its own audience even when its roster has one member.
@@ -211,7 +212,8 @@ func (r replyRow) audiencePredicate() (string, string, []any) {
 		return "participant", direct + predicate + " AND (ae.direction<>'observed' OR m.sender_id=?)",
 			append(args, cp.ParticipantID)
 	}
-	return "person", direct + `EXISTS (
+	const personAudience = "person"
+	return personAudience, direct + `EXISTS (
 		SELECT 1 FROM activity_event_persons aep
 		WHERE aep.message_id=ae.message_id AND aep.person_id=? AND (
 			(aep.evidence='direct' AND ae.direction='inbound' AND aep.role='sender') OR
@@ -317,7 +319,7 @@ func (s *Store) replyRows(ctx context.Context, tx *loggedTx, query string, args 
 		// outbound flag without an account identity for the recipient.
 		// In a direct chat only, resolve the observed sender among the
 		// owner-excluded counterparts. Never choose a group member this way.
-		if r.Direction == DirectionObserved && r.kind == "direct_chat" && len(r.Counterparts) <= 2 {
+		if r.Direction == DirectionObserved && r.kind == string(MessageExportConversationDirectChat) && len(r.Counterparts) <= 2 {
 			r.Counterparts = nil
 			for _, cp := range people[r.ID] {
 				if cp.ParticipantID == r.senderID && r.senderID != 0 ||
