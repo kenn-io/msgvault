@@ -258,19 +258,6 @@ func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 	assert.Equal(t, before, after, "reading accounts must not change the database file")
 }
 
-func TestOpenAccountsDBRejectsWrites(t *testing.T) {
-	dbPath := createTestAccountsDB(t, nil)
-	db, err := openAccountsDB(t.Context(), dbPath)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, db.Close()) }()
-
-	_, err = db.ExecContext(t.Context(), `INSERT INTO ZACCOUNT (Z_PK, ZIDENTIFIER) VALUES (1, 'GUID-1')`)
-	require.Error(t, err)
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ZACCOUNT`).Scan(&count))
-	assert.Equal(t, 0, count)
-}
-
 func TestAccountInfo_Identifier(t *testing.T) {
 	tests := []struct {
 		name string

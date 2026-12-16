@@ -1,7 +1,6 @@
 package sqliteutil
 
 import (
-	"bytes"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -123,7 +122,7 @@ func TestOpenReadOnlyDatabaseMissingPath(t *testing.T) {
 	require.Empty(entries)
 }
 
-func newWALSource(t *testing.T) string {
+func newWALSource(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	require := require.New(t)
 	name := "source # %41.sqlite"
@@ -147,19 +146,19 @@ func newWALSource(t *testing.T) string {
 	`)
 	require.NoError(err)
 
-	return path
+	return path, db
 }
 
 func TestOpenReadOnlyDatabaseRequiredTables(t *testing.T) {
-	path := newWALSource(t)
+	path, _ := newWALSource(t)
 	db, err := OpenReadOnlyDatabase(t.Context(), path, "SOURCE_ROWS", "source_view")
 	require.ErrorContains(t, err, "missing required table \"source_view\"")
 	assert.Nil(t, db)
 }
 
-func TestOpenReadOnlyDatabaseWALWithoutSharedMemory(t *testing.T) {
+func TestOpenReadOnlyDatabaseWALSnapshotStartsWithoutSharedMemory(t *testing.T) {
 	require := require.New(t)
-	path := newWALSource(t)
+	path, _ := newWALSource(t)
 	// Copy only the database and the uncheckpointed WAL while the writer
 	// is idle. The copy has no shared-memory sidecar or other connections.
 	snapshot := filepath.Join(t.TempDir(), "snapshot.sqlite")
@@ -169,8 +168,7 @@ func TestOpenReadOnlyDatabaseWALWithoutSharedMemory(t *testing.T) {
 		require.NotEmpty(data)
 		require.NoError(os.WriteFile(snapshot+suffix, data, 0o600))
 	}
-	before, err := os.ReadFile(snapshot)
-	require.NoError(err)
+	require.NoFileExists(snapshot + "-shm")
 	reader, err := OpenReadOnlyDatabase(t.Context(), snapshot)
 	require.NoError(err)
 	t.Cleanup(func() { _ = reader.Close() })
@@ -178,14 +176,30 @@ func TestOpenReadOnlyDatabaseWALWithoutSharedMemory(t *testing.T) {
 	require.NoError(reader.QueryRowContext(t.Context(), `SELECT id FROM source_rows`).Scan(&id))
 	assert.Equal(t, 1, id)
 	require.NoError(reader.Close())
-	after, err := os.ReadFile(snapshot)
-	require.NoError(err)
-	assert.True(t, bytes.Equal(before, after), "closing the reader must not checkpoint the WAL")
+	for _, suffix := range []string{"", "-wal"} {
+		original, err := os.ReadFile(path + suffix)
+		require.NoError(err)
+		after, err := os.ReadFile(snapshot + suffix)
+		require.NoError(err)
+		assert.Equal(t, original, after, "closing the reader must leave %s unchanged", snapshot+suffix)
+	}
+}
+
+func TestOpenReadOnlyDatabaseLiveWAL(t *testing.T) {
+	path, writer := newWALSource(t)
+	reader, err := OpenReadOnlyDatabase(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close() })
+	_, err = writer.ExecContext(t.Context(), `INSERT INTO source_rows (id) VALUES (2)`)
+	require.NoError(t, err)
+	var id int
+	require.NoError(t, reader.QueryRowContext(t.Context(), `SELECT MAX(id) FROM source_rows`).Scan(&id))
+	assert.Equal(t, 2, id)
 }
 
 func TestOpenReadOnlyDatabase(t *testing.T) {
 	require := require.New(t)
-	path := newWALSource(t)
+	path, _ := newWALSource(t)
 	readOnly, err := OpenReadOnlyDatabase(t.Context(), path)
 	require.NoError(err)
 	defer func() { require.NoError(readOnly.Close()) }()

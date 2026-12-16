@@ -86,7 +86,7 @@ func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Clien
 	db, err := sqliteutil.OpenReadOnlyDatabase(ctx, dbPath,
 		"message", "handle", "chat", "chat_message_join", "chat_handle_join")
 	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
+		if errors.Is(err, os.ErrPermission) || sqliteutil.IsSQLitePermissionError(err) {
 			return nil, fmt.Errorf("open chat.db: %w (check Full Disk Access permissions)", err)
 		}
 		return nil, fmt.Errorf("open chat.db: %w", err)

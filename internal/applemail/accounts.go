@@ -2,7 +2,6 @@ package applemail
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
@@ -55,9 +54,9 @@ func ResolveAccounts(ctx context.Context, dbPath string, guids []string) (map[st
 		return map[string]AccountInfo{}, nil
 	}
 
-	db, err := openAccountsDB(ctx, dbPath)
+	db, err := sqliteutil.OpenReadOnlyDatabase(ctx, dbPath)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open accounts db: %w", err)
 	}
 	defer func() { _ = db.Close() }()
 
@@ -102,14 +101,6 @@ func ResolveAccounts(ctx context.Context, dbPath string, guids []string) (map[st
 	}
 
 	return result, nil
-}
-
-func openAccountsDB(ctx context.Context, dbPath string) (*sql.DB, error) {
-	db, err := sqliteutil.OpenReadOnlyDatabase(ctx, dbPath)
-	if err != nil {
-		return nil, fmt.Errorf("open accounts db: %w", err)
-	}
-	return db, nil
 }
 
 // DiscoverV10Accounts scans mailDir for V10-style directories containing

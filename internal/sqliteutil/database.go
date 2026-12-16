@@ -3,6 +3,7 @@ package sqliteutil
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -13,13 +14,22 @@ import (
 // OpenReadOnlyDatabase opens an existing SQLite database for importer queries
 // and checks that each required table exists.
 func OpenReadOnlyDatabase(ctx context.Context, path string, requiredTables ...string) (*sql.DB, error) {
+	if !Available {
+		return nil, errors.New("reading a SQLite database requires a msgvault build with CGO enabled")
+	}
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("stat database: %w", err)
+	}
+	// DatabaseDSN calls filepath.Abs, which would collapse link/.. before
+	// following the link and could select a different database.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve database symlinks: %w", err)
 	}
 
 	// mode=ro prevents checkpointing the source on close. Unlike immutable=1,
 	// it still reads committed rows in the WAL. query_only also blocks SQL writes.
-	dsn, err := DatabaseDSN(path, "mode=ro&_busy_timeout=5000&_query_only=1")
+	dsn, err := DatabaseDSN(resolved, "mode=ro&_busy_timeout=5000&_query_only=1")
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
 	}
