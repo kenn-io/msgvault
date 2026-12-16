@@ -138,6 +138,259 @@ func storedState(t *testing.T, imp *Importer, sourceID int64, account string) *S
 	return state
 }
 
+func TestIncrementalSyncCapturesEditBelowHead(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	for id := int64(1); id <= 5; id++ {
+		client.messages[1] = append(client.messages[1], syntheticMessage(1, id, "original"))
+	}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	id := archivedMessage(t, imp.store, first.SourceID, 1, 3)
+	message := &client.messages[1][2]
+	for i, text := range []string{"edited", "edited again"} {
+		message.Text = text
+		message.EditedAt = message.SentAt.Add(time.Duration(i+1) * time.Second)
+		sum, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Equal(t, 1, sum.MessagesUpdated)
+		assert.Zero(t, sum.MessagesAdded)
+		body, err := imp.store.GetMessageBodyText(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, text, body)
+		var edited bool
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(
+			`SELECT is_edited FROM messages WHERE id = ?`), id).Scan(&edited))
+		assert.True(t, edited)
+
+		unchanged, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Zero(t, unchanged.MessagesProcessed)
+	}
+}
+
+func TestIncrementalEditWindowIncludesFiftiethID(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	now := time.Unix(1700100000, 0).UTC()
+	imp.now = func() time.Time { return now }
+	opts.ChatIDs = nil
+	chat := client.chats[1]
+	chat.LastMessageKnown, chat.LastMessageID = true, 120
+	client.chats[1] = chat
+	client.pageSize = 50
+	for id := int64(70); id <= 120; id++ {
+		client.messages[1] = append(client.messages[1], syntheticMessage(1, id, "original"))
+	}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	for i := range 2 {
+		client.messages[1][i].Text = "edited"
+		client.messages[1][i].EditedAt = time.Unix(1700001000, 0).UTC()
+	}
+	body := func(id int64) string {
+		t.Helper()
+		text, err := imp.store.GetMessageBodyText(t.Context(), archivedMessage(t, imp.store, first.SourceID, 1, id))
+		require.NoError(t, err)
+		return text
+	}
+	client.requests = nil
+	now = now.Add(24*time.Hour - time.Second)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Empty(t, client.requests, "initial history counts as a check")
+
+	now = now.Add(time.Second)
+	opts.Limit = 1
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.MessagesUpdated)
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
+	assert.Equal(t, "edited", body(71))
+	assert.Equal(t, "original", body(70))
+	client.requests = nil
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Empty(t, client.requests, "the last ID in the window finished the limited scan")
+
+	opts.Full, opts.Limit = true, 0
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, "edited", body(70))
+}
+
+func TestIncrementalEditUsesArchivedHeadAcrossSparseHistory(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	client.pageSize = 1
+	for _, id := range []int64{70, 71, 120} {
+		message, err := cliDecodeMessage(jsontext.Value(fmt.Sprintf(
+			`{"id":%d,"chat_id":1,"from_id":101,"date":1700000000,"message":"original"}`, id)), 1)
+		require.NoError(t, err)
+		client.messages[1] = append(client.messages[1], message)
+	}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	id := archivedMessage(t, imp.store, first.SourceID, 1, 71)
+	raw, err := imp.store.GetMessageRaw(id)
+	require.NoError(t, err)
+
+	// The newest message disappeared. Its ID still anchors the window.
+	client.messages[1] = nil
+	for _, id := range []int64{70, 71} {
+		message, err := decodeMCPMessage(jsontext.Value(fmt.Sprintf(
+			`{"id":"%d","chatId":"1","fromId":"101","date":"1700000000","editDate":"1700000100","text":"revised","out":false}`, id)), 1)
+		require.NoError(t, err)
+		client.messages[1] = append(client.messages[1], message)
+	}
+	client.requests = nil
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.MessagesUpdated)
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
+	assert.Equal(t, int64(120), storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1).Head)
+	deleted, err := imp.store.MessageDeletedFromSourceContext(t.Context(), first.SourceID, messageKey(1, 120))
+	require.NoError(t, err)
+	assert.False(t, deleted)
+	results, _, err := imp.store.SearchMessagesContext(t.Context(), "revised", 0, 10)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, id, results[0].ID)
+	preserved, err := imp.store.GetMessageRaw(id)
+	require.NoError(t, err)
+	assert.Equal(t, raw, preserved)
+}
+
+func TestLimitedScanResumesEditAfterArrival(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	client.pageSize = 6
+	for id := int64(1); id <= 5; id++ {
+		client.messages[1] = append(client.messages[1], syntheticMessage(1, id, "original"))
+	}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	client.messages[1] = append(client.messages[1], syntheticMessage(1, 6, "arrival"))
+	client.messages[1][2].EditedAt = time.Unix(1700001000, 0).UTC()
+	opts.Limit = 1
+	arrival, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, arrival.MessagesAdded)
+	assert.Zero(t, arrival.MessagesUpdated)
+	chat := storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1)
+	require.True(t, chat.ScanActive)
+	assert.Equal(t, int64(5), chat.Head)
+	assert.Equal(t, int64(4), chat.ScanBefore)
+
+	resumed, err := NewImporter(imp.store, client).Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, resumed.MessagesUpdated)
+	assert.Zero(t, resumed.MessagesAdded)
+	chat = storedState(t, imp, first.SourceID, opts.Account.Identifier()).chat(1)
+	assert.False(t, chat.ScanActive)
+	assert.Equal(t, int64(6), chat.Head)
+}
+
+func TestLegacyInlineCheckpointRechecksQuietChat(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		t.Run(fmt.Sprintf("active_scan_%t", active), func(t *testing.T) {
+			imp, client, opts := importerFixture(t)
+			opts.ChatIDs = nil
+			chat := client.chats[1]
+			chat.LastMessageKnown, chat.LastMessageID = true, 1
+			client.chats[1] = chat
+			client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
+			first, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+
+			// Simulate an upgrade with no edit check time in the saved cursor.
+			legacy := &ChatState{Initialized: true, Head: 1, HistoryDone: true}
+			if active {
+				legacy.ScanActive, legacy.ScanFloor = true, 1
+			}
+			state := SyncState{Account: opts.Account.Identifier(), Chats: map[string]*ChatState{chatKey(1): legacy}}
+			blob, err := state.Marshal()
+			require.NoError(t, err)
+			require.NotContains(t, blob, "edit_checked_at")
+			runID, err := imp.store.StartSyncContext(t.Context(), first.SourceID, SourceType)
+			require.NoError(t, err)
+			require.NoError(t, imp.store.CompleteSyncAndPreserveSourceCursorContext(t.Context(), runID, first.SourceID, blob))
+			client.messages[1][0].EditedAt = time.Unix(1700001000, 0).UTC()
+			if active {
+				finished, err := imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				assert.Zero(t, finished.MessagesProcessed)
+			}
+			client.requests = nil
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, 1, sum.MessagesUpdated)
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, []historyRequest{{1, 0}}, client.requests)
+		})
+	}
+}
+
+func TestIncrementalEditRetriesInvalidReaction(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	id := archivedMessage(t, imp.store, first.SourceID, 1, 1)
+	message := &client.messages[1][0]
+	message.Text = "edited"
+	message.EditedAt = message.SentAt.Add(time.Hour)
+	message.Reactions = []Reaction{{Emoji: "test"}}
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "invalid Inline reaction actor")
+	var edited bool
+	var metadata string
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(
+		`SELECT is_edited, metadata FROM messages WHERE id = ?`), id).Scan(&edited, &metadata))
+	assert.False(t, edited)
+	assert.NotContains(t, metadata, `"edited_at"`)
+	body, err := imp.store.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "original", body)
+
+	message.Reactions[0].UserID = 101
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, sum.MessagesUpdated)
+	reactions := readMCPReactionSnapshot(t, imp.store, id)
+	require.Len(t, reactions, 1)
+	assert.Equal(t, "test", reactions[0].Emoji)
+}
+
+func TestIncrementalEditRetriesUnfinishedMedia(t *testing.T) {
+	imp, client, opts := importerFixture(t)
+	opts.NoMedia = true
+	client.messages[1] = []Message{syntheticMessage(1, 1, "original")}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	id := archivedMessage(t, imp.store, first.SourceID, 1, 1)
+	message := &client.messages[1][0]
+	message.Text = "edited"
+	message.EditedAt = message.SentAt.Add(time.Hour)
+	message.Media = []Media{{ID: "photo:9", ChatID: 1, MessageID: 1, Role: "photo", Size: -1}}
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "invalid Inline media")
+	body, err := imp.store.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, "edited", body, "the message transaction already committed")
+
+	message.Media[0].Size = 42
+	client.messages[1] = append(client.messages[1], syntheticMessage(1, 2, "arrival during retry"))
+	retry, err := NewImporter(imp.store, client).Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, retry.MessagesUpdated)
+	assert.Zero(t, retry.MessagesAdded, "the failed scan retains its pinned head")
+	refs, err := imp.store.MessageInlineProviderAttachments(t.Context(), id)
+	require.NoError(t, err)
+	assert.Contains(t, refs, "inline:photo:9")
+	again, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, again.MessagesAdded)
+	assert.Zero(t, again.MessagesUpdated)
+}
+
 func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *testing.T) {
 	assertions := assert.New(t)
 	requires := require.New(t)
@@ -166,7 +419,7 @@ func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *test
 	assertions.Zero(second.MessagesAdded)
 	assertions.Zero(second.MessagesProcessed)
 	// New replies to an old root are ordinary chat history, independent of the
-	// root's timestamp. Capture the new ID without refreshing older snapshots.
+	// root's timestamp. Capture the new ID and a recent edit together.
 	newReply := syntheticMessage(1, 6, "late reply")
 	newReply.ReplyToMessageID = 1
 	client.messages[1] = append(client.messages[1], newReply)
@@ -176,10 +429,11 @@ func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *test
 	incremental, err := imp.Import(t.Context(), opts)
 	requires.NoError(err)
 	assertions.Equal(1, incremental.MessagesAdded)
+	assertions.Equal(1, incremental.MessagesUpdated)
 	id3 := archivedMessage(t, imp.store, summary.SourceID, 1, 3)
 	body, err := imp.store.GetMessageBodyText(t.Context(), id3)
 	requires.NoError(err)
-	assertions.Equal("message 3", body)
+	assertions.Equal("edited surviving message", body)
 	// Removed source messages remain present when a full repair updates all
 	// surviving records. Archive-local labels must survive provider refresh.
 	labelID, err := imp.store.EnsureLabel(t.Context(), summary.SourceID, "archive-tag", "archive tag", "user")
@@ -584,12 +838,16 @@ func TestLoadSyncStateRejectsForeignAccountAndMalformedCursor(t *testing.T) {
 	for _, id := range []int64{-1, MaxID + 1} {
 		_, err = LoadSyncState(fmt.Sprintf(`{"account":"api.inline.chat:user:99","next_chat_id":%d,"chats":{}}`, id), "api.inline.chat:user:99")
 		requires.Error(err)
+		_, err = LoadSyncState(fmt.Sprintf(`{"account":"api.inline.chat:user:99","chats":{"chat:1":{"edit_checked_at":%d}}}`, id), "api.inline.chat:user:99")
+		requires.Error(err)
 	}
 
 	_, err = LoadSyncState(`{"account":"api.inline.chat:user:100","chats":{}}`, "api.inline.chat:user:99")
 	requires.Error(err)
 	_, err = LoadSyncState(`{"account":"api.inline.chat:user:99","chats":{"chat:1":{"history_before":-1}}}`, "api.inline.chat:user:99")
 	requires.Error(err)
+	_, err = LoadSyncState(`{"account":"api.inline.chat:user:99","chats":{"chat:1":{"initialized":true,"head":5,"scan_active":true,"scan_before":3,"pending_edit":3}}}`, "api.inline.chat:user:99")
+	requires.Error(err, "a pending edit must be below the exclusive scan cursor")
 	_, err = LoadSyncState(`{"account":"api.inline.chat:user:99","chats":{"chat:1":null}}`, "api.inline.chat:user:99")
 	requires.Error(err)
 	for _, passDone := range []string{"[0]", "[1,1]"} {
@@ -929,7 +1187,7 @@ func TestDiscoveredChatsWithoutNewMessagesAreSkipped(t *testing.T) {
 	client.requests = nil
 	_, err = imp.Import(t.Context(), opts)
 	requires.NoError(err)
-	assertions.Equal([]historyRequest{{2, 0}, {2, 3}}, client.requests, "unfinished history is read even when nothing is new")
+	assertions.Equal([]historyRequest{{2, 0}, {2, 2}, {2, 3}}, client.requests, "unfinished history is read even when nothing is new")
 
 	client.requests = nil
 	client.messages[2] = append(client.messages[2], syntheticMessage(2, 4, "arrival"))
@@ -938,11 +1196,11 @@ func TestDiscoveredChatsWithoutNewMessagesAreSkipped(t *testing.T) {
 	requires.NoError(err)
 	assertions.Equal(1, changed.MessagesAdded)
 	assertions.Equal(1, changed.ConversationsProcessed)
-	assertions.Equal([]historyRequest{{2, 0}}, client.requests, "only the chat with a new message is read")
+	assertions.Equal([]historyRequest{{2, 0}, {2, 3}}, client.requests, "only the chat with a new message is read")
 
 	client.requests = nil
 	opts.ChatIDs = []int64{1, 2}
 	_, err = imp.Import(t.Context(), opts)
 	requires.NoError(err)
-	assertions.Equal([]historyRequest{{1, 0}, {2, 0}}, client.requests, "an explicit selection has no catalog to compare")
+	assertions.Equal([]historyRequest{{1, 0}, {1, 2}, {2, 0}, {2, 3}}, client.requests, "an explicit selection has no catalog to compare")
 }
