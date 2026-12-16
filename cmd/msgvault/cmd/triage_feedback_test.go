@@ -18,7 +18,8 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
+func triageTestDaemon(t *testing.T) (*storetest.Fixture, string) {
+	t.Helper()
 	f := storetest.New(t)
 	cfg := &config.Config{HomeDir: t.TempDir()}
 	cfg.Data.DataDir = t.TempDir()
@@ -26,10 +27,15 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
 	daemon := httptest.NewServer(server.Router())
 	t.Cleanup(daemon.Close)
-	ctx := configureRemoteDaemonForTest(t, daemon.URL)
+	return f, daemon.URL
+}
+
+func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
+	f, url := triageTestDaemon(t)
+	ctx := configureRemoteDaemonForTest(t, url)
 	var runBinary func(...string) string
 	if binary := os.Getenv("MSGVAULT_E2E_BINARY"); binary != "" {
-		_, runBinary = remoteCLIForTest(t, binary, daemon.URL)
+		_, runBinary = remoteCLIForTest(t, binary, url)
 	}
 	run := func(args ...string) string {
 		t.Helper()
@@ -72,6 +78,31 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	assert.Contains(t, run("remove", strconv.FormatInt(restored.ID, 10)), "Removed exclusion")
 	assert.NotContains(t, run(args...), "active")
 	assert.Contains(t, run("add", "--identifier-type", "telegram", "--identifier", "test-user", "--category", "other", "--batch"), "batch")
+}
+
+func TestTriageFeedbackWriteErrors(t *testing.T) {
+	f, url := triageTestDaemon(t)
+	ctx := configureRemoteDaemonForTest(t, url)
+	add := func(writes int) string {
+		t.Helper()
+		out := &errAfterNWriter{n: writes}
+		cmd := newTriageFeedbackCommand()
+		cmd.SetOut(out)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetArgs([]string{"add", "--identifier-type", "email", "--identifier", "ann@example.com", "--category", "updates"})
+		require.ErrorContains(t, cmd.ExecuteContext(ctx), "simulated output failure")
+		return out.buf.String()
+	}
+	// The first correction commits even though its confirmation cannot be written.
+	assert.Empty(t, add(0))
+	for range 8 {
+		_, err := f.Store.RecordTriageFeedbackContext(ctx, store.TriageFeedbackInput{
+			Source: "human", IdentifierType: "email", Identifier: "ann@example.com", Category: "updates",
+		})
+		require.NoError(t, err)
+	}
+	// The tenth confirmation succeeds, then the rollback IDs fail to print.
+	assert.Contains(t, add(1), "sweep")
 }
 
 func TestTriageFeedbackInvalidArguments(t *testing.T) {

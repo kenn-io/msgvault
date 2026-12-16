@@ -113,9 +113,12 @@ func newTriageFeedbackCommand() *cobra.Command {
 					return err
 				}
 				if !asJSON {
-					_, _ = fmt.Fprintf(out, "Feedback %d: %s\n", row.ID, textutil.SanitizeTerminal(row.Outcome))
+					if _, err := fmt.Fprintf(out, "Feedback %d: %s\n", row.ID, textutil.SanitizeTerminal(row.Outcome)); err != nil {
+						return wrapError(err, "write triage feedback confirmation")
+					}
 					if len(row.RolledBackIDs) > 0 {
-						_, _ = fmt.Fprintf(out, "Rolled back exclusions %v\n", row.RolledBackIDs)
+						_, err = fmt.Fprintf(out, "Rolled back exclusions %v\n", row.RolledBackIDs)
+						return wrapError(err, "write rolled-back exclusion IDs")
 					}
 					return nil
 				}

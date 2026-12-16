@@ -123,7 +123,9 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 		return ContactAddressKind(kind), value, nil
 	case "github":
 		login := strings.TrimPrefix(raw, "@")
-		if login == "" || strings.ContainsFunc(login, func(r rune) bool { return r > unicode.MaxASCII || unicode.IsSpace(r) }) {
+		// GitHub imports share the ghost placeholder across deleted authors.
+		if login == "" || strings.EqualFold(login, "ghost") || strings.HasPrefix(login, "@") ||
+			strings.ContainsFunc(login, func(r rune) bool { return r > unicode.MaxASCII || unicode.IsSpace(r) }) {
 			return "", "", invalid
 		}
 		return ContactAddressProviderIdentity, strings.ToLower(login), nil
@@ -165,6 +167,10 @@ func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (Cont
 
 func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw string) (TriageFeedback, []string, error) {
 	kind = strings.TrimSpace(kind)
+	// The iMessage importer records mailboxes as generic email evidence.
+	if kind == "imessage" && strings.Contains(raw, "@") {
+		kind = string(ContactAddressEmail)
+	}
 	addressKind, value, err := triageIdentifier(ctx, tx, kind, raw)
 	if err != nil {
 		return TriageFeedback{}, nil, err
@@ -270,13 +276,13 @@ func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind Conta
 			continue
 		}
 		if stored.Valid && stored.String != value {
-			switch kind {
-			case ContactAddressPhone:
+			if kind == ContactAddressPhone {
 				address, ok := cardDAVParticipantAddressValue(kind, stored.String)
 				if !ok || address.value != value {
 					continue
 				}
-			case ContactAddressEmail:
+			}
+			if kind == ContactAddressEmail {
 				canonical, err := triageAddress(kind, stored.String)
 				if err != nil || canonical != value {
 					continue

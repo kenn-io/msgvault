@@ -99,6 +99,30 @@ func TestTriageSyntheticMailboxesDoNotCountTowardSweep(t *testing.T) {
 	}
 }
 
+func TestTriageInvalidGitHubLoginsDoNotCountTowardSweep(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	in := correction("")
+	in.IdentifierType = "github"
+	for _, login := range []string{"ghost", "@GhOsT", "@@Ann"} {
+		in.Identifier = login
+		_, err := st.RecordTriageFeedbackContext(ctx, in)
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, login)
+		_, err = st.TriageExclusionsContext(ctx, store.TriageFilter{IdentifierType: "github", Identifier: login})
+		require.ErrorIs(t, err, store.ErrInvalidTriageFeedback, login)
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM triage_feedback").Scan(&count))
+	assert.Zero(t, count)
+	for i := range 9 {
+		in.Identifier = fmt.Sprintf("@sender%d[bot]", i)
+		row, err := st.RecordTriageFeedbackContext(ctx, in)
+		require.NoError(t, err)
+		assert.Equal(t, "excluded", row.Outcome)
+	}
+	assert.Len(t, triageLookup(t, st, "", ""), 9)
+}
+
 func TestTriageIPv6Mailbox(t *testing.T) {
 	st := storetest.New(t).Store
 	row, err := st.RecordTriageFeedbackContext(t.Context(), correction("Ann@[IPv6:2001:db8::1]"))
@@ -374,6 +398,32 @@ func TestTriageRedditContactOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, row.PersonUID)
 	assert.Len(t, triageLookup(t, st, "reddit", "u/Ann"), 1)
+}
+
+func TestTriageIMessageMailbox(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	const handle = "Ann@Example.COM"
+	const mailbox = "ann@example.com"
+	// iMessage imports a generic email participant and preserves the original handle as evidence.
+	id := f.EnsureParticipant(mailbox, "", "example.com")
+	_, err := f.Store.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: handle,
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("imessage:handle:" + handle)},
+	})
+	require.NoError(t, err)
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, id)
+	require.NoError(t, err)
+	in := correction(handle)
+	in.IdentifierType = "imessage"
+	row, err := f.Store.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+	assert.Equal(t, "email", row.IdentifierType)
+	assert.Equal(t, mailbox, row.Identifier)
+	got := triageLookup(t, f.Store, "email", mailbox)
+	require.Len(t, got, 1)
+	assert.Equal(t, row.ID, got[0].ID)
 }
 
 func TestTriageNativeEmailIdentifiers(t *testing.T) {
