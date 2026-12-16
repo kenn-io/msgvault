@@ -12,7 +12,7 @@ import (
 // If provided, setup runs before the home changes so it can preserve toolchain
 // paths and create fixtures outside the home but under the same cleanup root.
 func RunWithTempHome(m *testing.M, setup func(root, home string) error) (code int) {
-	root, err := os.MkdirTemp("", "msgvault-test-")
+	root, err := os.MkdirTemp(os.Getenv("GOTMPDIR"), "msgvault-test-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "create test root:", err)
 		return 1
@@ -30,7 +30,9 @@ func RunWithTempHome(m *testing.M, setup func(root, home string) error) (code in
 		err = setup(root, home)
 	}
 	if err == nil {
-		err = errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home))
+		// Re-executed helpers may call os.Exit. Nest their scratch space
+		// here so the parent removes their homes and executables too.
+		err = errors.Join(os.Setenv("HOME", home), os.Setenv("USERPROFILE", home), os.Setenv("GOTMPDIR", root))
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "set up test home:", err)
