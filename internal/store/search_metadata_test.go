@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -26,7 +27,7 @@ func TestSearchMetadataUsesIndexAndAttachments(t *testing.T) {
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 3 WHERE id = ?`), id)
 	require.NoError(err)
 	emptyID := f.NewMessage().WithSubject("Empty").Create(t, f.Store)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id, emptyID, -1}, search.Parse("needle"), true)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id, emptyID, -1}, search.Parse("needle"), store.MessageSearchSnippet)
 	require.NoError(err)
 	assert.NotContains(metadata, int64(-1))
 	require.Contains(metadata, emptyID)
@@ -48,7 +49,7 @@ func TestSearchMetadataUsesIndexAndAttachments(t *testing.T) {
 		previousLogger := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		t.Cleanup(func() { slog.SetDefault(previousLogger) })
-		metadata, err = f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse("needle"), true)
+		metadata, err = f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse("needle"), store.MessageSearchSnippet)
 		require.NoError(err)
 		assert.Equal([]string{"plan.pdf", "budget.csv"}, metadata[id].AttachmentNames)
 		assert.Equal(3, metadata[id].AttachmentCount)
@@ -67,7 +68,7 @@ func TestSearchMetadataSkipsUnnamedAttachments(t *testing.T) {
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 2 WHERE id = ?`), id)
 	require.NoError(err)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, nil, false)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, nil, store.NoSearchSnippet)
 	require.NoError(err)
 	assert.Equal([]string{}, metadata[id].AttachmentNames)
 	assert.Equal(2, metadata[id].AttachmentCount)
@@ -96,7 +97,7 @@ func TestSearchMetadataORExcerpts(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(4, total)
 	require.Len(messages, 4)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), ids, q, true)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), ids, q, store.MessageSearchSnippet)
 	require.NoError(err)
 	assert.Contains(metadata[ids[0]].MatchSnippet, "alpha beta")
 	assert.Contains(metadata[ids[1]].MatchSnippet, "gamma delta")

@@ -12,15 +12,15 @@ import (
 )
 
 type searchMetadataProvider interface {
-	GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error)
+	GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet store.SearchSnippetMode) (map[int64]store.SearchMetadata, error)
 }
 
-func (s *Server) searchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {
+func (s *Server) searchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet store.SearchSnippetMode) (map[int64]store.SearchMetadata, error) {
 	provider, ok := s.store.(searchMetadataProvider)
 	if !ok || len(ids) == 0 {
 		return map[int64]store.SearchMetadata{}, nil
 	}
-	return provider.GetSearchMetadata(ctx, ids, q, includeSnippet)
+	return provider.GetSearchMetadata(ctx, ids, q, snippet)
 }
 
 func resultIDs(results []query.MessageSummary) []int64 {

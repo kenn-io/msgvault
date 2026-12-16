@@ -10052,7 +10052,7 @@ type reindexBeforeExcerptStore struct {
 	*store.Store
 }
 
-func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet bool) (map[int64]store.SearchMetadata, error) {
+func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet store.SearchSnippetMode) (map[int64]store.SearchMetadata, error) {
 	// Simulate a sync updating the index after ranking but before excerpt lookup.
 	if err := s.UpsertFTSContext(store.WithoutReadSnapshotContext(ctx), ids[0], "Budget", "revised project", "", "", ""); err != nil {
 		return nil, err

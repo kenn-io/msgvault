@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -155,6 +156,29 @@ func TestConversationSearchFilteredBcc(t *testing.T) {
 			assert.NotContains(t, second.FromName, "hidden@example.com")
 		})
 	}
+
+	// Unrelated To evidence may qualify an address only for readers who can see it.
+	scoped := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID})
+	firstHit := func(ctx context.Context) query.ConversationHit {
+		t.Helper()
+		page, err := grouped.SearchFastConversations(ctx, q, query.MessageFilter{}, 1, 0)
+		require.NoError(t, err)
+		require.Len(t, page.Conversations, 1)
+		return page.Conversations[0]
+	}
+	before := firstHit(scoped)
+	assert.Equal(t, []string{"Author", "Reader", "public@example.com"}, before.Participants)
+	outside, err := f.Store.GetOrCreateSourceContext(ctx, "gmail", "outside@example.com")
+	require.NoError(t, err)
+	other := storetest.Fixture{T: t, Store: f.Store, Source: outside}
+	other.PersistEmail(storetest.EmailSpec{From: "other@example.com", To: []string{"hidden@example.com", "private@example.com"}})
+	assert.Equal(t, before, firstHit(scoped))
+	both := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID, outside.ID})
+	restricted := sourcescope.WithIncomingSenders(both, map[int64][]string{f.Source.ID: nil, outside.ID: {"allowed@example.com"}})
+	assert.Equal(t, before, firstHit(restricted))
+	owner := firstHit(ctx)
+	assert.Equal(t, []string{"hidden@example.com", "private@example.com", "public@example.com"}, owner.Participants)
+	assert.Equal(t, "hidden@example.com", owner.FromEmail)
 }
 
 func TestConversationSearchNewestInstantAndScope(t *testing.T) {

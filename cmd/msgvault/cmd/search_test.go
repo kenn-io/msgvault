@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestSummaryTableText(t *testing.T) {
@@ -1257,6 +1258,55 @@ func TestSearchCmdConversation(t *testing.T) {
 	assert.Equal(t, "estimated cost", rows[0]["match_snippet"])
 	assert.Contains(t, stderr.String(), "more conversations match; use --offset 3")
 	assert.NotContains(t, stderr.String(), "--mode hybrid")
+}
+
+func TestSearchCmdConversationBccExcerpt(t *testing.T) {
+	defer resetSearchFlags()
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("match excerpts use SQLite FTS5")
+	}
+	ctx := t.Context()
+	f.PersistEmail(storetest.EmailSpec{Thread: "other", From: "other@example.com", Bcc: []string{"private@example.com"}})
+	id := f.PersistEmail(storetest.EmailSpec{From: "author@example.com", Subject: "Budget", Body: "project details"})
+	reader := f.EnsureParticipant("reader@example.com", "", "example.com")
+	private := f.EnsureParticipant("private@example.com", "", "example.com")
+	require.NoError(t, f.Store.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{reader}, []string{"Reader"}))
+	require.NoError(t, f.Store.MergeParticipantsContext(ctx, reader, private))
+	_, err := f.Store.RebuildFTSContext(ctx, nil)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	startStoreQueryAPIDaemon(t, dir, f.Store)
+	cfg := &config.Config{HomeDir: dir, Data: config.DataConfig{DataDir: dir}}
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(ctx, cfg, invocationOptions{useLocal: true}))
+	root.AddCommand(searchCmd)
+	run := func(args ...string) query.ConversationHit {
+		t.Helper()
+		root.SetArgs(append([]string{"search", "--json"}, args...))
+		done := captureStdout(t)
+		err := root.Execute()
+		out := done()
+		require.NoError(t, err)
+		var rows []query.ConversationHit
+		require.NoError(t, json.Unmarshal([]byte(out), &rows))
+		require.Len(t, rows, 1)
+		assert.Equal(t, id, rows[0].ID)
+		assert.NotContains(t, out, "private@example.com")
+		return rows[0]
+	}
+	// Per-message search still excerpts matching envelope fields.
+	assert.Contains(t, run("author").MatchSnippet, "author@example.com")
+	for _, tc := range []struct{ term, excerpt string }{
+		{"private", ""},
+		{"private project", "project details"},
+		{"budget", "Budget"},
+	} {
+		hit := run("--group-by", "conversation", tc.term)
+		assert.Contains(t, hit.Participants, "Reader")
+		assert.Equal(t, tc.excerpt, hit.MatchSnippet, tc.term)
+	}
 }
 
 func TestOutputConversationSearchJSONEmpty(t *testing.T) {

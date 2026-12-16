@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -102,24 +103,34 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 	return "0", args
 }
 
-// A merge can put a Bcc-only address on a shared participant even when
-// the Bcc message doesn't match. Check the whole archive for a visible
-// occurrence of that address. Legacy senders without Bcc history can
-// still use their participant record when no envelope was saved.
-func conversationBccOnlyEmail(alias string) string {
+// A nonmatching envelope can confirm a merged address only if the caller
+// can read its message. Keep this in the recipient lookup: expanding another
+// CTE can exceed SQLite's cursor limit during metadata search.
+func (e *SQLiteEngine) conversationAddressScope(ctx context.Context) (string, []any) {
+	conditions, args := appendSourceFilter(nil, nil, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	if len(conditions) == 0 {
+		return "", nil
+	}
+	return " AND EXISTS (SELECT 1 FROM messages m WHERE m.id = v.message_id AND " + strings.Join(conditions, " AND ") + ")", args
+}
+
+// Bcc history anywhere can make a participant fallback unsafe. Legacy
+// senders without Bcc history can still use their participant record.
+func conversationBccOnlyEmail(alias, scope string) string {
 	return fmt.Sprintf(`(EXISTS (
 		SELECT 1 FROM message_recipients b
 		WHERE b.participant_id = %[1]s.id AND b.recipient_type = 'bcc'
 	) AND NOT EXISTS (
 		SELECT 1 FROM message_recipients v
 		WHERE v.participant_id = %[1]s.id AND v.recipient_type IN ('from','to','cc')
-		  AND LOWER(TRIM(v.email_address)) = LOWER(TRIM(%[1]s.email_address))
-	) AND NULLIF(TRIM(%[2]s), '') IS NOT NULL)`, alias, eligibleParticipantEmailExpr(alias))
+		  AND LOWER(TRIM(v.email_address)) = LOWER(TRIM(%[1]s.email_address))%[3]s
+	) AND NULLIF(TRIM(%[2]s), '') IS NOT NULL)`, alias, eligibleParticipantEmailExpr(alias), scope)
 }
 
 // Rank narrow keys once. The extra candidate only determines has_more.
 // Keep relay envelopes distinct from a linked participant's personal address.
-func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
+func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, scope string) string {
 	representative := "id"
 	if rank != "0" {
 		representative = "FIRST_VALUE(id) OVER (PARTITION BY cid ORDER BY score, instant DESC NULLS LAST, id DESC)"
@@ -177,13 +188,13 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
-		conversationBccOnlyEmail("p"), eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
+		conversationBccOnlyEmail("p", scope), eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
 }
 
 // Both sender fields can fall back to the participant email. For a Bcc-only
 // address use only the representative's own visible From values instead.
-func conversationRepresentativesSQL(where string) string {
-	hidden := conversationBccOnlyEmail("p_sender")
+func conversationRepresentativesSQL(where, scope string) string {
+	hidden := conversationBccOnlyEmail("p_sender", scope)
 	email := fmt.Sprintf(`CASE WHEN %s THEN
 		CASE WHEN mr_from.is_relayed OR %s THEN COALESCE(TRIM(mr_from.email_address), '') ELSE '' END
 		ELSE %s END`, hidden, store.FullParticipantValueWhere("p_sender.id", "'email'", "mr_from.email_address"), eligibleSenderEmailExpr())
@@ -195,7 +206,10 @@ func conversationRepresentativesSQL(where string) string {
 
 func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, body bool, limit, offset int) (*SearchFastResult, error) {
 	rank, args := e.conversationRank(ctx, join, terms, args, body)
-	rows, err := e.queryContext(ctx, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, limit+1, offset, limit, limit)...)
+	scope, scopeArgs := e.conversationAddressScope(ctx)
+	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, scope)
+	args = append(args, limit+1, offset, limit, limit)
+	rows, err := e.queryContext(ctx, query, append(args, scopeArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
 	}
@@ -231,8 +245,9 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	// Chunk large local pages without splitting the body context budget.
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
-		conditions, args := appendIDFilter(nil, nil, "m.id", nil, chunk)
-		query := conversationRepresentativesSQL(strings.Join(conditions, " AND "))
+		// Both sender columns check the address scope before the page ID filter.
+		conditions, args := appendIDFilter(nil, slices.Concat(scopeArgs, scopeArgs), "m.id", nil, chunk)
+		query := conversationRepresentativesSQL(strings.Join(conditions, " AND "), scope)
 		page, err := e.readSearchResults(ctx, query, append(args, len(chunk), 0))
 		if err != nil {
 			return nil, err

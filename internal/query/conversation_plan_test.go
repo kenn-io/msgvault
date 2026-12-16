@@ -19,7 +19,7 @@ func TestConversationSearchPlanScansFTSOnce(t *testing.T) {
 	conditions, args, join := e.buildSearchQueryParts(t.Context(), q)
 	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args, false)
 	const limit, offset = 2, 0
-	sql := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank)
+	sql := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, "")
 	plan := dbtest.ExplainQueryPlan(t, e.db, sql, append(args, limit+1, offset, limit, limit)...)
 	assert.Equal(t, 1, strings.Count(plan, "SCAN fts VIRTUAL TABLE INDEX"))
 }
