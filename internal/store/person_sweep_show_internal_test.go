@@ -15,10 +15,10 @@ import (
 func TestPersonSweepShowAttemptSnapshot(t *testing.T) {
 	checks, must := assert.New(t), require.New(t)
 	f := newPersonSweepApplyFixture(t, "snapshot", true)
-	_, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), "missing")
-	must.ErrorIs(err, sql.ErrNoRows)
-	_, err = f.store.GetPersonSweepAttemptChangesContext(t.Context(), " ")
-	must.ErrorContains(err, "ID is required")
+	for _, id := range []string{"missing", ""} {
+		_, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), id)
+		must.ErrorIs(err, sql.ErrNoRows)
+	}
 
 	ctx, release, err := f.store.BeginReadSnapshotContext(t.Context())
 	must.NoError(err)
@@ -46,13 +46,14 @@ func TestPersonSweepShowAttemptSnapshot(t *testing.T) {
 	checks.Equal("bound", got.Generation.State)
 	checks.Equal(&result.Generation.GenerationID, got.Generation.ID)
 	checks.Equal(1, got.WriteAttribution.ProjectedWriteCount)
-	checks.Equal("no_write_link", got.WriteAttribution.Reason)
+	checks.Equal("unavailable", got.WriteAttribution.PerRow)
 	must.Len(got.Targets, 1)
 	must.Len(got.Targets[0].Decisions, 1)
 	d := got.Targets[0].Decisions[0]
 	checks.Equal(personfacts.DecisionApplied, d.Action)
 	checks.Equal(`"chat"`, d.Value)
-	checks.Equal("unavailable", d.Replaced)
+	checks.Empty(d.Replaced)
+	checks.Equal("no_predecessor_link", d.ReplacedReason)
 	must.Len(d.Evidence, 1)
 	checks.Equal("Synthetic evidence snapshot", d.Evidence[0].Excerpt)
 	checks.True(d.Evidence[0].Supported)
@@ -68,8 +69,8 @@ func TestPersonSweepShowAttemptSnapshot(t *testing.T) {
 	must.NoError(err)
 	projection := edited.Targets[0].Decisions[0].Projection
 	checks.Equal("superseded", projection.State)
-	checks.Equal("unavailable", projection.SupersededBy)
-	_, err = f.store.db.ExecContext(t.Context(), "DELETE FROM person_attribute_values WHERE id = ?", d.Projection.RowID)
+	_, err = f.store.DB().ExecContext(t.Context(),
+		f.store.Rebind("DELETE FROM person_attribute_values WHERE id = ?"), d.Projection.RowID)
 	must.NoError(err)
 	deleted, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
 	must.NoError(err)
@@ -109,11 +110,12 @@ func TestPersonSweepShowRetiredAttribute(t *testing.T) {
 	d := retirement()
 	assert.Equal(t, `"chat"`, d.Replaced)
 	assert.Empty(t, d.ReplacedReason)
-	_, err = f.store.db.ExecContext(ctx, "DELETE FROM person_attribute_values WHERE id = ?", d.Projection.RowID)
+	_, err = f.store.DB().ExecContext(ctx,
+		f.store.Rebind("DELETE FROM person_attribute_values WHERE id = ?"), d.Projection.RowID)
 	require.NoError(t, err)
 	missing := retirement()
-	assert.Equal(t, "unavailable", missing.Projection.State)
-	assert.Equal(t, "unavailable", missing.Replaced)
+	assert.Empty(t, missing.Replaced)
+	assert.Equal(t, "no_predecessor_link", missing.ReplacedReason)
 }
 
 func TestPersonSweepShowEmploymentSource(t *testing.T) {
@@ -154,6 +156,7 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 func TestPersonSweepShowReplay(t *testing.T) {
 	checks, must := assert.New(t), require.New(t)
 	f := newPersonSweepApplyFixture(t, "replay", true)
+	// An originally empty excerpt must not be marked as removed on replay.
 	f.request.Generation.Claims[0].Evidence[0].Excerpt = ""
 	f.request.Generation.Claims = append(f.request.Generation.Claims,
 		personFactProjectionClaim(f.personID, f.targets[AttributeSlugAskMeAbout], "42", "invalid"))
@@ -178,26 +181,38 @@ func TestPersonSweepShowReplay(t *testing.T) {
 		} else {
 			checks.Equal(personfacts.DecisionApplied, d.Action)
 			must.Len(d.Evidence, 1)
+			checks.Empty(d.Evidence[0].Excerpt)
 			checks.False(d.Evidence[0].ExcerptRemoved)
 		}
 	}
 }
 
-func TestPersonSweepShowLaterEvidence(t *testing.T) {
+func TestPersonSweepShowScopesDecisionsToAttempt(t *testing.T) {
 	f := newPersonSweepApplyFixture(t, "original", true)
-	_, err := f.store.ApplyPersonSweep(t.Context(), f.request)
+	ctx := t.Context()
+	_, err := f.store.ApplyPersonSweep(ctx, f.request)
 	require.NoError(t, err)
 	later := personFactProjectionInput(f.personID, "later", []personfacts.ProposedClaim{
-		personFactProjectionClaim(f.personID, f.targets[AttributeSlugPrimaryChannel], `"chat"`, "later"),
+		personFactProjectionClaim(f.personID, f.targets[AttributeSlugAskMeAbout], `"sailing"`, "later"),
 	}, nil)
 	later.ResolvedAt = personFactLedgerNow.Add(time.Hour)
-	_, err = f.store.ApplyPersonFactGenerationContext(t.Context(), later, nil)
+	second, err := f.store.ApplyPersonFactGenerationContext(ctx, later, nil)
 	require.NoError(t, err)
-	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
+		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
+		 program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
+		SELECT 'later', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
+		 program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
+		FROM person_sweep_attempts WHERE id = ?`), second.GenerationID, f.attemptID)
 	require.NoError(t, err)
-	evidence := got.Targets[0].Decisions[0].Evidence
-	require.Len(t, evidence, 1)
-	assert.Equal(t, "Synthetic evidence original", evidence[0].Excerpt)
+
+	for id, value := range map[string]string{f.attemptID: `"chat"`, "later": `"sailing"`} {
+		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, id)
+		require.NoError(t, err)
+		require.Len(t, got.Targets, 1)
+		require.Len(t, got.Targets[0].Decisions, 1)
+		assert.Equal(t, value, got.Targets[0].Decisions[0].Value)
+	}
 }
 
 func TestPersonSweepShowReconsideredClaims(t *testing.T) {

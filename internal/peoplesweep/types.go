@@ -297,7 +297,6 @@ type RunFilter struct {
 }
 
 type AttemptFilter struct {
-	ID                  string
 	RunID               string
 	PersonID            int64
 	ProviderFingerprint string
@@ -369,10 +368,6 @@ type AttemptChanges struct {
 	WriteAttribution struct {
 		ProjectedWriteCount int    `json:"projected_write_count"`
 		PerRow              string `json:"per_row"`
-		Reason              string `json:"reason"`
-		StatusOnly          string `json:"status_only"`
-		BriefRetirements    string `json:"brief_retirements"`
-		UnlinkedReason      string `json:"unlinked_reason"`
 	} `json:"write_attribution"`
 	Targets              []AttemptTarget         `json:"targets"`
 	EvidenceStatusEvents []AttemptEvidenceStatus `json:"evidence_status_events"`
@@ -395,7 +390,7 @@ type AttemptDecision struct {
 	Outcome           *personfacts.DecisionOutcome `json:"outcome"`
 	CompetingClaimKey string                       `json:"competing_claim_key,omitempty"`
 	Projection        *AttemptProjection           `json:"projection,omitzero"`
-	Replaced          string                       `json:"replaced"`
+	Replaced          string                       `json:"replaced,omitempty"`
 	ReplacedReason    string                       `json:"replaced_reason,omitempty"`
 	Evidence          []AttemptEvidence            `json:"evidence,omitempty"`
 }
@@ -403,9 +398,7 @@ type AttemptDecision struct {
 type AttemptProjection struct {
 	personfacts.ProjectionRef `json:",inline"`
 
-	State              string `json:"state"`
-	SupersededBy       string `json:"superseded_by"`
-	SupersededByReason string `json:"superseded_by_reason"`
+	State string `json:"state"`
 }
 
 type AttemptEvidence struct {

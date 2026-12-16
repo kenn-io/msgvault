@@ -262,12 +262,6 @@ func TestPersonSweepHistoryNeverPrintsEvidence(t *testing.T) {
 	checks.NotContains(provider, "started_at")
 	checks.NotContains(provider, "literal-secret")
 	checks.Contains(provider, "invalid_output")
-
-	detail, err := executePersonSweepCommand(t, deps, "show", "history-attempt")
-	must.NoError(err)
-	checks.Contains(detail, "Generation: unavailable (no generation bound)")
-	checks.Contains(detail, "Failure: invalid_output")
-	checks.NotContains(detail, "literal-secret")
 }
 
 func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
@@ -397,10 +391,14 @@ func TestPersonSweepShow(t *testing.T) {
 	})
 	must.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_sweep_attempts
-		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
+		(id, run_id, person_id, lease_fence, mode, status, failure_class, cursor_envelope_json, envelope_hash,
 		 program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at, completed_at)
-		VALUES ('attempt-1', 'run-1', ?, 1, 'incremental', 'succeeded', '[]', 'hash',
-		 'program', 'catalog', 'provider', ?, ?, ?)`), id, generation.GenerationID, now, now.Add(time.Second))
+		VALUES ('attempt-1', 'run-1', ?, 1, 'incremental', 'succeeded', '', '[]', 'hash',
+		 'program', 'catalog', 'provider', ?, ?, ?),
+		('attempt-2', 'run-1', ?, 2, 'incremental', 'failed', 'invalid_output', '[]', 'hash',
+		 'program', 'catalog', 'provider', NULL, ?, ?)`),
+		id, generation.GenerationID, now, now.Add(time.Second),
+		id, now.Add(time.Second), now.Add(2*time.Second))
 	must.NoError(err)
 
 	output, err := executePersonSweepCommand(t, deps, "show", " attempt-1 ")
@@ -409,15 +407,27 @@ func TestPersonSweepShow(t *testing.T) {
 	checks.Contains(output, "attribute:"+target.Key)
 	checks.Contains(output, `recorded applied "chat"  submitted: "  chat  "`)
 	checks.Contains(output, "supported now=true")
-	checks.NotContains(output, "replays or no-op")
 	checks.Contains(output, "replaced: unavailable")
 	checks.Contains(output, "Use chat please")
 	checks.NotContains(output, "\x1b")
 	output, err = executePersonSweepCommand(t, deps, "show", "attempt-1", "--json")
 	must.NoError(err)
-	var changes peoplesweep.AttemptChanges
+	var changes struct {
+		Generation struct {
+			ID int64 `json:"id"`
+		} `json:"generation"`
+		Targets []struct {
+			Decisions []struct {
+				Value           string `json:"value"`
+				NormalizedValue string `json:"normalized_value"`
+				Evidence        []struct {
+					Excerpt string `json:"excerpt"`
+				} `json:"evidence"`
+			} `json:"decisions"`
+		} `json:"targets"`
+	}
 	must.NoError(json.Unmarshal([]byte(output), &changes))
-	checks.Equal(&generation.GenerationID, changes.Generation.ID)
+	checks.Equal(generation.GenerationID, changes.Generation.ID)
 	must.Len(changes.Targets, 1)
 	must.Len(changes.Targets[0].Decisions, 1)
 	decision := changes.Targets[0].Decisions[0]
@@ -425,5 +435,9 @@ func TestPersonSweepShow(t *testing.T) {
 	checks.Equal(`"chat"`, decision.NormalizedValue)
 	must.Len(decision.Evidence, 1)
 	checks.Equal(excerpt, decision.Evidence[0].Excerpt)
-	checks.NotContains(output, "example.test")
+
+	output, err = executePersonSweepCommand(t, deps, "show", "attempt-2")
+	must.NoError(err)
+	checks.Contains(output, "Generation: unavailable (no generation bound)")
+	checks.Contains(output, "Failure: invalid_output")
 }

@@ -290,15 +290,16 @@ generation, and any linked brief versions. In JSON, `value` preserves the
 submitted text and `normalized_value` gives the normalized JSON text when
 available. Text output shows the submitted value separately when it differs.
 
-Evidence support and projection state reflect the archive **now**. Deleted
-messages and conversations excluded by policy no longer support a claim.
-Their excerpts are withheld. Evidence keys identify the evidence records.
-The output omits message and source references.
+Evidence support and projection state reflect the archive **now**. For archive
+evidence, `show` withholds the excerpt and reports no support if it cannot
+verify the message, the message was deleted locally or upstream, or its
+current conversation is excluded by policy. The output includes evidence
+keys and omits message and source references.
 
 - An open attribute row is `current`. A row marked as superseded reads
   `superseded` and other closed rows read `changed`. An explicit retirement
-  shows the value from the linked closed row in `replaced`. Other previous
-  values are `unavailable` without a direct link.
+  shows the value from the linked closed row in `replaced`. When the previous
+  value is unavailable, JSON omits `replaced` and gives a `replaced_reason`.
 - An employment is `current` only at revision 1 with a source reference to
   this decision. A changed or cleared reference reads `changed`. Later
   revisions with the same reference are `unavailable` because an owner edit

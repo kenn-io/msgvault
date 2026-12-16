@@ -273,7 +273,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 			if limit < 1 || limit > maxPersonSweepHistoryLimit {
 				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
 			}
-			commandStore, cleanup, err := deps.openReadStore(command.Context())
+			commandStore, cleanup, err := deps.openStore()
 			if err != nil {
 				return err
 			}
@@ -506,7 +506,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 	writes := a.WriteAttribution
 	fmt.Fprintf(&b, "Writes: projected_write_count=%d  Per-row attribution: %s\n",
 		writes.ProjectedWriteCount, writes.PerRow)
-	fmt.Fprintf(&b, "Status-only phase: %s  Brief retirements: %s (no attempt links)\n", writes.StatusOnly, writes.BriefRetirements)
+	b.WriteString("Status-only phase: unavailable  Brief retirements: unavailable (no attempt links)\n")
 	if a.Generation.ID == nil {
 		fmt.Fprintf(&b, "Generation: unavailable (%s)\n", strings.ReplaceAll(a.Generation.Reason, "_", " "))
 	} else {
@@ -536,14 +536,14 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
 				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
 			if p := d.Projection; p != nil {
-				fmt.Fprintf(&b, "    %s row %d: %s  superseded by: %s (no successor link)\n",
-					clean(p.Kind), p.RowID, p.State, p.SupersededBy)
+				fmt.Fprintf(&b, "    %s row %d: %s  superseded by: unavailable (no successor link)\n",
+					clean(p.Kind), p.RowID, p.State)
 			}
-			fmt.Fprintf(&b, "    replaced: %s", clean(d.Replaced))
 			if d.ReplacedReason != "" {
-				fmt.Fprintf(&b, " (%s)", strings.ReplaceAll(d.ReplacedReason, "_", " "))
+				fmt.Fprintf(&b, "    replaced: unavailable (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
+			} else {
+				fmt.Fprintf(&b, "    replaced: %s\n", clean(d.Replaced))
 			}
-			b.WriteByte('\n')
 			for _, e := range d.Evidence {
 				excerpt := strconv.Quote(clean(e.Excerpt))
 				if e.ExcerptRemoved {

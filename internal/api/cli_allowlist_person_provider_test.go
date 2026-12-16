@@ -417,13 +417,14 @@ func TestPersonSweepShowOwnerOnly(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, header, key string
-		want              int
+		want, wantRuns    int
 	}{
-		{"owner", "X-Api-Key", "owner-key", http.StatusOK},
-		{"remote reader", "X-Api-Key", "remote-key", http.StatusForbidden},
-		{"delegated grant", apiprotocol.AgentTokenHeader, token, http.StatusBadRequest},
+		{"owner", "X-Api-Key", "owner-key", http.StatusOK, 1},
+		{"remote reader", "X-Api-Key", "remote-key", http.StatusForbidden, 0},
+		{"delegated grant", apiprotocol.AgentTokenHeader, token, http.StatusBadRequest, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			before := runs
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run",
 				strings.NewReader(`{"args":["person","sweep","show","--json","attempt-1"]}`))
 			req.Header.Set("Content-Type", "application/json")
@@ -431,10 +432,10 @@ func TestPersonSweepShowOwnerOnly(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, tc.want, w.Code, w.Body.String())
+			assert.Equal(t, tc.wantRuns, runs-before)
 			if tc.header == apiprotocol.AgentTokenHeader {
 				assert.Contains(t, w.Body.String(), "command_not_allowed")
 			}
 		})
 	}
-	assert.Equal(t, 1, runs)
 }
