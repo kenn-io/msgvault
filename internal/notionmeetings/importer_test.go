@@ -1037,6 +1037,51 @@ func TestImporterVersionOneRescanSurvivesFailure(t *testing.T) {
 	}
 }
 
+func TestImporterVersionOneFailedRescanKeepsNewRetries(t *testing.T) {
+	for _, checkpoint := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
+			st, source, imp := newImporterFixture(t)
+			first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			state := lastNotionState(t, st, first.SourceID)
+			state.Version = 1
+			cursor, err := state.marshal()
+			require.NoError(t, err)
+			run, err := st.StartSync(first.SourceID, SourceType)
+			require.NoError(t, err)
+			if checkpoint {
+				require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor}))
+			} else {
+				require.NoError(t, st.CompleteSync(run, cursor))
+			}
+
+			second := hydrationMeeting()
+			second.ID = "meeting-2"
+			second.MeetingNotes.Children.SummaryBlockID = "summary-2"
+			raw, err := json.Marshal(second)
+			require.NoError(t, err)
+			source.blocks["meeting-2"] = &Block{Object: "block", ID: "meeting-2", Type: "meeting_notes", Raw: raw}
+			source.query.Results = []MeetingNote{hydrationMeeting(), second}
+			source.blockErrs = map[string]error{
+				"summary-1": &APIError{Kind: ErrRateLimited, Status: 429},
+				"summary-2": errors.New("provider failed"),
+			}
+			_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.Error(t, err)
+
+			source.query.Results = []MeetingNote{second}
+			source.blockErrs = nil
+			summary := paragraph("summary-2", "Second summary", false)
+			source.blocks["summary-2"] = &summary
+			imp.now = func() time.Time { return time.Date(2026, 8, 29, 19, 0, 0, 0, time.UTC) }
+			recovered, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), recovered.MaintenanceRetries)
+			assert.Empty(t, lastNotionState(t, st, first.SourceID).Pending)
+		})
+	}
+}
+
 func TestImporterVersionOneRescanIncludesFilteredMeetings(t *testing.T) {
 	for _, filter := range []string{"limit", "created after"} {
 		t.Run(filter, func(t *testing.T) {
