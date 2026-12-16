@@ -452,21 +452,6 @@ func (s *Store) moveCardDAVResourceHrefTx(
 	); err != nil {
 		return hashes, err
 	}
-	if resource.PersonID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID, resource.Href)
-		if err != nil {
-			return hashes, err
-		}
-		hashes.currentAfter = snapshot.Fingerprint
-		if hashes.currentBefore == hashes.baseBefore {
-			hashes.baseAfter = snapshot.Fingerprint
-			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources
-				SET local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
-				snapshot.Fingerprint, resource.ID); err != nil {
-				return hashes, fmt.Errorf("rebase moved CardDAV resource local hash: %w", err)
-			}
-		}
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes SET
 		source_resource_uid = ?, href = ?, revision = revision + 1,
 		updated_at = `+s.dialect.Now()+`
@@ -483,6 +468,23 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		s.dialect.Now()+` WHERE address_book_id = ? AND href = ?`,
 		input.Href, bookID, input.PreviousHref); err != nil {
 		return hashes, fmt.Errorf("move CardDAV conflict href: %w", err)
+	}
+	// The snapshot uses the publication href for consent and the envelope
+	// href for the stored vCard version. Both must follow the resource first.
+	if resource.PersonID != nil {
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, bookID, input.Href)
+		if err != nil {
+			return hashes, err
+		}
+		hashes.currentAfter = snapshot.Fingerprint
+		if hashes.currentBefore == hashes.baseBefore {
+			hashes.baseAfter = snapshot.Fingerprint
+			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources
+				SET local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
+				snapshot.Fingerprint, resource.ID); err != nil {
+				return hashes, fmt.Errorf("rebase moved CardDAV resource local hash: %w", err)
+			}
+		}
 	}
 	return hashes, nil
 }

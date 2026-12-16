@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type CardDAVMutationOperation string
@@ -105,6 +107,22 @@ type CardDAVCanonicalMutation struct {
 	Publication CardDAVPublication
 	Remote      CardDAVRemoteResource
 	Tombstone   bool
+}
+
+func (input CardDAVCanonicalMutation) confirmsWrite(current *CardDAVPublication) bool {
+	remote := input.Remote
+	if input.Tombstone || remote.Href != current.Href || len(remote.RemoteBody) == 0 ||
+		remote.RemoteETag == "" || remote.SemanticHash == "" {
+		return false
+	}
+	if remote.SemanticHash == current.OutgoingSemanticHash {
+		return true
+	}
+	if len(current.OutgoingEnvelopeMetadata) == 0 {
+		return false
+	}
+	prepared, err := vcard.UnmarshalResourceMetadata(current.OutgoingEnvelopeMetadata)
+	return err == nil && prepared.MatchesCardDAVChatRewrite(remote.RemoteBody, current.OutgoingSemanticHash)
 }
 
 func (s *Store) PrepareCardDAVPublicationContext(
@@ -700,8 +718,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 			}
 			return nil
 		}
-		if input.Tombstone || input.Remote.Href != current.Href || input.Remote.SemanticHash != current.OutgoingSemanticHash ||
-			len(input.Remote.RemoteBody) == 0 || input.Remote.RemoteETag == "" {
+		if !input.confirmsWrite(current) {
 			return ErrCardDAVPublicationMismatch
 		}
 		var resource *CardDAVResource

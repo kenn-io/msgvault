@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -325,7 +324,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 
 	edits := []vcard.PropertyEdit{}
 	for _, occurrence := range prepared.PropertyTree {
-		if serverOwnedProperties[strings.ToUpper(occurrence.Property.Name)] {
+		if vcard.IsCardDAVServerOwned(occurrence.Property.Name) {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}
@@ -345,7 +344,7 @@ func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, err
 	}
 	edits := make([]vcard.PropertyEdit, 0)
 	for _, occurrence := range envelope.PropertyTree {
-		if serverOwnedProperties[strings.ToUpper(occurrence.Property.Name)] {
+		if vcard.IsCardDAVServerOwned(occurrence.Property.Name) {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}
