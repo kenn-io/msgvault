@@ -12,6 +12,7 @@
   import type { PersonProfilePatchRequest } from '../../directory/models';
   import type { DirectoryProfileController } from '../../directory/profile-controller.svelte';
   import { CONTACT_LABELS } from '../../directory/contact-labels';
+  import { postalAddressText } from '../../directory/postal-address';
   import AttributeEditor from '../directory/AttributeEditor.svelte';
   import { displayAttributeValue, joinDefinitions, isAttributeRevealed, supportedAttribute, canAddAttribute, canEditAttribute, canCloseAttribute } from '../directory/attribute-value';
   import DetailRow from './DetailRow.svelte';
@@ -74,7 +75,7 @@
     for (const kind of ['phone', 'email']) for (const point of points) if (point.address_kind === kind) result.push(pointRow(point));
     for (const point of points) if (point.address_kind !== 'phone' && point.address_kind !== 'email') result.push(pointRow(point));
     for (const address of profile?.addresses ?? []) {
-      result.push({ id: `addresses:${address.envelope.id}`, kind: 'profile', section: 'addresses', label: 'Address', value: [address.post_office_box, address.extended_address, address.street_address, address.locality, address.region, address.postal_code, address.country_name, address.extended_components].filter(Boolean).join(', ') || address.free_text || address.original_value, record: address });
+      result.push({ id: `addresses:${address.envelope.id}`, kind: 'profile', section: 'addresses', label: 'Address', value: postalAddressText(address), record: address });
     }
     for (const date of profile?.dates ?? []) {
       result.push({

@@ -15,7 +15,9 @@
   } from '../../api/generated/models';
   import { isTextProfileDate, profileDateError } from '../../directory/dates';
   import type { PersonProfilePatchRequest } from '../../directory/models';
+  import { findSavedPostalDuplicate, postalAddressText } from '../../directory/postal-address';
   import type { DirectoryProfileController } from '../../directory/profile-controller.svelte';
+  import { sourceWho } from './history-format';
 
   export type StructuredProfileSectionName =
     | 'names'
@@ -103,6 +105,21 @@
   let submitting = $state(false);
   let validationError = $state<string | null>(null);
   let formElement = $state<HTMLFormElement>();
+  // The saved addresses as they were when Save was pressed. A successful PATCH
+  // replaces the live profile with a response that already holds the new row, so
+  // the duplicate check reads this snapshot while the request is in flight.
+  let submittedAddresses = $state.raw<GeneratedPersonAddress[] | null>(null);
+  const duplicateOf = $derived.by(() => {
+    if (section !== 'addresses' || addressKind !== 'postal') return undefined;
+    const saved = submitting && submittedAddresses ? submittedAddresses : (controller.structuredProfile?.addresses ?? []);
+    const draft = patch().addresses?.add?.[0];
+    return draft ? findSavedPostalDuplicate(draft, saved, initialCurrent?.envelope.id) : undefined;
+  });
+  const duplicateHint = $derived(
+    duplicateOf
+      ? `Possible duplicate of a saved address: ${postalAddressText(duplicateOf)} · ${sourceWho(duplicateOf.envelope.source)}`
+      : undefined,
+  );
 
   onMount(() => {
     void tick().then(() => formElement?.querySelector<HTMLElement>('input, select')?.focus());
@@ -329,6 +346,7 @@
         return;
       }
     }
+    submittedAddresses = controller.structuredProfile?.addresses ?? [];
     submitting = true;
     try {
       const result = await controller.patchProfile(body);
@@ -437,6 +455,7 @@
           ariaLabel="Street address"
           block
           disabled={submitting}
+          ariaDescribedby={duplicateHint ? `${uid}-duplicate` : undefined}
         /></label
       >
       <label>Locality<TextInput bind:value={locality} ariaLabel="Locality" block disabled={submitting} /></label>
@@ -444,6 +463,7 @@
       <label>Postal code<TextInput bind:value={postalCode} ariaLabel="Postal code" block disabled={submitting} /></label
       >
       <label>Country<TextInput bind:value={countryName} ariaLabel="Country" block disabled={submitting} /></label>
+      {#if duplicateHint}<p id="{uid}-duplicate" class="field-hint duplicate-hint" role="status">{duplicateHint}</p>{/if}
     {:else if section === 'dates'}
       <label
         >Date kind
@@ -583,6 +603,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  .duplicate-hint {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
   }
   .editor-error {
     margin: 0;

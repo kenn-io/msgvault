@@ -170,6 +170,21 @@ it('gates media actions on available data', () => {
   } finally { view.unmount(); controller.destroy(); }
 });
 
+it('shows a possible duplicate from More fields and lets the owner cancel without writing', async () => {
+  const initial = profile();
+  initial.addresses = [{ person_id: 7, address_kind: 'postal', street_address: '12 Maple Ave', extended_address: 'Apt 4', original_value: '12 Maple Ave', envelope }];
+  const { view, controller, writes } = harness(initial);
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: 'More fields' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Address' }));
+    await fireEvent.input(screen.getByLabelText('Street address'), { target: { value: '12 Maple Avenue, Unit 4' } });
+    expect(screen.getByRole('status').textContent).toContain('Apt 4, 12 Maple Ave');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('Street address')).toBeNull();
+    expect(writes).toHaveLength(0);
+  } finally { view.unmount(); controller.destroy(); }
+});
+
 it('displays every structured address component before its original street value', () => {
   const initial = profile();
   initial.addresses = [{ person_id: 7, address_kind: 'postal', original_value: '1 Example Street', street_address: '1 Example Street', post_office_box: 'PO Box 7', extended_address: 'Suite 2', extended_components: 'Building C', locality: 'Example City', region: 'CA', postal_code: '90001', country_name: 'United States', envelope }];

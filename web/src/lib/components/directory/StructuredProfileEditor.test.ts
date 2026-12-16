@@ -38,7 +38,7 @@ function bundle(): DirectoryReadBundle {
 }
 
 function requestHarness(
-  response: () => Response = () =>
+  response: () => Response | Promise<Response> = () =>
     new Response(JSON.stringify(profile(4)), {
       headers: { 'Content-Type': 'application/json', ETag: '"person-7-r4"' },
     }),
@@ -51,6 +51,12 @@ function requestHarness(
   const controller = new DirectoryProfileController(createAPIClient(fetchFn), 7, bundle());
   return { controller, requests };
 }
+
+const savedAddress = {
+  person_id: 7, address_kind: 'postal', original_value: '12 Maple Ave, Apt 4', street_address: '12 Maple Ave, Apt 4',
+  envelope: { id: 23, ordinal: 0, source: 'carddav_import', created_at: when, updated_at: when, vcard: {} },
+};
+const matchingStreet = '12 Maple Avenue, Unit 4';
 
 describe('StructuredProfileEditor', () => {
   it('supersedes a contact point with generated user provenance and no fabricated actor', async () => {
@@ -182,6 +188,93 @@ describe('StructuredProfileEditor', () => {
 
     await waitFor(() => expect(requests).toHaveLength(1));
     await expect(requests[0]!.clone().json()).resolves.toEqual(expected);
+  });
+
+  it('updates the postal hint and its source locally as the draft changes', async () => {
+    const { controller, requests } = requestHarness();
+    controller.structuredProfile!.addresses = [savedAddress];
+    render(StructuredProfileEditor, { controller, section: 'addresses' });
+    const street = screen.getByLabelText('Street address');
+    await fireEvent.input(street, { target: { value: matchingStreet } });
+    const hint = screen.getByRole('status');
+    expect(hint.textContent).toBe('Possible duplicate of a saved address: 12 Maple Ave, Apt 4 · From CardDAV contacts');
+    expect(street.getAttribute('aria-describedby')).toBe(hint.id);
+
+    await fireEvent.input(street, { target: { value: '12 Maple Avenue, Unit 5' } });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(street.hasAttribute('aria-describedby')).toBe(false);
+    await fireEvent.input(street, { target: { value: matchingStreet } });
+    expect(screen.getByRole('status')).toBeDefined();
+    await fireEvent.change(screen.getByLabelText('Address kind'), { target: { value: 'birth_place' } });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(requests).toHaveLength(0);
+  });
+
+  it('excludes the row being edited but still checks other addresses on the profile', async () => {
+    const { controller } = requestHarness();
+    controller.structuredProfile!.addresses = [savedAddress];
+    render(StructuredProfileEditor, { controller, section: 'addresses', current: savedAddress });
+    expect(screen.queryByRole('status')).toBeNull();
+    await act(() => {
+      controller.structuredProfile!.addresses.push({ ...savedAddress, envelope: { ...savedAddress.envelope, id: 24 } });
+    });
+    expect(screen.getByRole('status').textContent).toContain(savedAddress.street_address);
+  });
+
+  it.each([false, true])('keeps the submitted hint stable through save and reload (duplicate=%s)', async duplicate => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const added = {
+      ...savedAddress, street_address: matchingStreet, original_value: matchingStreet,
+      envelope: { ...savedAddress.envelope, id: 24, source: 'user' },
+    };
+    const { controller, requests } = requestHarness(async () => {
+      await pending;
+      return Response.json({ ...profile(4), addresses: [added] }, { headers: { ETag: '"person-7-r4"' } });
+    });
+    if (duplicate) controller.structuredProfile!.addresses = [savedAddress];
+    const view = render(StructuredProfileEditor, { controller, section: 'addresses', onDone: () => view.unmount() });
+    const street = screen.getByLabelText('Street address');
+    await fireEvent.input(street, { target: { value: matchingStreet } });
+    const hint = screen.queryByRole('status');
+    expect(Boolean(hint)).toBe(duplicate);
+    expect(requests).toHaveLength(0);
+
+    // A self-match can appear and disappear before the editor closes.
+    const newHints: Node[] = [];
+    const observer = new MutationObserver(records => {
+      for (const record of records) for (const node of record.addedNodes) {
+        if (node instanceof Element && node.matches('[role="status"]')) newHints.push(node);
+      }
+    });
+    observer.observe(view.container, { childList: true, subtree: true });
+    try {
+      await fireEvent.click(screen.getByRole('button', { name: 'Save address' }));
+      await waitFor(() => expect(requests).toHaveLength(1));
+      await act(() => { controller.structuredProfile = profile(); });
+      expect(screen.queryByRole('status')).toBe(hint);
+      release();
+      await waitFor(() => expect(street.isConnected).toBe(false));
+      expect(newHints).toEqual([]);
+      const [patch, ...reloads] = requests;
+      expect(patch.method).toBe('PATCH');
+      expect(patch.url).toBe(window.location.origin + '/api/v1/people/7/profile');
+      await expect(patch.json()).resolves.toEqual({
+        addresses: {
+          add: [{ address_kind: 'postal', street_address: matchingStreet, original_value: matchingStreet, envelope: { source: 'user' } }],
+          supersede: [],
+        },
+      });
+      expect(reloads.map(request => {
+        const url = new URL(request.url);
+        expect(url.origin).toBe(window.location.origin);
+        expect(request.method).toBe('GET');
+        return url.pathname;
+      }).sort()).toEqual([
+        '/api/v1/attribute-definitions', '/api/v1/people/7', '/api/v1/people/7/attributes',
+        '/api/v1/people/7/contact-state', '/api/v1/people/7/profile',
+      ]);
+    } finally { release(); observer.disconnect(); controller.destroy(); }
   });
 
   it('adds an address from non-street components without inventing a street or original value', async () => {

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-13"
+last_edited: "2026-12-15"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -502,6 +502,11 @@ birthday**, and **More fields**. Once a phone, email, or address kind is
 filled, it moves into **More fields**. After you fill in a birthday, open
 **Date** in **More fields** to edit dates. Removing a value asks for
 confirmation and keeps the row visible until the save succeeds.
+
+When you add or edit a postal address, msgvault checks for possible duplicates
+on that profile locally and shows the saved address and its source. The hint
+never merges addresses or blocks saving. A match doesn't confirm that mail
+can reach the address or that the person lives there.
 
 **More actions** in the person header holds **Rename…**, **Keep this profile
 updated**, **Publish to address book…**, **History**, and **Delete…**. **Keep
