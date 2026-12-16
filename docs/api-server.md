@@ -2214,9 +2214,8 @@ Owners can use `GET /api/v1/people/changes` or the MCP tool
 The endpoint requires API schema 5.126.0 or later.
 
 - Omit `cursor` or send it empty to replay the journal in commit order. The
-  migration ensures each existing person has one `created` row. If someone
-  edits a profile during the upgrade, its `created` row can follow an
-  `updated` row. One person can appear several times on the same page.
+  migration ensures each existing person has one `created` row. One person
+  can appear several times on the same page.
 - To follow only future changes, send `start=now` and omit `cursor` entirely.
   The empty page gives you a cursor at the latest committed person change.
   The server returns `400 invalid_start` if you use another `start` value
