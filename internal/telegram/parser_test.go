@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -79,7 +80,9 @@ func TestExportReaderLegacyTextArrayAndRawPayload(t *testing.T) {
 	require.NoError(t, reader.Chats(t.Context(), func(chat *Chat) error {
 		require.Len(t, chat.Messages, 1)
 		assert.Equal(t, "see example today", chat.Messages[0].Text)
-		assert.Equal(t, []byte(raw), chat.Messages[0].RawPayload)
+		if !bytes.Equal([]byte(raw), chat.Messages[0].RawPayload) {
+			t.Errorf("RawPayload = %q, want %q", chat.Messages[0].RawPayload, raw)
+		}
 		assert.Equal(t, exportRawFormat, chat.Messages[0].RawFormat)
 		return nil
 	}))
