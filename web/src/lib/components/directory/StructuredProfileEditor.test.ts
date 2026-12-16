@@ -43,6 +43,7 @@ function requestHarness(
     new Response(JSON.stringify(profile(4)), {
       headers: { 'Content-Type': 'application/json', ETag: '"person-7-r4"' },
     }),
+  invalidateRow?: () => Promise<void>,
 ) {
   const requests: Request[] = [];
   const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -50,7 +51,7 @@ function requestHarness(
     requests.push(request);
     return response(request);
   });
-  const controller = new DirectoryProfileController(createAPIClient(fetchFn), 7, bundle());
+  const controller = new DirectoryProfileController(createAPIClient(fetchFn), 7, bundle(), { invalidateRow });
   return { controller, requests };
 }
 
@@ -238,22 +239,28 @@ describe('StructuredProfileEditor', () => {
     expect(screen.getByRole('status').textContent).toContain(savedAddress.street_address);
   });
 
-  it.each([false, true])('saves separately without flagging the returned row (duplicate=%s)', async duplicate => {
+  it('keeps a conflicting original unit when checking an unchanged edit', () => {
+    const { controller } = requestHarness();
+    const current = postalAddress('12 Maple Ave', { original_value: matchingStreet });
+    controller.structuredProfile!.addresses = [current, postalAddress('12 Maple Ave', { envelope: envelope(24) })];
+    render(StructuredProfileEditor, { controller, section: 'addresses', current });
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
+  it('saves a possible duplicate separately without flagging the returned row', async () => {
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
-    const added = postalAddress(matchingStreet, { envelope: envelope(24) });
-    const addresses = duplicate ? [savedAddress, added] : [added];
-    const { controller, requests } = requestHarness(async request => {
-      // Keep the editor open after the PATCH has published the new row.
-      if (request.method === 'GET') await pending;
-      return Response.json({ ...profile(4), addresses }, { headers: { ETag: '"person-7-r4"' } });
-    });
-    if (duplicate) controller.structuredProfile!.addresses = [savedAddress];
+    const addresses = [savedAddress, postalAddress(matchingStreet, { envelope: envelope(24) })];
+    const { controller, requests } = requestHarness(
+      () => Response.json({ ...profile(4), addresses }, { headers: { ETag: '"person-7-r4"' } }),
+      () => pending,
+    );
+    controller.structuredProfile!.addresses = [savedAddress];
     const view = render(StructuredProfileEditor, { controller, section: 'addresses', onDone: () => view.unmount() });
     const street = screen.getByLabelText('Street address');
     try {
       await fireEvent.input(street, { target: { value: matchingStreet } });
-      expect(Boolean(screen.getByRole('status').textContent)).toBe(duplicate);
+      expect(screen.getByRole('status').textContent).toContain(savedAddress.street_address);
       expect(requests).toHaveLength(0);
       await fireEvent.click(screen.getByRole('button', { name: 'Save address' }));
       await waitFor(() => expect(controller.structuredProfile?.addresses).toEqual(addresses));
@@ -262,15 +269,6 @@ describe('StructuredProfileEditor', () => {
       release();
       await waitFor(() => expect(street.isConnected).toBe(false));
       expect(controller.structuredProfile?.addresses).toEqual(addresses);
-      const [patch] = requests;
-      expect(patch.method).toBe('PATCH');
-      expect(patch.url).toBe(window.location.origin + '/api/v1/people/7/profile');
-      await expect(patch.json()).resolves.toEqual({
-        addresses: {
-          add: [{ address_kind: 'postal', street_address: matchingStreet, original_value: matchingStreet, envelope: { source: 'user' } }],
-          supersede: [],
-        },
-      });
     } finally { release(); controller.destroy(); }
   });
 

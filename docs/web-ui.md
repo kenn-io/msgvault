@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-16"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -503,17 +503,13 @@ filled, it moves into **More fields**. After you fill in a birthday, open
 **Date** in **More fields** to edit dates. Removing a value asks for
 confirmation and keeps the row visible until the save succeeds.
 
-When you add or edit a postal address, msgvault checks for possible duplicates
-on that profile locally and shows the saved address and its source. The check
-recognizes common English street suffixes and unit labels, so `12 Maple Ave,
-Apt 4` can match `12 Maple Avenue, Unit 4`. Both entries need a street address.
-Reentering the same full address on one line can also trigger the hint.
-A missing or different unit, conflicting text, or a difference such as `CA`
-versus `California` can prevent a match. If matching entries have different
-country codes and your entry has no code, msgvault skips the hint.
-
-The hint never merges addresses or blocks saving. A match doesn't confirm
-that mail can reach the address or that the person lives there.
+When you add or edit a postal address, msgvault checks that profile locally
+and shows a possible match and its source. It recognizes Ave, St, Rd, Blvd,
+Dr, Ln and Ct, so `12 Maple Ave, Apt 4` can match `12 Maple Avenue, Unit 4`.
+A missing or different unit, ambiguous country, conflicting text or other
+differences such as `CA` versus `California` can prevent a match. The hint
+never merges addresses or blocks saving. It doesn't confirm that mail can
+reach the address or that the person lives there.
 
 **More actions** in the person header holds **Rename…**, **Keep this profile
 updated**, **Publish to address book…**, **History**, and **Delete…**. **Keep

@@ -29,71 +29,64 @@ function tokens(value?: string): string[] {
     .filter(Boolean);
 }
 
-function takeUnit(words: string[], start: number): string {
-  const size = words[start + 1] === '#' ? 3 : 2;
-  const value = words[start + size - 1];
-  if (!value || unitWords.has(value)) return '';
-  words.splice(start, size);
-  return value;
-}
-
-function expandSuffix(words: string[], length = words.length) {
-  const suffix = suffixes.get(words[length - 1]);
-  if (suffix) words[length - 1] = suffix;
-}
-
-// An alternate line may restate the street, unit, or full address. Check the
-// identifier beside its designator, even if it also occurs as a house number.
-function corroborates(text: string, street: string[], unit: string, place: string[], descriptive = false): boolean {
-  const words = tokens(text);
-  const start = words.findIndex(word => unitWords.has(word));
-  if (start >= 0) {
-    if (!unit || takeUnit(words, start) !== unit) return false;
-    if (!words.length) return true;
-  } else if (descriptive && !words.some(word => /\p{N}/u.test(word))) {
-    return true; // Descriptive labels such as "Home".
+// Keep the street/locality boundary even when both are in the street field.
+function addressLine(text = '') {
+  const parts: string[] = [];
+  let unit = '';
+  for (const segment of text.split(/[,;、]/)) {
+    const words = tokens(segment);
+    const start = words.findIndex(word => unitWords.has(word));
+    if (start >= 0) {
+      const size = words[start + 1] === '#' ? 3 : 2;
+      const value = words[start + size - 1];
+      if (unit || !value || unitWords.has(value)) return;
+      unit = value;
+      words.splice(start, size);
+      if (words.some(word => unitWords.has(word))) return;
+    }
+    if (!words.length) continue;
+    const suffix = suffixes.get(words[words.length - 1]);
+    if (!parts.length && suffix) words[words.length - 1] = suffix;
+    parts.push(words.join(' '));
   }
-  expandSuffix(words, street.length);
-  const line = words.join(' ');
-  return line === street.join(' ') || line === [...street, ...place].join(' ');
+  return { line: parts.join(', '), unit };
 }
 
 function postalKey(address: PersonAddressInputRequest): string | undefined {
   if (address.address_kind !== 'postal') return;
   const components = postalComponents(address);
-  const [box, extended, street, ...place] = components.map(tokens);
+  const [box, extended, street, ...place] = components;
+  const parsed = addressLine(street);
+  if (!parsed || !/[\p{L}\p{N}]/u.test(parsed.line)) return;
+  const extra = addressLine(extended);
+  if (!extra || (extra.unit && (parsed.unit || extra.line))) return;
+  const unit = parsed.unit || extra.unit;
+  const location = place.map(value => tokens(value).join(' '));
 
-  // Identify a single unit in the street or occupying the entire extended field.
-  const streetUnit = street.findIndex(word => unitWords.has(word));
-  const extendedUnit = extended.findIndex(word => unitWords.has(word));
-  let unit = '';
-  if (streetUnit >= 0) {
-    unit = takeUnit(street, streetUnit);
-    if (!unit || extendedUnit >= 0 || street.some(word => unitWords.has(word))) return;
-  } else if (extendedUnit >= 0) {
-    unit = takeUnit(extended, extendedUnit);
-    if (!unit || extended.length) return;
-  }
-  if (!street.some(word => /[\p{L}\p{N}]/u.test(word))) return;
-
-  // When a locality follows the unit, compare the whole line without
-  // expanding abbreviations. All other address checks still apply.
-  const wholeLine = streetUnit >= 0 && street.length !== streetUnit;
-  if (!wholeLine) expandSuffix(street);
-
-  const location = place.flat();
-  if (address.label && !corroborates(address.label, street, unit, location, true)) return;
-  if (address.free_text && !corroborates(address.free_text, street, unit, location)) return;
-
-  // The editor copies the street. The store defaults to seven positional fields.
+  // The editor copies the street. The store joins seven fields, which may
+  // also appear with vCard TEXT escaping in a structured ADR.
   const original = address.original_value;
-  if (original && original !== address.street_address && original !== components.join(';')) {
-    if (original.includes(';') || !corroborates(original, street, unit, location)) return;
+  const evidence = [address.free_text];
+  if (original && original !== street && original !== components.join(';')) {
+    if (original.includes(';')) {
+      const adr = components.map(value => value?.replace(/[\\,;]/g, '\\$&').replace(/\n/g, '\\n'));
+      if (original !== adr.join(';')) return;
+    } else evidence.push(original);
+  }
+
+  // Even digit-free labels can carry a unit, such as "Flat B".
+  if (address.label && !/^(home|work)$/i.test(address.label.trim())) evidence.push(address.label);
+  for (const text of evidence) {
+    if (!text?.trim()) continue;
+    const other = addressLine(text);
+    if (!other || (other.unit && other.unit !== unit)) return;
+    if (!other.line && other.unit) continue;
+    if (other.line !== parsed.line && other.line !== [parsed.line, ...location].filter(Boolean).join(', ')) return;
   }
 
   // vCard extended components are positional, including empty slots and escapes.
   return JSON.stringify([
-    box, extended, wholeLine ? foldText(address.street_address) : street, unit, ...place,
+    tokens(box), extra.unit ? [] : tokens(extended), parsed.line, unit, ...location,
     foldText(address.extended_components).trim().replace(/\s+/g, ' '),
   ]);
 }

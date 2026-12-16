@@ -107,10 +107,18 @@
   let formElement = $state<HTMLFormElement>();
   const duplicateOf = $derived.by(() => {
     if (submitting) return undefined;
-    const draft = patch().addresses?.add?.[0];
-    return draft
-      ? findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id)
-      : undefined;
+    const built = patch().addresses?.add?.[0];
+    if (!built) return undefined;
+    // patch() overwrites original_value with the street. When the street is
+    // unchanged, compare with the saved original_value so a conflicting unit
+    // that lives only there still vetoes the match. The payload is unchanged.
+    const draft =
+      currentAddress &&
+      streetAddress.trim() === (currentAddress.street_address ?? '').trim() &&
+      currentAddress.original_value.trim()
+        ? { ...built, original_value: currentAddress.original_value }
+        : built;
+    return findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id);
   });
   const duplicateHint = $derived(
     duplicateOf
