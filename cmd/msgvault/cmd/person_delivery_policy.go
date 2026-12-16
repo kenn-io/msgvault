@@ -3,7 +3,9 @@ package cmd
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
+	"strconv"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -35,10 +37,10 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			sourceSet, domainSet := cmd.Flags().Changed("source-id"), cmd.Flags().Changed("domain")
 			if sourceSet || domainSet {
 				if sourceSet && domainSet || sourceSet && sourceID <= 0 || domainSet && domain == "" {
-					return fmt.Errorf("give one positive --source-id or one nonempty --domain")
+					return errors.New("give one positive --source-id or one nonempty --domain")
 				}
 				if cmd.Flags().Changed("endpoint") || cmd.Flags().Changed("person-all-routes") {
-					return fmt.Errorf("--endpoint and --person-all-routes require a person UID")
+					return errors.New("--endpoint and --person-all-routes require a person UID")
 				}
 				n--
 			}
@@ -86,11 +88,11 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 				stored = string(*state.StoredPolicy)
 			}
 			source := map[string]string{
-				"system_default": "Default",
-				"person_default": "Person",
-				"contact_method": "Address",
-				"source":         "Account",
-				"domain":         "Domain",
+				"system_default":          "Default",
+				"person_default":          "Person",
+				"contact_method":          "Address",
+				store.DeliveryScopeSource: "Account",
+				"domain":                  "Domain",
 			}[state.InheritanceSource]
 			if source == "" {
 				source = state.InheritanceSource
@@ -99,7 +101,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			targetHeader, target := "PERSON UID\tENDPOINT", textutil.SanitizeTerminal(state.PersonUID)+"\t"+textutil.SanitizeTerminal(state.Endpoint)
 			switch {
 			case state.SourceID != 0:
-				targetHeader, target = "SOURCE", fmt.Sprint(state.SourceID)
+				targetHeader, target = "SOURCE", strconv.FormatInt(state.SourceID, 10)
 			case state.PersonUID == "" && state.Domain != "":
 				targetHeader, target = "DOMAIN", textutil.SanitizeTerminal(state.Domain)
 			}
@@ -133,7 +135,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 		},
 	}
 	command.Flags().Int64Var(&sourceID, "source-id", 0, "One source account ID")
-	command.Flags().StringVar(&domain, "domain", "", "Exact lowercase ASCII email domain (list each subdomain separately)")
+	command.Flags().StringVar(&domain, "domain", "", "Exact lowercase ASCII domain for saved email admission only (list each subdomain separately). msgvault has no email sender.")
 	command.Flags().StringVar(&endpoint, "endpoint", "", "Saved email address; omit for the person default")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	if operation != "read" {

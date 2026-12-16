@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 type deliveryPolicyTestStore struct {
@@ -101,12 +102,17 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 			SourceID: q.SourceID, Domain: q.Domain, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Reason: "allow",
 		})
 		require.Equal(http.StatusOK, res.Code, res.Body.String())
+		assert.NotContains(res.Body.String(), `"person_uid"`)
 		var changed store.DeliveryPolicyReceipt
 		require.NoError(json.Unmarshal(res.Body.Bytes(), &changed))
 		require.NotNil(changed.Audit)
 		assert.Equal("owner", changed.Audit.Actor)
 		res = post("/api/v1/people/delivery-policy/read", q)
 		require.Equal(http.StatusOK, res.Code)
+		var wire generated.DeliveryPolicyState
+		require.NoError(json.Unmarshal(res.Body.Bytes(), &wire))
+		require.NoError(wire.Validate())
+		assert.Nil(wire.PersonUID)
 		var got store.DeliveryPolicyState
 		require.NoError(json.Unmarshal(res.Body.Bytes(), &got))
 		assert.Equal(changed.After, got)

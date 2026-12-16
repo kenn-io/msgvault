@@ -43,7 +43,7 @@ type DeliveryPolicyQuery struct {
 type DeliveryPolicyState struct {
 	SourceID          int64           `json:"source_id,omitempty,omitzero"`
 	Domain            string          `json:"domain,omitempty"`
-	PersonUID         string          `json:"person_uid"`
+	PersonUID         string          `json:"person_uid,omitempty"`
 	PersonID          int64           `json:"-"`
 	Revision          int64           `json:"revision"`
 	StoredPolicy      *DeliveryPolicy `json:"stored_policy,omitempty"`
@@ -224,6 +224,9 @@ func (s *Store) WithDeliveryAdmissionContext(ctx context.Context, sourceID int64
 				if err != nil && !errors.Is(err, ErrDeliveryPersonUnknown) && !errors.Is(err, ErrDeliveryPolicyInvalid) {
 					return nil, nil, err
 				}
+			} else {
+				// Malformed recipients are still subject to the account veto.
+				state = cache.sourceVeto(recipient)
 			}
 			if state == nil {
 				state = &DeliveryPolicyState{PersonUID: recipient.PersonUID, Endpoint: recipient.Endpoint, EffectivePolicy: DeliveryDraftOnly, Reason: "unresolved_recipient"}
@@ -262,7 +265,7 @@ func (s *Store) admitDelivery(ctx context.Context, sourceID int64, attempt func(
 		var source *DeliveryPolicyState
 		err := ErrSourceNotFound
 		if sourceID > 0 {
-			source, err = deliveryScopeStateTx(ctx, tx, DeliveryPolicyQuery{SourceID: sourceID})
+			source, err = deliveryScopeTx(ctx, tx, DeliveryPolicyQuery{SourceID: sourceID})
 		}
 		if errors.Is(err, ErrSourceNotFound) {
 			source = &DeliveryPolicyState{SourceID: sourceID, Reason: "unknown_source", EffectivePolicy: DeliveryDraftOnly}
@@ -324,22 +327,38 @@ type deliveryHolder struct {
 
 type deliveryHolderCache struct {
 	source  *DeliveryPolicyState
-	domains map[string]DeliveryPolicy
+	domains map[string]*DeliveryPolicyState
 	plain   map[string][]deliveryHolder
 	spelled map[string]map[string][]deliveryHolder
 }
 
 func newDeliveryHolderCache() *deliveryHolderCache {
 	return &deliveryHolderCache{
-		domains: map[string]DeliveryPolicy{},
+		domains: map[string]*DeliveryPolicyState{},
 		plain:   map[string][]deliveryHolder{},
 		spelled: map[string]map[string][]deliveryHolder{},
 	}
 }
 
+func (cache *deliveryHolderCache) sourceVeto(q DeliveryPolicyQuery) *DeliveryPolicyState {
+	if source := cache.source; source != nil {
+		switch source.Reason {
+		case "source_off", "source_retired", "unknown_source":
+			return &DeliveryPolicyState{
+				SourceID: source.SourceID, PersonUID: q.PersonUID, Endpoint: q.Endpoint,
+				EffectivePolicy: DeliveryDraftOnly, InheritanceSource: DeliveryScopeSource, Reason: source.Reason,
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQuery, lock, approving bool, cache *deliveryHolderCache) (*DeliveryPolicyState, string, error) {
 	if cache == nil {
 		cache = newDeliveryHolderCache()
+	}
+	if veto := cache.sourceVeto(q); veto != nil {
+		return veto, "", nil
 	}
 	state := &DeliveryPolicyState{
 		PersonUID: q.PersonUID, Endpoint: q.Endpoint,
@@ -358,11 +377,6 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 	}
 	if source := cache.source; source != nil {
 		state.SourceID = source.SourceID
-		switch source.Reason {
-		case "source_off", "source_retired", "unknown_source":
-			state.InheritanceSource, state.Reason = "source", source.Reason
-			return state, "", nil
-		}
 	}
 	var override, stored DeliveryPolicy
 	var hasOverride, hasDefault bool
@@ -404,17 +418,11 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 		if err := cache.inheritPolicyTx(ctx, tx, state); err != nil {
 			return nil, "", err
 		}
-	}
-	if state.EffectivePolicy == DeliverySendAllowed {
-		switch state.InheritanceSource {
-		case "person_default":
-			state.Reason = "explicit_person_default"
-		case "domain":
-			state.Reason = "explicit_domain_default"
-		case "source":
-			state.Reason = "explicit_source_default"
-		default:
+	} else if state.EffectivePolicy == DeliverySendAllowed {
+		if hasOverride {
 			state.Reason = "explicit_approval"
+		} else {
+			state.Reason = "explicit_person_default"
 		}
 	}
 	if q.Endpoint == "" {
@@ -574,7 +582,7 @@ func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, 
 		return nil, err
 	}
 	if (q.PersonUID == "" && w.ScopeAcknowledgement != "") ||
-		(!reset && w.Policy != DeliveryDraftOnly && w.Policy != DeliverySendAllowed && !(q.SourceID > 0 && w.Policy == DeliveryOff)) ||
+		(!reset && !q.acceptsPolicy(w.Policy)) ||
 		(reset && w.Policy != "") ||
 		w.ExpectedRevision < 1 || !deliveryStringValid(w.Actor) || !deliveryStringValid(w.Reason) {
 		return nil, ErrDeliveryPolicyInvalid
@@ -721,16 +729,11 @@ func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx,
 	}
 	seen := make(map[string]struct{})
 	var restricted []string
-	var wideDraftOnly bool
 	for rows.Next() {
 		var mailbox string
 		if err := rows.Scan(&mailbox); err != nil {
 			_ = rows.Close()
 			return nil, err
-		}
-		if mailbox == "" {
-			wideDraftOnly = true
-			continue
 		}
 		if _, ok := seen[mailbox]; !ok {
 			seen[mailbox] = struct{}{}
@@ -740,7 +743,8 @@ func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx,
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	if wideDraftOnly {
+	// Keep the empty mailbox for the survivor's person-wide restriction.
+	if _, wideDraftOnly := seen[""]; wideDraftOnly {
 		// Materialize an explicit person-wide draft_only restriction onto each
 		// active saved email address of the absorbed person so merging cannot
 		// reactivate a survivor's earlier approval for an overlapping address.

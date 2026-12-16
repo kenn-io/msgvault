@@ -11,6 +11,13 @@ import (
 	"go.kenn.io/msgvault/internal/personfacts"
 )
 
+// DeliveryScopeSource identifies an account rule in an admission decision.
+const DeliveryScopeSource = "source"
+
+func (q DeliveryPolicyQuery) acceptsPolicy(policy DeliveryPolicy) bool {
+	return policy == DeliveryDraftOnly || policy == DeliverySendAllowed || (q.SourceID > 0 && policy == DeliveryOff)
+}
+
 func (q DeliveryPolicyQuery) scope() string {
 	if q.SourceID != 0 {
 		return "source:" + strconv.FormatInt(q.SourceID, 10)
@@ -42,15 +49,26 @@ func deliveryScopePolicyTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQu
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return policy, err
+	if err != nil {
+		return "", err
+	}
+	if !q.acceptsPolicy(policy) {
+		return "", errors.New("invalid stored delivery scope policy")
+	}
+	return policy, nil
+}
+
+func (state *DeliveryPolicyState) inheritScope(scope *DeliveryPolicyState) {
+	if scope != nil && scope.StoredPolicy != nil {
+		state.Domain, state.EffectivePolicy = scope.Domain, scope.EffectivePolicy
+		state.InheritanceSource, state.Reason = scope.InheritanceSource, scope.Reason
+	}
 }
 
 // inheritPolicyTx applies the account fallback first, then replaces it
 // only for email recipients with an explicit rule on the exact host.
 func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *loggedTx, state *DeliveryPolicyState) error {
-	if cache.source != nil && cache.source.StoredPolicy != nil {
-		state.EffectivePolicy, state.InheritanceSource = cache.source.EffectivePolicy, "source"
-	}
+	state.inheritScope(cache.source)
 	if state.Endpoint == "" {
 		return nil
 	}
@@ -58,23 +76,32 @@ func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *logge
 	if err != nil {
 		return nil //nolint:nilerr // A valid mailbox need not have a DNS host.
 	}
-	policy, ok := cache.domains[domain]
-	if !ok {
-		policy, err = deliveryScopePolicyTx(ctx, tx, DeliveryPolicyQuery{Domain: domain})
+	rule := cache.domains[domain]
+	if rule == nil {
+		rule, err = deliveryScopeTx(ctx, tx, DeliveryPolicyQuery{Domain: domain})
 		if err != nil {
 			return err
 		}
-		cache.domains[domain] = policy
+		cache.domains[domain] = rule
 	}
-	if policy != "" {
-		state.Domain, state.EffectivePolicy, state.InheritanceSource = domain, policy, "domain"
-	}
+	state.inheritScope(rule)
 	return nil
 }
 
 // Scope revisions live in the retained audit log so clears and source ID
 // reuse cannot make an old expected_revision valid again.
 func deliveryScopeStateTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQuery) (*DeliveryPolicyState, error) {
+	state, err := deliveryScopeTx(ctx, tx, q)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),1) FROM delivery_policy_audit WHERE person_uid='' AND scope=?`, q.scope()).Scan(&state.Revision); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func deliveryScopeTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQuery) (*DeliveryPolicyState, error) {
 	state := &DeliveryPolicyState{SourceID: q.SourceID, Domain: q.Domain}
 	var retired bool
 	if q.SourceID != 0 {
@@ -84,34 +111,35 @@ func deliveryScopeStateTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQue
 		}
 		retired = settings.MergedIntoSourceID != 0
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(revision),1) FROM delivery_policy_audit WHERE person_uid='' AND scope=?`, q.scope()).Scan(&state.Revision); err != nil {
-		return nil, err
-	}
 	policy, err := deliveryScopePolicyTx(ctx, tx, q)
 	if err != nil {
 		return nil, err
 	}
 	state.setScopePolicy(policy)
 	if retired {
-		state.InheritanceSource, state.EffectivePolicy, state.Reason = "source", DeliveryDraftOnly, "source_retired"
+		state.InheritanceSource, state.EffectivePolicy, state.Reason = DeliveryScopeSource, DeliveryDraftOnly, "source_retired"
 	}
 	return state, nil
 }
 
 func (state *DeliveryPolicyState) setScopePolicy(policy DeliveryPolicy) {
-	state.StoredPolicy = nil
-	state.EffectivePolicy, state.InheritanceSource, state.Reason = DeliveryDraftOnly, "system_default", "draft_required"
-	if policy != "" {
-		state.StoredPolicy = &policy
-		state.InheritanceSource = "domain"
-		if state.SourceID != 0 {
-			state.InheritanceSource = "source"
-		}
-		if policy == DeliverySendAllowed {
-			state.EffectivePolicy, state.Reason = policy, "explicit_"+state.InheritanceSource+"_default"
-		} else if policy == DeliveryOff {
-			state.Reason = "source_off"
-		}
+	if policy == "" {
+		state.StoredPolicy = nil
+		state.EffectivePolicy, state.InheritanceSource, state.Reason = DeliveryDraftOnly, "system_default", "draft_required"
+		return
+	}
+	state.StoredPolicy = &policy
+	state.InheritanceSource = "domain"
+	if state.SourceID != 0 {
+		state.InheritanceSource = DeliveryScopeSource
+	}
+	switch policy {
+	case DeliverySendAllowed:
+		state.EffectivePolicy, state.Reason = policy, "explicit_"+state.InheritanceSource+"_default"
+	case DeliveryOff:
+		state.EffectivePolicy, state.Reason = DeliveryDraftOnly, "source_off"
+	case DeliveryDraftOnly:
+		state.EffectivePolicy, state.Reason = DeliveryDraftOnly, "draft_required"
 	}
 }
 

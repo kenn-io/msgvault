@@ -81,7 +81,9 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			var gotBody map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotPath = r.URL.Path
-				assert.NoError(json.NewDecoder(r.Body).Decode(&gotBody))
+				decoder := json.NewDecoder(r.Body)
+				decoder.UseNumber()
+				assert.NoError(decoder.Decode(&gotBody))
 				w.Header().Set("Content-Type", "application/json")
 				assert.NoError(json.NewEncoder(w).Encode(tc.response))
 			}))
@@ -116,7 +118,7 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 					assert.Equal("example.test", gotBody["domain"])
 					assert.Equal("send_allowed", gotBody["policy"])
 				} else {
-					assert.Equal(float64(42), gotBody["source_id"])
+					assert.Equal(json.Number("42"), gotBody["source_id"])
 				}
 			default:
 				if tc.op == "set" {

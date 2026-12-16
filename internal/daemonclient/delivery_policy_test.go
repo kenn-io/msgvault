@@ -110,6 +110,6 @@ func TestDeliveryPolicyClientScopes(t *testing.T) {
 	}
 	_, err = client.GetDeliveryPolicy(t.Context(), store.DeliveryPolicyQuery{SourceID: 99})
 	require.Error(t, err)
-	assert.EqualError(t, SafeMCPError(err), "daemon request failed (404, unknown_source)")
-	assert.EqualError(t, SafeMCPError(&APIError{Status: http.StatusBadRequest, Code: "source_retired"}), "daemon request failed (400, source_retired)")
+	require.EqualError(t, SafeMCPError(err), "daemon request failed (404, unknown_source)")
+	require.EqualError(t, SafeMCPError(&APIError{Status: http.StatusBadRequest, Code: "source_retired"}), "daemon request failed (400, source_retired)")
 }

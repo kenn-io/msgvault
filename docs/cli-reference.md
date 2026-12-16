@@ -5229,8 +5229,9 @@ Otherwise the first explicit rule wins, in this order.
    including `www`.
 4. One source account, selected by `--source-id`. The default is `draft_only`.
 
-An email address must still be saved, declared and bound to one person.
-A stale approval blocks sending even when a broader rule allows it.
+Domain rules apply only at admission, when msgvault checks a saved email
+address declared for exactly one person. Unsaved addresses and stale
+approvals still block sending. msgvault has no email sender.
 [Direct Beeper chats](#message-send) use only the person and account rules
 and still require the provider grant. Clearing a rule restores inheritance.
 Use `--json` to see the before and after states and the audit receipt for a change.

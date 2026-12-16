@@ -7,7 +7,7 @@ export interface DeliveryPolicyState {
   effective_policy: string;
   endpoint?: string;
   inheritance_source: string;
-  person_uid: string;
+  person_uid?: string;
   reason: string;
   revision: number;
   source_id?: number;

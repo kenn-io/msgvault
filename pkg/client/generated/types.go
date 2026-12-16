@@ -4000,7 +4000,7 @@ type DeliveryPolicyState struct {
 	EffectivePolicy   string  `json:"effective_policy" validate:"required"`
 	Endpoint          *string `json:"endpoint,omitzero"`
 	InheritanceSource string  `json:"inheritance_source" validate:"required"`
-	PersonUID         string  `json:"person_uid" validate:"required"`
+	PersonUID         *string `json:"person_uid,omitzero"`
 	Reason            string  `json:"reason" validate:"required"`
 	Revision          int64   `json:"revision"`
 	SourceID          *int64  `json:"source_id,omitempty"`

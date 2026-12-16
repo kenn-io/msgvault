@@ -495,6 +495,47 @@ func TestDeliveryPolicyScopeValidation(t *testing.T) {
 	assert.Equal(t, "unknown_source", store.DeliveryErrorCode(err))
 }
 
+func TestDeliveryAdmissionInvalidStoredScopes(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy string
+		source       bool
+	}{
+		{"unknown account rule", "unknown", true},
+		{"empty account rule", "", true},
+		{"unknown domain rule", "unknown", false},
+		{"empty domain rule", "", false},
+		{"account-only rule on domain", "off", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSourceContext(ctx, "imap", "sender@example.test")
+			require.NoError(t, err)
+			p, _ := addDeliveryTestPerson(t, st, "Peer", "peer@example.test")
+			account := store.DeliveryPolicyQuery{SourceID: source.ID}
+			scope := account
+			if tc.source {
+				setPersonDeliveryDefault(t, st, p, store.DeliverySendAllowed)
+				_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO delivery_source_policies(source_id,policy) VALUES (?,?)`), source.ID, tc.policy)
+			} else {
+				setDeliveryRule(t, st, account, store.DeliverySendAllowed)
+				scope = store.DeliveryPolicyQuery{Domain: "example.test"}
+				_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO delivery_domain_policies(domain,policy) VALUES (?,?)`), scope.Domain, tc.policy)
+			}
+			require.NoError(t, err)
+			_, err = st.GetDeliveryPolicyContext(ctx, scope)
+			require.Error(t, err)
+			recipients := []store.DeliveryPolicyQuery{{PersonUID: p.VCardUID, Endpoint: "peer@example.test"}}
+			_, err = st.WithDeliveryAdmissionContext(ctx, source.ID, recipients, func(context.Context) error {
+				assert.Fail(t, "send attempted")
+				return nil
+			})
+			require.Error(t, err)
+			assert.Equal(t, "admission_unavailable", store.DeliveryErrorCode(err))
+		})
+	}
+}
+
 func TestDeliveryAdmissionDecisionsInRecipientOrder(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
@@ -538,6 +579,30 @@ func TestDeliveryAdmissionDecisionsInRecipientOrder(t *testing.T) {
 		require.Error(t, err)
 		require.Len(t, states, 1)
 		assert.Equal(t, "unknown_source", states[0].Reason)
+	}
+
+	setDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: source.ID}, store.DeliveryOff)
+	recipients = []store.DeliveryPolicyQuery{
+		{PersonUID: "missing", Endpoint: "peer@example.test"},
+		{PersonUID: p.VCardUID, Endpoint: "malformed"},
+		{}, {SourceID: source.ID + 1},
+		{PersonUID: p.VCardUID, Endpoint: "peer@example.test"},
+	}
+	states, err := st.WithDeliveryAdmissionContext(ctx, source.ID, recipients, func(context.Context) error {
+		assert.Fail(t, "send attempted")
+		return nil
+	})
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, "source_off", denied.Reason)
+	assert.Equal(t, states, denied.Policies)
+	require.Len(t, states, len(recipients))
+	for i, state := range states {
+		assert.Equal(t, recipients[i].PersonUID, state.PersonUID)
+		assert.Equal(t, recipients[i].Endpoint, state.Endpoint)
+		assert.Equal(t, source.ID, state.SourceID)
+		assert.Equal(t, "source", state.InheritanceSource)
+		assert.Equal(t, "source_off", state.Reason)
+		assert.Equal(t, store.DeliveryDraftOnly, state.EffectivePolicy)
 	}
 }
 

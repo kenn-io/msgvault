@@ -4249,7 +4249,6 @@ components:
         stored_policy:
           type: string
       required:
-        - person_uid
         - revision
         - effective_policy
         - inheritance_source

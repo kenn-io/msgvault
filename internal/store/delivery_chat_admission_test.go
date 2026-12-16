@@ -112,6 +112,40 @@ func TestChatDeliveryAdmission(t *testing.T) {
 	}
 }
 
+func TestChatDeliveryAdmissionPreservesMergedPersonRestriction(t *testing.T) {
+	const chat = "!merged:example.test"
+	ctx := t.Context()
+	st := storetest.New(t).Store
+	survivor, _ := addDeliveryTestPerson(t, st, "Survivor", "")
+	absorbed, peer := messagingPerson(t, st, "absorbed")
+	sourceID, _ := messagingConversation(t, st, "account", chat, "direct_chat", peer)
+	setDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
+	setPersonDeliveryDefault(t, st, absorbed, store.DeliveryDraftOnly)
+	_, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "merge-chat-restriction", Actor: "owner",
+	})
+	require.NoError(t, err)
+
+	states, err := st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, func(context.Context) error {
+		assert.Fail(t, "send attempted")
+		return nil
+	})
+	require.Error(t, err)
+	require.Len(t, states, 1)
+	state := states[0]
+	assert.Equal(t, survivor.VCardUID, state.PersonUID)
+	assert.Equal(t, "person_default", state.InheritanceSource)
+	assert.Equal(t, new(store.DeliveryDraftOnly), state.StoredPolicy)
+	assert.Equal(t, store.DeliveryDraftOnly, state.EffectivePolicy)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM delivery_policy_audit
+		WHERE person_uid=? AND scope=? AND revision=? AND reason='person_merged' AND after_policy='draft_only'`),
+		survivor.VCardUID, store.DeliveryPersonAllRoutes, state.Revision).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)
