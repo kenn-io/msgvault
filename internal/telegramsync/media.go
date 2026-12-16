@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telegram"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // mediaFetcher downloads the media of messages that a history page stored.
@@ -28,55 +30,28 @@ type mediaFetcher struct {
 	summary  *SyncSummary
 }
 
+type mediaItem struct {
+	msg *tg.Message
+	pm  *telegram.PendingMedia
+}
+
 func newMediaFetcher(api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions, summary *SyncSummary) *mediaFetcher {
 	return &mediaFetcher{api: api, st: st, sourceID: sourceID, dir: opts.AttachmentsDir, policy: opts.MediaPolicy,
 		noMedia: opts.NoMedia || opts.AttachmentsDir == "", summary: summary}
 }
 
-func (f *mediaFetcher) maxBytes() int64 {
-	if f.policy.MaxBytes > 0 {
-		return f.policy.MaxBytes
+func (f *mediaFetcher) wants(pm *telegram.PendingMedia) bool {
+	if f.policy.DisabledReason != "" {
+		pm.State, pm.SkipReason = attachmentpolicy.StateSkipped, f.policy.DisabledReason
+		return false
 	}
-	return attachmentpolicy.DefaultChatMaxBytes
+	return !f.noMedia
 }
 
-func (f *mediaFetcher) archived(ctx context.Context, peer string, messages []*tg.Message) ([]string, map[string]int64, error) {
-	keys := make([]string, 0, len(messages))
-	for _, msg := range messages {
-		keys = append(keys, peer+":"+strconv.Itoa(msg.ID))
-	}
-	ids, err := f.st.MessageExistsBatchContext(ctx, f.sourceID, keys)
-	return keys, ids, storageError(err)
-}
-
-func (f *mediaFetcher) unarchived(ctx context.Context, peer string, messages []*tg.Message) ([]*tg.Message, error) {
-	if f.noMedia || len(messages) == 0 {
-		return nil, nil
-	}
-	keys, ids, err := f.archived(ctx, peer, messages)
-	if err != nil {
-		return nil, err
-	}
-	var out []*tg.Message
-	for i, msg := range messages {
-		if _, ok := ids[keys[i]]; !ok {
-			out = append(out, msg)
-		}
-	}
-	return out, nil
-}
-
-func (f *mediaFetcher) page(ctx context.Context, peer string, messages []*tg.Message) error {
-	if len(messages) == 0 {
-		return nil
-	}
-	keys, ids, err := f.archived(ctx, peer, messages)
-	if err != nil {
-		return err
-	}
-	for i, msg := range messages {
-		if id, ok := ids[keys[i]]; ok {
-			if err := f.message(ctx, id, msg); err != nil {
+func (f *mediaFetcher) page(ctx context.Context, peer string, items []mediaItem, inserted map[string]int64) error {
+	for _, item := range items {
+		if id, ok := inserted[peer+":"+strconv.Itoa(item.msg.ID)]; ok {
+			if err := f.message(ctx, id, item); err != nil {
 				return err
 			}
 		}
@@ -84,53 +59,32 @@ func (f *mediaFetcher) page(ctx context.Context, peer string, messages []*tg.Mes
 	return nil
 }
 
-func (f *mediaFetcher) slot(ctx context.Context, messageID int64, key string) (*store.AttachmentRef, error) {
-	refs, err := f.st.MessageMIMEAttachmentsContext(ctx, messageID)
-	if err != nil {
-		return nil, storageError(err)
-	}
-	for i := range refs {
-		if refs[i].SourcePartKey == key {
-			return &refs[i], nil
-		}
-	}
-	return nil, nil
-}
-
-// message downloads the media of one stored message into its slot.
-func (f *mediaFetcher) message(ctx context.Context, messageID int64, msg *tg.Message) error {
-	pm := pendingMedia(msg.Media)
-	if pm == nil {
-		return nil
-	}
-	ref, err := f.slot(ctx, messageID, pm.Slot)
-	if err != nil || ref == nil || ref.ContentHash != "" || ref.State != "" {
-		return err
-	}
-	file, ok := mediaFile(msg.Media)
+func (f *mediaFetcher) message(ctx context.Context, messageID int64, item mediaItem) error {
+	w := telegram.PendingMediaWrite(item.pm)
+	file, ok := mediaFile(item.msg.Media)
 	if !ok {
-		return f.write(ctx, messageID, ref, attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable)
+		return f.write(ctx, messageID, w, attachmentpolicy.StateUnavailable, attachmentpolicy.SkipSourceUnavailable)
 	}
 	if reason := f.policy.Evaluate(attachmentpolicy.Conversation{}, file.size); reason != "" {
 		if reason == attachmentpolicy.SkipSizeCap {
-			ref.Size = attachmentpolicy.OversizeMarkerSize(f.maxBytes(), file.size)
+			w.Size = int64(attachmentpolicy.OversizeMarkerSize(f.policy.MaxBytes, file.size))
 		}
-		return f.write(ctx, messageID, ref, attachmentpolicy.StateSkipped, reason)
+		return f.write(ctx, messageID, w, attachmentpolicy.StateSkipped, reason)
 	}
 	storagePath, hash, size, err := f.store(ctx, file)
 	switch {
 	case errors.Is(err, export.ErrAttachmentTooLarge):
-		ref.Size = attachmentpolicy.OversizeMarkerSize(f.maxBytes(), f.maxBytes()+1)
-		return f.write(ctx, messageID, ref, attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap)
+		w.Size = int64(attachmentpolicy.OversizeMarkerSize(f.policy.MaxBytes, f.policy.MaxBytes+1))
+		return f.write(ctx, messageID, w, attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap)
 	case err != nil:
 		if err := fatalMediaError(ctx, err); err != nil {
 			return err
 		}
 		f.summary.MediaFailed++
-		return f.write(ctx, messageID, ref, attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure)
+		return f.write(ctx, messageID, w, attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure)
 	}
-	ref.StoragePath, ref.ContentHash, ref.Size = storagePath, hash, int(size)
-	if err := f.write(ctx, messageID, ref, attachmentpolicy.StateStored, ""); err != nil {
+	w.StoragePath, w.ContentHash, w.Size = storagePath, hash, size
+	if err := f.write(ctx, messageID, w, attachmentpolicy.StateStored, ""); err != nil {
 		return err
 	}
 	f.summary.MediaDownloaded++
@@ -156,15 +110,9 @@ func fatalMediaError(ctx context.Context, err error) error {
 	return nil
 }
 
-func (f *mediaFetcher) write(ctx context.Context, messageID int64, ref *store.AttachmentRef, state attachmentpolicy.DownloadState, reason attachmentpolicy.SkipReason) error {
-	ref.State, ref.SkipReason = state, reason
-	return storageError(f.st.UpsertAttachmentRecordWithStats(ctx, messageID, store.AttachmentWrite{
-		Filename: ref.Filename, MIMEType: ref.MimeType, StoragePath: ref.StoragePath, ContentHash: ref.ContentHash,
-		Size: int64(ref.Size), SourceAttachmentID: ref.SourceAttachmentID, MediaType: ref.MediaType,
-		Width: ref.Width, Height: ref.Height, DurationMS: ref.DurationMS, Metadata: ref.Metadata,
-		Role: ref.Role, RoleSource: ref.RoleSource, SourcePartKey: ref.SourcePartKey, ContentID: ref.ContentID,
-		State: state, SkipReason: reason,
-	}, false))
+func (f *mediaFetcher) write(ctx context.Context, messageID int64, w store.AttachmentWrite, state attachmentpolicy.DownloadState, reason attachmentpolicy.SkipReason) error {
+	w.State, w.SkipReason = state, reason
+	return storageError(f.st.UpsertAttachmentRecordWithStats(ctx, messageID, w, false))
 }
 
 // noFloodSleep returns a FLOOD_WAIT that the client middleware did not wait
@@ -240,14 +188,14 @@ func largestPhotoSize(sizes []tg.PhotoSizeClass) (int64, string) {
 }
 
 func contactVCard(m *tg.MessageMediaContact) []byte {
-	escape := strings.NewReplacer(`\`, `\\`, ",", `\,`, ";", `\;`, "\n", `\n`, "\r", "")
-	first, last := escape.Replace(m.FirstName), escape.Replace(m.LastName)
+	escape := func(s string) string { return vcard.EscapeText(strings.ReplaceAll(s, "\r", "")) }
+	first, last := escape(m.FirstName), escape(m.LastName)
 	var b strings.Builder
 	b.WriteString("BEGIN:VCARD\r\nVERSION:3.0\r\n")
 	fmt.Fprintf(&b, "N:%s;%s;;;\r\n", last, first)
 	fmt.Fprintf(&b, "FN:%s\r\n", strings.TrimSpace(first+" "+last))
 	if m.PhoneNumber != "" {
-		fmt.Fprintf(&b, "TEL:%s\r\n", escape.Replace(m.PhoneNumber))
+		fmt.Fprintf(&b, "TEL:%s\r\n", escape(m.PhoneNumber))
 	}
 	b.WriteString("END:VCARD\r\n")
 	return []byte(b.String())
@@ -255,11 +203,11 @@ func contactVCard(m *tg.MessageMediaContact) []byte {
 
 // store streams a file into the attachment store, capped at the size limit.
 func (f *mediaFetcher) store(ctx context.Context, file telegramFile) (string, string, int64, error) {
-	limit := f.maxBytes()
+	limit := f.policy.MaxBytes
 	if file.location == nil {
 		path, hash, size, err := export.StoreAttachmentStream(ctx, f.dir, bytes.NewReader(file.data), limit)
 		if err != nil && !errors.Is(err, export.ErrAttachmentTooLarge) {
-			err = fmt.Errorf("%w: %w", ErrMediaStorage, err)
+			err = storageError(err)
 		}
 		return path, hash, size, err
 	}
@@ -289,7 +237,7 @@ func (f *mediaFetcher) store(ctx context.Context, file telegramFile) (string, st
 	case source.Err != nil:
 		return "", "", 0, asFloodWait(source.Err)
 	default:
-		return "", "", 0, fmt.Errorf("%w: %w", ErrMediaStorage, err)
+		return "", "", 0, storageError(err)
 	}
 }
 

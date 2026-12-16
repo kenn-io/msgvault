@@ -112,14 +112,12 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			)
 		case summary.LimitReached || summary.Preempted || summary.Paused != nil:
 			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
-		case summary.MediaFailed > 0:
+		default:
 			if retErr = scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp); retErr != nil {
 				retErr = errors.Join(retErr, scoped.FailSyncContext(cleanup, syncID, retErr.Error()))
 			} else {
 				retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
 			}
-		default:
-			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
 		}
 	}()
 	self, err := selfUser(ctx, api)
@@ -194,7 +192,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		}
 		summary.Chats++
 		progress(fmt.Sprintf("%d new messages", summary.MessagesAdded-before))
-		if summary.LimitReached || summary.Preempted {
+		if summary.LimitReached {
 			break
 		}
 	}
@@ -364,7 +362,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		}
 		n := newNames(page.GetUsers(), page.GetChats())
 		var messages []telegram.Message
-		var withMedia []*tg.Message
+		var withMedia []mediaItem
 		next := high
 		for _, raw := range page.GetMessages() {
 			if raw.GetID() <= high {
@@ -383,8 +381,8 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 				return err
 			}
 			messages = append(messages, mapped)
-			if mapped.PendingMedia != nil {
-				withMedia = append(withMedia, msg)
+			if mapped.PendingMedia != nil && media.wants(mapped.PendingMedia) {
+				withMedia = append(withMedia, mediaItem{msg: msg, pm: mapped.PendingMedia})
 			}
 		}
 		if next == high {
@@ -395,14 +393,9 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 			return nil
 		}
 		slices.SortFunc(messages, func(a, b telegram.Message) int { return int(a.ID - b.ID) })
-		slices.SortFunc(withMedia, func(a, b *tg.Message) int { return a.ID - b.ID })
 		remaining := 0
 		if opts.Limit > 0 {
 			remaining = opts.Limit - int(summary.MessagesAdded)
-		}
-		withMedia, err = media.unarchived(ctx, dialog.Key, withMedia)
-		if err != nil {
-			return err
 		}
 		chat := &telegram.Chat{ID: dialog.id, Type: dialog.exportType, Name: dialog.Title, Messages: messages}
 		writeRes, err := writer.WriteChat(ctx, chat, remaining)
@@ -429,7 +422,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		if err := saveCursor(); err != nil {
 			return err
 		}
-		if err := media.page(ctx, dialog.Key, withMedia); err != nil {
+		if err := media.page(ctx, dialog.Key, withMedia, writeRes.Inserted); err != nil {
 			return err
 		}
 		if jobctx.PreemptionRequested(ctx) {

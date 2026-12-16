@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -50,9 +49,6 @@ func (f *fakeMediaServer) client() *tg.Client {
 }
 
 func (f *fakeMediaServer) top() int {
-	if len(f.history) == 0 {
-		return 1
-	}
 	return f.history[0].GetID()
 }
 
@@ -246,9 +242,7 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.MediaFailed)
-	var status string
-	var errorsCount int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT status, errors_count FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1"), sourceID).Scan(&status, &errorsCount))
+	status, errorsCount := lastSyncRun(t, st, sourceID)
 	assert.Equal(t, "completed", status)
 	assert.Equal(t, 2, errorsCount)
 	assert.Equal(t, int64(1), summary.MediaDownloaded)
@@ -271,9 +265,7 @@ func TestSyncMediaFloodWaitPausesSync(t *testing.T) {
 	assert.Equal(t, time.Hour, summary.Paused.Wait)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
 	assert.Equal(t, attachmentpolicy.DownloadState(""), slotOfMessage(t, st, sourceID, "user11:1").State)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
-	assert.Equal(t, 1, count, "a pause finishes the stored messages")
+	assert.Equal(t, 1, conversationMessageCount(t, st, sourceID), "a pause finishes the stored messages")
 
 	delete(server.fileErr, documentID)
 	server.files[documentID] = []byte("%PDF-")
@@ -316,9 +308,7 @@ func TestSyncMediaStorageErrorStopsSync(t *testing.T) {
 
 	_, err := Sync(t.Context(), server.client(), st, sourceID, opts)
 	require.ErrorIs(t, err, ErrMediaStorage)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
-	assert.Equal(t, 1, count, "a storage error finishes the stored messages")
+	assert.Equal(t, 1, conversationMessageCount(t, st, sourceID), "a storage error finishes the stored messages")
 }
 
 func TestLargestPhotoSize(t *testing.T) {
@@ -331,7 +321,7 @@ func TestLargestPhotoSize(t *testing.T) {
 
 func TestContactVCardEscapesValues(t *testing.T) {
 	got := string(contactVCard(&tg.MessageMediaContact{FirstName: "A;B", LastName: "C,D"}))
-	assert.True(t, strings.Contains(got, `N:C\,D;A\;B;;;`), got)
+	assert.Contains(t, got, `N:C\,D;A\;B;;;`)
 	assert.NotContains(t, got, "TEL:")
 }
 
@@ -390,8 +380,7 @@ func TestSyncYieldsAfterPageMedia(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, summary.Preempted)
 	assert.Equal(t, int64(1), summary.MediaDownloaded)
-	var status string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT status FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1"), sourceID).Scan(&status))
+	status, _ := lastSyncRun(t, st, sourceID)
 	assert.Equal(t, "paused", status)
 }
 
@@ -405,4 +394,19 @@ func TestSyncYieldsBeforeNextChat(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, summary.Preempted)
 	assert.Zero(t, summary.MessagesAdded)
+}
+
+func lastSyncRun(t *testing.T, st *store.Store, sourceID int64) (string, int) {
+	t.Helper()
+	var status string
+	var errorsCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT status, errors_count FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1"), sourceID).Scan(&status, &errorsCount))
+	return status, errorsCount
+}
+
+func conversationMessageCount(t *testing.T, st *store.Store, sourceID int64) int {
+	t.Helper()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
+	return count
 }

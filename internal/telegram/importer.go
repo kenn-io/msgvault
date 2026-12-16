@@ -34,6 +34,7 @@ type ImportOptions struct {
 	Limit          int
 	NoResume       bool
 	Logger         *slog.Logger
+	OnInsert       func(key string, id int64)
 }
 
 const batchSize = 50
@@ -184,6 +185,9 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		}
 		for i, id := range ids {
 			existing[pending[i].Message.SourceMessageID] = id
+			if opts.OnInsert != nil {
+				opts.OnInsert(pending[i].Message.SourceMessageID, id)
+			}
 		}
 		summary.MessagesAdded += int64(len(ids))
 		if lastQueuedID > lastFlushedID {

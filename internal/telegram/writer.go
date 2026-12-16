@@ -56,11 +56,14 @@ type WriteResult struct {
 	Added         int64
 	LastMessageID int64
 	LimitReached  bool
+	Inserted      map[string]int64
 }
 
 func (w *Writer) WriteChat(ctx context.Context, chat *Chat, limit int) (WriteResult, error) {
 	before := w.Summary.MessagesAdded
 	var opts ImportOptions
+	inserted := map[string]int64{}
+	opts.OnInsert = func(key string, id int64) { inserted[key] = id }
 	if limit > 0 {
 		opts.Limit = int(before) + limit
 	}
@@ -69,6 +72,7 @@ func (w *Writer) WriteChat(ctx context.Context, chat *Chat, limit int) (WriteRes
 		Added:         w.Summary.MessagesAdded - before,
 		LastMessageID: lastID,
 		LimitReached:  errors.Is(err, errLimitReached),
+		Inserted:      inserted,
 	}
 	if res.LimitReached {
 		return res, nil
