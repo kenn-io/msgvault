@@ -1016,15 +1016,28 @@ func (s *Store) mergePersonBindingsTx(
 	if err != nil {
 		return false, err
 	}
-	// An importer upgrading a bare participant is not user confirmation.
-	// Carry the batch's claim only onto a previously unbound survivor.
-	var batchCandidate int64
-	var survivorBound bool
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((
-		SELECT candidate_id FROM beeper_ghost_link_members WHERE participant_id=? AND person_id=?
-		),0), EXISTS (SELECT 1 FROM person_participants WHERE participant_id=?)`,
-		absorbed, personID, survivor).Scan(&batchCandidate, &survivorBound); err != nil {
+	// An importer can merge an unassigned component into a batch member
+	// in either direction. Only bindings created by this merge inherit the
+	// endpoint's claim. Existing peers can have independent assignments.
+	marks, args := sortedIDPlaceholders(members)
+	type binding struct{ id, candidate int64 }
+	existing, err := readContactLookupRows(ctx, tx, `SELECT p.participant_id, COALESCE(m.candidate_id,0)
+		FROM person_participants p LEFT JOIN beeper_ghost_link_members m
+		ON m.participant_id=p.participant_id AND m.person_id=p.person_id
+		WHERE p.participant_id IN (`+marks+`)`, func(row scanner) (*binding, error) {
+		var b binding
+		return &b, row.Scan(&b.id, &b.candidate)
+	}, args...)
+	if err != nil {
 		return false, err
+	}
+	bound := make(map[int64]int64, len(existing))
+	for _, b := range existing {
+		bound[b.id] = b.candidate
+	}
+	batchCandidate, absorbedBound := bound[absorbed]
+	if !absorbedBound {
+		batchCandidate = bound[survivor]
 	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
@@ -1051,12 +1064,11 @@ func (s *Store) mergePersonBindingsTx(
 			return false, err
 		}
 	}
-	if batchCandidate != 0 && !survivorBound {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(candidate_id,person_id,participant_id)
-			VALUES(?,?,?)`, batchCandidate, personID, survivor); err != nil {
+	if batchCandidate != 0 && filled {
+		if err := recordGhostMembersTx(ctx, tx, batchCandidate, personID, survivors, bound); err != nil {
 			return false, err
 		}
-	} else if removed > 0 && batchCandidate == 0 && survivorBound {
+	} else if removed > 0 && batchCandidate == 0 && bound[survivor] != 0 {
 		// A non-batch binding on the absorbed participant is independent support.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE participant_id=?`, survivor); err != nil {
 			return false, err

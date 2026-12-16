@@ -16,7 +16,9 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 	bound := make(map[int64]int64)
 	for _, cluster := range result.Clusters {
 		for _, participant := range cluster.Participants {
-			bound[participant.ParticipantID] = participant.PersonID
+			if participant.PersonID != 0 {
+				bound[participant.ParticipantID] = 0
+			}
 		}
 	}
 	for _, link := range plan {
@@ -59,16 +61,25 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 		if person == 0 {
 			continue
 		}
-		for _, id := range members {
-			if bound[id] != 0 {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(candidate_id,person_id,participant_id) VALUES(?,?,?)`,
-				candidate.ID, person, id); err != nil {
-				return err
-			}
-			bound[id] = person
+		if err := recordGhostMembersTx(ctx, tx, candidate.ID, person, members, bound); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// A link or importer merge owns only the assignments it added. A zero
+// candidate in bound denotes an assignment independent of this operation.
+func recordGhostMembersTx(ctx context.Context, tx *loggedTx, candidate, person int64, members []int64, bound map[int64]int64) error {
+	for _, id := range members {
+		if _, exists := bound[id]; exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(candidate_id,person_id,participant_id) VALUES(?,?,?)`,
+			candidate, person, id); err != nil {
+			return err
+		}
+		bound[id] = candidate
 	}
 	return nil
 }
@@ -313,7 +324,7 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			return err
 		}
 	}
-	changed := cardDAVPersonSet{}
+	groups := map[int64][]int64{}
 	for _, id := range slices.Sorted(maps.Keys(remove)) {
 		root := ghostComponent(remaining, id)
 		if keep[root] {
@@ -327,12 +338,48 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			}
 			continue
 		}
-		result.Memberships++
-		if dryRun {
-			continue
+		groups[root] = append(groups[root], id)
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	released := map[int64][]int64{}
+	for _, group := range groups {
+		for _, id := range group {
+			released[id] = group
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, remove[id]); err != nil {
-			return err
+	}
+	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, false, released)
+	if err != nil {
+		return err
+	}
+	// Undo may change ownership of an existing binding, never move it to
+	// another person or run a general reconciliation.
+	supported := map[int64]bool{}
+	for _, binding := range plan.add {
+		if remove[binding.participantID] == binding.personID {
+			supported[binding.participantID] = true
+		}
+	}
+	result.Memberships += len(released) - len(supported)
+	if dryRun {
+		return nil
+	}
+	changed := cardDAVPersonSet{}
+	for _, id := range slices.Sorted(maps.Keys(released)) {
+		if supported[id] {
+			// A detached member can still have a claim from another batch.
+			if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE participant_id=?", id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=? AND person_id=?", id, remove[id]); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, remove[id]); err != nil {
+				return err
+			}
+			changed[remove[id]] = struct{}{}
 		}
 		// The batch extended the active merge lineage when it bound this
 		// previously unbound participant. Preserve completed splits.
@@ -342,7 +389,6 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			)`, id, remove[id]); err != nil {
 			return err
 		}
-		changed[remove[id]] = struct{}{}
 	}
 	if len(changed) == 0 {
 		return nil

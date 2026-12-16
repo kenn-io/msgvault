@@ -494,6 +494,156 @@ func TestBeeperGhostLinksCandidateConsolidation(t *testing.T) {
 	}
 }
 
+func TestBeeperGhostLinksUndoParticipantMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		reverse, independent bool
+	}{
+		{name: "replace batch member"},
+		{name: "absorb into batch member", reverse: true},
+		{name: "independently assigned replacement", independent: true},
+		{name: "independently assigned absorbed member", reverse: true, independent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, a, b := twitterGhosts(t)
+			ctx := t.Context()
+			person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+			require.NoError(t, err)
+			replacement, err := s.EnsureParticipant("replacement@example.test", "Replacement", "example.test")
+			require.NoError(t, err)
+			peer, err := s.EnsureParticipant("peer@example.test", "Peer", "example.test")
+			require.NoError(t, err)
+			_, err = s.LinkParticipants(replacement, peer)
+			require.NoError(t, err)
+			if tc.independent {
+				_, err = s.LinkParticipants(a.id, replacement)
+				require.NoError(t, err)
+				_, err = s.UnlinkParticipants(a.id, replacement)
+				require.NoError(t, err)
+			}
+			batch := ghostApply(t, s)
+			require.Equal(t, 1, batch.Memberships)
+			old, survivor := b.id, replacement
+			if tc.reverse {
+				old, survivor = survivor, old
+			}
+			require.NoError(t, s.MergeParticipantsContext(ctx, old, survivor))
+			require.True(t, linkedPair(t, s, a.id, peer))
+			undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+			preview := ghostRun(t, s, undo)
+			require.Equal(t, 3, tableRowCount(t, s, "person_participants"))
+			undo.DryRun = false
+			assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+			want := []int64{a.id}
+			if tc.independent {
+				want = append(want, survivor, peer)
+			}
+			assert.Equal(t, 3-len(want), preview.Memberships)
+			got, err := s.GetPersonContext(ctx, person.ID)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, want, got.ParticipantIDs)
+			assert.True(t, linkedPair(t, s, survivor, peer))
+			assert.False(t, linkedPair(t, s, survivor, a.id))
+		})
+	}
+}
+
+func TestBeeperGhostLinksUndoCardDAV(t *testing.T) {
+	s, account, book := newCardDAVResourceStore(t)
+	ctx := t.Context()
+	a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+	b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
+	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+	require.NoError(t, err)
+	peer, err := s.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	require.NoError(t, err)
+	_, err = s.LinkParticipants(b.id, peer)
+	require.NoError(t, err)
+	batch := ghostApply(t, s)
+	require.Equal(t, 3, batch.Memberships)
+
+	// A later sync matches the person through the newly assigned peer.
+	card := remoteResource(book.CanonicalURL+"peer.vcf", "peer", "Peer", "peer@example.test", "one")
+	applyParticipantBindingCards(t, s, account, book, card)
+	require.Equal(t, person.ID, bindingCardPerson(t, s, book, card.Href).ID)
+	undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+	preview := ghostRun(t, s, undo)
+	assert.Equal(t, 1, preview.Memberships)
+	assert.False(t, bindingOwned(t, s, peer))
+	assert.True(t, linkedPair(t, s, a.id, c.id))
+	undo.DryRun = false
+	assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+	assert.True(t, linkedPair(t, s, b.id, peer))
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	got := bindingCardPerson(t, s, book, card.Href)
+	require.ElementsMatch(t, []int64{a.id, b.id, peer}, got.ParticipantIDs)
+	assert.False(t, bindingOwned(t, s, a.id))
+	assert.True(t, bindingOwned(t, s, b.id))
+	assert.True(t, bindingOwned(t, s, peer))
+	reconcile, err := s.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{DryRun: true})
+	require.NoError(t, err)
+	assert.Zero(t, reconcile.ParticipantsBound)
+	assert.Zero(t, reconcile.ParticipantsUnbound)
+	_, err = s.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{Undo: true})
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
+}
+
+func TestBeeperGhostLinksUndoUpdatedCard(t *testing.T) {
+	for _, mode := range []string{"exact email", "shared email", "cold alias"} {
+		t.Run(mode, func(t *testing.T) {
+			s, account, book := newCardDAVResourceStore(t)
+			ctx := t.Context()
+			a := addGhost(t, s, "old", "@twitter_123:beeper.com", "x", "")
+			b := addGhost(t, s, "new", "@sh-twitter_123:beeper.local", "x", "")
+			require.NoError(t, s.SetParticipantIdentifierContext(ctx, a.id, "email", "old@example.test"))
+			card := remoteResource(book.CanonicalURL+"old.vcf", "old", "Old", "old@example.test", "one")
+			applyParticipantBindingCards(t, s, account, book, card)
+			person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+			require.NoError(t, err)
+			require.Equal(t, person.ID, bindingCardPerson(t, s, book, card.Href).ID)
+			batch := ghostApply(t, s)
+			require.Equal(t, 1, batch.Memberships)
+
+			if mode == "cold alias" {
+				require.NoError(t, s.SetParticipantIdentifierContext(ctx, b.id, "imessage", "new@example.test"))
+				require.NoError(t, s.SetConversationPolicyOverride(ctx, b.source, "identity-test-room", conversationpolicy.Cold))
+			} else {
+				require.NoError(t, s.SetParticipantIdentifierContext(ctx, b.id, "email", "new@example.test"))
+				_, err = s.RecordContactObservationContext(ctx, b.id, store.ParticipantContactObservationInput{
+					SourceID: &b.source, ConversationID: &b.room, AddressKind: store.ContactAddressEmail,
+					OriginalValue: "new@example.test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+				})
+				require.NoError(t, err)
+			}
+			card.RemoteETag, card.SemanticHash = "two", "changed"
+			card.Emails = append(card.Emails, "new@example.test")
+			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:old\r\nFN:Old\r\nEMAIL:old@example.test\r\nEMAIL:new@example.test\r\nEND:VCARD\r\n")
+			cards := []store.CardDAVRemoteResource{card}
+			if mode == "shared email" {
+				cards = append(cards, remoteResource(book.CanonicalURL+"other.vcf", "other", "Other", "new@example.test", "one"))
+			}
+			applyParticipantBindingCards(t, s, account, book, cards...)
+			undo := store.BeeperGhostLinkOptions{Undo: true, BatchID: batch.BatchID, DryRun: true}
+			preview := ghostRun(t, s, undo)
+			require.False(t, bindingOwned(t, s, b.id))
+			undo.DryRun = false
+			assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
+			assert.False(t, linkedPair(t, s, a.id, b.id))
+			if mode == "exact email" {
+				assert.Zero(t, preview.Memberships)
+				assert.True(t, bindingOwned(t, s, b.id))
+			} else {
+				assert.Equal(t, 1, preview.Memberships)
+				got, err := s.PersonForParticipantsContext(ctx, []int64{b.id})
+				require.NoError(t, err)
+				assert.Nil(t, got)
+			}
+		})
+	}
+}
+
 func TestBeeperGhostLinksUndoRestoresMergeLineage(t *testing.T) {
 	s, a, b := twitterGhosts(t)
 	ctx := t.Context()

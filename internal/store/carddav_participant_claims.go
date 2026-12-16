@@ -172,12 +172,18 @@ func cardDAVParticipantAddresses(body []byte) (map[cardDAVParticipantAddress]str
 	return addresses, true, incomplete
 }
 
-func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants WHERE email_address IS NOT NULL
- UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
- UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers
+func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet, fullOnly bool) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
+	var email, phone, identifier string
+	if fullOnly {
+		email = " AND " + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
+		phone = " AND " + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
+		identifier = " AND " + s.fullParticipantIdentifierWhere("pi")
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants p WHERE email_address IS NOT NULL`+email+`
+ UNION ALL SELECT id, 'phone', phone_number FROM participants p WHERE phone_number IS NOT NULL`+phone+`
+ UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers pi
  WHERE scope_kind IS NULL AND scope_value IS NULL
- AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
+ AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`+identifier)
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
 	}
