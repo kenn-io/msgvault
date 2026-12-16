@@ -862,7 +862,7 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, sql.NullInt64{Int64: root, Valid: true}, parent)
 			events, err = lintRun(t, a, nil, append(args, "--strict")...)
-			assert.EqualError(t, err, "draft_lint_failed")
+			require.EqualError(t, err, "draft_lint_failed")
 			require.Len(t, events, 1)
 			assert.Contains(t, events[0].Data, "thread_check_partial")
 			assertDraftRows(t, st)
