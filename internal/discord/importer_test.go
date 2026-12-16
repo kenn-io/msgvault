@@ -1,11 +1,13 @@
 package discord
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1492,6 +1494,32 @@ func TestImporterBotReactionsRemoval(t *testing.T) {
 			syncWith(tc.field, 0)
 		})
 	}
+}
+
+func TestImporterBotReactionsFullResyncReadsOncePerPage(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	authored := importerTestMessage("501", "300", "status")
+	authored.Author = api.me // The bot has a participant but no reactions.
+	api.messages["300"] = []Message{authored, importerTestMessage("502", "300", "reply")}
+	imp := newTestImporter(st, api)
+	_, err := imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+
+	previous := slog.Default()
+	var logs bytes.Buffer
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	store.ConfigureSQLLogging(store.SQLLogOptions{FullTrace: true})
+	t.Cleanup(func() {
+		store.ConfigureSQLLogging(store.SQLLogOptions{})
+		slog.SetDefault(previous)
+	})
+	summary, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", Full: true})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.MessagesUpdated)
+	assert.Equal(t, 2, strings.Count(logs.String(), "JOIN reactions r ON r.message_id = m.id"),
+		"one page each for backfill and reconciliation")
+	assert.Zero(t, strings.Count(logs.String(), "FROM reactions WHERE message_id = ?"))
 }
 
 func TestImporterBotReactionsDuplicateIDClearsEarlierReaction(t *testing.T) {

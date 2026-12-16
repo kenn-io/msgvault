@@ -33,6 +33,7 @@ func TestReplaceParticipantReactions(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.ReplaceReactionsContext(ctx, message, []store.ReactionRef{
 		{ParticipantID: a, Type: "emoji", Value: "👍"},
+		{ParticipantID: a, Type: "emoji", Value: "party:401"},
 		{ParticipantID: a, Type: "emoji", Value: "🔥"},
 		{ParticipantID: a, Type: "like", Value: "like"},
 		{ParticipantID: b, Type: "emoji", Value: "🎉"},
@@ -51,7 +52,7 @@ func TestReplaceParticipantReactions(t *testing.T) {
 		require.NoError(err)
 		return got
 	}
-	assert.Equal(map[string][]string{"101": {"👍"}, "601": {"👀"}}, values(a))
+	assert.Equal(map[string][]string{"101": {"party:401", "👍"}, "601": {"👀"}}, values(a))
 	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, 0, nil))
 	require.Error(st.ReplaceParticipantReactionsContext(ctx, message, a, []store.ReactionRef{
 		{ParticipantID: b, Type: "emoji", Value: "🔥"},

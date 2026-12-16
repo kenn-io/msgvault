@@ -670,8 +670,8 @@ func (s *Store) StoredMessagesContext(
 	return result, nil
 }
 
-// ParticipantReactionValuesContext returns one participant's active emoji
-// reactions, keyed by source message ID.
+// ParticipantReactionValuesContext returns one participant's sorted active
+// emoji values, keyed by source message ID.
 func (s *Store) ParticipantReactionValuesContext(
 	ctx context.Context, sourceID, participantID int64, sourceMessageIDs []string,
 ) (map[string][]string, error) {
@@ -692,6 +692,9 @@ func (s *Store) ParticipantReactionValuesContext(
 		})
 	if err != nil {
 		return nil, fmt.Errorf("load participant reactions: %w", err)
+	}
+	for _, values := range result {
+		slices.Sort(values)
 	}
 	return result, nil
 }

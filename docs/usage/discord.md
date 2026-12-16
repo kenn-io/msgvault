@@ -125,7 +125,6 @@ remains ambiguous, msgvault fails instead of guessing.
 Discord settings in `config.toml` are optional. By default, msgvault downloads
 attachments up to 50 MiB from channels with at most 20 members, and re-scans
 the trailing seven days for edits, deletions, and reaction changes.
-The following example keeps those defaults and filters channels in one guild.
 
 ```toml
 [discord]

@@ -1540,12 +1540,7 @@ func (imp *Importer) filterChangedReconcileMessages(
 	}
 	changed := make([]Message, 0, len(eligible))
 	for i := range eligible {
-		if unchanged[i] {
-			values := stored[eligible[i].ID]
-			slices.Sort(values)
-			unchanged[i] = slices.Equal(values, ownReactionValues(&eligible[i]))
-		}
-		if !unchanged[i] {
+		if !unchanged[i] || !slices.Equal(stored[eligible[i].ID], ownReactionValues(&eligible[i])) {
 			changed = append(changed, eligible[i])
 		}
 	}
@@ -1829,6 +1824,13 @@ func (imp *Importer) persistPage(
 		if err != nil {
 			return fmt.Errorf("load existing Discord messages: %w", err)
 		}
+		var stored map[string][]string
+		if botParticipant != 0 && len(existing) > 0 {
+			stored, err = imp.store.ParticipantReactionValuesContext(ctx, sourceID, botParticipant, ids)
+			if err != nil {
+				return fmt.Errorf("load Discord bot reactions: %w", err)
+			}
+		}
 		// Ensure every unique participant observed on this page once before
 		// persisting messages, so media policy sees the final conversation
 		// membership and repeated authors do not re-issue participant upserts.
@@ -1854,10 +1856,9 @@ func (imp *Importer) persistPage(
 		for i := range page {
 			message := &page[i]
 			current := &mapped[i]
-			_, alreadyProcessed := summary.processedMessageIDs[message.ID]
-			if _, ok := seen[message.ID]; ok {
-				alreadyProcessed = true
-			}
+			_, seenEarlier := summary.processedMessageIDs[message.ID]
+			_, seenOnPage := seen[message.ID]
+			alreadyProcessed := seenEarlier || seenOnPage
 			seen[message.ID] = struct{}{}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
@@ -1880,7 +1881,8 @@ func (imp *Importer) persistPage(
 			if err != nil {
 				return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
 			}
-			if botParticipant != 0 && (existed || alreadyProcessed || len(own[i]) > 0) {
+			// The snapshot includes earlier pages but predates writes on this page.
+			if botParticipant != 0 && (seenOnPage || !slices.Equal(stored[message.ID], own[i])) {
 				// Full message listings omit reactions after the last removal.
 				refs := make([]store.ReactionRef, len(own[i]))
 				for j, value := range own[i] {
@@ -2014,13 +2016,11 @@ func (imp *Importer) reactionParticipant(ctx context.Context, create bool) (int6
 		}
 		return id, nil
 	}
-	ids, err := imp.store.EnsureParticipantsByIdentifierContext(ctx, []store.ParticipantIdentifier{
-		{Type: discordUserIdentifier, Value: imp.botID},
-	})
+	id, err := imp.store.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, imp.botID, "")
 	if err != nil {
 		return 0, fmt.Errorf("resolve Discord bot participant: %w", err)
 	}
-	return ids[0], nil
+	return id, nil
 }
 
 // ensurePageParticipants resolves every participant a page observes, in the
