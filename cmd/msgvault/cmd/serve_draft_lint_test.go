@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -841,7 +842,7 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	a := &storeAPIAdapter{store: st}
 	args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
 		"--body", "Thanks", "--json"}
-	strict := append(args, "--strict", "--override-reply-gates")
+	strict := slices.Concat(args, []string{"--strict", "--override-reply-gates"})
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{{Type: "discord", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}}}
 	refuse := func(grant *agentgrant.Grant) string {
