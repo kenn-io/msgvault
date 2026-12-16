@@ -17,6 +17,16 @@ type BeeperReplacementRequest struct {
 	Undo, Apply bool
 }
 
+func (req BeeperReplacementRequest) Validate() error {
+	if req.SourceID <= 0 {
+		return errors.New("a positive --source-id is required")
+	}
+	if len(req.Pairs) == 0 && (req.Undo || req.Apply) {
+		return errors.New("--undo and --yes require --pair")
+	}
+	return nil
+}
+
 type BeeperReplacementRoom struct {
 	ID                     int64  `json:"id"`
 	RoomKey                string `json:"room_key"`
@@ -43,15 +53,15 @@ type BeeperReplacementReport struct {
 // BeeperReplacementsContext lists direct links or previews/applies a whole batch.
 // In particular, even a rejected preview takes no execution or writer lock.
 func (s *Store) BeeperReplacementsContext(ctx context.Context, req BeeperReplacementRequest) (report BeeperReplacementReport, retErr error) {
+	if err := req.Validate(); err != nil {
+		return report, err
+	}
 	report.SourceID = req.SourceID
 	report.Operation = "link"
 	if req.Undo {
 		report.Operation = "undo"
 	}
 	if len(req.Pairs) == 0 {
-		if req.Undo || req.Apply {
-			return report, errors.New("--undo and --yes require --pair")
-		}
 		report.Operation = "list"
 	}
 	if !req.Apply {
@@ -97,10 +107,8 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 		return ErrSourceRetired
 	}
 	if len(req.Pairs) > 0 {
-		var running bool
-		if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS(SELECT 1 FROM sync_runs WHERE source_id=? AND status='running')
-			    OR EXISTS(SELECT 1 FROM sync_operations WHERE source_id=? AND status IN ('pending','running'))`, req.SourceID, req.SourceID).Scan(&running); err != nil {
+		running, err := sourceSyncBusy(ctx, tx, req.SourceID)
+		if err != nil {
 			return err
 		}
 		if running {
@@ -132,7 +140,9 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 			return err
 		}
 	}
-	return s.bumpDerivedDataRevisionContext(ctx, tx)
+	// The conversation metadata and roster fingerprints include links, even
+	// for empty rooms. No message facts need to be exported again.
+	return nil
 }
 
 func readReplacementRooms(ctx context.Context, tx *loggedTx, req BeeperReplacementRequest) (

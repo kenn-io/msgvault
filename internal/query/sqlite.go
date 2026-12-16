@@ -480,7 +480,11 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	conditions, args = appendAccountScopeConditions(conditions, args, filter.AccountScopes, "m")
 
 	if filter.ConversationID != nil {
-		conditions = append(conditions, prefix+"conversation_id = ?")
+		predicate := "m.conversation_id = ?"
+		if filter.groupConversation {
+			predicate = "m.conversation_id IN (" + store.ConversationMembersSQL("?") + ")"
+		}
+		conditions = append(conditions, predicate)
 		args = append(args, *filter.ConversationID)
 	}
 
@@ -712,6 +716,7 @@ func (e *SQLiteEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	if opts.HideDeletedFromSource {
 		filter.HideDeletedFromSource = true
 	}
+	filter.groupConversation = opts.SearchQuery == ""
 	filterJoins, filterConditions, args := e.buildFilterJoinsAndConditions(filter)
 
 	// Add opts-based conditions. Note: optsToFilterConditions emits
@@ -1165,14 +1170,8 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	if filter.Sorting.Field == MessageSortByDate && filter.ConversationID == nil {
 		sourceColumn = e.dialect.SourceTimelineColumn()
 	}
-	// Only navigation expands a room. Search and deletion share the physical filter.
-	conversationID := filter.ConversationID
-	filter.ConversationID = nil
+	filter.groupConversation = true
 	filterJoins, conditions, args := e.buildFilterWithSender(filter, sourceColumn, senderPredicate, senderArgs)
-	if conversationID != nil {
-		conditions = append(conditions, "m.conversation_id IN ("+store.ConversationMembersSQL("?")+")")
-		args = append(args, *conversationID)
-	}
 	conditions, args = appendIDFilter(conditions, args, sourceColumn, nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 

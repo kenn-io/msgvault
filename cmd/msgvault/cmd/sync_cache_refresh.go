@@ -64,13 +64,8 @@ func manualSyncCLICommand(args []string) bool {
 		return true
 	case "sync-slack", "sync-teams", "sync-beeper", "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
 		"sync-pocket", "sync-notion-meetings", "sync-twenty", "sync-muesli", "sync-hex", "sync-granola", "sync-omi", "sync-calendar", "sync-synctech-sms", "sync-twilio", "sync-bland":
-		if args[0] == "sync-beeper" && len(args) > 1 {
-			switch args[1] {
-			case "reanchor":
-				return false
-			case "replacements":
-				return slices.Contains(args, "--yes") || slices.Contains(args, "--yes=true")
-			}
+		if args[0] == "sync-beeper" && len(args) > 1 && (args[1] == "reanchor" || args[1] == "replacements") {
+			return false
 		}
 		if args[0] == "sync-circleback" || args[0] == "sync-plaud" || args[0] == "sync-pocket" || args[0] == "sync-notion-meetings" || args[0] == "sync-twilio" || args[0] == "sync-bland" || args[0] == "sync-twenty" || args[0] == "sync-inline" {
 			for _, arg := range args[1:] {
@@ -83,6 +78,12 @@ func manualSyncCLICommand(args []string) bool {
 	default:
 		return false
 	}
+}
+
+// Link maintenance changes conversation metadata and rosters only.
+func beeperReplacementWriteCLICommand(args []string) bool {
+	return len(args) >= 2 && args[0] == "sync-beeper" && args[1] == "replacements" &&
+		(slices.Contains(args, "--yes") || slices.Contains(args, "--yes=true"))
 }
 
 // commentWriteCLICommand reports a comment command that can change messages

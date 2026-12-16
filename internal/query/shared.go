@@ -104,6 +104,7 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 		return nil
 	}
 	filter := opts.Filter.Clone()
+	filter.groupConversation = !opts.SearchScope && opts.SearchQuery == ""
 	if opts.SourceIDs != nil {
 		filter.SourceIDs = make([]int64, len(opts.SourceIDs))
 		copy(filter.SourceIDs, opts.SourceIDs)

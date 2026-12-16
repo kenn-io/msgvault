@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -68,8 +70,7 @@ func TestBeeperReplacementChain(t *testing.T) {
 	req.Apply = true
 	_, err = st.BeeperReplacementsContext(ctx, req)
 	require.NoError(t, err)
-	assert.Greater(t, revision(), before)
-	before = revision()
+	assert.Equal(t, before, revision(), "links do not change exported message facts")
 	again, err := st.BeeperReplacementsContext(ctx, req)
 	require.NoError(t, err)
 	assert.Equal(t, "unchanged", again.State)
@@ -173,6 +174,61 @@ func TestBeeperReplacementDiscoveryAndLoops(t *testing.T) {
 		assert.Equal(t, []int64{b}, heads)
 		assert.Equal(t, []int64{ma, mb}, messages)
 	}
+}
+
+func TestBeeperReplacementTimelineRoster(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "fixture")
+	require.NoError(t, err)
+	old, anchor := seedDiscoveryChat(t, st, src.ID, "Earlier", "group_chat", time.Unix(300, 0))
+	next, _ := seedDiscoveryChat(t, st, src.ID, "Next", "group_chat", time.Unix(200, 0))
+	member, err := st.EnsureParticipant("member@example.test", "Taylor", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.EnsureConversationParticipantContext(ctx, next, member, "member"))
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, member)
+	require.NoError(t, err)
+	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(ctx)
+	require.NoError(t, err)
+	original, err := st.GetTimelineMessageContext(ctx, anchor)
+	require.NoError(t, err)
+	check := func(want int) {
+		t.Helper()
+		for _, q := range []store.TimelineBurstQuery{{ParticipantID: member}, {PersonID: person.ID}} {
+			q.Limit = 1
+			page, err := st.ListTimelineBurstsContext(ctx, q)
+			require.NoError(t, err)
+			assert.False(t, page.Truncated)
+			if want == 0 {
+				assert.Empty(t, page.Bursts)
+			} else if assert.Len(t, page.Bursts, 1) {
+				assert.Equal(t, next, page.Bursts[0].ConversationID)
+				assert.Equal(t, want, page.Bursts[0].MessageCount)
+			}
+			hidden, err := st.ListTimelineBurstsContext(sourcescope.WithSourceIDs(ctx, []int64{src.ID + 1}), q)
+			require.NoError(t, err)
+			assert.Empty(t, hidden.Bursts)
+		}
+	}
+	check(1)
+	req := store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: old, NewID: next}}}
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.NoError(t, err)
+	check(2)
+	grouped, err := st.GetTimelineMessageContext(ctx, anchor)
+	require.NoError(t, err)
+	assert.Equal(t, original.Direction, grouped.Direction)
+	assert.Equal(t, original.Counterparts, grouped.Counterparts)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "Next", conversationpolicy.Cold))
+	check(0)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, src.ID, "Next", conversationpolicy.Full))
+	req.Undo = true
+	_, err = st.BeeperReplacementsContext(ctx, req)
+	require.NoError(t, err)
+	check(1)
 }
 
 func TestBeeperReplacementEmptySurvivor(t *testing.T) {

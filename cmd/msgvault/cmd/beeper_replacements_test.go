@@ -37,7 +37,8 @@ func TestBeeperReplacementsMaintenance(t *testing.T) {
 		{[]string{"--pair=1=2", "--yes"}, true}, {[]string{"--pair=1=2", "--undo", "--yes=true"}, true},
 	} {
 		args := append([]string{"sync-beeper", "replacements", "--source-id=7"}, tc.args...)
-		assert.Equal(t, tc.refresh, manualSyncCLICommand(args))
+		assert.False(t, manualSyncCLICommand(args))
+		assert.Equal(t, tc.refresh, beeperReplacementWriteCLICommand(args))
 		assert.False(t, attachmentProducingCommand(args))
 	}
 }
@@ -90,8 +91,9 @@ func TestBeeperReplacementCache(t *testing.T) {
 	}
 	_, err = st.BeeperReplacementsContext(ctx, req)
 	require.NoError(t, err)
-	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
+	refresh, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), 0, time.Now)
 	require.NoError(t, err)
+	assert.True(t, refresh.IdentityOnly)
 	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, cached.Close()) })
@@ -100,12 +102,24 @@ func TestBeeperReplacementCache(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, explore.Close()) })
 	for _, engine := range []query.Engine{live, cached} {
 		for _, id := range []int64{1, 3} {
-			filter := query.MessageFilter{ConversationID: &id}
+			filter := query.MessageFilter{ConversationID: &id, MessageType: "beeper"}
 			rows, err := engine.ListMessages(ctx, filter)
 			require.NoError(t, err)
 			if assert.Len(t, rows, 2) {
 				assert.ElementsMatch(t, []int64{1, 3}, []int64{rows[0].ConversationID, rows[1].ConversationID})
 			}
+			stats, err := engine.GetTotalStats(ctx, query.StatsOptions{Filter: &filter})
+			require.NoError(t, err)
+			assert.EqualValues(t, len(rows), stats.MessageCount)
+			years, err := engine.SubAggregate(ctx, filter, query.ViewTime, query.AggregateOptions{})
+			require.NoError(t, err)
+			assert.Len(t, years, 2)
+			stats, err = engine.GetTotalStats(ctx, query.StatsOptions{Filter: &filter, SearchScope: true})
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, stats.MessageCount)
+			years, err = engine.SubAggregate(ctx, filter, query.ViewTime, query.AggregateOptions{SearchQuery: "message_type:beeper"})
+			require.NoError(t, err)
+			assert.Len(t, years, 1)
 			// Navigation expands the group. Search stays on the physical
 			// room and Beeper cannot provide any remote deletion targets.
 			hits, err := engine.SearchFast(ctx, search.Parse(""), filter, 10, 0)
@@ -240,11 +254,19 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 		INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(3,3),(2,2);`)
 	require.NoError(t, err)
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "empty", "full"))
-	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}, {OldID: 3, NewID: 2}}})
-	require.NoError(t, err)
 	_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(t, err)
-	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
+	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}, {OldID: 3, NewID: 2}}})
+	require.NoError(t, err)
+	later := func() time.Time { return time.Now().Add(2 * time.Hour) }
+	deferred, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
+	require.NoError(t, err)
+	assert.True(t, deferred.Skipped)
+	refreshed, err := buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, later)
+	require.NoError(t, err)
+	assert.True(t, refreshed.IdentityOnly)
+	assert.False(t, refreshed.Skipped)
+	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil, query.DuckDBOptions{PolicyStore: st})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, cached.Close()) })
 	live := query.NewSQLiteEngine(st.DB())
@@ -265,4 +287,12 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 	require.Len(t, timeline.Rows, 1)
 	assert.NotEqual(t, "Private", timeline.Rows[0].Title)
 	assert.Equal(t, "retained full", timeline.Rows[0].Preview)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "empty", "cold"))
+	_, err = cached.ListConversations(ctx, query.TextFilter{ParticipantIDs: []int64{3}})
+	require.ErrorIs(t, err, query.ErrCacheUnavailable)
+	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
+	require.NoError(t, err)
+	chats, err := cached.ListConversations(ctx, query.TextFilter{ParticipantIDs: []int64{3}})
+	require.NoError(t, err)
+	assert.Empty(t, chats)
 }

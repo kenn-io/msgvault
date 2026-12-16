@@ -1727,7 +1727,11 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 	conditions, args = appendAccountScopeConditions(conditions, args, filter.AccountScopes, "msg")
 
 	if filter.ConversationID != nil {
-		conditions = append(conditions, "msg.conversation_id = ?")
+		predicate := "msg.conversation_id = ?"
+		if filter.groupConversation {
+			predicate = duckDBConversationMembership
+		}
+		conditions = append(conditions, predicate)
 		args = append(args, *filter.ConversationID)
 	}
 
@@ -1969,6 +1973,7 @@ func (e *DuckDBEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	if opts.HideDeletedFromSource {
 		filter.HideDeletedFromSource = true
 	}
+	filter.groupConversation = opts.SearchQuery == ""
 	where, args := e.buildFilterConditions(filter)
 	if defaultsToEmail(search.ParseOR(opts.SearchQuery), &filter, opts.AccountScopes) {
 		where += " AND " + emailOnlyFilterMsg
@@ -2210,14 +2215,8 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	}
 	defer release()
 
-	// Keep the shared search and deletion filter scoped to physical rooms.
-	conversationID := filter.ConversationID
-	filter.ConversationID = nil
+	filter.groupConversation = true
 	where, args := e.buildFilterConditions(filter)
-	if conversationID != nil {
-		where += " AND " + duckDBConversationMembership
-		args = append(args, *conversationID)
-	}
 
 	// Build ORDER BY
 	var orderBy string

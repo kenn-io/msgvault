@@ -128,6 +128,35 @@ func timelineParticipantPredicate(aeAlias string, participantID int64) (string, 
 	return pred, []any{participantID, participantID, participantID}
 }
 
+func timelineOwnerProfileSQL(personIDExpr string) string {
+	return `EXISTS (
+		SELECT 1
+		FROM person_participants op
+		JOIN participants opp ON opp.id = op.participant_id
+		JOIN account_identities ai ON (
+			(` + ownerEmailMatch("opp.email_address", "ai.address") + `)
+			OR EXISTS (
+				SELECT 1
+				FROM participant_identifiers oi
+				WHERE oi.participant_id = opp.id
+				  AND ` + ownerIdentifierMatch("oi.identifier_type", "oi.identifier_value", "ai.address", " AND (opp.email_address IS NULL OR TRIM(opp.email_address) = '')") + `
+			)
+		)
+		WHERE op.person_id = ` + personIDExpr + `
+	)`
+}
+
+// A linked room's eligible roster can select a burst without attributing
+// another room's messages to that member in the activity projection.
+func timelineLinkedMemberSQL(participantPredicate string) string {
+	return `EXISTS (
+		SELECT 1 FROM conversation_participants cp
+		WHERE ` + participantPredicate + `
+		  AND cp.conversation_id <> ae.conversation_id
+		  AND cp.conversation_id IN (` + ConversationMembersSQL("ae.conversation_id") + `)
+	)`
+}
+
 // ListTimelineBurstsContext groups projected activity_events rows by
 // (source_id, conversation_id, local_date) using indexed date/person predicates
 // and hydrates display metadata and counterparts in two batched queries.
@@ -205,11 +234,16 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 				personWhere += " AND aep.local_date BETWEEN ? AND ?"
 				args = append(args, q.FromDate, q.ToDate)
 			}
-			where = append(where, "EXISTS (SELECT 1 FROM activity_event_persons aep WHERE "+personWhere+")")
+			member := timelineLinkedMemberSQL(`cp.participant_id IN (
+				SELECT pp.participant_id FROM person_participants pp
+				WHERE pp.person_id = ? AND NOT ` + timelineOwnerProfileSQL("pp.person_id") + `)`)
+			where = append(where, "(EXISTS (SELECT 1 FROM activity_event_persons aep WHERE "+personWhere+") OR "+member+")")
+			args = append(args, q.PersonID)
 		} else if q.ParticipantID > 0 {
 			partPred, partArgs := timelineParticipantPredicate("ae", q.ParticipantID)
-			where = append(where, partPred)
+			where = append(where, "("+partPred+" OR "+timelineLinkedMemberSQL("cp.participant_id = ?")+")")
 			args = append(args, partArgs...)
+			args = append(args, q.ParticipantID)
 		}
 
 		order := "ASC"
@@ -387,23 +421,6 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	ownerProfileCheck := func(personIDExpr string) string {
-		return `EXISTS (
-			SELECT 1
-			FROM person_participants op
-			JOIN participants opp ON opp.id = op.participant_id
-			JOIN account_identities ai ON (
-				(` + ownerEmailMatch("opp.email_address", "ai.address") + `)
-				OR EXISTS (
-					SELECT 1
-					FROM participant_identifiers oi
-					WHERE oi.participant_id = opp.id
-					  AND ` + ownerIdentifierMatch("oi.identifier_type", "oi.identifier_value", "ai.address", " AND (opp.email_address IS NULL OR TRIM(opp.email_address) = '')") + `
-				)
-			)
-			WHERE op.person_id = ` + personIDExpr + `
-		)`
-	}
 
 	// First load projected person links (already owner-excluded and evidence-ranked,
 	// plus cross-account owner-profile exclusion).
@@ -413,7 +430,7 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 		FROM activity_event_persons aep
 		JOIN persons p ON p.id = aep.person_id
 		WHERE aep.message_id IN (`+marks+`)
-		  AND NOT `+ownerProfileCheck("p.id")+`
+		  AND NOT `+timelineOwnerProfileSQL("p.id")+`
 		ORDER BY aep.message_id,
 		         CASE WHEN aep.evidence = 'direct' THEN 0 ELSE 1 END,
 		         p.id`, args...)
@@ -492,7 +509,7 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 			  SELECT 1
 			  FROM person_participants pp
 			  WHERE pp.participant_id = p.id
-			    AND `+ownerProfileCheck("pp.person_id")+`
+			    AND `+timelineOwnerProfileSQL("pp.person_id")+`
 		  )`, pArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate timeline participant counterparts: %w", err)

@@ -6943,8 +6943,9 @@ msgvault merge-account --from-source-id 42 --into-source-id 43 --yes
 | `--yes` | Confirm and perform the source-retiring merge; required unless `--dry-run` is set |
 | `--json` | Output the merge report as JSON |
 
-Before merging a Beeper source with [replacement links](#sync-beeper-replacements)
-on either side, list those links and remove them with `--undo --yes`.
+Remove [replacement links](#sync-beeper-replacements) in the retiring Beeper
+source with `--undo --yes`. In the destination, remove links only if an incoming
+room would merge into a linked room.
 
 Both sources must share the same source type and be idle, and known conflicting
 Beeper networks cannot merge. Pending provider drafts on the historical source

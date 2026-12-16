@@ -249,7 +249,8 @@ const (
 
 // MessageFilter specifies which messages to retrieve.
 type MessageFilter struct {
-	includeCold bool // set only by lexical builders from search.Query
+	includeCold       bool // set only by lexical builders from search.Query
+	groupConversation bool // navigation only; search and deletion use physical IDs
 
 	AccountScopes []search.AccountScope // picker account selections; intersect with source filters
 

@@ -25,12 +25,6 @@ Messages stay in their original rooms. No copies are hidden.`,
   msgvault sync-beeper replacements --source-id 7 --pair 41=58 --undo --yes`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if sourceID <= 0 {
-				return usageErr(cmd, errors.New("a positive --source-id is required"))
-			}
-			if len(specs) == 0 && (apply || undo) {
-				return usageErr(cmd, errors.New("--undo and --yes require --pair"))
-			}
 			req := store.BeeperReplacementRequest{SourceID: sourceID, Apply: apply, Undo: undo}
 			for _, spec := range specs {
 				left, right, _ := strings.Cut(spec, "=")
@@ -41,10 +35,13 @@ Messages stay in their original rooms. No copies are hidden.`,
 				}
 				req.Pairs = append(req.Pairs, store.BeeperReplacementPair{OldID: old, NewID: next})
 			}
+			if err := req.Validate(); err != nil {
+				return usageErr(cmd, err)
+			}
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
-			// Only the link table and derived revision change. No provider or policy initialization.
+			// Only the link table changes. No provider or policy initialization.
 			st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
 			if err != nil {
 				return err
