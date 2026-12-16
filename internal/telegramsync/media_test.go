@@ -36,6 +36,7 @@ type fakeMediaServer struct {
 }
 
 func newFakeMediaServer(t *testing.T, messages ...tg.MessageClass) *fakeMediaServer {
+	t.Helper()
 	f := &fakeMediaServer{t: t, files: map[int64][]byte{}, fileErr: map[int64]error{}}
 	for _, m := range messages {
 		f.history = append([]tg.MessageClass{m}, f.history...)
@@ -89,8 +90,8 @@ func (f *fakeMediaServer) invoke(input bin.Encoder) (bin.Encoder, error) {
 		end := min(start+req.Limit, len(data))
 		return &tg.UploadFile{Type: &tg.StorageFilePartial{}, Bytes: data[start:end]}, nil
 	default:
-		f.t.Fatalf("unexpected Telegram RPC %T", input)
-		return nil, nil
+		assert.Failf(f.t, "unexpected Telegram RPC", "%T", input)
+		return nil, fmt.Errorf("unexpected Telegram RPC %T", input)
 	}
 }
 
@@ -113,6 +114,7 @@ func documentMedia(size int) *tg.MessageMediaDocument {
 }
 
 func mediaOptions(t *testing.T) SyncOptions {
+	t.Helper()
 	return SyncOptions{AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll, MaxBytes: 1 << 20}}
 }
 
@@ -226,7 +228,9 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 	var messages []tg.MessageClass
 	for id := 1; id <= 3; id++ {
 		doc := documentMedia(5)
-		doc.Document.(*tg.Document).ID = int64(600 + id)
+		d, ok := doc.Document.(*tg.Document)
+		require.True(t, ok)
+		d.ID = int64(600 + id)
 		messages = append(messages, mediaMessage(id, doc))
 	}
 	server := newFakeMediaServer(t, messages...)
@@ -308,7 +312,9 @@ func TestSyncMediaStorageErrorStopsSync(t *testing.T) {
 }
 
 func TestLargestPhotoSize(t *testing.T) {
-	size, kind := largestPhotoSize(photoMedia(900).Photo.(*tg.Photo).Sizes)
+	photo, ok := photoMedia(900).Photo.(*tg.Photo)
+	require.True(t, ok)
+	size, kind := largestPhotoSize(photo.Sizes)
 	assert.Equal(t, int64(900), size)
 	assert.Equal(t, "y", kind)
 	_, kind = largestPhotoSize([]tg.PhotoSizeClass{&tg.PhotoStrippedSize{Type: "i"}})
@@ -374,8 +380,8 @@ func TestSyncMarksShortDownloadFailed(t *testing.T) {
 }
 
 func TestStorageErrorKeepsCancellation(t *testing.T) {
-	assert.NotErrorIs(t, storageError(fmt.Errorf("query: %w", context.Canceled)), ErrLocalStorage)
-	assert.ErrorIs(t, storageError(errors.New("disk full")), ErrLocalStorage)
+	require.NotErrorIs(t, storageError(fmt.Errorf("query: %w", context.Canceled)), ErrLocalStorage)
+	require.ErrorIs(t, storageError(errors.New("disk full")), ErrLocalStorage)
 	assert.NoError(t, storageError(nil))
 }
 
