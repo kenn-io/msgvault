@@ -4809,17 +4809,18 @@ func normalizeSourceIDs(ids []int64) []int64 {
 // conversationSearch validates the opt-in without changing ungrouped requests.
 func conversationSearch[T any](w http.ResponseWriter, r *http.Request, engine query.Engine) (T, bool) {
 	var none T
-	switch r.URL.Query().Get("group_by") {
-	case "":
+	values, present := r.URL.Query()["group_by"]
+	if !present {
 		return none, true
-	case "conversation":
-		if searcher, ok := engine.(T); ok {
-			return searcher, true
-		}
-		writeError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_group_by", "group_by must be conversation or omitted")
 	}
+	if len(values) != 1 || values[0] != "conversation" {
+		writeError(w, http.StatusBadRequest, "invalid_group_by", "group_by must be conversation or omitted")
+		return none, false
+	}
+	if searcher, ok := engine.(T); ok {
+		return searcher, true
+	}
+	writeError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
 	return none, false
 }
 
@@ -4893,7 +4894,8 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var result *query.SearchFastResult
 	if grouped != nil {
-		if statsGroupBy != query.ViewNoStats || limit == 0 {
+		// parseMessageFilter maps both absent and negative limits to -1.
+		if statsGroupBy != query.ViewNoStats || (r.URL.Query().Has("limit") && filter.Pagination.Limit <= 0) {
 			writeError(w, http.StatusBadRequest, "invalid_group_by", "Conversation search requires a positive limit and no view_type")
 			return
 		}

@@ -45,7 +45,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 		rows = append(rows, []searchTableCell{
 			{text: strconv.FormatInt(hit.ID, 10)},
 			{text: date},
-			{text: conversationParticipantsText(hit.Participants)},
+			{text: normalizeSearchTableText(strings.Join(hit.Participants, ", "))},
 			{text: conversationSubjectText(hit)},
 			{text: strconv.FormatInt(hit.MatchedCount, 10)},
 			{text: snippet},
@@ -69,19 +69,4 @@ func conversationSubjectText(hit query.ConversationHit) string {
 		}
 	}
 	return ""
-}
-
-// conversationParticipantsText joins the normalized names, dropping blanks, and
-// shows "-" when none remain so the cell never vanishes from split output.
-func conversationParticipantsText(participants []string) string {
-	names := make([]string, 0, len(participants))
-	for _, name := range participants {
-		if name = normalizeSearchTableText(name); name != "" {
-			names = append(names, name)
-		}
-	}
-	if len(names) == 0 {
-		return "-"
-	}
-	return strings.Join(names, ", ")
 }

@@ -133,7 +133,7 @@ Examples:
 		if searchMode != searchModeFTS && searchMode != "vector" && searchMode != "hybrid" {
 			return usageErr(cmd, fmt.Errorf("invalid --mode: %q (want fts|vector|hybrid)", searchMode))
 		}
-		if searchGroupBy != "" && searchGroupBy != "conversation" {
+		if cmd.Flags().Changed("group-by") && searchGroupBy != "conversation" {
 			return usageErr(cmd, fmt.Errorf("invalid --group-by: %q (want conversation)", searchGroupBy))
 		}
 		if searchGroupBy != "" && searchMode != searchModeFTS {
@@ -418,7 +418,12 @@ func formatSummarySize(size int64) string {
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {
-	return msg.SenderLabel()
+	for _, value := range []string{msg.FromEmail, msg.FromName, msg.FromPhone} {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func outputSearchResultsJSON(results []query.MessageSummary) error {
@@ -436,9 +441,6 @@ func outputConversationSearchJSON(hits []query.ConversationHit) error {
 		row["matched_count"] = hit.MatchedCount
 		row["newest_match_at"] = hit.NewestMatchAt.Format(time.RFC3339)
 		row["participants"] = hit.Participants
-		if hit.ConversationTitle != "" {
-			row["conversation_title"] = hit.ConversationTitle
-		}
 		output[i] = row
 	}
 	return printJSON(output)

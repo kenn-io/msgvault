@@ -275,10 +275,14 @@ func TestConversationSearchTools(t *testing.T) {
 		{"second", "project", "other"},
 		{"second", "other", "project revised"},
 	} {
+		var sentAt time.Time
+		if i != 0 {
+			sentAt = time.Unix(int64(i+100), 0).UTC()
+		}
 		f.PersistEmail(storetest.EmailSpec{
 			Thread: message.thread, Subject: message.subject, Body: message.body,
 			From: from, To: []string{"reader@example.org"}, Bcc: []string{"hidden@example.org"},
-			SentAt: time.Unix(int64(i+100), 0).UTC(),
+			SentAt: sentAt,
 		})
 	}
 	_, err := f.Store.BackfillFTS(nil)
@@ -308,6 +312,9 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, page.offset, result.Offset)
 					assert.Equal(t, int64(-1), result.Total)
 					require.Len(t, result.Data, page.returned)
+					if page.offset == 1 {
+						assert.Equal(t, "0001-01-01T00:00:00Z", result.Data[0].NewestMatchAt)
+					}
 					if page.offset != 0 {
 						continue
 					}
@@ -317,13 +324,13 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, "second", hit.SourceConversationID)
 					assert.Positive(t, hit.ID)
 					if name == ToolSearchMessageBodies {
-						assert.Equal(t, int64(103), hit.NewestMatchAt.Unix())
+						assert.Equal(t, time.Unix(103, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
 						assert.Equal(t, int64(101), hit.SentAt.Unix())
 						assert.Equal(t, "project", hit.Subject)
 						require.NotEmpty(t, hit.Matches)
 						assert.Contains(t, hit.Matches[0].Snippet, "outline")
 					} else {
-						assert.Equal(t, int64(102), hit.NewestMatchAt.Unix())
+						assert.Equal(t, time.Unix(102, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
 						assert.Equal(t, int64(102), hit.SentAt.Unix())
 						assert.Equal(t, "project", hit.Subject)
 					}

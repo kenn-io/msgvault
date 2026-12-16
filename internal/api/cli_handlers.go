@@ -2498,6 +2498,16 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	var results []query.MessageSummary
 	var hits []query.ConversationHit
 	if grouped != nil {
+		// Keep the selected representatives and their excerpts in one snapshot.
+		if snapshots, ok := s.store.(agentReadSnapshotStore); ok && !scoped {
+			ctx, release, err := snapshots.BeginReadSnapshotContext(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
+				return
+			}
+			defer release()
+			r = r.WithContext(ctx)
+		}
 		var result *query.SearchFastResult
 		result, err = grouped.SearchConversations(r.Context(), parsed, limit, offset)
 		if err == nil {
@@ -2541,7 +2551,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.Results = results
 	}
-	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
+	if grouped == nil && !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
 		resp.HybridAvailable = s.hybridHintAvailable(r.Context(), parsed.MessageTypes)

@@ -759,9 +759,9 @@ type searchMessageItem struct {
 // Only the two keyword tools advertise the optional grouping fields. Keep
 // the legacy and semantic schemas on their original message item types.
 type conversationFields struct {
-	NewestMatchAt time.Time `json:"newest_match_at,omitzero"`
-	MatchedCount  int64     `json:"matched_count,omitzero"`
-	Participants  []string  `json:"participants,omitzero"`
+	NewestMatchAt string   `json:"newest_match_at,omitzero"`
+	MatchedCount  int64    `json:"matched_count,omitzero"`
+	Participants  []string `json:"participants,omitzero"`
 }
 
 type metadataItem struct {
@@ -796,7 +796,7 @@ func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolRe
 	mode, _ := req.GetArguments()[toolArgMode].(string)
 	switch mode {
 	case "":
-		return h.metadataSearch(ctx, req, nil)
+		return h.searchMetadata(ctx, req)
 	case searchModeVector, searchModeHybrid:
 		return h.semanticSearchMessages(ctx, req)
 	default:
@@ -810,15 +810,11 @@ func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolRe
 // labels, dates). Use search_message_bodies for full-body keyword, vector, or
 // hybrid search.
 func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolResult, error) {
-	grouped, failure := h.conversationSearcher(req.GetArguments())
+	args := req.GetArguments()
+	grouped, failure := h.conversationSearcher(args)
 	if failure != nil {
 		return failure, nil
 	}
-	return h.metadataSearch(ctx, req, grouped)
-}
-
-func (h *handlers) metadataSearch(ctx context.Context, req toolRequest, grouped query.ConversationSearcher) (*toolResult, error) {
-	args := req.GetArguments()
 
 	queryStr, _ := args[toolArgQuery].(string)
 	if queryStr == "" {
@@ -957,7 +953,8 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		if grouped != nil {
 			hit := result.Conversations[i]
 			item.MessageSummary = hit.MessageSummary
-			item.NewestMatchAt = hit.NewestMatchAt
+			// An undated group still has a timestamp, unlike an ungrouped row.
+			item.NewestMatchAt = hit.NewestMatchAt.Format(time.RFC3339Nano)
 			item.MatchedCount, item.Participants = hit.MatchedCount, hit.Participants
 		} else {
 			item.MessageSummary = result.Messages[i]

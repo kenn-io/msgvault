@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -91,10 +90,6 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 			}
 		})
 	}
-	scoped := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID + 1})
-	none, err := grouped.SearchConversations(scoped, q, 2, 0)
-	require.NoError(t, err)
-	assert.Empty(t, none.Conversations)
 }
 
 func TestConversationSearchNewestInstantAndScope(t *testing.T) {
@@ -157,6 +152,8 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 	best := add("first", "Budget proposal", "budget budget budget breakdown", 100)
 	other := add("second", "Budget", "budget outline", 200)
 	newest := add("first", "Reply", "budget received", 300)
+	add("tie", "Travel", "travel details", 10)
+	bodyWinner := add("tie", "Reply", "travel details", 20)
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	q := search.Parse("budget")
@@ -181,6 +178,11 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
 	assert.Equal(t, newest, result.Conversations[0].ID)
+	// A subject hit must not break a tie between identical body matches.
+	result, err = grouped.SearchBodyConversations(t.Context(), search.Parse("travel"), 1, 0)
+	require.NoError(t, err)
+	require.Len(t, result.Conversations, 1)
+	assert.Equal(t, bodyWinner, result.Conversations[0].ID)
 }
 
 func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {

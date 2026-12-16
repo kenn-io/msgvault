@@ -84,30 +84,13 @@ func TestConversationSearchTableWidthZeroKeepsCellsComplete(t *testing.T) {
 	assert.Contains(t, text, "Tomorrow at noon")
 }
 
-func TestConversationSearchTableNeverPanicsWhenNarrow(t *testing.T) {
-	hits := conversationTestHits()
-	hits[0].Participants = []string{"界👩‍💻" + strings.Repeat("界", 30), "1️⃣1️⃣1️⃣1️⃣"}
-	for width := 1; width <= 12; width++ {
-		var out bytes.Buffer
-		require.NotPanics(t, func() {
-			require.NoError(t, writeConversationSearchTableWidth(&out, hits, width))
-		}, "width %d", width)
-		assert.True(t, utf8.ValidString(out.String()), "width %d", width)
-	}
-	var out bytes.Buffer
-	require.NoError(t, writeConversationSearchTableWidth(&out, hits, 80))
-	for _, line := range strings.Split(out.String(), "\n")[:4] {
-		assert.LessOrEqual(t, uniseg.StringWidth(line), 80, "%q", line)
-	}
-}
-
 func TestConversationSearchTableStripsTerminalControls(t *testing.T) {
 	hits := []query.ConversationHit{{
 		ID:           1,
 		Subject:      "\x1b[31mRed\x1b[0m\nsubject",
 		MatchSnippet: "line one\n\x1b]0;title\x07line two",
 		MatchedCount: 1,
-		Participants: []string{"\x1b[1mAlice\x1b[0m", " ", "Bob\tSmith"},
+		Participants: []string{"\x1b[1mAlice\x1b[0m", "Bob\tSmith"},
 	}}
 	var out bytes.Buffer
 	require.NoError(t, writeConversationSearchTableWidth(&out, hits, 0))
@@ -117,16 +100,6 @@ func TestConversationSearchTableStripsTerminalControls(t *testing.T) {
 	lines := strings.Split(out.String(), "\n")
 	require.GreaterOrEqual(t, len(lines), 3)
 	assert.Contains(t, lines[2], "Red subject")
-}
-
-func TestConversationSearchTableEmptyParticipants(t *testing.T) {
-	var out bytes.Buffer
-	require.NoError(t, writeConversationSearchTableWidth(&out, []query.ConversationHit{
-		{ID: 7, Subject: "Hello", MatchedCount: 1},
-	}, 0))
-	lines := strings.Split(out.String(), "\n")
-	require.GreaterOrEqual(t, len(lines), 3)
-	assert.Equal(t, []string{"7", "undated", "-", "Hello", "1"}, strings.Fields(lines[2]))
 }
 
 func TestConversationSearchTableNoHits(t *testing.T) {

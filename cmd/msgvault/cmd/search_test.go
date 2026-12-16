@@ -1265,13 +1265,13 @@ func TestOutputConversationSearchJSONEmpty(t *testing.T) {
 
 func TestSearchCmdConversationUsageErrors(t *testing.T) {
 	for _, tc := range []struct{ value, mode string }{
-		{"subject", "fts"}, {"conversation", "hybrid"}, {"conversation", "vector"},
+		{"", "fts"}, {"subject", "fts"}, {"conversation", "hybrid"}, {"conversation", "vector"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			defer resetSearchFlags()
 			root := newTestRootCmd()
 			root.AddCommand(searchCmd)
-			root.SetArgs([]string{"search", "--group-by", tc.value, "--mode", tc.mode, "project"})
+			root.SetArgs([]string{"search", "--group-by=" + tc.value, "--mode", tc.mode, "project"})
 			require.ErrorContains(t, root.Execute(), "--group-by")
 		})
 	}

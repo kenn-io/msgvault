@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -22,20 +21,6 @@ type ConversationHit struct {
 	NewestMatchAt time.Time `json:"newest_match_at"`
 	MatchedCount  int64     `json:"matched_count"`
 	Participants  []string  `json:"participants"`
-}
-
-// SenderLabel picks the same address or display name as the search table.
-func (m MessageSummary) SenderLabel() string {
-	return participantLabel(m.FromEmail, m.FromName, m.FromPhone)
-}
-
-func participantLabel(email, name, phone string) string {
-	for _, value := range []string{email, name, phone} {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 var ErrConversationSearchUnavailable = errors.New("conversation search requires a direct SQL engine")
@@ -53,7 +38,6 @@ type ConversationSearcher interface {
 
 func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
 	conditions, args, join := e.buildSearchQueryParts(ctx, q)
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	terms := q.TextTerms
 	if q.HasOR() {
@@ -79,7 +63,7 @@ func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Qu
 // Use the store's ascending relevance expression. SQLite's MATCH binds the
 // score to the joined FTS cursor. PostgreSQL ranks the inline vector and
 // needs its own copy of the candidate query before the WHERE arguments.
-func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms []string, args []any) (string, []any) {
+func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms []string, args []any, body bool) (string, []any) {
 	if join != "" {
 		_, _, rank, _ := (&store.SQLiteDialect{}).FTSSearchClause(false, terms)
 		return rank, args
@@ -88,6 +72,10 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 		d := &store.PostgreSQLDialect{}
 		if arg := d.BuildFTSArg(terms); arg != "" {
 			_, _, rank, _ := d.FTSSearchClause(false, terms)
+			if body {
+				// Only body positions carry weight D in pgFTSVectorFields.
+				rank = "-ts_rank(ts_filter(m.search_fts, '{D}'), to_tsquery('simple', ?))"
+			}
 			return rank, append([]any{arg}, args...)
 		}
 	}
@@ -95,7 +83,7 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 }
 
 // Rank narrow keys once. The extra candidate only determines has_more.
-// Reduce all visible occurrences to one row per identity before formatting.
+// Keep relay envelopes distinct from a linked participant's personal address.
 func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 	representative := "id"
 	if rank != "0" {
@@ -121,30 +109,35 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
 			SELECT r.cid, r.id, r.rn FROM ranked r JOIN page ON page.cid = r.cid
 		), occurrences AS (
 			SELECT s.cid, s.rn, mr.participant_id,
+				CASE WHEN mr.recipient_type = 'from' AND mr.is_relayed THEN
+					COALESCE(NULLIF(TRIM(mr.email_address), ''), CASE WHEN %s THEN mr.display_name END, '')
+				END AS relay_label,
 				CASE mr.recipient_type WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END AS role_order
 			FROM selected s JOIN message_recipients mr ON mr.message_id = s.id
 			WHERE mr.recipient_type IN ('from','to','cc')
 			UNION ALL
-			SELECT s.cid, s.rn, m.sender_id, 0
+			SELECT s.cid, s.rn, m.sender_id, NULL, 0
 			FROM selected s JOIN messages m ON m.id = s.id
 			WHERE m.sender_id IS NOT NULL AND NOT EXISTS (
 				SELECT 1 FROM message_recipients mr WHERE mr.message_id = s.id AND mr.recipient_type = 'from'
 			)
 		), actors AS (
-			SELECT cid, participant_id, MIN(rn) AS first_seen, MIN(role_order) AS priority
-			FROM occurrences GROUP BY cid, participant_id
+			SELECT cid, participant_id, relay_label, MIN(rn) AS first_seen, MIN(role_order) AS priority
+			FROM occurrences GROUP BY cid, participant_id, relay_label
 		)
-		SELECT page.cid, page.rep, page.n, page.more, newest.sent_at, %s, %s
+		SELECT page.rep, page.n, page.more, newest.sent_at,
+			COALESCE(a.relay_label, NULLIF(TRIM(%s), ''), %s)
 		FROM page JOIN messages newest ON newest.id = page.id
 		LEFT JOIN actors a ON a.cid = page.cid
 		LEFT JOIN participants p ON p.id = a.participant_id
-		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id`,
+		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_label`,
 		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
+		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
 		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
 }
 
 func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, body bool, limit, offset int) (*SearchFastResult, error) {
-	rank, args := e.conversationRank(ctx, join, terms, args)
+	rank, args := e.conversationRank(ctx, join, terms, args, body)
 	// Agent reads already own a snapshot. Keep owner and embedded reads
 	// consistent across aggregation, representative hydration and contexts too.
 	if store.ReadDBContext(ctx, e.db) == e.db {
@@ -165,19 +158,19 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	var ids []any
 	byID := make(map[int64]int)
 	for rows.Next() {
-		var cid, id, count int64
+		var id, count int64
 		var newest sql.NullTime
-		var email, name string
-		if err := rows.Scan(&cid, &id, &count, &result.HasMore, &newest, &email, &name); err != nil {
+		var label string
+		if err := rows.Scan(&id, &count, &result.HasMore, &newest, &label); err != nil {
 			return nil, fmt.Errorf("scan conversation participants: %w", err)
 		}
 		if _, ok := byID[id]; !ok {
 			byID[id] = len(result.Conversations)
 			ids = append(ids, id)
-			hit := ConversationHit{ConversationID: cid, NewestMatchAt: newest.Time, MatchedCount: count, Participants: []string{}}
+			hit := ConversationHit{NewestMatchAt: newest.Time, MatchedCount: count, Participants: []string{}}
 			result.Conversations = append(result.Conversations, hit)
 		}
-		if label := participantLabel(email, name, ""); label != "" {
+		if strings.TrimSpace(label) != "" {
 			hit := &result.Conversations[byID[id]]
 			hit.Participants = append(hit.Participants, label)
 		}
@@ -196,22 +189,17 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 		if err != nil {
 			return nil, err
 		}
-		if len(page) != len(chunk) {
-			return nil, errors.New("conversation search results changed while loading the page")
-		}
 		representatives = append(representatives, page...)
 	}
 	if body {
+		// Counts and participants trust the body index. Only representatives
+		// enter the bounded canonical-body check and excerpt budget.
 		if err := e.attachMessageBodySearchContexts(ctx, representatives, terms); err != nil {
 			return nil, fmt.Errorf("extract message body contexts: %w", err)
 		}
 	}
 	for _, msg := range representatives {
-		hit := &result.Conversations[byID[msg.ID]]
-		if hit.ConversationID != msg.ConversationID {
-			return nil, errors.New("conversation search results changed while loading the page")
-		}
-		hit.MessageSummary = msg
+		result.Conversations[byID[msg.ID]].MessageSummary = msg
 	}
 	return result, nil
 }

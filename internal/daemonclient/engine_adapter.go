@@ -560,8 +560,9 @@ func attachBodyContexts[T any](rows []T, contexts []generated.BodySearchContext,
 			return fmt.Errorf("daemon returned empty untruncated body context for message %d", bodyContext.MessageID)
 		}
 	}
-	for id, msg := range byID {
-		if msg != nil {
+	for i := range rows {
+		id := summary(&rows[i]).ID
+		if byID[id] != nil {
 			return fmt.Errorf("daemon omitted body context for message %d", id)
 		}
 	}

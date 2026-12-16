@@ -17,7 +17,7 @@ func TestConversationSearchPlanAndDuckDB(t *testing.T) {
 	e := env.Engine
 	q := search.Parse("body")
 	conditions, args, join := e.buildSearchQueryParts(t.Context(), q)
-	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args)
+	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args, false)
 	plan := dbtest.ExplainQueryPlan(t, e.db, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, 3, 0, 2, 2)...)
 	assert.Equal(t, 1, strings.Count(plan, "SCAN fts VIRTUAL TABLE INDEX"))
 	duck := &DuckDBEngine{sqliteEngine: e}
@@ -70,6 +70,16 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
 	assert.Equal(t, []string{"author-a@example.com", "author-b@example.com"}, result.Conversations[0].Participants)
+
+	// A relay with only an observed name must not expose a linked email.
+	_, err = env.DB.ExecContext(t.Context(), `UPDATE message_recipients
+		SET is_relayed=TRUE, email_address=NULL, display_name='Relay author'
+		WHERE message_id=? AND recipient_type='from'`, result.Conversations[0].ID)
+	require.NoError(t, err)
+	result, err = env.Engine.SearchConversations(t.Context(), search.Parse("subject:Authors"), 1, 0)
+	require.NoError(t, err)
+	require.Len(t, result.Conversations, 1)
+	assert.Equal(t, []string{"Relay author", "Relay author"}, result.Conversations[0].Participants)
 
 	var actors []int64
 	for range 22 {

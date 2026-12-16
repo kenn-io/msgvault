@@ -10048,6 +10048,46 @@ func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
 	}, got.Unresolved.Groups[0].Examples)
 }
 
+type reindexBeforeExcerptStore struct {
+	*store.Store
+}
+
+func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet bool) (map[int64]store.SearchMetadata, error) {
+	// Simulate a sync updating the index after ranking but before excerpt lookup.
+	if err := s.UpsertFTSContext(store.WithoutReadSnapshotContext(ctx), ids[0], "Budget", "revised project", "", "", ""); err != nil {
+		return nil, err
+	}
+	return s.Store.GetSearchMetadata(ctx, ids, q, snippet)
+}
+
+func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, "writer@example.org", "1", "Budget", "original project")
+	require.NoError(t, err)
+	cfg := vector.Config{}
+	backend := &fakeVectorBackend{active: &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: cfg.GenerationFingerprint()}}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: reindexBeforeExcerptStore{st},
+		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
+		HybridEngine: hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{}), Backend: backend, VectorCfg: cfg,
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
+	w := doGet(ctx, srv, "/api/v1/cli/search?q=project&group_by=conversation")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "original project")
+	assert.NotContains(t, w.Body.String(), "revised project")
+	for _, group := range []string{"", "&group_by=conversation"} {
+		w = doGet(ctx, srv, "/api/v1/cli/search?q=missing"+group)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var page cliSearchResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		assert.Equal(t, group == "", page.HybridAvailable)
+	}
+}
+
 func TestConversationSearchHTTP(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
@@ -10060,9 +10100,11 @@ func TestConversationSearchHTTP(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
 	srv.ftsIndexComplete.Store(true)
 	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=budget", "/api/v1/search/deep?q=project&scope=body"} {
-		bad := doGet(ctx, srv, path+"&group_by=subject")
-		require.Equal(t, http.StatusBadRequest, bad.Code)
-		assert.Contains(t, bad.Body.String(), "invalid_group_by")
+		for _, value := range []string{"subject", "", "conversation&group_by=subject"} {
+			bad := doGet(ctx, srv, path+"&group_by="+value)
+			require.Equal(t, http.StatusBadRequest, bad.Code, "%s group_by=%s", path, value)
+			assert.Contains(t, bad.Body.String(), "invalid_group_by")
+		}
 		w := doGet(ctx, srv, path+"&group_by=conversation&limit=1")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var page struct {
@@ -10074,6 +10116,7 @@ func TestConversationSearchHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(t, page.Conversations, 1)
 		hit := page.Conversations[0]
+		assert.True(t, hit.NewestMatchAt.IsZero())
 		assert.Equal(t, int64(2), hit.MatchedCount)
 		assert.Equal(t, "2", hit.Message.SourceMessageID)
 		assert.True(t, page.HasMore)
@@ -10095,4 +10138,10 @@ func TestConversationSearchHTTP(t *testing.T) {
 			assert.Equal(t, []query.MessageSummary{}, page.Messages)
 		}
 	}
+	for _, value := range []string{"limit=-1", "limit=0", "view_type=senders"} {
+		bad := doGet(ctx, srv, "/api/v1/search/fast?q=budget&group_by=conversation&"+value)
+		require.Equal(t, http.StatusBadRequest, bad.Code, value)
+		assert.Contains(t, bad.Body.String(), "invalid_group_by")
+	}
+	assert.Equal(t, http.StatusOK, doGet(ctx, srv, "/api/v1/search/fast?q=budget&limit=-1").Code)
 }

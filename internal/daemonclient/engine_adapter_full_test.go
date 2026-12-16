@@ -2105,7 +2105,7 @@ func TestBodySearchSummariesFromGeneratedRejectsInvalidCompanions(t *testing.T) 
 		contexts []generated.BodySearchContext
 		want     string
 	}{
-		{name: "missing", want: "omitted body context"},
+		{name: "missing", want: "omitted body context for message 42"},
 		{
 			name: "unknown message",
 			contexts: []generated.BodySearchContext{{
@@ -2131,7 +2131,7 @@ func TestBodySearchSummariesFromGeneratedRejectsInvalidCompanions(t *testing.T) 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := bodySearchSummariesFromGenerated(
-				[]generated.MessageSummary{{ID: 42}}, tc.contexts,
+				[]generated.MessageSummary{{ID: 42}, {ID: 7}}, tc.contexts,
 			)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
