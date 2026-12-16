@@ -1,7 +1,7 @@
 import { listMailFiles as listMailFilesRequest, runCLI, cancelCLIRun } from '../api/generated/api/api';
 import type { MailFile } from '../api/generated/models/mailFile';
 import type { APIClient } from '../api/client';
-import { readCompletedCLIRun } from '../api/cli-run';
+import { CLIRunLost, readCompletedCLIRun } from '../api/cli-run';
 import { messageCount } from '../util/format';
 
 export async function listMailFiles(client: APIClient): Promise<MailFile[]> {
@@ -54,7 +54,12 @@ export async function cancelMailFileImport(client: APIClient, runId: string): Pr
 /** Importing the same file again resumes from the checkpoint. */
 export async function importMailFile(client: APIClient, path: string, email: string, runId: string): Promise<{ stdout: string; stderr: string }> {
   const command = /\.pst$/i.test(unquoteMailPath(path)) ? 'import-pst' : 'import-mbox';
-  const result = await runCLI({ args: [command, '--', email, path], run_id: runId }, client);
+  let result: Awaited<ReturnType<typeof runCLI>>;
+  try {
+    result = await runCLI({ args: [command, '--', email, path], run_id: runId }, client);
+  } catch (err) {
+    throw new CLIRunLost(err instanceof Error ? err.message : String(err));
+  }
   if (!result.response.ok) throw new Error(result.error?.message || 'Could not import the file');
   return readCompletedCLIRun(result.data ?? '');
 }

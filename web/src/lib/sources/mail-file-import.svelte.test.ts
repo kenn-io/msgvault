@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { APIClient } from '../api/client';
-import { CLIRunError } from '../api/cli-run';
+import { CLIRunError, CLIRunLost } from '../api/cli-run';
 import { mailFileImport } from './mail-file-import.svelte';
 import { cancelMailFileImport, importMailFile } from './mail-file';
 
@@ -26,6 +26,65 @@ function pendingImport() {
 }
 
 describe('mail file cancellation', () => {
+  it('keeps stopping after a lost stream until the stop is accepted', async () => {
+    vi.useFakeTimers();
+    const reject = pendingImport();
+    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const started = mailFileImport.start(client);
+    const stopping = mailFileImport.cancel(client);
+    await vi.advanceTimersByTimeAsync(0);
+    reject(new CLIRunLost('Lost contact'));
+    await started;
+    expect(mailFileImport.state).toBe('stopping');
+    expect(mailFileImport.lost).toBe(true);
+    await vi.advanceTimersToNextTimerAsync();
+    await stopping;
+    expect(mailFileImport.state).toBe('unconfirmed');
+  });
+
+  it('keeps Stop available after a lost stream and a 404, then reports an unconfirmed stop', async () => {
+    const reject = pendingImport();
+    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const started = mailFileImport.start(client);
+    reject(new CLIRunLost('Lost contact'));
+    await started;
+    expect(mailFileImport.state).toBe('running');
+    expect(mailFileImport.lost).toBe(true);
+    await mailFileImport.cancel(client);
+    expect(mailFileImport.state).toBe('running');
+    expect(mailFileImport.lost).toBe(true);
+    expect(mailFileImport.error).toContain("can't confirm");
+    await mailFileImport.cancel(client);
+    expect(mailFileImport.state).toBe('unconfirmed');
+  });
+
+  it('reports an unconfirmed stop when the stream is lost after acceptance', async () => {
+    const reject = pendingImport();
+    vi.mocked(cancelMailFileImport).mockResolvedValue(true);
+    const started = mailFileImport.start(client);
+    await mailFileImport.cancel(client);
+    reject(new CLIRunLost('Lost contact'));
+    await started;
+    expect(mailFileImport.state).toBe('unconfirmed');
+  });
+  it('returns to running and explains a rejected stop request', async () => {
+    vi.useFakeTimers();
+    const reject = pendingImport();
+    vi.mocked(cancelMailFileImport).mockRejectedValue(new Error('Cannot stop the import'));
+    const started = mailFileImport.start(client);
+    const stopping = mailFileImport.cancel(client);
+    try {
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(mailFileImport.state).toBe('running');
+      expect(mailFileImport.error).toBe('Cannot stop the import');
+    } finally {
+      reject(new CLIRunError('import failed', '', ''));
+      await started;
+      await vi.runAllTimersAsync();
+      await stopping;
+    }
+  });
   it('ignores a late cancellation failure from an earlier import', async () => {
     vi.useFakeTimers();
     let failOldCancel!: (error: Error) => void;
@@ -88,17 +147,14 @@ describe('mail file cancellation', () => {
   it('retries cancellation until accepted', async () => {
     vi.useFakeTimers();
     const reject = pendingImport();
-    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('Cannot stop the import')).mockResolvedValueOnce(true);
+    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const started = mailFileImport.start(client);
     const stopping = mailFileImport.cancel(client);
     await vi.advanceTimersByTimeAsync(0);
     expect(cancelMailFileImport).toHaveBeenCalledTimes(1);
     await vi.advanceTimersToNextTimerAsync();
-    expect(cancelMailFileImport).toHaveBeenCalledTimes(2);
-    expect(mailFileImport.state).toBe('stopping');
-    await vi.advanceTimersToNextTimerAsync();
     await stopping;
-    expect(cancelMailFileImport).toHaveBeenCalledTimes(3);
+    expect(cancelMailFileImport).toHaveBeenCalledTimes(2);
     reject(new CLIRunError('interrupted', '', '', true));
     await started;
   });
