@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,16 +100,24 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 		assert.Equal(t, true, result["isError"])
 	}
 	args["batch"] = true
+	var batchPrompted bool
 	result = confirmedCallTool(t, opts, ToolRecordTriageFeedback, args, true, func(prompt string) {
+		batchPrompted = true
 		assert.Contains(t, prompt, "without creating an exclusion")
 		assert.Contains(t, prompt, "undo exclusions")
 	})
+	require.True(t, batchPrompted, "batch feedback must ask for confirmation")
 	require.NotEqual(t, true, result["isError"], result)
 	assert.Equal(t, true, toolStructuredContent(t, result)["batch"])
 	result = rawCallTool(t, opts, ToolRecordTriageFeedback, map[string]any{"reconfirm_id": rolled.ID})
 	assert.Equal(t, true, result["isError"])
 	assert.Contains(t, toolErrorTextFromResult(t, result), "user_instructed")
-	result = confirmedCallTool(t, opts, ToolRemoveTriageExclusion, map[string]any{"id": row.ID}, true)
+	var removePrompted bool
+	result = confirmedCallTool(t, opts, ToolRemoveTriageExclusion, map[string]any{"id": row.ID}, true, func(prompt string) {
+		removePrompted = true
+		assert.Equal(t, fmt.Sprintf("Remove local triage exclusion %d?", row.ID), prompt)
+	})
+	require.True(t, removePrompted, "removal must ask for confirmation")
 	require.NotEqual(t, true, result["isError"], result)
 	list, err = backend.ListTriageExclusions(t.Context(), store.TriageFilter{Category: "newsletters"})
 	require.NoError(t, err)
