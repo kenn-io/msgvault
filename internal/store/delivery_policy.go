@@ -456,6 +456,14 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 		switch {
 		case unavailable != "":
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, unavailable
+		case !hasOverride && !hasDefault:
+			alias, err := cache.hasAliasTx(ctx, tx, state)
+			if err != nil {
+				return nil, "", err
+			}
+			if alias {
+				state.EffectivePolicy, state.InheritanceSource, state.Reason = DeliveryDraftOnly, "system_default", "alias_spelling"
+			}
 		case bindingChanged:
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, "binding_changed"
 		case state.InheritanceSource == "person_default" && !covered:

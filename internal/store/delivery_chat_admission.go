@@ -12,8 +12,14 @@ import (
 func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID int64, chatID string, attempt func(context.Context) error) ([]DeliveryPolicyState, error) {
 	return s.admitDelivery(ctx, sourceID, attempt, func(tx *loggedTx, cache *deliveryHolderCache) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
 		uid, reason, err := s.chatDeliveryPersonTx(ctx, tx, sourceID, chatID)
-		if err != nil || reason != "" {
-			return nil, deliveryBlocked(ctx, reason, nil, nil), err
+		if err != nil {
+			return nil, nil, err
+		}
+		if reason != "" {
+			if cache.source.Reason == "source_off" {
+				return []DeliveryPolicyState{*cache.source}, deliveryBlocked(ctx, cache.source.Reason, nil, nil), nil
+			}
+			return nil, deliveryBlocked(ctx, reason, nil, nil), nil
 		}
 		state, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: uid}, false, false, cache)
 		if err != nil {

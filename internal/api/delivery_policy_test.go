@@ -40,7 +40,7 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	home := t.TempDir()
-	srv := NewServer(&config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Server: config.ServerConfig{APIPort: 8080}}, deliveryPolicyTestStore{mockStore: &mockStore{}, policy: st}, nil, testLogger())
+	srv := NewServer(&config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Server: config.ServerConfig{APIPort: 8080, RateLimitBurst: 64}}, deliveryPolicyTestStore{mockStore: &mockStore{}, policy: st}, nil, testLogger())
 
 	person, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Alice"})
 	require.NoError(err)
@@ -97,6 +97,32 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 
 	source, err := st.GetOrCreateSourceContext(ctx, "imap", "owner@example.test")
 	require.NoError(err)
+	for _, body := range []map[string]any{
+		{"source_id": source.ID, "domain": ""}, {"source_id": 0, "domain": "example.test"},
+		{"person_uid": person.VCardUID, "source_id": 0}, {"person_uid": person.VCardUID, "domain": ""},
+		{"person_uid": person.VCardUID, "source_id": source.ID}, {"source_id": source.ID, "domain": nil},
+		{"domain": nil}, {"source_id": 0}, {"domain": ""}, {"person_uid": ""}, {},
+	} {
+		res = post("/api/v1/people/delivery-policy/read", body)
+		assert.Equal(http.StatusBadRequest, res.Code, body)
+		assert.Contains(res.Body.String(), "invalid_policy")
+		body["expected_revision"], body["reason"], body["policy"] = 1, "fixture", "draft_only"
+		if _, ok := body["person_uid"]; ok {
+			body["expected_revision"] = receipt.After.Revision
+		}
+		res = post("/api/v1/people/delivery-policy/write", body)
+		assert.Equal(http.StatusBadRequest, res.Code, body)
+		assert.Contains(res.Body.String(), "invalid_policy")
+	}
+	res = post("/api/v1/people/delivery-policy/write", map[string]any{
+		"source_id": source.ID, "clear": true, "policy": "off", "expected_revision": 1, "reason": "fixture",
+	})
+	assert.Equal(http.StatusBadRequest, res.Code)
+	assert.Contains(res.Body.String(), "invalid_policy")
+	unchanged, err := st.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{PersonUID: person.VCardUID})
+	require.NoError(err)
+	assert.Equal(receipt.After.Revision, unchanged.Revision)
+	// Both broader targets must still accept their initial revision.
 	for _, q := range []store.DeliveryPolicyQuery{{SourceID: source.ID}, {Domain: "example.test"}} {
 		res = post("/api/v1/people/delivery-policy/write", store.DeliveryPolicyWrite{
 			SourceID: q.SourceID, Domain: q.Domain, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Reason: "allow",
@@ -123,9 +149,6 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 	res = post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{SourceID: source.ID + 1})
 	assert.Equal(http.StatusNotFound, res.Code)
 	assert.Contains(res.Body.String(), "unknown_source")
-	res = post("/api/v1/people/delivery-policy/write", map[string]any{"expected_revision": 1, "reason": "missing", "policy": "send_allowed"})
-	assert.Equal(http.StatusBadRequest, res.Code)
-	assert.Contains(res.Body.String(), "invalid_policy")
 
 	// Unknown person returns 404.
 	res = post("/api/v1/people/delivery-policy/read", store.DeliveryPolicyQuery{PersonUID: "missing"})

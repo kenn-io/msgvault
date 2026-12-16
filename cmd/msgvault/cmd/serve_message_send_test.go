@@ -217,6 +217,12 @@ func TestMessageSendUploadsOneFileAndReplies(t *testing.T) {
 
 // Refusals before admission or by the delivery policy never contact Beeper.
 func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
+	off := func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
+		t.Helper()
+		_, err := f.store.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliveryOff, Actor: "owner", Reason: "pause"})
+		require.NoError(t, err)
+		return api.CLIRunRequest{}
+	}
 	for _, tc := range []struct {
 		name, code, reason string
 		conversationType   string
@@ -225,13 +231,8 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 		// reply names an archived --reply-to target outside the sent chat.
 		reply string
 	}{
-		{name: "account off", code: "draft_required", reason: "source_off",
-			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
-				t.Helper()
-				_, err := f.store.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: f.source.ID, ExpectedRevision: 1, Policy: store.DeliveryOff, Actor: "owner", Reason: "pause"})
-				require.NoError(t, err)
-				return api.CLIRunRequest{}
-			}},
+		{name: "account off", code: "draft_required", reason: "source_off", setup: off},
+		{name: "group off", code: "draft_required", reason: "source_off", conversationType: "group_chat", setup: off},
 		{name: "person not approved", code: "draft_required", reason: "draft_required",
 			setup: func(t *testing.T, f messageSendFixture) api.CLIRunRequest {
 				t.Helper()
@@ -296,6 +297,9 @@ func TestMessageSendRefusesWithoutContactingBeeper(t *testing.T) {
 			switch tc.name {
 			case "group chat":
 				assert.Empty(output.PolicyScope)
+				assert.Empty(output.PersonUID)
+			case "group off":
+				assert.Equal("source", output.PolicyScope)
 				assert.Empty(output.PersonUID)
 			case "account off":
 				assert.Equal("source", output.PolicyScope)

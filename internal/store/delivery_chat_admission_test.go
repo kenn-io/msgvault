@@ -30,6 +30,16 @@ func TestChatDeliveryAdmission(t *testing.T) {
 	}{
 		{name: "account allow", account: store.DeliverySendAllowed},
 		{name: "account off", account: store.DeliveryOff, policy: store.DeliverySendAllowed, reason: "source_off"},
+		{name: "off for group", account: store.DeliveryOff, kind: "group_chat", reason: "source_off"},
+		{name: "off for missing chat", account: store.DeliveryOff, chat: "!other:example.test", reason: "source_off"},
+		{name: "off for unverified chat", account: store.DeliveryOff, reason: "source_off",
+			setup: func(t *testing.T, st *store.Store, conversationID, peer int64) {
+				t.Helper()
+				writeMessagingEvidence(t, st, conversationID, store.MessagingRouteEvidence{
+					ChatID: chat, AccountID: "account", Network: "whatsapp", ProviderType: "single",
+					ObservedAt: time.Now().UTC(), MembershipComplete: false, ParticipantIDs: []int64{peer},
+				})
+			}},
 		{name: "person veto", account: store.DeliverySendAllowed, policy: store.DeliveryDraftOnly, reason: "draft_required"},
 		{name: "retired", account: store.DeliverySendAllowed, retired: true, reason: "source_retired"},
 		{name: "send allowed", policy: store.DeliverySendAllowed},
@@ -92,7 +102,12 @@ func TestChatDeliveryAdmission(t *testing.T) {
 				assert.Empty(states)
 			} else {
 				require.Len(states, 1)
-				assert.Equal(person.VCardUID, states[0].PersonUID)
+				if tc.reason == "source_off" && (tc.kind != "" || tc.chat != "" || tc.setup != nil) {
+					assert.Empty(states[0].PersonUID)
+					assert.Equal("source_off", states[0].Reason)
+				} else {
+					assert.Equal(person.VCardUID, states[0].PersonUID)
+				}
 				if tc.account != "" && tc.policy == "" || tc.account == store.DeliveryOff {
 					assert.Equal("source", states[0].InheritanceSource)
 				}

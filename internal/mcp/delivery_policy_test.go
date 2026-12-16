@@ -12,14 +12,15 @@ import (
 )
 
 type deliveryPolicyMCPStub struct {
-	state   *store.DeliveryPolicyState
-	receipt *store.DeliveryPolicyReceipt
-	writes  int
-	method  string
-	last    store.DeliveryPolicyWrite
+	state         *store.DeliveryPolicyState
+	receipt       *store.DeliveryPolicyReceipt
+	reads, writes int
+	method        string
+	last          store.DeliveryPolicyWrite
 }
 
 func (b *deliveryPolicyMCPStub) GetDeliveryPolicy(_ context.Context, _ store.DeliveryPolicyQuery) (*store.DeliveryPolicyState, error) {
+	b.reads++
 	return b.state, nil
 }
 func (b *deliveryPolicyMCPStub) SetDeliveryPolicy(_ context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
@@ -59,6 +60,30 @@ func TestDeliveryPolicyMCPSeparateOptInAndDelegation(t *testing.T) {
 	tools = toolsByName(t, rawListTools(t, opts, true))
 	assert.NotContains(tools, ToolGetDeliveryPolicy)
 	assert.NotContains(tools, ToolSetDeliveryPolicy)
+}
+
+func TestDeliveryPolicyMCPRejectsInvalidTargetsBeforeConfirmation(t *testing.T) {
+	backend := &deliveryPolicyMCPStub{}
+	opts := ServeOptions{Engine: &querytest.MockEngine{}, DeliveryPolicies: backend, AllowDeliveryPolicyWrites: true}
+	for _, tool := range []string{ToolGetDeliveryPolicy, ToolSetDeliveryPolicy, ToolClearDeliveryPolicy} {
+		for _, args := range []map[string]any{
+			{"source_id": 42, "domain": ""}, {"source_id": 0, "domain": "example.test"},
+			{"person_uid": "uid-1", "source_id": 0}, {"person_uid": "uid-1", "domain": ""},
+			{"person_uid": "uid-1", "source_id": 42}, {"source_id": 0}, {"domain": ""}, {"person_uid": ""}, {},
+		} {
+			if tool != ToolGetDeliveryPolicy {
+				args["expected_revision"], args["reason"] = 1, "fixture"
+			}
+			if tool == ToolSetDeliveryPolicy {
+				args["policy"] = "draft_only"
+			}
+			res := confirmedCallTool(t, opts, tool, args, true, func(string) { assert.Fail(t, "unexpected prompt") })
+			require.Equal(t, true, res["isError"], "%s %v", tool, args)
+			assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
+		}
+	}
+	assert.Zero(t, backend.reads)
+	assert.Zero(t, backend.writes)
 }
 
 func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {

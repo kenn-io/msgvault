@@ -14,8 +14,10 @@ import (
 )
 
 func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
-	var endpoint, reason, domain string
-	var revision, sourceID int64
+	var endpoint, reason string
+	var revision int64
+	var domains []string
+	var sourceIDs []int64
 	var jsonOutput, allRoutes bool
 	use := operation + "-delivery-policy (<person-uid> | --source-id N | --domain D)"
 	if operation == "set" {
@@ -28,15 +30,14 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			"set":   "Set a delivery policy",
 			"clear": "Clear a delivery policy override",
 		}[operation],
-		Long: "Choose a canonical vcard_uid from 'person get', a source ID or an exact email domain.\nOnly the owner can manage policies. Policies are draft_only, send_allowed and (for sources only) off.\n",
+		Long: "Choose a canonical vcard_uid from 'person get', a source ID or an exact email domain.\nPerson and address reads show only that person's own rules.\nOnly the owner can manage policies. Policies are draft_only, send_allowed and (for sources only) off.\n",
 		Args: func(cmd *cobra.Command, args []string) error {
 			n := 1
 			if operation == "set" {
 				n++
 			}
-			sourceSet, domainSet := cmd.Flags().Changed("source-id"), cmd.Flags().Changed("domain")
-			if sourceSet || domainSet {
-				if sourceSet && domainSet || sourceSet && sourceID <= 0 || domainSet && domain == "" {
+			if targets := len(sourceIDs) + len(domains); targets > 0 {
+				if targets > 1 || len(sourceIDs) == 1 && sourceIDs[0] <= 0 || len(domains) == 1 && domains[0] == "" {
 					return errors.New("give one positive --source-id or one nonempty --domain")
 				}
 				if cmd.Flags().Changed("endpoint") || cmd.Flags().Changed("person-all-routes") {
@@ -52,8 +53,14 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 				return err
 			}
 			defer func() { _ = client.Close() }()
-			var uid string
-			if sourceID == 0 && domain == "" {
+			var uid, domain string
+			var sourceID int64
+			switch {
+			case len(sourceIDs) == 1:
+				sourceID = sourceIDs[0]
+			case len(domains) == 1:
+				domain = domains[0]
+			default:
 				uid = args[0]
 			}
 			var result any
@@ -134,8 +141,8 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			return writer.Flush()
 		},
 	}
-	command.Flags().Int64Var(&sourceID, "source-id", 0, "One source account ID")
-	command.Flags().StringVar(&domain, "domain", "", "Exact lowercase ASCII domain for saved email admission only (list each subdomain separately). msgvault has no email sender.")
+	command.Flags().Int64SliceVar(&sourceIDs, "source-id", nil, "One source account ID")
+	command.Flags().StringArrayVar(&domains, "domain", nil, "Exact lowercase ASCII domain for saved email admission only (list each subdomain separately). msgvault has no email sender.")
 	command.Flags().StringVar(&endpoint, "endpoint", "", "Saved email address; omit for the person default")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	if operation != "read" {

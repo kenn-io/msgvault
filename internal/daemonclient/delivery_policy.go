@@ -38,7 +38,6 @@ func (c *Client) SetDeliveryPolicy(ctx context.Context, w store.DeliveryPolicyWr
 
 func (c *Client) ClearDeliveryPolicy(ctx context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
 	w.Clear = true
-	w.Policy = ""
 	return c.writeDeliveryPolicy(ctx, w)
 }
 

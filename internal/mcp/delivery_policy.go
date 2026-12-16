@@ -24,13 +24,27 @@ type DeliveryPolicyBackend interface {
 }
 
 var stableDeliveryPolicyDefinitions = []toolDefinition{
-	readDefinition(ToolGetDeliveryPolicy, "Inspect stored and effective delivery policy, inheritance, revision, and reason for exactly one of person_uid (optional saved email endpoint), source_id or exact lowercase ASCII domain.", outputSchemaFor[store.DeliveryPolicyQuery](), outputSchemaFor[store.DeliveryPolicyState](), (*handlers).getDeliveryPolicy),
-	explicitlyConfirmedWriteDefinition(ToolSetDeliveryPolicy, "Set draft_only or send_allowed for a person, saved address, source or exact domain after owner confirmation. Only a source accepts off. Requires expected_revision and reason. Approving a person default requires scope_acknowledgement=person_all_routes. Does not send messages.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).setDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
-	explicitlyConfirmedWriteDefinition(ToolClearDeliveryPolicy, "Clear a person, address, source or exact domain policy after owner confirmation. Requires expected_revision and reason.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).clearDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
+	readDefinition(ToolGetDeliveryPolicy, "Inspect stored and effective delivery policy, inheritance, revision, and reason for exactly one of person_uid (optional saved email endpoint), source_id or exact lowercase ASCII domain. Person and address reads exclude domain and account rules.", outputSchemaFor[store.DeliveryPolicyQuery](), outputSchemaFor[store.DeliveryPolicyState](), (*handlers).getDeliveryPolicy),
+	explicitlyConfirmedWriteDefinition(ToolSetDeliveryPolicy, "Set draft_only or send_allowed for a person, saved address, source or exact domain after owner confirmation. Only a source accepts off. Requires expected_revision and reason. Approving a person default requires scope_acknowledgement=person_all_routes. Person and address receipts exclude domain and account rules. Does not send messages.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).setDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
+	explicitlyConfirmedWriteDefinition(ToolClearDeliveryPolicy, "Clear a person, address, source or exact domain policy after owner confirmation. Requires expected_revision and reason. Person and address receipts exclude domain and account rules.", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).clearDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
 }
 
 func decodeDeliveryToolArgs(req toolRequest, dst any) error {
-	data, err := json.Marshal(req.GetArguments())
+	args := req.GetArguments()
+	// Check presence before the daemon client omits zero-valued selectors.
+	count := 0
+	for _, key := range []string{"person_uid", "source_id", "domain"} {
+		if value, present := args[key]; present {
+			if value == nil || value == "" || value == float64(0) {
+				return store.ErrDeliveryPolicyInvalid
+			}
+			count++
+		}
+	}
+	if count != 1 {
+		return store.ErrDeliveryPolicyInvalid
+	}
+	data, err := json.Marshal(args)
 	if err != nil {
 		return err
 	}

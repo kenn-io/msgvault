@@ -4,8 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -68,6 +71,9 @@ func (state *DeliveryPolicyState) inheritScope(scope *DeliveryPolicyState) {
 // inheritPolicyTx applies the account fallback first, then replaces it
 // only for email recipients with an explicit rule on the exact host.
 func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *loggedTx, state *DeliveryPolicyState) error {
+	if cache.source == nil {
+		return nil // Person reads and write receipts exclude account and domain rules.
+	}
 	state.inheritScope(cache.source)
 	if state.Endpoint == "" {
 		return nil
@@ -86,6 +92,36 @@ func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *logge
 	}
 	state.inheritScope(rule)
 	return nil
+}
+
+// An inherited allow must not bypass a saved address or restriction under
+// another IDNA spelling. Compare keys only, preserving explicit policy bindings.
+func (cache *deliveryHolderCache) hasAliasTx(ctx context.Context, tx *loggedTx, state *DeliveryPolicyState) (bool, error) {
+	local, host, _ := strings.CutLast(state.Endpoint, "@")
+	if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		return true, nil
+	}
+	isAlias := func(mailbox string) bool {
+		other, domain, ok := strings.CutLast(mailbox, "@")
+		if !ok || other != local || domain == host {
+			return false
+		}
+		ascii, err := personfacts.NormalizeExactDomain(domain)
+		return err == nil && ascii == strings.TrimSuffix(host, ".")
+	}
+	// deliveryEmailPointsTx already loaded every non-ASCII email spelling.
+	for mailbox, holders := range cache.spelled[host] {
+		if isAlias(mailbox) && slices.ContainsFunc(holders, func(h deliveryHolder) bool { return h.plain && h.declared }) {
+			return true, nil
+		}
+	}
+	// A policy can outlive its saved contact point.
+	mailboxes, err := queryProfileRowsTx(ctx, tx, `SELECT mailbox FROM delivery_policies
+		WHERE person_id=? AND LENGTH(mailbox) <> OCTET_LENGTH(mailbox)`, func(row scanner) (*string, error) {
+		var mailbox string
+		return &mailbox, row.Scan(&mailbox)
+	}, state.PersonID)
+	return slices.ContainsFunc(mailboxes, isAlias), err
 }
 
 // Scope revisions live in the retained audit log so clears and source ID

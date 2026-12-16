@@ -137,6 +137,8 @@ func TestPersonDeliveryPolicyRejectsMixedTargets(t *testing.T) {
 		{}, {"--source-id", "0"}, {"--domain="}, {"uid", "--domain", "example.test"},
 		{"--domain", "example.test", "--source-id", "1"}, {"--source-id", "1", "--endpoint", "a@example.test"},
 		{"--domain", "example.test", "--person-all-routes"},
+		{"--domain", "example.test", "--domain", "sub.example.test"},
+		{"--source-id", "41", "--source-id", "42"}, {"--source-id", "41,42"},
 	} {
 		command := newPersonDeliveryPolicyCommand("set")
 		require.NoError(t, command.ParseFlags(append(args, "send_allowed")))

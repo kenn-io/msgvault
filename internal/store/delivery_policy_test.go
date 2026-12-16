@@ -451,23 +451,109 @@ func TestDeliveryPolicyScopePrecedence(t *testing.T) {
 
 func TestDeliveryPolicyExactDomains(t *testing.T) {
 	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSourceContext(ctx, "imap", "sender@example.test")
+	require.NoError(t, err)
 	for _, host := range []string{"example.test", "xn--bcher-kva.test"} {
 		setDeliveryRule(t, st, store.DeliveryPolicyQuery{Domain: host}, store.DeliverySendAllowed)
 	}
 	for _, tc := range []struct{ email, domain string }{
-		{"peer@Example.Test", "example.test"}, {"peer@bücher.test", "xn--bcher-kva.test"},
+		{"peer@Example.Test", "example.test"}, {"peer@xn--bcher-kva.test", "xn--bcher-kva.test"},
 		{"peer@www.example.test", ""}, {"peer@sub.example.test", ""}, {"peer@localhost", ""},
 	} {
 		p, _ := addDeliveryTestPerson(t, st, "Peer", tc.email)
 		q := store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: tc.email}
 		state, err := st.GetDeliveryPolicyContext(t.Context(), q)
 		require.NoError(t, err, tc.email)
-		assert.Equal(t, tc.domain, state.Domain)
-		assert.Equal(t, tc.domain != "", state.EffectivePolicy == store.DeliverySendAllowed, tc.email)
+		assert.Empty(t, state.Domain)
+		assert.Equal(t, "system_default", state.InheritanceSource)
+		states, err := st.WithDeliveryAdmissionContext(ctx, source.ID, []store.DeliveryPolicyQuery{q}, func(context.Context) error { return nil })
+		assert.Equal(t, tc.domain != "", err == nil, tc.email)
+		require.Len(t, states, 1)
+		assert.Equal(t, tc.domain, states[0].Domain)
+		assert.Equal(t, tc.domain != "", states[0].EffectivePolicy == store.DeliverySendAllowed, tc.email)
 	}
 	for _, host := range []string{"https://example.test", "a@example.test", "example.test:443", "*.example.test", "127.0.0.1", "localhost", "Example.test", "bücher.test", "example.test."} {
 		_, err := st.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{Domain: host})
 		require.ErrorIs(t, err, store.ErrDeliveryPolicyInvalid, host)
+	}
+}
+
+func TestDeliveryPolicyInheritedAliases(t *testing.T) {
+	const ascii, unicode = "peer@xn--bcher-kva.test", "peer@bücher.test"
+	const allow, draft = store.DeliverySendAllowed, store.DeliveryDraftOnly
+	for _, tc := range []struct {
+		name, email, alias                        string
+		domain                                    store.DeliveryPolicy
+		restrict, retire, other, observed, person bool
+		reason                                    string
+	}{
+		{name: "restricted twin", email: ascii, alias: unicode, domain: allow, restrict: true, reason: "alias_spelling"},
+		{name: "policy only", email: ascii, alias: unicode, domain: allow, restrict: true, retire: true, reason: "alias_spelling"},
+		{name: "another owner", email: ascii, alias: unicode, domain: allow, other: true, reason: "alias_spelling"},
+		{name: "fullwidth", email: "peer@example.test", alias: "peer@ｅxample.test", reason: "alias_spelling"},
+		{name: "unicode domain", email: unicode, domain: allow, reason: "alias_spelling"},
+		{name: "unicode account", email: unicode, reason: "alias_spelling"},
+		{name: "other domain", email: ascii, alias: "peer@bücher.example", domain: allow, reason: "explicit_domain_default"},
+		{name: "other local part", email: ascii, alias: "another@bücher.test", reason: "explicit_source_default"},
+		{name: "observation", email: ascii, alias: unicode, observed: true, reason: "explicit_source_default"},
+		{name: "display name", email: ascii, alias: "Peer <peer@bücher.test>", reason: "explicit_source_default"},
+		{name: "domain veto", email: unicode, domain: draft, reason: "draft_required"},
+		{name: "person approval", email: ascii, alias: unicode, person: true, reason: "explicit_person_default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSourceContext(ctx, "imap", "sender@example.test")
+			require.NoError(t, err)
+			setDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: source.ID}, allow)
+			if tc.domain != "" {
+				setDeliveryRule(t, st, store.DeliveryPolicyQuery{Domain: "xn--bcher-kva.test"}, tc.domain)
+			}
+			p, _ := addDeliveryTestPerson(t, st, "Peer", tc.email)
+			if tc.other {
+				addDeliveryTestPerson(t, st, "Other", tc.alias)
+			} else if tc.alias != "" {
+				provenance := store.ProvenanceUser
+				if tc.observed {
+					provenance = store.ProvenanceArchiveObservation
+				}
+				cp, err := st.AddPersonContactPointContext(ctx, p.ID, store.PersonContactPointInput{
+					AddressKind: store.ContactAddressEmail, OriginalValue: tc.alias, Envelope: store.ValueEnvelopeInput{Source: provenance},
+				})
+				require.NoError(t, err)
+				if tc.restrict {
+					setDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: tc.alias}, draft)
+				}
+				if tc.retire {
+					_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_contact_points SET active_until=CURRENT_TIMESTAMP WHERE id=?`), cp.Envelope.ID)
+					require.NoError(t, err)
+				}
+			}
+			recipients := []store.DeliveryPolicyQuery{{PersonUID: p.VCardUID, Endpoint: tc.email}}
+			if tc.person {
+				setPersonDeliveryDefault(t, st, p, allow)
+				recipients = append(recipients, store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: tc.alias})
+			}
+			const points = "SELECT normalized_value FROM person_contact_points ORDER BY id"
+			const rules = "SELECT mailbox || policy FROM delivery_policies ORDER BY mailbox"
+			beforePoints, beforeRules := queryStrings(t, st, points), queryStrings(t, st, rules)
+			attempted := false
+			states, err := st.WithDeliveryAdmissionContext(ctx, source.ID, recipients, func(context.Context) error { attempted = true; return nil })
+			allowed := tc.reason != "alias_spelling" && tc.reason != "draft_required"
+			assert.Equal(t, allowed, attempted)
+			assert.Equal(t, allowed, err == nil)
+			require.Len(t, states, len(recipients))
+			for _, state := range states {
+				assert.Equal(t, tc.reason, state.Reason)
+				if tc.reason == "alias_spelling" {
+					assert.Equal(t, draft, state.EffectivePolicy)
+					assert.Equal(t, "system_default", state.InheritanceSource)
+				}
+			}
+			assert.Equal(t, beforePoints, queryStrings(t, st, points))
+			assert.Equal(t, beforeRules, queryStrings(t, st, rules))
+		})
 	}
 }
 
@@ -548,6 +634,17 @@ func TestDeliveryAdmissionDecisionsInRecipientOrder(t *testing.T) {
 		AddressKind: store.ContactAddressEmail, OriginalValue: "observed@other.test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
 	})
 	require.NoError(t, err)
+	for _, endpoint := range []string{"", "peer@example.test"} {
+		q := store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: endpoint}
+		restricted := setDeliveryRule(t, st, q, store.DeliveryDraftOnly)
+		assert.Equal(t, "system_default", restricted.Before.InheritanceSource)
+		cleared, err := st.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
+			PersonUID: p.VCardUID, Endpoint: endpoint, ExpectedRevision: restricted.After.Revision, Actor: "owner", Reason: "restore",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "system_default", cleared.After.InheritanceSource)
+		assert.Equal(t, store.DeliveryDraftOnly, cleared.After.EffectivePolicy)
+	}
 	shared, _ := addDeliveryTestPerson(t, st, "Shared", "shared@example.test")
 	addDeliveryTestPerson(t, st, "Other", "shared@example.test")
 	recipients := []store.DeliveryPolicyQuery{
@@ -556,7 +653,7 @@ func TestDeliveryAdmissionDecisionsInRecipientOrder(t *testing.T) {
 		{PersonUID: p.VCardUID, Endpoint: "unsaved@example.test"},
 		{PersonUID: p.VCardUID, Endpoint: "observed@other.test"},
 		{PersonUID: shared.VCardUID, Endpoint: "shared@example.test"},
-		{SourceID: source.ID}, {Domain: "example.test"},
+		{SourceID: source.ID}, {Domain: "example.test"}, {PersonUID: p.VCardUID},
 		{PersonUID: p.VCardUID, Endpoint: "peer@example.test"},
 	}
 	receipt, err := st.ExecuteDeliveryContext(ctx, source.ID, recipients, []byte("draft"), func(context.Context) error { assert.Fail(t, "send attempted"); return nil })
@@ -567,13 +664,17 @@ func TestDeliveryAdmissionDecisionsInRecipientOrder(t *testing.T) {
 	assert.Equal(t, []byte("draft"), receipt.Content)
 	assert.Equal(t, denied.Policies, receipt.Policies)
 	require.Len(t, receipt.Policies, len(recipients))
-	for i, reason := range []string{"explicit_domain_default", "unresolved_recipient", "detached_endpoint", "detached_endpoint", "ambiguous_endpoint", "unresolved_recipient", "unresolved_recipient", "explicit_domain_default"} {
+	for i, reason := range []string{"explicit_domain_default", "unresolved_recipient", "detached_endpoint", "detached_endpoint", "ambiguous_endpoint", "unresolved_recipient", "unresolved_recipient", "unresolved_recipient", "explicit_domain_default"} {
 		got := receipt.Policies[i]
 		assert.Equal(t, reason, got.Reason)
 		assert.Equal(t, recipients[i].PersonUID, got.PersonUID)
 		assert.Equal(t, recipients[i].Endpoint, got.Endpoint)
 		assert.Equal(t, reason == "explicit_domain_default", got.EffectivePolicy == store.DeliverySendAllowed)
 	}
+	_, err = st.WithDeliveryAdmissionContext(ctx, source.ID, nil, func(context.Context) error { assert.Fail(t, "send attempted"); return nil })
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, "exact_recipients_required", denied.Reason)
+	assert.Empty(t, denied.Policies)
 	for _, id := range []int64{0, -1, source.ID + 1} {
 		states, err := st.WithDeliveryAdmissionContext(ctx, id, recipients[:1], func(context.Context) error { assert.Fail(t, "send attempted"); return nil })
 		require.Error(t, err)
