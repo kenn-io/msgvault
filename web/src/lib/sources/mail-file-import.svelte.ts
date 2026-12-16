@@ -52,10 +52,14 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      const message = err instanceof Error ? err.message : String(err);
-      this.error = mailFileNotFound(message) ?? message;
-      // Cancel may have changed the state while the import was awaiting its result.
-      this.#finish((this.state as State) === 'stopping' && err instanceof CLIRunError && err.interrupted ? 'stopped' : 'failed');
+      if (err instanceof CLIRunError && err.interrupted) {
+        this.error = '';
+        this.#finish('stopped');
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        this.error = mailFileNotFound(message) ?? message;
+        this.#finish('failed');
+      }
     }
   }
 

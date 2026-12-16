@@ -85,6 +85,20 @@ describe('mail file cancellation', () => {
       await stopping;
     }
   });
+  it('reports a confirmed interruption after the stop response is lost', async () => {
+    const reject = pendingImport();
+    vi.mocked(cancelMailFileImport).mockRejectedValue(new Error('Connection lost'));
+    const started = mailFileImport.start(client);
+    await mailFileImport.cancel(client);
+    expect(mailFileImport.state).toBe('running');
+    expect(mailFileImport.error).toBe('Connection lost');
+    reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
+    await started;
+    expect(mailFileImport.state).toBe('stopped');
+    expect(mailFileImport.output).toBe('Partial progress');
+    expect(mailFileImport.details).toBe('Stopped');
+    expect(mailFileImport.error).toBe('');
+  });
   it('ignores a late cancellation failure from an earlier import', async () => {
     vi.useFakeTimers();
     let failOldCancel!: (error: Error) => void;
