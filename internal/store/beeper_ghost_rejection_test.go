@@ -41,6 +41,43 @@ func TestBeeperGhostLinksUndoAfterReviewedRejection(t *testing.T) {
 	assert.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
 }
 
+func TestBeeperGhostLinksUndoAfterRejectingUnappliedMatch(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+	require.NoError(t, err)
+	batch := ghostApply(t, s)
+	require.Equal(t, 1, batch.Memberships)
+
+	// Interrupt automatic acceptance after the B-C decision, before linking.
+	key := store.ProviderIdentityKey("x", "account", "new", "123")
+	c := addGhost(t, s, "new", "@twitter_123:beeper.com", "x", key)
+	match, _, err := s.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+		LeftKind: store.IdentityMatchParticipant, LeftID: b.id,
+		RightKind: store.IdentityMatchParticipant, RightID: c.id,
+		Basis: store.IdentityMatchStableProviderID, NormalizedValue: &key, ServiceSlug: new("x"),
+		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation, SourceID: &c.source,
+	})
+	require.NoError(t, err)
+	_, err = s.DecideIdentityMatchCandidateContext(ctx, match.ID, store.IdentityMatchStateAccepted, "system", nil)
+	require.NoError(t, err)
+	review, err := s.GetIdentityMatchReviewContext(ctx, match.ID)
+	require.NoError(t, err)
+	require.True(t, review.ApplicationPending)
+	require.False(t, linkedPair(t, s, b.id, c.id))
+
+	_, _, err = s.DecideIdentityMatchReviewedContext(ctx, match.ID, review.ReviewToken, store.IdentityMatchStateRejected, nil)
+	require.NoError(t, err)
+	require.True(t, linkedPair(t, s, a.id, b.id))
+
+	undo := ghostUndo(t, s, batch)
+	assert.Equal(t, 1, undo.Links)
+	assert.Equal(t, 1, undo.Memberships)
+	got, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.id}, got.ParticipantIDs)
+}
+
 func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

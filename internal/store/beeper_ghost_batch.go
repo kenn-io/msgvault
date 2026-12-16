@@ -267,9 +267,10 @@ func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, endpoint in
 
 // A reviewed rejection that actually splits a link keeps the assignments, as a
 // manual unlink does. Batch undo decides through decideIdentityMatchCandidateTx
-// directly and releases its members itself, so it never reaches this.
+// directly and releases its members itself, so it never reaches this. An
+// accepted match whose link was never applied splits nothing.
 func (s *Store) retireRejectedGhostMembersTx(ctx context.Context, tx *loggedTx, before *IdentityMatchCandidate, state IdentityMatchState) error {
-	if before.State != IdentityMatchStateAccepted || state != IdentityMatchStateRejected ||
+	if before.State != IdentityMatchStateAccepted || before.ApplicationPending || state != IdentityMatchStateRejected ||
 		before.LeftKind != IdentityMatchParticipant || before.RightKind != IdentityMatchParticipant {
 		return nil
 	}
