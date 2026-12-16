@@ -27,6 +27,10 @@ describe('timeline formatting', () => {
     expect(label).not.toBe('Oct 22');
   });
 
+  it('pads years below 1000 so the date stays valid', () => {
+    expect(localDate('0999-10-22T10:00:00Z', 'UTC')).toBe('0999-10-22');
+  });
+
   it('names a zone the way a person would', () => {
     expect(timeZoneName('UTC')).toBe('UTC');
     expect(timeZoneName('America/Chicago', '2026-10-22T15:00:00Z')).toBe('Central Time');

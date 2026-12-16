@@ -31,7 +31,7 @@ export function localDate(value: string, timezone: string): string {
   if (!date) return '';
   const parts = formatter({ year: 'numeric', month: '2-digit', day: '2-digit' }, timezone, ISO_LOCALE).formatToParts(date);
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}`;
+  return `${part('year').padStart(4, '0')}-${part('month')}-${part('day')}`;
 }
 
 export function addDays(dateOnly: string, delta: number): string {

@@ -63,7 +63,7 @@
   const aroundDate = $derived(
     isCalendarDate(controller.anchor)
       ? controller.anchor
-      : result?.mode === 'anchor' && result.anchor && result.anchor.ref === controller.anchor ? localDate(result.anchor.time, timezone) : null,
+      : result?.mode === 'anchor' && result.anchor ? localDate(result.anchor.time, timezone) : null,
   );
   const shownDate = $derived(controller.date || (result?.mode === 'day' ? result.window.to : null));
   const days = $derived(result?.days ?? []);

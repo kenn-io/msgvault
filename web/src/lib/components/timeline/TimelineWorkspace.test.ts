@@ -318,6 +318,15 @@ describe('TimelineWorkspace', () => {
     await waitFor(() => expect(timeline().at(-1)!.searchParams.get('around')).toBe('2026-10-22'));
   });
 
+  it('shows the day of a noncanonical item anchor the server resolves to its canonical ref', async () => {
+    const { controller } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
+      ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
+      : only({ history: [entries[2]!] })));
+    await screen.findByRole('button', { name: 'Around' });
+    await controller.applyURLState({ ...controller.urlState(), timelineTab: 'around', timelineAround: 'MSG:014' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
+  });
+
   it('gathers what may be missing into one notice above the results', async () => {
     let incomplete = true;
     const { timeline } = setup(() => Response.json(incomplete
