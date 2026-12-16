@@ -382,3 +382,29 @@ func conversationMessageCount(t *testing.T, st *store.Store, sourceID int64) int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
 	return count
 }
+
+func TestPendingMediaNamesUnnamedFiles(t *testing.T) {
+	date := int(time.Date(2026, 12, 9, 14, 30, 5, 0, time.UTC).Unix())
+	doc := func(mimeType string, attrs ...tg.DocumentAttributeClass) *tg.MessageMediaDocument {
+		return &tg.MessageMediaDocument{Document: &tg.Document{ID: documentID, MimeType: mimeType, Attributes: attrs}}
+	}
+	tests := []struct {
+		name  string
+		media tg.MessageMediaClass
+		want  string
+	}{
+		{"photo", photoMedia(4), "photo_812@09-12-2026_14-30-05.jpg"},
+		{"voice", doc("audio/ogg", &tg.DocumentAttributeAudio{Voice: true}), "voice_message_812@09-12-2026_14-30-05.ogg"},
+		{"round video", doc("video/mp4", &tg.DocumentAttributeVideo{RoundMessage: true}), "round_video_message_812@09-12-2026_14-30-05.mp4"},
+		{"sticker", doc("image/webp", &tg.DocumentAttributeSticker{}), "sticker_812@09-12-2026_14-30-05.webp"},
+		{"contact", &tg.MessageMediaContact{FirstName: "Ada"}, "contact_812@09-12-2026_14-30-05.vcf"},
+		{"named file", documentMedia(5), "report.pdf"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pm := pendingMedia(&tg.Message{ID: 812, Date: date, Media: tt.media})
+			require.NotNil(t, pm)
+			assert.Equal(t, tt.want, pm.Filename)
+		})
+	}
+}
