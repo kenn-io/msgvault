@@ -97,7 +97,8 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	var wantedAddresses map[cardDAVParticipantAddress]bool
 	if released != nil {
 		var err error
-		if wantedAddresses, err = s.cardDAVReleasedAddressesTx(ctx, tx, released, bindings); err != nil || wantedAddresses == nil {
+		wantedAddresses, err = s.cardDAVReleasedAddressesTx(ctx, tx, released, bindings)
+		if err != nil || len(wantedAddresses) == 0 && len(bindings) == 0 {
 			return plan, err
 		}
 	} else {
@@ -280,12 +281,12 @@ func loadCardDAVBindingsTx(ctx context.Context, tx *loggedTx, bindings map[int64
 }
 
 // cardDAVReleasedAddressesTx returns the addresses CardDAV could still match
-// for a withdrawal, or nil when it can neither bind nor retain anything. Owned
-// bindings of the released members join bindings, as in a general
-// reconciliation: an unreadable or disputed card retains them without a claim.
+// for a withdrawal. It records owned bindings of released members in bindings
+// because an unreadable or disputed card can retain them without a claim.
 func (s *Store) cardDAVReleasedAddressesTx(ctx context.Context, tx *loggedTx, released map[int64][]int64, bindings map[int64]cardDAVParticipantBinding) (map[cardDAVParticipantAddress]bool, error) {
+	wanted := map[cardDAVParticipantAddress]bool{}
 	if len(released) == 0 {
-		return nil, nil
+		return wanted, nil
 	}
 	ids := slices.Sorted(maps.Keys(released))
 	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT person_id, participant_id FROM person_participants
@@ -302,11 +303,10 @@ func (s *Store) cardDAVReleasedAddressesTx(ctx context.Context, tx *loggedTx, re
 	}
 	// Most ghosts have no address. A possible match still needs Full
 	// evidence and all competing cards and holders of the address.
-	wanted := map[cardDAVParticipantAddress]bool{}
 	err = s.visitCardDAVParticipantAddressesTx(ctx, tx, false, ids, func(_ int64, key cardDAVParticipantAddress) {
 		wanted[key] = true
 	})
-	if err != nil || len(wanted) == 0 && len(bindings) == 0 {
+	if err != nil {
 		return nil, err
 	}
 	return wanted, nil
