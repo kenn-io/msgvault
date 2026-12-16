@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
+	"fmt"
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -71,9 +74,9 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 	host, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
 
-	savedHost, savedPort, savedUsername, savedNoTLS := imapHost, imapPort, imapUsername, imapNoTLS
+	savedHost, savedPort, savedUsername, savedNoTLS, savedSTARTTLS := imapHost, imapPort, imapUsername, imapNoTLS, imapSTARTTLS
 	t.Cleanup(func() {
-		imapHost, imapPort, imapUsername, imapNoTLS = savedHost, savedPort, savedUsername, savedNoTLS
+		imapHost, imapPort, imapUsername, imapNoTLS, imapSTARTTLS = savedHost, savedPort, savedUsername, savedNoTLS, savedSTARTTLS
 	})
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
@@ -102,10 +105,7 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		got := run(t, host, port, "secret", "--starttls=false")
 		assert.Contains(t, got.Message, "first record does not look like a TLS handshake")
 		assert.NotContains(t, got.Message, "couldn't reach")
-		assert.Contains(t, got.Hint, "Security")
-		assert.Contains(t, got.Hint, "--starttls")
-		assert.Contains(t, got.Hint, "--no-tls")
-		assert.Contains(t, got.Hint, "port")
+		assert.Equal(t, "check that the Security choice (--starttls or --no-tls on the CLI) and port match your mail server's settings", got.Hint)
 	})
 
 	t.Run("oversized TLS record gets no Security hint", func(t *testing.T) {
@@ -127,7 +127,7 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		assert.Empty(t, got.Hint)
 	})
 
-	t.Run("TLS alert", func(t *testing.T) {
+	t.Run("TLS alert and STARTTLS handshake failure", func(t *testing.T) {
 		assert := assert.New(t)
 		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 		require.NoError(t, err)
@@ -150,6 +150,29 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		got := run(t, alertHost, alertPort, "secret", "--starttls=false")
 		assert.Contains(got.Message, "handshake failure")
 		assert.NotContains(got.Message, "couldn't reach")
+		assert.Empty(got.Hint)
+
+		startTLSListener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = startTLSListener.Close() })
+		go func() {
+			conn, err := startTLSListener.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = fmt.Fprint(conn, "* OK [CAPABILITY IMAP4rev1 STARTTLS] ready\r\n")
+			line, err := bufio.NewReader(conn).ReadString('\n')
+			if err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(conn, "%s OK begin TLS\r\n", strings.Fields(line)[0])
+			_, _ = fmt.Fprint(conn, "plain text instead of TLS\r\n")
+		}()
+		startTLSHost, startTLSPort, err := net.SplitHostPort(startTLSListener.Addr().String())
+		require.NoError(t, err)
+		got = run(t, startTLSHost, startTLSPort, "secret", "--starttls")
+		assert.Contains(got.Message, "first record does not look like a TLS handshake")
 		assert.Empty(got.Hint)
 	})
 
