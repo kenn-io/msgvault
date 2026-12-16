@@ -183,7 +183,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 
-	state := syncState{}
+	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
 		if state, err = decodeCursor(previous.CursorAfter.String, opts.Full); err != nil {

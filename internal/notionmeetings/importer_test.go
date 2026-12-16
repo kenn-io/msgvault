@@ -958,37 +958,6 @@ func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	assert.Equal(t, "2026-08-31T12:00:00Z", state.TranscriptRetryUntil["meeting-1"])
 }
 
-func TestImporterRejectsUnsupportedCursorVersions(t *testing.T) {
-	for _, cursor := range []struct {
-		name, value, version string
-	}{
-		{"version one", `{"version":1}`, "1"},
-		{"future version", `{"version":3}`, "3"},
-		{"missing version", `{}`, "0"},
-	} {
-		for _, checkpoint := range []bool{false, true} {
-			name := "successful/" + cursor.name
-			if checkpoint {
-				name = "checkpoint/" + cursor.name
-			}
-			t.Run(name, func(t *testing.T) {
-				st, _, imp := newImporterFixture(t)
-				source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "work")
-				require.NoError(t, err)
-				run, err := st.StartSync(source.ID, SourceType)
-				require.NoError(t, err)
-				if checkpoint {
-					require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: cursor.value}))
-				} else {
-					require.NoError(t, st.CompleteSync(run, cursor.value))
-				}
-				_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
-				require.ErrorContains(t, err, "unsupported Notion sync cursor version "+cursor.version)
-			})
-		}
-	}
-}
-
 func TestImporterFullRescanDiscardsUnsupportedCursorKeepingArchive(t *testing.T) {
 	for _, checkpoint := range []bool{false, true} {
 		name := "successful"

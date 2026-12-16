@@ -354,7 +354,7 @@ func init() {
 	syncNotionMeetingsCmd.Flags().StringVar(&syncNotionMeetingsAfter, "after", "",
 		"local visible-set lower bound (YYYY-MM-DD; implies --full)")
 	syncNotionMeetingsCmd.Flags().BoolVar(&syncNotionMeetingsFull, "full", false,
-		"force selected snapshots through archive upsert instead of skipping matching checksums; also discards a saved cursor from an unsupported version")
+		"force selected snapshots through archive upsert instead of skipping matching checksums")
 	syncNotionMeetingsCmd.Flags().BoolVar(&syncNotionMeetingsProbe, "probe", false,
 		"validate capabilities and result shape without printing meeting content")
 	rootCmd.AddCommand(addNotionMeetingsCmd)
