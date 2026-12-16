@@ -32,6 +32,7 @@
   import GroupOverview from './GroupOverview.svelte';
   import { groupedByLabel } from '../../explore/labels';
   import { messageTitle } from '../../archive/message-title';
+  import { parseArchiveSelection } from '../../archive/selection';
   import { parseRecordingSelection } from '../../archive/recording-selection';
   import { Button, EmptyState, IconButton, overlayScrollbars } from '@kenn-io/kit-ui';
   import X from '@lucide/svelte/icons/x';
@@ -62,6 +63,7 @@
     back = false,
     onRetry = undefined,
     conversationAnchorId = undefined,
+    conversationTitleAnchorId = undefined,
     anchorTitle = $bindable(''),
     conversationStart = undefined,
     conversationEnd = undefined,
@@ -85,6 +87,7 @@
     /** Overrides the entry's own anchor when the reader navigated within the
      * thread (URL-carried, so Back/Forward restore the same message). */
     conversationAnchorId?: number;
+    conversationTitleAnchorId?: number;
     /** Title of the selected message once its conversation window has loaded. */
     anchorTitle?: string;
     /** Lower UTC bound (RFC3339, inclusive) restricting the conversation
@@ -108,19 +111,26 @@
   let bodyHost = $state<HTMLDivElement>();
   let requestGeneration = 0;
   let requestController: AbortController | undefined;
+  const conversationRefID = $derived(parseArchiveSelection(targetKey, 'conversation:'));
   const title = $derived(selection
     ? selection.kind === 'entry' ? selection.row.title || '(untitled)' : selection.kind === 'archive' ? messageTitle(selection.message.subject, selection.message.conversation_title) || '(untitled)' : selection.label
-    : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
+    : conversationRefID !== undefined ? anchorTitle || 'Conversation' : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
   const showFiles = $derived(selection?.kind === 'group' &&
     (selection.dimension === 'participant' || selection.dimension === 'domain'));
   const conversationRow = $derived(selection?.kind === 'entry' && selection.row.conversation_id &&
     selection.row.anchor_message_id ? selection.row : undefined);
   const counterpartParticipantId = $derived(selection?.kind === 'entry' ? selection.row.counterpart_participant_id : undefined);
   const archiveMessage = $derived(selection?.kind === 'archive' ? selection.message : undefined);
-  const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id);
+  const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id ?? conversationRefID);
   // The thread opens immediately at the entry's own anchor; an explicit
   // anchor (in-thread navigation restored from the URL) overrides it.
   const threadAnchorId = $derived(conversationAnchorId ?? archiveMessage?.id ?? conversationRow?.anchor_message_id);
+  let directTitleAnchorId = $state<number>();
+  $effect(() => {
+    const key = targetKey;
+    const id = conversationID;
+    directTitleAnchorId = key && id !== undefined ? untrack(() => threadAnchorId) : undefined;
+  });
   const metaStrip = $derived.by((): string => {
     if (!selection) return '';
     if (selection.kind === 'archive') return `${entryKindPresentation('', selection.message.message_type).name} · ${formatShortDate(selection.message.sent_at)}`;
@@ -234,7 +244,8 @@
         {client}
         conversationId={conversationID}
         anchorId={threadAnchorId}
-        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? threadAnchorId}
+        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? conversationTitleAnchorId ?? directTitleAnchorId ?? threadAnchorId}
+        loadMissingTitle={conversationRefID !== undefined && conversationTitleAnchorId !== undefined}
         bind:anchorTitle
         start={conversationStart}
         end={conversationEnd}

@@ -55,6 +55,15 @@ func seedConversation(t *testing.T, messageType string, count int) (*Server, int
 	return srv, conversationID, ids
 }
 
+func TestConversationWindowRequiresAnchor(t *testing.T) {
+	t.Parallel()
+	srv, conversationID, _ := seedConversation(t, "email", 4)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d", conversationID), nil)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
 func TestConversationWindowIsAnchoredBoundedAndChronological(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

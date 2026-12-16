@@ -17,6 +17,7 @@ import { parseAttachmentSelection } from './attachment-authority';
 import { watchCacheRefresh } from './refresh-watch';
 import { parseArchiveMeetingSelection } from '../meetings/archive-selection';
 import { parseRecordingSelection } from '../archive/recording-selection';
+import { parseArchiveSelection } from '../archive/selection';
 import { parseGroupSelection } from './group-context';
 import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { canonicalFingerprint, predicateFingerprint } from './selection';
@@ -441,7 +442,7 @@ export class ExploreLoader {
   private restorationKeys(): string[] {
     const current = this.state.current;
     const selectedAttachmentID = parseAttachmentSelection(current.selectedRow);
-    const selected = selectedAttachmentID === undefined && parseArchiveMeetingSelection(current.selectedRow) === undefined && !parseRecordingSelection(current.selectedRow) ? current.selectedRow : null;
+    const selected = selectedAttachmentID === undefined && parseArchiveMeetingSelection(current.selectedRow) === undefined && !parseRecordingSelection(current.selectedRow) && parseArchiveSelection(current.selectedRow, 'conversation:') === undefined ? current.selectedRow : null;
     return [...new Set([
       current.activeRow,
       current.scrollAnchor?.key,

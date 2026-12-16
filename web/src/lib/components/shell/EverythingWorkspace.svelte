@@ -11,6 +11,7 @@
   import { mediaReadiness } from '../../search/media-ready.svelte';
   import { reportError } from '../../telemetry/actions';
   import { ArchiveMessageLoader } from '../../archive/message-loader.svelte';
+  import { parseArchiveSelection } from '../../archive/selection';
   import { parseRecordingSelection } from '../../archive/recording-selection';
   import type {
     MeetingRef,
@@ -291,7 +292,7 @@
   $effect(() => {
     const selected = readingSelection;
     readingTitle = selected?.kind === 'archive' ? selected.message.tab_title || '(untitled)' :
-      selected?.kind === 'entry' ? readingAnchorTitle : '';
+      selected?.kind === 'entry' || (!selected && parseArchiveSelection(readingTargetKey, 'conversation:') !== undefined) ? readingAnchorTitle : '';
   });
 
   const readingPredicateFingerprint = $derived(predicateFingerprint(exploreState.predicate()));
@@ -956,6 +957,7 @@
             {conversationStart}
             {conversationEnd}
             {conversationAnchorId}
+            conversationTitleAnchorId={Number(exploreState.current.conversationTitleAnchor) || undefined}
             bind:anchorTitle={readingAnchorTitle}
             onConversationAnchorChange={changeConversationAnchor}
           />
