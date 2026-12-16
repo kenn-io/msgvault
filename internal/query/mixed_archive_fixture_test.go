@@ -21,14 +21,14 @@ func TestWriteMixedArchiveBrowserFixture(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	output := os.Getenv("MSGVAULT_MIXED_ARCHIVE_FIXTURE")
-	chatCount := int64(200) // Two messages per conversation for ordinary test runs.
+	chatCount, conversations, pageLimit := int64(8), 4, 5 // Two messages per conversation for ordinary test runs.
 	if output != "" {
-		chatCount = benchChatMessageCount
+		chatCount, conversations, pageLimit = benchChatMessageCount, benchChatConversationCount, 50
 	}
-	fixture := buildMixedArchiveBrowserFixture(t, chatCount)
+	fixture := buildMixedArchiveBrowserFixture(t, chatCount, conversations, pageLimit)
 	require.Equal(chatCount, fixture.RawChatMessageCount)
-	require.Equal(100, fixture.ChatConversationCount)
-	require.Len(fixture.FirstPage.Rows, 50)
+	require.Equal(conversations, fixture.ChatConversationCount)
+	require.Len(fixture.FirstPage.Rows, pageLimit)
 	require.Equal(int64(len(fixture.LogicalRows)), fixture.FirstPage.TotalCount)
 
 	kinds := make(map[EntryKind]int)
@@ -42,7 +42,7 @@ func TestWriteMixedArchiveBrowserFixture(t *testing.T) {
 		}
 	}
 	require.Equal(fixture.RawChatMessageCount, chatMessages)
-	require.Equal(100, kinds[EntryConversation])
+	require.Equal(conversations, kinds[EntryConversation])
 	require.Positive(kinds[EntryEmail])
 	require.Positive(kinds[EntryEvent])
 	require.Positive(kinds[EntryMeeting])
@@ -53,15 +53,15 @@ func TestWriteMixedArchiveBrowserFixture(t *testing.T) {
 	}
 }
 
-func buildMixedArchiveBrowserFixture(t *testing.T, chatCount int64) mixedArchiveBrowserFixture {
+func buildMixedArchiveBrowserFixture(t *testing.T, chatCount int64, conversations, pageLimit int) mixedArchiveBrowserFixture {
 	t.Helper()
-	engine := buildBenchDataWithChatCount(t, chatCount)
+	engine := buildBenchDataWithChatShape(t, chatCount, int64(conversations))
 	all, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 500}})
 	require.NoError(t, err)
-	first, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 50}})
+	first, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: pageLimit}})
 	require.NoError(t, err)
 	return mixedArchiveBrowserFixture{
-		RawChatMessageCount: chatCount, ChatConversationCount: 100,
+		RawChatMessageCount: chatCount, ChatConversationCount: conversations,
 		LogicalRows: all.Rows, FirstPage: first,
 	}
 }

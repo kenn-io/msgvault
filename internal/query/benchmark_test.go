@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	benchChatMessageCount = 100_000
-	benchAuxMessageCount  = 4
+	benchChatMessageCount      = 100_000
+	benchChatConversationCount = 100
+	benchAuxMessageCount       = 4
 )
 
 // buildBenchData generates a mixed 100K+-message Parquet dataset directly via
@@ -28,12 +29,14 @@ const (
 // rate.
 func buildBenchData(tb testing.TB) *DuckDBEngine {
 	tb.Helper()
-	return buildBenchDataWithChatCount(tb, benchChatMessageCount)
+	return buildBenchDataWithChatShape(tb, benchChatMessageCount, benchChatConversationCount)
 }
 
-func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
+func buildBenchDataWithChatShape(tb testing.TB, chatCount, conversations int64) *DuckDBEngine {
 	tb.Helper()
 	requirements := require.New(tb)
+	requirements.Positive(conversations)
+	requirements.GreaterOrEqual(chatCount, conversations)
 	messageCount := chatCount + benchAuxMessageCount
 	participantCount := min(int64(500), messageCount+3)
 
@@ -78,7 +81,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			d.domain || '.com' AS domain,
 			'User ' || i AS display_name,
 			'' AS phone_number
-		FROM generate_series(1, %d) t(i)
+		FROM generate_series(1, %[1]d) t(i)
 		JOIN bench_domains d ON d.idx = ((i - 1) %% 50) + 1;
 
 		CREATE TABLE bench_participant_identifiers AS
@@ -111,14 +114,14 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			('Customer feedback analysis report')
 		) AS t(template);
 
-		-- Chat fragments spread across 100 conversations, followed by one item of each other kind.
+		-- Chat fragments spread across conversations, followed by one item of each other kind.
 		CREATE TABLE bench_messages AS
 		SELECT
 			i::BIGINT AS id,
 			1::BIGINT AS source_id,
 			'msg' || i AS source_message_id,
 			false AS archive_only,
-			CASE WHEN i <= %d THEN (200 + ((i - 1) %% 100))::BIGINT ELSE (10000 + i)::BIGINT END AS conversation_id,
+			CASE WHEN i <= %[2]d THEN (200 + ((i - 1) %% %[4]d))::BIGINT ELSE (10000 + i)::BIGINT END AS conversation_id,
 			CASE (i %% 10)
 				WHEN 0 THEN 'Q' || (i/10000+1) || ' budget review meeting notes'
 				WHEN 1 THEN 'Re: Project alpha deployment plan #' || i
@@ -137,9 +140,9 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			(i %% 5 = 0)::BOOLEAN AS has_attachments,
 			NULL::TIMESTAMP AS deleted_from_source_at,
 			(i %% 5 = 0)::INTEGER AS attachment_count,
-			CASE WHEN i <= %d THEN ((i %% 500) + 1)::BIGINT ELSE NULL::BIGINT END AS sender_id,
+			CASE WHEN i <= %[2]d THEN ((i %% 500) + 1)::BIGINT ELSE NULL::BIGINT END AS sender_id,
 			CASE
-				WHEN i <= %d THEN 'imessage'
+				WHEN i <= %[2]d THEN 'imessage'
 				WHEN i %% 4 = 0 THEN 'email'
 				WHEN i %% 4 = 1 THEN 'calendar_event'
 				WHEN i %% 4 = 2 THEN 'meeting_note'
@@ -148,7 +151,7 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 			false AS is_from_me,
 			EXTRACT(YEAR FROM TIMESTAMP '2020-01-01' + INTERVAL (i * 30) MINUTE)::INTEGER AS year,
 			EXTRACT(MONTH FROM TIMESTAMP '2020-01-01' + INTERVAL (i * 30) MINUTE)::INTEGER AS month
-		FROM generate_series(1, %d) t(i);
+		FROM generate_series(1, %[3]d) t(i);
 
 		-- message_recipients: 1 sender + 1-2 recipients per message
 		CREATE TABLE bench_recipients AS
@@ -206,15 +209,15 @@ func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
 		SELECT DISTINCT
 			conversation_id AS id,
 			'thread' || conversation_id AS source_conversation_id,
-			CASE WHEN conversation_id BETWEEN 200 AND 299 THEN 'Synthetic chat ' || conversation_id ELSE '' END AS title,
-			CASE WHEN conversation_id BETWEEN 200 AND 299 THEN 'direct_chat' ELSE 'email' END AS conversation_type
+			CASE WHEN conversation_id BETWEEN 200 AND %[5]d THEN 'Synthetic chat ' || conversation_id ELSE '' END AS title,
+			CASE WHEN conversation_id BETWEEN 200 AND %[5]d THEN 'direct_chat' ELSE 'email' END AS conversation_type
 		FROM bench_messages;
 
 		CREATE TABLE bench_conversation_participants AS
 		SELECT id AS conversation_id, (((id - 200) %% 500) + 1)::BIGINT AS participant_id
 		FROM bench_conversations
-		WHERE id BETWEEN 200 AND 299;
-	`, participantCount, chatCount, chatCount, chatCount, messageCount)
+		WHERE id BETWEEN 200 AND %[5]d;
+	`, participantCount, chatCount, messageCount, conversations, 200+conversations-1)
 
 	_, err = db.ExecContext(tb.Context(), seedSQL)
 	requirements.NoError(err, "seed bench data")
