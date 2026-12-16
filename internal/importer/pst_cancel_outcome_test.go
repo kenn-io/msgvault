@@ -12,6 +12,29 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func TestImportPstAbandonedThenImportAnotherFile(t *testing.T) {
+	st := openTestStorePst(t)
+	first, err := filepath.Abs("../pst/testdata/support.pst")
+	require.NoError(t, err)
+	second, err := filepath.Abs("../pst/testdata/32-bit.pst")
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("pst", "reader@example.com")
+	require.NoError(t, err)
+	execution, err := st.AcquireSyncExecutionContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	id, err := execution.StartSyncContext(t.Context(), "import-pst", "")
+	require.NoError(t, err)
+	require.NoError(t, savePstCheckpoint(st, id, first, "", 0, "", 0, &store.Checkpoint{MessagesAdded: 42}))
+	require.NoError(t, execution.Release())
+	_, err = st.RecoverSyncRunsContext(t.Context(), time.Now())
+	require.NoError(t, err)
+
+	summary, err := ImportPst(t.Context(), st, second, PstImportOptions{Identifier: "reader@example.com"})
+	require.NoError(t, err)
+	require.False(t, summary.WasResumed)
+	require.NotEqualValues(t, 42, summary.MessagesAdded)
+}
+
 func TestImportPstCancelThenImportAnotherFile(t *testing.T) {
 	st := openTestStorePst(t)
 	first, err := filepath.Abs("../pst/testdata/support.pst")

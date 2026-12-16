@@ -269,8 +269,7 @@ func importPstWithBatchSize(
 							"folder_index", resume.FolderIndex,
 							"msg_index", resume.MsgIndex,
 						)
-					} else if saved.Cancelled {
-						// A clean cancellation lets another file start fresh.
+					} else if saved.Cancelled || active.WasAbandoned() {
 						cp = store.Checkpoint{}
 					} else if saved.File != "" {
 						return nil, fmt.Errorf("active pst import is for %q, not %q; rerun with --no-resume", saved.File, absPath)

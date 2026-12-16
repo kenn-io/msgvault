@@ -191,9 +191,9 @@ func ImportMbox(
 					if sameMboxExport(mcp, ident, cpFile) {
 						summary.WasResumed = true
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
-					} else if mcp.File != "" && !mcp.Cancelled {
+					} else if mcp.File != "" && !mcp.Cancelled && !active.WasAbandoned() {
 						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", cmp.Or(mcp.Export, mcp.File), ident)
-					} else if mcp.Cancelled {
+					} else if mcp.Cancelled || active.WasAbandoned() {
 						active = nil
 					}
 				}

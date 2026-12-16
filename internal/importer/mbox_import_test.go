@@ -802,6 +802,26 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	}
 }
 
+func TestImportMboxAbandonedThenImportAnotherFile(t *testing.T) {
+	st, dir := openTestStore(t)
+	first := filepath.Join(dir, "first.mbox")
+	second := filepath.Join(dir, "second.mbox")
+	require.NoError(t, os.WriteFile(second, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: Second\n\nBody\n"), 0o600))
+	src, err := st.GetOrCreateSource("mbox", "owner@example.com")
+	require.NoError(t, err)
+	execution, err := st.AcquireSyncExecutionContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	id, err := execution.StartSyncContext(t.Context(), "import-mbox", "")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q}`, first)}))
+	require.NoError(t, execution.Release())
+
+	summary, err := ImportMbox(t.Context(), st, second, MboxImportOptions{Identifier: "owner@example.com"})
+	require.NoError(t, err)
+	require.False(t, summary.WasResumed)
+	require.EqualValues(t, 1, summary.MessagesAdded)
+}
+
 func TestImportMboxCancelThenImportAnotherFile(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	st, dir := openTestStore(t)

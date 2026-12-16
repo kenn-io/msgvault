@@ -427,6 +427,12 @@ type SyncRun struct {
 	RequestFingerprint sql.NullString // Full-sync request identity for safe resumption
 }
 
+// WasAbandoned reports whether a worker or daemon exited before finishing the run.
+func (r *SyncRun) WasAbandoned() bool {
+	return r.Status == SyncStatusRunning || (r.Status == SyncStatusFailed &&
+		(r.ErrorMessage.String == syncWorkerExitedMessage || r.ErrorMessage.String == syncRunRestartedError))
+}
+
 // RecoverSyncRunsContext terminalizes source runs whose owning daemon ended.
 // Native checkpoints and counters remain untouched so a later invocation can
 // resume through the source-specific recovery path.
