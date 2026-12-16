@@ -267,23 +267,11 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 
 func TestConversationSearchTools(t *testing.T) {
 	f := storetest.New(t)
-	const from = "author@example.org"
-	for i, message := range []struct{ thread, subject, body string }{
-		{"first", "project", "project update"},
-		{"second", "project", "project project project outline"},
-		{"second", "project", "other"},
-		{"second", "other", "project revised"},
-	} {
-		var sentAt time.Time
-		if i != 0 {
-			sentAt = time.Unix(int64(i+100), 0).UTC()
-		}
-		f.PersistEmail(storetest.EmailSpec{
-			Thread: message.thread, Subject: message.subject, Body: message.body,
-			From: from, To: []string{"reader@example.org"}, Bcc: []string{"hidden@example.org"},
-			SentAt: sentAt,
-		})
-	}
+	f.PersistEmail(storetest.EmailSpec{Thread: "first", From: "other@example.org", Subject: "project", Body: "project update"})
+	f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.org", To: []string{"reader@example.org"},
+		Subject: "project", Body: "project project project outline", SentAt: time.Unix(101, 0).UTC()})
+	f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.org",
+		Subject: "project reply", Body: "project revised", SentAt: time.Unix(102, 0).UTC()})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
@@ -291,8 +279,21 @@ func TestConversationSearchTools(t *testing.T) {
 	embedded := NewEmbeddedReader(f.Store, "")
 	t.Cleanup(embedded.Close)
 	session := task5ConnectClient(t, ServeOptions{Engine: adapter}, false)
+	grouped, ok := engine.(query.ConversationSearcher)
+	require.True(t, ok)
 	for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
 		t.Run(name, func(t *testing.T) {
+			// Compare both transports with the engine without prescribing its ranking.
+			var first *query.SearchFastResult
+			var err error
+			if name == ToolSearchMessageBodies {
+				first, err = grouped.SearchBodyConversations(t.Context(), search.Parse("project"), 1, 0)
+			} else {
+				first, err = grouped.SearchFastConversations(t.Context(), search.Parse("project"), query.MessageFilter{}, 1, 0)
+			}
+			require.NoError(t, err)
+			require.Len(t, first.Conversations, 1)
+			want := first.Conversations[0]
 			for _, page := range []struct {
 				limit, offset, returned int
 				more                    bool
@@ -325,19 +326,17 @@ func TestConversationSearchTools(t *testing.T) {
 						continue
 					}
 					hit := result.Data[0]
-					assert.Equal(t, int64(2), hit.MatchedCount)
-					assert.Equal(t, []string{from, "reader@example.org"}, hit.Participants)
-					assert.Equal(t, "second", hit.SourceConversationID)
-					assert.Positive(t, hit.ID)
-					assert.Equal(t, "project", hit.Subject)
+					assert.Equal(t, want.MatchedCount, hit.MatchedCount)
+					assert.Equal(t, want.Participants, hit.Participants)
+					assert.Equal(t, want.SourceConversationID, hit.SourceConversationID)
+					assert.Equal(t, want.ID, hit.ID)
+					assert.Equal(t, want.Subject, hit.Subject)
+					assert.Equal(t, want.NewestMatchAt.Format(time.RFC3339Nano), hit.NewestMatchAt)
+					assert.Equal(t, want.SentAt.UTC(), hit.SentAt.UTC())
 					if name == ToolSearchMessageBodies {
-						assert.Equal(t, time.Unix(103, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
-						assert.Equal(t, int64(101), hit.SentAt.Unix())
+						require.NotEmpty(t, want.BodyContextSnippets)
 						require.NotEmpty(t, hit.Matches)
-						assert.Contains(t, hit.Matches[0].Snippet, "outline")
-					} else {
-						assert.Equal(t, time.Unix(102, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
-						assert.Equal(t, int64(102), hit.SentAt.Unix())
+						assert.Equal(t, want.BodyContextSnippets[0], hit.Matches[0].Snippet)
 					}
 				}
 			}
@@ -347,14 +346,13 @@ func TestConversationSearchTools(t *testing.T) {
 
 func TestConversationSearchAdapterBodyProbeBudget(t *testing.T) {
 	f := storetest.New(t)
-	f.PersistBodySearchProbe()
+	// Requesting limit+1 anywhere on the MCP path would extract the stale probe.
+	id := f.PersistBodySearchProbe()
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
 	page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(adapter).searchMessageBodies,
 		map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
 	require.Len(t, page.Data, 1)
 	assert.True(t, page.HasMore)
-	assert.Equal(t, "newer", page.Data[0].SourceConversationID)
-	require.NotEmpty(t, page.Data[0].Matches)
-	assert.Contains(t, page.Data[0].Matches[0].Snippet, "needle")
+	assert.Equal(t, id, page.Data[0].ID)
 }

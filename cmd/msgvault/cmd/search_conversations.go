@@ -53,7 +53,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 			{text: strconv.FormatInt(hit.ID, 10)},
 			{text: date},
 			{text: normalizeSearchTableText(strings.Join(hit.Participants, ", "))},
-			{text: conversationSubjectText(hit)},
+			{text: summaryTableText(hit.Subject, hit.ConversationTitle, hit.Snippet)},
 			{text: strconv.FormatInt(hit.MatchedCount, 10)},
 		}
 		if states != nil {
@@ -64,19 +64,9 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 	if err := writeSearchTable(out, headers, rows, width); err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(out, "\n%s\n", formatShowingCount(len(hits), "conversation", "conversations")); err != nil {
+	n := len(hits)
+	if _, err := fmt.Fprintf(out, "\nShowing %d %s\n", n, plural(int64(n), "conversation", "conversations")); err != nil {
 		return fmt.Errorf("write search result count: %w", err)
 	}
 	return nil
-}
-
-// conversationSubjectText is the SUBJECT cell: Subject, else ConversationTitle,
-// else Snippet, normalized with normalizeSearchTableText.
-func conversationSubjectText(hit query.ConversationHit) string {
-	for _, text := range []string{hit.Subject, hit.ConversationTitle, hit.Snippet} {
-		if text = normalizeSearchTableText(text); text != "" {
-			return text
-		}
-	}
-	return ""
 }

@@ -9648,6 +9648,7 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 
 	for _, tc := range []struct{ query, want string }{
+		{"archive", "archive@example.org"},
 		{"needle", "needle arrives tomorrow"},
 		{"hello", "hello.needle.example.org"}, // Only the URL matches.
 		{"unsubscribe", "unsubscribe"},        // Path hits remain searchable.
@@ -9667,6 +9668,22 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 		assert.NotContains(t, snippet, "\x01")
 		assert.NotContains(t, snippet, "\x02")
 	}
+
+	// Grouped search must suppress an envelope-only excerpt even when requested.
+	w := doGet(t.Context(), srv, "/api/v1/cli/search?q=archive&include_snippet=true&group_by=conversation")
+	req.Equal(http.StatusOK, w.Code, w.Body.String())
+	var page cliSearchResponse
+	req.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+	req.Len(page.Conversations, 1)
+	assert.NotContains(t, w.Body.String(), "archive@example.org")
+}
+
+type hybridHintEngine struct {
+	querytest.MockEngine
+}
+
+func (*hybridHintEngine) SearchConversations(context.Context, *search.Query, int, int) (*query.SearchFastResult, error) {
+	return &query.SearchFastResult{}, nil
 }
 
 func TestCLISearchHybridHintAvailability(t *testing.T) {
@@ -9675,8 +9692,10 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		active, want   bool
 		offset         int
 		stale, scoped  bool
+		grouped        bool
 	}{
 		{name: "usable generation", q: "intent", active: true, want: true},
+		{name: "grouped conversations", q: "intent", active: true, grouped: true},
 		{name: "account filter", q: "intent account:archive@example.org", active: true},
 		{name: "received filter", q: "intent received:archive@example.org", active: true},
 		{name: "no generation", q: "intent"},
@@ -9701,11 +9720,14 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 				backend.active = &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: fingerprint}
 			}
 			engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &querytest.MockEngine{SearchFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) { return nil, nil }}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &hybridHintEngine{}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q="+url.QueryEscape(tc.q)+"&deletion_scope="+tc.scope+"&offset="+strconv.Itoa(tc.offset), nil))
+			path := "/api/v1/cli/search?q=" + url.QueryEscape(tc.q) + "&deletion_scope=" + tc.scope + "&offset=" + strconv.Itoa(tc.offset)
+			if tc.grouped {
+				path += "&group_by=conversation"
+			}
+			w := doGet(t.Context(), srv, path)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var out struct {
 				HybridAvailable bool `json:"hybrid_available"`
@@ -10090,28 +10112,6 @@ func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "original project")
 	assert.NotContains(t, w.Body.String(), "revised project")
-}
-
-func TestConversationSearchSuppressesHybridHint(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
-	ctx := t.Context()
-	cfg := vector.Config{}
-	backend := &fakeVectorBackend{active: &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: cfg.GenerationFingerprint()}}
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{HomeDir: t.TempDir()}, Store: st,
-		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
-		HybridEngine: hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{}), Backend: backend, VectorCfg: cfg,
-	})
-	// Cleanup runs after t.Context() is canceled.
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
-	srv.ftsIndexComplete.Store(true)
-	for _, group := range []string{"", "&group_by=conversation"} {
-		w := doGet(ctx, srv, "/api/v1/cli/search?q=missing"+group)
-		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		var page cliSearchResponse
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
-		assert.Equal(t, group == "", page.HybridAvailable)
-	}
 }
 
 func TestConversationSearchHTTP(t *testing.T) {

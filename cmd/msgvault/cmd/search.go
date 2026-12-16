@@ -402,12 +402,13 @@ func writeSearchResultsTableWidth(out io.Writer, results []query.MessageSummary,
 	return nil
 }
 
-func summaryTableText(subject, snippet string) string {
-	text := normalizeSearchTableText(subject)
-	if text == "" {
-		text = normalizeSearchTableText(snippet)
+func summaryTableText(candidates ...string) string {
+	for _, candidate := range candidates {
+		if text := normalizeSearchTableText(candidate); text != "" {
+			return text
+		}
 	}
-	return text
+	return ""
 }
 
 func formatSummarySize(size int64) string {

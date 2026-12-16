@@ -104,3 +104,27 @@ func TestSearchMetadataORExcerpts(t *testing.T) {
 	assert.Empty(metadata[ids[2]].MatchSnippet, "matching one term of a conjunction is not a text match")
 	assert.Contains(metadata[ids[3]].MatchSnippet, "projection meeting")
 }
+
+func TestSearchMetadataConversationExcerpts(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("match excerpts use SQLite FTS5")
+	}
+	id := f.NewMessage().WithSubject("Budget").Create(t, f.Store)
+	// A rebuilt envelope may contain a merged Bcc alias in the To column.
+	require.NoError(t, f.Store.UpsertFTS(id, "Budget", "project details", "author@example.com", "private@example.com", ""))
+	for _, tc := range []struct {
+		mode          store.SearchSnippetMode
+		term, excerpt string
+	}{
+		{store.MessageSearchSnippet, "author", "author@example.com"},
+		{store.ConversationSearchSnippet, "private", ""},
+		{store.ConversationSearchSnippet, "private project", "project details"},
+		{store.ConversationSearchSnippet, "budget", "Budget"},
+	} {
+		metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse(tc.term), tc.mode)
+		require.NoError(t, err)
+		require.Contains(t, metadata, id)
+		assert.Equal(t, tc.excerpt, metadata[id].MatchSnippet, tc.term)
+	}
+}

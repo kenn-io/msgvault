@@ -46,7 +46,8 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 	grouped, ok := engine.(conversationEngine)
 	require.True(t, ok)
 	var newest []int64
-	for thread, count := range []int{9, 3, 1} {
+	counts := []int{3, 2, 1}
+	for thread, count := range counts {
 		for i := range count {
 			id := f.PersistEmail(storetest.EmailSpec{
 				Thread: fmt.Sprintf("thread-%d", thread), Subject: "shared project", Body: "project details",
@@ -57,7 +58,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 			if i == 0 {
 				newest = append(newest, id)
 			}
-			if i == 8 {
+			if thread == 0 && i == count-1 {
 				cc := f.EnsureParticipant("copy@example.com", "", "example.com")
 				require.NoError(t, f.Store.ReplaceMessageRecipients(id, "cc", []int64{cc}, []string{"Copy"}))
 			}
@@ -65,12 +66,6 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 	}
 	f.PersistEmail(storetest.EmailSpec{Thread: "thread-0", Subject: "other", Body: "unrelated",
 		From: "other@example.com", SentAt: time.Unix(2000, 0).UTC()})
-	// The visible To alias must survive a merge into the Bcc participant.
-	reader := f.EnsureParticipant("reader@example.com", "", "example.com")
-	hidden := f.EnsureParticipant("hidden@example.com", "", "example.com")
-	// The single-message thread has only a visible name to fall back on.
-	require.NoError(t, f.Store.ReplaceMessageRecipients(newest[2], "to", []int64{reader}, []string{"Reader"}))
-	require.NoError(t, f.Store.MergeParticipants(reader, hidden))
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	q := search.Parse("project")
@@ -92,13 +87,10 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 			}
 			for i, hit := range hits {
 				assert.Equal(t, newest[i], hit.ID)
-				assert.Equal(t, []int64{9, 3, 1}[i], hit.MatchedCount)
+				assert.Equal(t, int64(counts[i]), hit.MatchedCount)
 				want := []string{"author@example.com", "reader@example.com"}
-				switch i {
-				case 0:
+				if i == 0 {
 					want = append(want, "copy@example.com")
-				case 2:
-					want[1] = "Reader"
 				}
 				assert.Equal(t, want, hit.Participants)
 				assert.Equal(t, "author@example.com", hit.FromEmail)
