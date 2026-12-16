@@ -592,9 +592,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	if !rescan {
-		checkpointPage = cursor
-	}
+	checkpointPage = cursor
 	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(checkpointPage)); err != nil {
 		return sum, err
 	}

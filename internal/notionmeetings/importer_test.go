@@ -1082,6 +1082,37 @@ func TestImporterVersionOneFailedRescanKeepsNewRetries(t *testing.T) {
 	}
 }
 
+func TestImporterVersionOneRescanCheckpointKeepsNewRetries(t *testing.T) {
+	st, source, imp := newImporterFixture(t)
+	first, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.NoError(t, err)
+	state := lastNotionState(t, st, first.SourceID)
+	state.Version = 1
+	cursor, err := state.marshal()
+	require.NoError(t, err)
+	run, err := st.StartSync(first.SourceID, SourceType)
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(run, cursor))
+
+	source.blockErrs = map[string]error{"summary-1": &APIError{Kind: ErrRateLimited, Status: 429}}
+	remove := failNotionSyncWrite(t, st, "status", "NEW.status IN ('completed', 'failed')")
+	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.ErrorContains(t, err, "forced final write failure")
+	remove()
+
+	source.query.Results = nil
+	source.blockErrs = nil
+	summary := paragraph("summary-1", "Recovered summary.", false)
+	source.blocks["summary-1"] = &summary
+	imp.now = func() time.Time { return time.Date(2026, 8, 29, 19, 0, 0, 0, time.UTC) }
+	recovered, err := imp.Import(t.Context(), ImportOptions{Identifier: "work"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), recovered.MaintenanceRetries)
+	var body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&body))
+	assert.Contains(t, body, "Recovered summary.")
+}
+
 func TestImporterVersionOneRescanIncludesFilteredMeetings(t *testing.T) {
 	for _, filter := range []string{"limit", "created after"} {
 		t.Run(filter, func(t *testing.T) {
