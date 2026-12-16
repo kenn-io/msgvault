@@ -132,7 +132,9 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
+		if info, ok := embedlocal.TextInfoFor(body.Model); ok {
+			dimension = info.Dimensions
+		} else if body.Model == setupOllamaTextModel {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
@@ -167,12 +169,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	require.NoError(t, f.store.InitSchema())
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
 	require.NoError(t, err)
-	f.state = &invocation{cfg: f.cfg, logger: testDiscardLogger()}
-	f.ctx = withInvocation(t.Context(), f.state)
-	f.scheduler = scheduler.New(nil)
-	gate := api.NewSerialOperationGate()
-	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}}
-	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
+	f.initDaemon(t)
 	t.Cleanup(func() {
 		<-f.scheduler.Stop().Done()
 		_ = f.server.Shutdown(context.WithoutCancel(t.Context()))
@@ -180,17 +177,27 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			f.handle.CloseFeatures(f.state.logger)
 		}
 	})
+	return f
+}
+
+func (f *localActivationFixture) initDaemon(t *testing.T) {
+	t.Helper()
+	f.state = &invocation{cfg: f.cfg, logger: testDiscardLogger()}
+	f.ctx = withInvocation(t.Context(), f.state)
+	f.scheduler = scheduler.New(nil)
+	gate := api.NewSerialOperationGate()
+	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}}
+	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
 	f.controller = &localEmbeddingsController{gate: gate, state: f.state, store: f.store, dbPath: f.cfg.DatabaseDSN(), server: f.server, scheduler: f.scheduler, runner: f.runner,
 		inspect: func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 			return embedlocal.Status{DownloadBytes: 290000000}, nil
 		},
 		install: func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 			f.installs++
-			return embedlocal.Installation{DataDir: dir}, nil
+			return embedlocal.Installation{DataDir: f.cfg.HomeDir}, nil
 		},
 		serverFor: func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil },
 	}
-	return f
 }
 
 func (f *localActivationFixture) start(t *testing.T) {

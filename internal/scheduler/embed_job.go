@@ -130,10 +130,6 @@ type EmbedJob struct {
 	// is still refused.
 	Fingerprint string
 
-	// StagedModel allows new messages to reach the matching active
-	// generation while setup owns a separate, resumable model build.
-	StagedModel string
-
 	// BackstopInterval controls how often Run also performs a full
 	// watermark-ignoring backstop pass (RunBackstop) in addition to the
 	// per-tick RunOnce. The backstop recovers below-watermark stragglers
@@ -252,7 +248,7 @@ func (j *EmbedJob) Run(ctx context.Context) error {
 		log.Warn("embed reclaim failed", "error", err)
 	}
 
-	if err := j.maintainActiveDuringBuild(ctx, log, occurrence); jobctx.StopRequested(ctx) {
+	if err := j.maintainActivePeopleDuringBuild(ctx, log, occurrence); jobctx.StopRequested(ctx) {
 		return err
 	}
 
@@ -391,9 +387,9 @@ func (j *EmbedJob) Run(ctx context.Context) error {
 	return j.activateBuilding(ctx, target, contextualState, log)
 }
 
-// maintainActiveDuringBuild returns the error of a stopped pass; it
+// maintainActivePeopleDuringBuild returns the error of a stopped pass; it
 // logs the failures of a completed one.
-func (j *EmbedJob) maintainActiveDuringBuild(
+func (j *EmbedJob) maintainActivePeopleDuringBuild(
 	ctx context.Context, log *slog.Logger, occurrence time.Time,
 ) error {
 	runner, ok := j.Worker.(activePersonRunner)
@@ -414,17 +410,6 @@ func (j *EmbedJob) maintainActiveDuringBuild(
 	}
 	if active.Fingerprint != j.Fingerprint {
 		return nil
-	}
-	if j.StagedModel != "" && building.Model == j.StagedModel && building.Fingerprint != j.Fingerprint {
-		if worker, ok := j.Worker.(*embed.GenerationWorker); ok {
-			err := worker.RunUnstampedMessages(ctx, active.ID, scheduledEmbeddingPassScope(occurrence, active.ID, "active-messages"))
-			if jobctx.StopRequested(ctx) {
-				return err
-			}
-			if err != nil {
-				log.Warn("active message embedding run failed", "gen", active.ID, "error", err)
-			}
-		}
 	}
 	res, err := runner.RunPersonsOnce(
 		ctx, active.ID, scheduledEmbeddingPassScope(occurrence, active.ID, "active-people"),

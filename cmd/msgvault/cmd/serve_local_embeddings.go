@@ -211,7 +211,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	}
 	nemotron := marker["target"] == "nemotron"
 	recovery := graniteMigrationPending(digest, marker)
-	if marker != nil && (marker["settings"] != digest || nemotron && (!loaded.Vector.Enabled || marker["previous_enabled"] != true)) {
+	if marker != nil && (marker["settings"] != digest || nemotron && !loaded.Vector.Enabled) {
 		// An independent settings change supersedes the request, including
 		// disabling search after an interrupted activation.
 		return clearGraniteMigration(loaded.ConfigFilePath(), snapshot)
@@ -288,6 +288,17 @@ func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config
 	return snapshot, loaded, err
 }
 
+func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorFeatures, state *invocation, named *embedlocal.Server) error {
+	c.handle.mu.Lock()
+	c.handle.vf = vf
+	c.followed, c.followedURL = "", ""
+	if named != nil {
+		c.followed, c.followedURL = vf.Cfg.Embeddings.Endpoint, named.URL
+	}
+	c.handle.mu.Unlock()
+	return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, state)
+}
+
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
 	// Bound accepted setup work independently of the HTTP request.
 	runtimeCtx := ctx
@@ -307,17 +318,26 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 
 	retry := !startup && named == nil && followed == "" && ((live == nil && c.state.cfg.Vector.Enabled) || (live != nil && live.Cfg.Enabled))
 	var loaded *config.Config
-	var snapshot config.ConfigFile
-	var err error
+	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+	if err != nil {
+		return err
+	}
+	if retry {
+		// Building the live recipe with --setup-if-needed would retire
+		// a paused replacement. Resume the requested migration instead.
+		_, marker, err := graniteMigrationDigest(snapshot)
+		if err != nil {
+			return err
+		}
+		if marker["target"] == "nemotron" {
+			return c.Start(runtimeCtx, report)
+		}
+	}
 	if retry && live != nil {
 		liveConfig := *c.state.cfg
 		liveConfig.Vector = live.Cfg
 		loaded = &liveConfig
 	} else {
-		snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-		if err != nil {
-			return err
-		}
 		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
 		if err == nil && retry && !loaded.Vector.Enabled {
 			retry = false
@@ -488,14 +508,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return err
 		}
 	}
-	c.handle.mu.Lock()
-	c.handle.vf = vf
-	c.followed, c.followedURL = "", ""
-	if named != nil {
-		c.followed, c.followedURL = vf.Cfg.Embeddings.Endpoint, named.URL
-	}
-	c.handle.mu.Unlock()
-	publicationErr := publishTextVectorFeatures(nextCtx, c.store, c.server, c.scheduler, vf, &state)
+	publicationErr := c.publishText(nextCtx, vf, &state, named)
 	if live == nil {
 		publishVisualVectorFeatures(c.store, c.server, c.scheduler, vf, &state)
 	}

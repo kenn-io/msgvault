@@ -2953,9 +2953,8 @@ A stored key takes precedence over `api_key_env` and is bound to the exact
 endpoint origin (scheme, host, and port) you saved it for. If you later change
 the endpoint to a different origin, msgvault removes the stored key
 automatically and you must enter it again, so a key is never sent to a host it
-was not entered for. The Nemotron preset preserves the previous key during
-and after a switch to a keyless loopback server. You can clear that key in
-**Settings** once the new index is active.
+was not entered for. The Nemotron preset refuses a switch that would
+invalidate a stored key or send an environment key to a different origin.
 
 Like other `[vector]` settings, changing a stored key for vector or multimodal
 (visual) embeddings requires a daemon restart. Person enrichment and sweep keys

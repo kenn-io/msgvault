@@ -1549,9 +1549,6 @@ func planServerText(loaded *config.Config, options setupProvidersOptions) setupL
 		target := nemotronRecipe(e, options.embeddingServer)
 		lane.Action, lane.Gate = planActionEnable, gateServer
 		lane.Reason = "sends message text to " + serverEmbedURL(target.Endpoint)
-		if target.APIKeyEnv == "" && e.APIKeyEnv != "" {
-			lane.Reason += ". Setup clears api_key_env " + e.APIKeyEnv
-		}
 		return lane
 	}
 	if !loaded.Vector.Enabled {

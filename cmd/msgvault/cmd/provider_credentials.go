@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"os"
 
-	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -102,15 +101,5 @@ func resolveTextEmbeddingCredentialWithLookup(snapshot providercredentials.Snaps
 		return "", nil
 	}
 	credential, _, err := snapshot.Resolve(providercredentials.VectorEmbeddingsID, cfg.Embeddings.Endpoint, cfg.Embeddings.APIKeyEnv, lookup)
-	// Keep a superseded key bound to its original server. A keyless
-	// loopback preset must never send it or require its deletion.
-	if errors.Is(err, providercredentials.ErrOriginMismatch) && keylessNemotronLoopback(cfg.Embeddings) {
-		return "", nil
-	}
 	return credential, err
-}
-
-func keylessNemotronLoopback(e vector.EmbeddingsConfig) bool {
-	return e.Model == embedlocal.Nemotron35Embed8BModel && e.APIKeyEnv == "" &&
-		embeddingProviderName(e.Endpoint) == "local" && e == nemotronRecipe(e, e.Endpoint)
 }

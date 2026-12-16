@@ -145,9 +145,6 @@ func validateHeadlessCredentialID(id string) error {
 func configuredCredentialEndpoint(cfg *config.Config, id string) (string, error) {
 	switch id {
 	case providercredentials.VectorEmbeddingsID:
-		if cfg.Vector.Embeddings.LocalOnly {
-			return "", errors.New("local embeddings do not use provider credentials; supply --endpoint to stage a server key")
-		}
 		return cfg.Vector.Embeddings.Endpoint, nil
 	case providercredentials.VectorMultimodalID:
 		return cfg.Vector.Multimodal.Endpoint, nil
@@ -162,6 +159,9 @@ func configuredCredentialEndpoint(cfg *config.Config, id string) (string, error)
 }
 
 func putHeadlessCredential(cfg *config.Config, snapshot providercredentials.Snapshot, id, endpoint, key string) (providercredentials.Snapshot, error) {
+	if id == providercredentials.VectorEmbeddingsID && cfg.Vector.Embeddings.LocalOnly {
+		return providercredentials.Snapshot{}, errors.New("local embeddings do not use provider credentials")
+	}
 	if id == providercredentials.PersonEnrichmentSuppressionID {
 		if _, err := personenrichment.NewSuppressionHasher([]byte(key)); err != nil {
 			return providercredentials.Snapshot{}, fmt.Errorf("validate suppression key: %w", err)

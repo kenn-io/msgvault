@@ -67,7 +67,7 @@ func Open(_ context.Context, _ Options) (*Backend, error) {
 }
 
 // ChunkCount is a stub that always returns ErrNotBuilt.
-func (b *Backend) ChunkCount(context.Context, vector.GenerationID) (int, error) {
+func (b *Backend) ChunkCount(context.Context, vector.GenerationID) (int64, error) {
 	return 0, ErrNotBuilt
 }
 

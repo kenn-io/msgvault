@@ -639,7 +639,6 @@ func newSchedulerEmbedJob(vf *vectorFeatures, s *store.Store, logger *slog.Logge
 		SequenceBoundActivation: vf.Cfg.Embeddings.EffectiveAPIFormat() ==
 			vector.APIFormatVoyageContextual,
 		Fingerprint:      vf.Cfg.GenerationFingerprint(),
-		StagedModel:      embedlocal.Nemotron35Embed8BModel,
 		RequestTimeout:   vf.Cfg.Embeddings.Timeout,
 		BatchSize:        vf.Cfg.Embeddings.BatchSize,
 		BackstopInterval: vf.Cfg.Embed.BackstopInterval,

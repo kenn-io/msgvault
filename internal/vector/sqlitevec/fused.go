@@ -650,9 +650,10 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	// wasted ANN+JOIN work on every pass.
 	var chunkCeiling, filteredMessageCeiling int
 	if req.QueryVec != nil {
-		chunkCeiling, err = b.ChunkCount(ctx, req.Generation)
-		if err != nil {
-			return nil, false, err
+		if err := b.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM embeddings WHERE generation_id = ?`,
+			int64(req.Generation)).Scan(&chunkCeiling); err != nil {
+			return nil, false, fmt.Errorf("lookup chunk count: %w", err)
 		}
 		ceilingSQL := fmt.Sprintf(`
 			SELECT COUNT(DISTINCT ve.message_id) FROM vec.embeddings ve

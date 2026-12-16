@@ -294,11 +294,9 @@ func TestCredentialsRejectInvalidInputsAndPeopleProviderID(t *testing.T) {
 	}
 }
 
-func TestCredentialsLocalEmbeddingsRequiresExplicitEndpoint(t *testing.T) {
+func TestCredentialsLocalEmbeddingsRejectsProviderKeys(t *testing.T) {
 	cfg := credentialsTestConfig(t)
 	cfg.Vector.Embeddings.LocalOnly = true
-	_, err := runCredentialsTestCommand(t, cfg, "synthetic-key", "set", providercredentials.VectorEmbeddingsID, "--stdin")
+	_, err := runCredentialsTestCommand(t, cfg, "synthetic-key", "set", providercredentials.VectorEmbeddingsID, "--stdin", "--endpoint", "https://api.openai.com/v1")
 	require.ErrorContains(t, err, "local embeddings do not use provider credentials")
-	_, err = runCredentialsTestCommand(t, cfg, "synthetic-key", "set", providercredentials.VectorEmbeddingsID, "--stdin", "--endpoint", "https://server.example/v1")
-	require.NoError(t, err)
 }

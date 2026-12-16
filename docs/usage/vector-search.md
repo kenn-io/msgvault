@@ -95,14 +95,13 @@ msgvault setup providers --embedding-server http://127.0.0.1:4600 \
 
 Review the destination and backfill estimate, then remove `--dry-run` and
 accept the server prompt. A root URL uses `/v1/embed`. Local and shared
-servers can run without authentication. For an authenticated server, bind
-its key to the server origin with
-`msgvault credentials set vector.embeddings --endpoint URL --stdin`.
-You can stage this key before first use or while using built-in Granite.
-There is one stored text key. If the current server uses a different origin,
-switch to built-in Granite before staging a replacement key. A keyless
-loopback server can replace a keyed provider directly. The old key stays
-bound to its origin. After activation, you can clear it in **Settings**.
+servers can run without authentication. The preset reuses a stored key or
+`api_key_env` at the same origin (scheme, host and port). Setup stops before
+writing if a stored key belongs to another origin or an environment key
+would move to another origin, including a different loopback port. The
+preset never changes credentials. Keep the server's weights fixed for the
+selected model reference. Replacing them under the same name and URL
+requires an explicit full rebuild.
 
 A recorded shared choice alone cannot enable Nemotron. If search currently
 inherits a shared provider, save that provider in `[vector.embeddings]` and
@@ -116,12 +115,17 @@ search separately after the switch.
 
 - On first use, setup saves the recipe, restarts the daemon and builds the
   index. With search enabled, setup stages a replacement for the current
-  archive and scope. The previous provider serves searches during backfill.
-  The daemon saves the new recipe at activation. Check progress with
-  `msgvault embeddings status`. If the server fails, fix it and repeat setup
-  to resume the unfinished generation. Repeating setup with a matching
-  active index leaves it alone. Changing the server URL, including a
-  loopback port, selects a different generation and requires a rebuild.
+  archive and scope. The daemon saves the new recipe at activation.
+  Repeating setup with a matching active index leaves it alone.
+  Changing the server URL, including a loopback port, selects a different
+  generation and requires a rebuild.
+- During backfill, the previous index stays searchable but stops adding
+  messages. Use keyword search for new mail until the new index catches up
+  and activates. A failed build leaves that gap in place while the unfinished
+  generation exists. Check progress with `msgvault embeddings status`.
+  Fix the failure, then choose **Retry** in **Settings** or repeat setup to
+  resume the same generation. If the archive or account scope changed,
+  review the new scope and run setup again.
 - The client sends up to eight chunks per batch. Slow requests can time out
   and retry in smaller batches. It adds `passage: ` to each chunk and
   `query: ` to each search once. Chunks cover up to 2,048 source runes

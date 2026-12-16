@@ -2,12 +2,12 @@ package storetest
 
 import (
 	"fmt"
-	"go.kenn.io/msgvault/internal/docbankmedia"
-	"go.kenn.io/msgvault/internal/store"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // DocumentAttachment describes a mirrored attachment for a search fixture.
