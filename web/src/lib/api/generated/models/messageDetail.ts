@@ -11,6 +11,7 @@ import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelat
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface MessageDetail {
+  attachment_count?: number;
   attachments: AttachmentInfo[];
   bcc?: string[];
   body: string;

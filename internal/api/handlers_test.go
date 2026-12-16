@@ -5165,11 +5165,12 @@ func TestMessageSummaryNilSlices(t *testing.T) {
 	assert.Empty(labels, "expected empty 'labels' array")
 }
 
-func TestQueryMessageSummaryPreservesSourceID(t *testing.T) {
+func TestQueryMessageSummaryPreservesSourceIDAndZeroAttachmentCount(t *testing.T) {
 	t.Parallel()
 	summary := toMessageSummaryFromQuery(query.MessageSummary{ID: 1, SourceID: 42})
 
 	assert.Equal(t, int64(42), summary.SourceID)
+	assert.Equal(t, new(0), summary.AttachmentCount)
 }
 
 func TestMessageSummaryCcBccInResponse(t *testing.T) {
