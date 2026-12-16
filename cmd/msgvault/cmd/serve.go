@@ -2610,6 +2610,7 @@ var _ api.IdentityCacheRefresher = (*storeAPIAdapter)(nil)
 var _ api.ClusterLookupStore = (*storeAPIAdapter)(nil)
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
 var _ api.ChangedMessageLister = (*storeAPIAdapter)(nil)
+var _ api.PersonChangeLister = (*storeAPIAdapter)(nil)
 var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
 var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
 var _ api.ActivityStore = (*storeAPIAdapter)(nil)
@@ -2723,6 +2724,12 @@ func (a *storeAPIAdapter) ListChangedMessages(
 	ctx context.Context, since store.ChangedMessagesCursor, limit int,
 ) (store.ChangedMessagePage, error) {
 	return a.store.ListChangedMessages(ctx, since, limit)
+}
+
+func (a *storeAPIAdapter) ListPersonChangesContext(
+	ctx context.Context, after int64, limit int,
+) (store.PersonChangePage, error) {
+	return a.store.ListPersonChangesContext(ctx, after, limit)
 }
 
 // ArchiveUIDContext exposes the archive's durable identity to the API server, which

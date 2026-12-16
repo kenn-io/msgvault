@@ -42,6 +42,7 @@ func sourceMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.MCP
 	var names []string
 	for _, route := range []struct{ name, id, method, path string }{
 		{"list_changes", "listChangedMessages", http.MethodGet, "/api/v1/messages/changes"},
+		{"list_person_changes", "listChangedPeople", http.MethodGet, "/api/v1/people/changes"},
 		{"list_source_status", "listSourceStatus", http.MethodGet, "/api/v1/sources/status"},
 		{"get_source_identities", "listSourceIdentities", http.MethodGet, "/api/v1/sources/{source_id}/identities"},
 		{"get_participant_identity", "getParticipant", http.MethodGet, "/api/v1/participants/{id}"},
@@ -52,6 +53,9 @@ func sourceMCPCapabilities(hasRoute mcpRouteCheck, capabilities *apiprotocol.MCP
 		query := []string{}
 		if route.name == "list_changes" {
 			query = append(query, "person_id", "source_id", "conversation_id", "incoming_only")
+		}
+		if route.name == "list_person_changes" {
+			query = append(query, "cursor", "limit", "start")
 		}
 		if route.name == "list_source_status" {
 			query = append(query, "source_type")
@@ -153,6 +157,13 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 			return invalid()
 		}
 		result, err = readMCPArchivePageJSON[generated.ChangesResponse](ctx, b.client, "/api/v1/messages/changes", &generated.ListChangedMessagesRequestOptions{Query: &generated.ListChangedMessagesQuery{Cursor: input.Cursor, Limit: input.Limit, PersonID: input.PersonID, SourceID: input.SourceIDs, ConversationID: input.ConversationIDs, IncomingOnly: input.IncomingOnly}}, b.changesRefusal)
+	case "list_person_changes":
+		query, decodeErr := decodeMCPOperationArguments[generated.ListChangedPeopleQuery](args)
+		if decodeErr != nil {
+			return invalid()
+		}
+		result, err = readMCPArchivePageJSON[generated.PersonChangesResponse](ctx, b.client,
+			"/api/v1/people/changes", &generated.ListChangedPeopleRequestOptions{Query: &query}, b.changesRefusal)
 	case "list_source_status":
 		input, decodeErr := decodeMCPOperationArguments[sourceStatusArguments](args)
 		if decodeErr != nil {
@@ -384,7 +395,7 @@ func (b *daemonMCPOperations) changesRefusal(code string) bool {
 		}
 	}
 	switch code {
-	case "invalid_cursor", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
+	case "invalid_cursor", "invalid_start", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
 		return true
 	default:
 		return false
