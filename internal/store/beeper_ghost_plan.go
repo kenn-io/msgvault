@@ -172,12 +172,14 @@ type ghostDecisions struct {
 func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]int64) (ghostDecisions, error) {
 	// A generated username collision can simply reflect two different
 	// account scopes. Promoted conflicts and explicit decisions still veto.
+	// Re-accepting an undone batch candidate commits the decision before
+	// applying the link. Don't propose a duplicate while recovery is pending.
 	rows, err := tx.QueryContext(ctx, `SELECT left_id,right_id,COALESCE(normalized_value,''),
 		state IN ('rejected','conflict')
 	FROM identity_match_candidates WHERE left_kind='participant' AND right_kind='participant'
 	AND (state='rejected' OR (state='conflict' AND
 		(COALESCE(observation_conflict_origin,'')<>'generated' OR decided_by='user'))
-		OR (basis='stable_provider_id' AND service_id IS NULL AND scope_kind IS NULL
+		OR (application_pending AND basis='stable_provider_id' AND service_id IS NULL AND scope_kind IS NULL
 			AND scope_value IS NULL AND normalized_value LIKE 'provider:%'))`)
 	d := ghostDecisions{declined: map[int64][]int64{}, existing: map[string][]linkEdge{}}
 	if err != nil {

@@ -84,8 +84,8 @@ func recordGhostMembersTx(ctx context.Context, tx *loggedTx, candidate, person i
 	return nil
 }
 
-// A batch may follow a redirect only when it owns every acceptance being
-// collapsed. A separate acceptance must survive undo, even if its ID loses.
+// A redirect can turn several batches into independent claims on one
+// candidate. An acceptance outside those batches protects the link outright.
 func mergeGhostCandidateOwnershipTx(ctx context.Context, tx *loggedTx, group []identityMatchCandidateMergeRow) error {
 	var accepted []int64
 	for _, c := range group {
@@ -98,29 +98,27 @@ func mergeGhostCandidateOwnershipTx(ctx context.Context, tx *loggedTx, group []i
 	}
 	winner := group[0].ID
 	marks, args := sortedIDPlaceholders(accepted)
-	var count, batches int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(DISTINCT batch_id)
-		FROM beeper_ghost_link_edges WHERE candidate_id IN (`+marks+`)`, args...).Scan(&count, &batches); err != nil {
+	var owned int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT candidate_id)
+		FROM beeper_ghost_link_edges WHERE candidate_id IN (`+marks+`)`, args...).Scan(&owned); err != nil {
 		return err
 	}
-	if count != len(accepted) || batches != 1 {
+	if owned != len(accepted) {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE candidate_id=?", winner); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_edges WHERE candidate_id=?", winner)
 		return err
 	}
-	if accepted[0] != winner {
-		if _, err := tx.ExecContext(ctx, `UPDATE beeper_ghost_link_edges SET candidate_id=?
-			WHERE candidate_id=? AND NOT EXISTS (
-				SELECT 1 FROM beeper_ghost_link_edges WHERE candidate_id=?
-			)`, winner, accepted[0], winner); err != nil {
-			return err
-		}
-	}
-	if count > 1 {
-		_, err := tx.ExecContext(ctx, `UPDATE beeper_ghost_link_members SET candidate_id=?
-			WHERE candidate_id IN (`+marks+`)`, append([]any{winner}, args...)...)
+	args = append([]any{winner}, args...)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_edges(candidate_id,batch_id)
+		SELECT ?,batch_id FROM beeper_ghost_link_edges WHERE candidate_id IN (`+marks+`)
+		ON CONFLICT (candidate_id,batch_id) DO NOTHING`, args...); err != nil {
 		return err
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `UPDATE beeper_ghost_link_members SET candidate_id=?
+		WHERE candidate_id IN (`+marks+`)`, args...)
+	return err
 }
 
 type ghostWithdrawal struct {
@@ -129,11 +127,14 @@ type ghostWithdrawal struct {
 	reason    string
 }
 
-// Only an unchanged system candidate still owning its original edge can be
-// withdrawn. A deleted/recreated link has a different owner (or none).
+// A spanning-tree rebuild can omit a redundant system assertion without
+// rejecting it. Withdraw that assertion too, but don't count a missing edge.
 func ghostWithdrawals(ctx context.Context, tx *loggedTx, batch int64) ([]ghostWithdrawal, error) {
 	return readContactLookupRows(ctx, tx, `SELECT e.candidate_id,c.left_id,c.right_id,
-		CASE WHEN l.participant_a IS NULL THEN 'already_gone'
+		CASE WHEN EXISTS (SELECT 1 FROM beeper_ghost_link_edges other
+			WHERE other.candidate_id=e.candidate_id AND other.batch_id<>e.batch_id) THEN 'other_evidence'
+		 WHEN l.participant_a IS NULL AND c.state='accepted' AND c.decided_by='system' THEN 'redundant'
+		 WHEN l.participant_a IS NULL THEN 'already_gone'
 		 WHEN l.identity_match_candidate_id IS NULL OR c.decided_by='user' THEN 'confirmed'
 		 WHEN l.identity_match_candidate_id<>e.candidate_id OR c.state<>'accepted' THEN 'other_evidence'
 		 ELSE '' END
@@ -169,31 +170,13 @@ func (s *Store) ghostRemainingComponents(ctx context.Context, tx *loggedTx, with
 	// Only assertions within the original component can reconnect a split.
 	before := clustersFromEdges(edges)
 	edges = slices.DeleteFunc(edges, func(e linkEdge) bool { return withdraw[e] != 0 })
-	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(before)), 500) {
-		marks, args := sortedIDPlaceholders(chunk)
-		rows, err := tx.QueryContext(ctx, `SELECT id,left_id,right_id FROM identity_match_candidates
-			WHERE left_kind='participant' AND right_kind='participant' AND state='accepted'
-			AND left_id IN (`+marks+`)`, args...)
-		if err != nil {
-			return nil, err
+	err := visitAcceptedParticipantMatchesTx(ctx, tx, before, func(id int64, edge linkEdge, _ bool) {
+		if withdraw[edge] != id {
+			edges = append(edges, edge)
 		}
-		for rows.Next() {
-			var id int64
-			var e linkEdge
-			if err := rows.Scan(&id, &e.a, &e.b); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			if withdraw[e] != id && before[e.a] == before[e.b] {
-				edges = append(edges, e)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
-		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return clustersFromEdges(edges), nil
 }
@@ -212,11 +195,26 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		return err
 	}
 	withdraw := map[linkEdge]int64{}
+	var redundant []int64
+	for _, item := range items {
+		if item.reason == "redundant" {
+			redundant = append(redundant, item.candidate)
+			withdraw[item.edge] = item.candidate
+		}
+	}
+	// Rejection recovery must not use a redundant assertion from this batch.
+	if !dryRun {
+		if err := s.rejectAcceptedIdentityMatchCandidatesTx(ctx, tx, redundant, "undoing Beeper batch"); err != nil {
+			return err
+		}
+	}
+	var linkChanged bool
 	for _, item := range items {
 		if item.reason != "" {
 			continue
 		}
 		withdraw[item.edge] = item.candidate
+		linkChanged = true
 		if !dryRun {
 			if _, _, err := s.decideIdentityMatchCandidateTx(ctx, tx, item.candidate,
 				IdentityMatchStateRejected, string(ProvenanceUser), new("Undid Beeper link batch"), nil); err != nil {
@@ -231,8 +229,15 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	release := map[int64]linkEdge{}
 	for _, item := range items {
 		reason := item.reason
-		if reason == "" && ghostComponent(remaining, item.edge.a) == ghostComponent(remaining, item.edge.b) {
-			reason = "other_evidence"
+		if reason == "redundant" {
+			reason = "already_gone"
+		}
+		if withdraw[item.edge] == item.candidate {
+			if ghostComponent(remaining, item.edge.a) != ghostComponent(remaining, item.edge.b) {
+				release[item.candidate] = item.edge
+			} else if reason == "" {
+				reason = "other_evidence"
+			}
 		}
 		if reason != "" {
 			result.Kept++
@@ -240,18 +245,24 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			continue
 		}
 		result.Links++
-		release[item.candidate] = item.edge
 	}
 	if err := s.releaseGhostMembersTx(ctx, tx, result, remaining, release, dryRun); err != nil || dryRun {
 		return err
 	}
 	// Replacing a link owner also advances the revision, even when no link
 	// or membership was removed.
-	if len(withdraw) > 0 {
+	if linkChanged {
 		result.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
+	}
+	// Membership claims are shared by all batches supporting the candidate.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE candidate_id IN (
+		SELECT e.candidate_id FROM beeper_ghost_link_edges e WHERE e.batch_id=?
+		AND NOT EXISTS (SELECT 1 FROM beeper_ghost_link_edges other
+			WHERE other.candidate_id=e.candidate_id AND other.batch_id<>e.batch_id))`, result.BatchID); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_edges WHERE batch_id=?", result.BatchID); err != nil {
 		return err
@@ -280,6 +291,7 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	// withdrawal, and bindings belonging to another live batch. Transfer
 	// ownership in the last case so the final undo can release the whole
 	// component. An independent binding always takes precedence.
+	people := cardDAVPersonSet{}
 	remove := map[int64]int64{}
 	keep := map[int64]bool{}
 	successor := map[int64]int64{}
@@ -289,8 +301,8 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			COALESCE(m.candidate_id,0), COALESCE(l.participant_a,0)
 			FROM person_participants p
 			LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id
-			LEFT JOIN beeper_ghost_link_edges e ON e.candidate_id=m.candidate_id AND e.batch_id<>?
-			LEFT JOIN identity_match_candidates c ON c.id=e.candidate_id AND c.state='accepted' AND c.decided_by='system'
+			LEFT JOIN identity_match_candidates c ON c.id=m.candidate_id AND c.state='accepted' AND c.decided_by='system'
+				AND EXISTS (SELECT 1 FROM beeper_ghost_link_edges e WHERE e.candidate_id=c.id AND e.batch_id<>?)
 			LEFT JOIN participant_links l ON l.participant_a=c.left_id AND l.participant_b=c.right_id
 				AND l.identity_match_candidate_id=c.id
 			WHERE p.participant_id IN (`+marks+`) ORDER BY p.participant_id`, append([]any{result.BatchID}, args...)...)
@@ -304,13 +316,17 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 				return err
 			}
 			root := ghostComponent(remaining, id)
+			if before[root] == 0 {
+				continue
+			}
+			people[person] = struct{}{}
 			edge, owned := release[candidate]
 			switch {
 			case owned && (root == ghostComponent(remaining, edge.a) || root == ghostComponent(remaining, edge.b)):
 				remove[id] = person
 			case anchor != 0 && ghostComponent(remaining, anchor) == root:
 				successor[root] = candidate
-			case anchor != 0 && before[root] != 0 && before[root] == before[ghostComponent(remaining, anchor)]:
+			case anchor != 0 && before[root] == before[ghostComponent(remaining, anchor)]:
 				// The current split detached a previously transferred member.
 				remove[id] = person
 			default:
@@ -339,9 +355,6 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			continue
 		}
 		groups[root] = append(groups[root], id)
-	}
-	if len(groups) == 0 {
-		return nil
 	}
 	released := map[int64][]int64{}
 	for _, group := range groups {
@@ -390,11 +403,14 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			return err
 		}
 	}
-	if len(changed) == 0 {
-		return nil
-	}
 	if err := s.finishParticipantBindingChangesTx(ctx, tx, changed); err != nil {
 		return err
 	}
-	return s.publishPersonIdentityScopeChangesTx(ctx, tx, slices.Sorted(maps.Keys(changed)))
+	// A split changes identity scope even if promotion or a retained card
+	// preserved every membership. Binding changes already invalidated enrichment.
+	scope := slices.Sorted(maps.Keys(people))
+	for person := range changed {
+		delete(people, person)
+	}
+	return s.finishParticipantUnlinkTx(ctx, tx, scope, slices.Sorted(maps.Keys(people)))
 }

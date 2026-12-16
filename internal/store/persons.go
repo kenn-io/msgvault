@@ -162,7 +162,7 @@ func (s *Store) createPersonFromComponentTx(
 	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
-	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
+	bindingsChanged, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
 	if err != nil {
 		return nil, false, err
 	}
@@ -219,30 +219,6 @@ func observedPersonDisplayNameTx(ctx context.Context, tx *loggedTx, members []in
 		return nil, fmt.Errorf("iterate observed person display names: %w", err)
 	}
 	return nil, nil //nolint:nilnil // A cluster without an observed name has no default.
-}
-
-// bindPersonParticipantsTx binds every member to the person and keeps
-// membership ownership uniform: an all-automatic component stays automatic,
-// while any manual member makes the combined component manual. It reports
-// whether any binding was added. Callers must have verified that no member is
-// bound to a different person.
-func (s *Store) bindPersonParticipantsTx(
-	ctx context.Context, tx *loggedTx, personID int64, members []int64,
-) (bool, error) {
-	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
-	if err != nil {
-		return false, err
-	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
-	if err != nil {
-		return false, err
-	}
-	if !owned {
-		if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
-			return false, err
-		}
-	}
-	return changed, nil
 }
 
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted

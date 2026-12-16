@@ -172,18 +172,60 @@ func cardDAVParticipantAddresses(body []byte) (map[cardDAVParticipantAddress]str
 	return addresses, true, incomplete
 }
 
-func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet, fullOnly bool) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
+func (s *Store) cardDAVParticipantAddressRowsTx(ctx context.Context, tx *loggedTx, fullOnly bool, ids []int64) (*loggedRows, error) {
 	var email, phone, identifier string
 	if fullOnly {
 		email = " AND " + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
 		phone = " AND " + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
 		identifier = " AND " + s.fullParticipantIdentifierWhere("pi")
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants p WHERE email_address IS NOT NULL`+email+`
+	var args []any
+	if len(ids) != 0 {
+		marks, values := sortedIDPlaceholders(ids)
+		email += " AND p.id IN (" + marks + ")"
+		phone += " AND p.id IN (" + marks + ")"
+		identifier += " AND pi.participant_id IN (" + marks + ")"
+		args = slices.Concat(values, values, values)
+	}
+	return tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants p WHERE email_address IS NOT NULL`+email+`
  UNION ALL SELECT id, 'phone', phone_number FROM participants p WHERE phone_number IS NOT NULL`+phone+`
  UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers pi
  WHERE scope_kind IS NULL AND scope_value IS NULL
- AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`+identifier)
+ AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`+identifier, args...)
+}
+
+// Most Beeper ghosts carry no email or phone. Rule those groups out before
+// reading the archive's bindings and cards. A possible match still needs the
+// full evidence checks and every holder of the address for ambiguity detection.
+func (s *Store) hasCardDAVParticipantAddressTx(ctx context.Context, tx *loggedTx, ids []int64) (bool, error) {
+	for chunk := range slices.Chunk(ids, 500) {
+		rows, err := s.cardDAVParticipantAddressRowsTx(ctx, tx, false, chunk)
+		if err != nil {
+			return false, err
+		}
+		for rows.Next() {
+			var id int64
+			var kind, value string
+			if err := rows.Scan(&id, &kind, &value); err != nil {
+				_ = rows.Close()
+				return false, err
+			}
+			if _, ok := cardDAVParticipantAddressFromIdentifier(kind, value); ok {
+				return true, rows.Close()
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		if err := rows.Close(); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet, fullOnly bool) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
+	rows, err := s.cardDAVParticipantAddressRowsTx(ctx, tx, fullOnly, nil)
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
 	}

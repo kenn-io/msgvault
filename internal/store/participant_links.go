@@ -544,18 +544,15 @@ func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, h
 		); err != nil {
 			return 0, err
 		}
-		var changed bool
-		var err error
-		if confirmMembership {
-			changed, err = s.bindPersonParticipantsTx(ctx, tx, personID, unionMembers)
-		} else {
-			var owned bool
+		var owned bool
+		if !confirmMembership {
+			var err error
 			owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
 			if err != nil {
 				return 0, err
 			}
-			changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 		}
+		changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 		if err != nil {
 			return 0, err
 		}
@@ -795,13 +792,16 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		if err != nil {
 			return err
 		}
-		if err := s.publishPersonIdentityScopeChangesTx(context.Background(), tx, trackedPeople); err != nil {
-			return err
-		}
-		return s.invalidatePersonEnrichmentIdentitiesTx(
-			context.Background(), tx, affectedPeople...)
+		return s.finishParticipantUnlinkTx(context.Background(), tx, trackedPeople, affectedPeople)
 	})
 	return revision, err
+}
+
+func (s *Store) finishParticipantUnlinkTx(ctx context.Context, tx *loggedTx, scopePeople, invalidate []int64) error {
+	if err := s.publishPersonIdentityScopeChangesTx(ctx, tx, scopePeople); err != nil {
+		return err
+	}
+	return s.invalidatePersonEnrichmentIdentitiesTx(ctx, tx, invalidate...)
 }
 
 // rejectAcceptedIdentityMatchesAcrossUnlinkTx suppresses every accepted

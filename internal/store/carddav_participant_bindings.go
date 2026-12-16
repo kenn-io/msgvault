@@ -93,6 +93,12 @@ func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *log
 // were absent, without changing the graph or applying unrelated matches.
 func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool, released map[int64][]int64) (*cardDAVParticipantBindingPlan, error) {
 	plan := &cardDAVParticipantBindingPlan{result: CardDAVParticipantBindingResult{ConflictDetails: []CardDAVParticipantBindingConflict{}}}
+	if released != nil {
+		possible, err := s.hasCardDAVParticipantAddressTx(ctx, tx, slices.Sorted(maps.Keys(released)))
+		if err != nil || !possible {
+			return plan, err
+		}
+	}
 	bindings := map[int64]cardDAVParticipantBinding{}
 	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
 	if err != nil {

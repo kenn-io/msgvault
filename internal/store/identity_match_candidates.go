@@ -927,44 +927,20 @@ func (s *Store) reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 	}
 	originalClusters := clustersFromEdges(originalEdges)
 	currentClusters := clustersFromEdges(currentEdges)
-	// Both endpoints must belong to the old component. Restrict the indexed
-	// left endpoint in chunks to stay below backend parameter limits, then
-	// choose the first crossing assertion across all chunks (user, then ID).
+	// Choose the first crossing assertion across all chunks (user, then ID).
 	var replacement, lo, hi int64
 	var manual bool
-	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(originalClusters)), 500) {
-		args := []any{rejectedCandidateID, IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
-		rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
-			FROM identity_match_candidates
-			WHERE id <> ? AND state = ? AND left_kind = ? AND right_kind = ?
-			  AND left_id IN (`+placeholders(len(chunk))+`)`, append(args, int64sToAny(chunk)...)...)
-		if err != nil {
-			return fmt.Errorf("list accepted identity matches after rejection: %w", err)
+	err = visitAcceptedParticipantMatchesTx(ctx, tx, originalClusters, func(id int64, edge linkEdge, user bool) {
+		if id == rejectedCandidateID || (currentClusters[edge.a] != 0 && currentClusters[edge.a] == currentClusters[edge.b]) {
+			return
 		}
-		for rows.Next() {
-			var id, left, right int64
-			var decidedBy sql.NullString
-			if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("scan accepted identity match after rejection: %w", err)
-			}
-			if originalClusters[left] != originalClusters[right] ||
-				(currentClusters[left] != 0 && currentClusters[left] == currentClusters[right]) {
-				continue
-			}
-			user := decidedBy.String == string(ProvenanceUser)
-			if replacement == 0 || (user && !manual) || (user == manual && id < replacement) {
-				replacement, manual = id, user
-				lo, hi = normalizeEdge(left, right)
-			}
+		if replacement == 0 || (user && !manual) || (user == manual && id < replacement) {
+			replacement, manual = id, user
+			lo, hi = normalizeEdge(edge.a, edge.b)
 		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("iterate accepted identity matches after rejection: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
+	})
+	if err != nil {
+		return err
 	}
 	if replacement == 0 {
 		return nil
@@ -977,6 +953,40 @@ func (s *Store) reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 		(participant_a, participant_b, identity_match_candidate_id)
 		VALUES (?, ?, ?)`, lo, hi, owner); err != nil {
 		return fmt.Errorf("reapply accepted identity match %d after rejection: %w", replacement, err)
+	}
+	return nil
+}
+
+// Only assertions within the original component can reconnect a split.
+// Restrict the indexed left endpoint in chunks to stay below parameter limits.
+func visitAcceptedParticipantMatchesTx(ctx context.Context, tx *loggedTx, clusters map[int64]int64, visit func(int64, linkEdge, bool)) error {
+	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(clusters)), 500) {
+		args := []any{IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
+		rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
+			FROM identity_match_candidates
+			WHERE state = ? AND left_kind = ? AND right_kind = ?
+			  AND left_id IN (`+placeholders(len(chunk))+`)`, append(args, int64sToAny(chunk)...)...)
+		if err != nil {
+			return fmt.Errorf("list accepted identity matches: %w", err)
+		}
+		for rows.Next() {
+			var id, left, right int64
+			var decidedBy sql.NullString
+			if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan accepted identity match: %w", err)
+			}
+			if clusters[left] == clusters[right] {
+				visit(id, linkEdge{left, right}, decidedBy.String == string(ProvenanceUser))
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate accepted identity matches: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
