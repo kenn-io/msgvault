@@ -322,9 +322,8 @@ func importPstWithBatchSize(
 		incompleteRead bool
 	)
 	reported, resolved := make(map[string]bool), make(map[string]bool)
-	// A clean stop may yield to another file; failed imports still require an explicit retry.
 	defer func() {
-		if ctx.Err() == nil || hardErrors || checkpointBlocked || cp.ErrorsCount != 0 || len(unresolvedHere) != 0 {
+		if ctx.Err() == nil {
 			return
 		}
 		var saved pstCheckpoint

@@ -344,8 +344,7 @@ func ImportMbox(
 				return
 			}
 		}
-		// A clean stop may yield to another file; failed imports still require an explicit retry.
-		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, !hardErrors && cp.ErrorsCount == 0 && len(unresolvedHere) == 0); err != nil {
+		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, true); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
