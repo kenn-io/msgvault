@@ -1135,14 +1135,19 @@ func TestImporterVersionOneRescanIncludesFilteredMeetings(t *testing.T) {
 			_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'meeting-2')`)
 			require.NoError(t, err)
 			opts := ImportOptions{Identifier: "work"}
+			var progress []string
+			opts.Progress = func(message string) { progress = append(progress, message) }
+			flag := "--limit"
 			if filter == "limit" {
 				opts.Limit = 1
 			} else {
 				opts.CreatedAfter = time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
+				flag = "--after"
 			}
 			rescan, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
 			assert.Equal(t, int64(2), rescan.MeetingsProcessed)
+			assert.Contains(t, strings.Join(progress, "\n"), "ignoring "+flag)
 			var body string
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'meeting-2')`).Scan(&body))
 			assert.NotEmpty(t, body)
