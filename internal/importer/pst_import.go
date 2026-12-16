@@ -110,7 +110,6 @@ type pstCheckpoint struct {
 	FolderIndex int    `json:"folder_index"`
 	FolderPath  string `json:"folder_path"`
 	MsgIndex    int64  `json:"msg_index"`
-	Cancelled   bool   `json:"cancelled,omitempty"`
 }
 
 const defaultMaxPstMessageBytes int64 = 128 << 20 // 128 MiB
@@ -255,21 +254,15 @@ func importPstWithBatchSize(
 						)
 						summary.WasResumed = false
 					} else if sameFile {
-						saved.Cancelled = false
 						resume = saved
-						// Keep the position, but don't carry a prior stop into this run.
-						cursor, err := json.Marshal(saved, json.Deterministic(true))
-						if err != nil {
-							return nil, fmt.Errorf("marshal resumed pst checkpoint: %w", err)
-						}
-						cp.PageToken = string(cursor)
+						cp.PageToken = active.CursorBefore.String
 						summary.WasResumed = true
 						log.Info("resuming pst import",
 							"file", absPath,
 							"folder_index", resume.FolderIndex,
 							"msg_index", resume.MsgIndex,
 						)
-					} else if saved.Cancelled || active.WasAbandoned() {
+					} else if active.Status == store.SyncStatusCancelled || active.WasAbandoned() {
 						cp = store.Checkpoint{}
 					} else if saved.File != "" {
 						return nil, fmt.Errorf("active pst import is for %q, not %q; rerun with --no-resume", saved.File, absPath)
@@ -324,13 +317,6 @@ func importPstWithBatchSize(
 	reported, resolved := make(map[string]bool), make(map[string]bool)
 	defer func() {
 		if interrupted {
-			var cursor pstCheckpoint
-			if err := json.Unmarshal([]byte(cp.PageToken), &cursor); err == nil {
-				cursor.Cancelled = true
-				if token, err := json.Marshal(cursor, json.Deterministic(true)); err == nil {
-					cp.PageToken = string(token)
-				}
-			}
 			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
 				retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 			}

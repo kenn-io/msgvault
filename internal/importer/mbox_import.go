@@ -85,9 +85,8 @@ type MboxImportSummary struct {
 }
 
 type mboxCheckpoint struct {
-	File      string `json:"file"`
-	Export    string `json:"export,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
+	File   string `json:"file"`
+	Export string `json:"export,omitempty"`
 }
 
 const defaultMaxMboxMessageBytes int64 = 128 << 20 // 128 MiB
@@ -191,10 +190,10 @@ func ImportMbox(
 					if sameMboxExport(mcp, ident, cpFile) {
 						summary.WasResumed = true
 						log.Info("restarting mbox import from the beginning; archived mail will be skipped", "file", absPath)
-					} else if mcp.File != "" && !mcp.Cancelled && !active.WasAbandoned() {
-						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", cmp.Or(mcp.Export, mcp.File), ident)
-					} else if mcp.Cancelled || active.WasAbandoned() {
+					} else if active.Status == store.SyncStatusCancelled || active.WasAbandoned() {
 						active = nil
+					} else if mcp.File != "" {
+						return nil, fmt.Errorf("active mbox import is for a different file (%q), not %q; rerun with --no-resume to start fresh", cmp.Or(mcp.Export, mcp.File), ident)
 					}
 				}
 			}
@@ -346,7 +345,7 @@ func ImportMbox(
 		}
 		if syncID != 0 {
 			var err error
-			cp.PageToken, err = mboxCheckpointToken(cpFile, ident, true)
+			cp.PageToken, err = mboxCheckpointToken(cpFile, ident)
 			if err != nil {
 				runErr = errors.Join(runErr, err)
 				return
@@ -786,7 +785,7 @@ func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *
 	if syncID == 0 {
 		return nil
 	}
-	token, err := mboxCheckpointToken(file, export, false)
+	token, err := mboxCheckpointToken(file, export)
 	if err != nil {
 		return err
 	}
@@ -794,8 +793,8 @@ func saveMboxCheckpoint(st *store.Store, syncID int64, file, export string, cp *
 	return st.UpdateSyncCheckpoint(syncID, cp)
 }
 
-func mboxCheckpointToken(file, export string, cancelled bool) (string, error) {
-	mcp := mboxCheckpoint{File: file, Cancelled: cancelled}
+func mboxCheckpointToken(file, export string) (string, error) {
+	mcp := mboxCheckpoint{File: file}
 	if export != file {
 		mcp.Export = export
 	}
