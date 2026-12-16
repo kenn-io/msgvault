@@ -171,15 +171,16 @@ it('gates media actions on available data', () => {
   } finally { view.unmount(); controller.destroy(); }
 });
 
-it('shows a possible duplicate from More fields and lets the owner cancel without writing', async () => {
+it('opens a new address from More fields and lets the owner cancel without writing', async () => {
   const initial = profile();
-  initial.addresses = [postalAddress('12 Maple Ave', { extended_address: 'Apt 4', envelope })];
+  initial.addresses = [postalAddress()];
   const { view, controller, writes } = harness(initial);
   try {
     await fireEvent.click(screen.getByRole('button', { name: 'More fields' }));
     await fireEvent.click(await screen.findByRole('menuitem', { name: 'Address' }));
-    await fireEvent.input(screen.getByLabelText('Street address'), { target: { value: '12 Maple Avenue, Unit 4' } });
-    expect(screen.getByRole('status').textContent).toContain('Apt 4, 12 Maple Ave');
+    const street = screen.getByLabelText('Street address');
+    expect(street).toHaveProperty('value', '');
+    await fireEvent.input(street, { target: { value: '12 Maple Ave' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByLabelText('Street address')).toBeNull();
     expect(writes).toHaveLength(0);

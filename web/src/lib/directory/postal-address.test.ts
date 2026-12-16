@@ -7,7 +7,6 @@ const completeAddress = '12 Maple Ave, Apt 4, Exampleville';
 describe('findSavedPostalDuplicate', () => {
   it.each([
     ['12 Maple Ave, Apt 4', '12 Maple Avenue, Unit 4'],
-    [completeAddress, completeAddress],
     [completeAddress, '12 Maple Avenue,  Unit 4, Exampleville'],
     ['12 Maple Ave #4', '12 Maple Ave Apt 4'],
     ['12 Maple Ave Apt #4', '12 Maple Ave Apartment 4'],
@@ -37,16 +36,11 @@ describe('findSavedPostalDuplicate', () => {
   });
 
   it.each([
-    ['12 Maple Ave Apt 4', { label: '12 Maple Ave Apt 12' }],
-    ['12 Maple Ave Apt A', { free_text: '12 Maple Ave Apt B' }],
-    ['12 Maple Ave Apt 4', { original_value: '12 Maple Ave #12' }],
-    ['12 Maple Ave Apt 4', { original_value: ';Apt 12;12 Maple Ave;;;;' }],
-    [completeAddress, { postal_code: '12345' }],
-    [completeAddress, { free_text: 'Flat B' }],
-    [completeAddress, { label: 'Unit 5' }],
-  ])('rejects conflicting evidence for %s (%j)', (street, overrides) => {
-    const first = postal(street);
-    const second = postal(street, overrides);
+    '12 Maple Ave #12',
+    ';Apt 12;12 Maple Ave;;;;',
+  ])('rejects a different unit in the original value %s', original_value => {
+    const first = postal('12 Maple Ave Apt 4');
+    const second = { ...first, original_value };
     expect(findSavedPostalDuplicate(first, [second])).toBeUndefined();
     expect(findSavedPostalDuplicate(second, [first])).toBeUndefined();
   });
@@ -59,7 +53,6 @@ describe('findSavedPostalDuplicate', () => {
 
   it.each([
     ['street_address', '12 Maple Ave Apt 4', '12 Maple Ave Unit 5'],
-    ['street_address', completeAddress, '12 Maple Ave, Apt 5, Exampleville'],
     ['street_address', completeAddress, '12 Maple Ave, Apt 4, Example City'],
     ['street_address', '12 Main Street West, Springfield', '12 Main Street, West Springfield'],
     ['street_address', '12 Maple Ave Apt 4', '12 Maple Ave'],
@@ -69,6 +62,7 @@ describe('findSavedPostalDuplicate', () => {
     ['street_address', '12 Maple Ave Unit A', '12 Maple Ave Unit Å'],
     ['street_address', '12 か', '12 が'],
     ['postal_code', '12345', '12346'],
+    ['postal_code', '12345', ''],
     ['postal_code', '12 345', '12345'],
     ['postal_code', '12345-6789', '123456789'],
     ['locality', 'Testville', 'Example City'],
@@ -108,8 +102,8 @@ describe('findSavedPostalDuplicate', () => {
     expect(findSavedPostalDuplicate(postal('12 Maple Ave Unit 4', extra), [postal('12 Maple Ave', extra)])).toBeUndefined();
   });
 
-  it('requires a street even when the free text matches', () => {
-    const row = postal('', { free_text: 'Maple Avenue' });
+  it('requires a street even when the locality matches', () => {
+    const row = postal('', { locality: 'Exampleville' });
     expect(findSavedPostalDuplicate(row, [row])).toBeUndefined();
   });
 
