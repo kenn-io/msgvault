@@ -173,9 +173,11 @@ describe('SourcesWorkspace', () => {
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-      await screen.findByText('Importing a.mbox… a large file can take a while');
-      await fireEvent.click(screen.getByText('Details'));
+      // The failed stop shows in the notice itself, in the error tone, with no Details to open.
+      await screen.findByText("Couldn't stop importing a.mbox. It's still running.");
       screen.getByText('Cannot stop the import');
+      expect(screen.queryByText('Details')).toBeNull();
+      expect(screen.queryByText('Importing a.mbox… a large file can take a while')).toBeNull();
       expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
@@ -210,7 +212,6 @@ describe('SourcesWorkspace', () => {
         finish('');
         await fireEvent.click(await screen.findByRole('button', { name: 'Stop import' }));
         await screen.findByText('Lost contact with the import of a.mbox. It may still be running.');
-        await fireEvent.click(screen.getByText('Details'));
         screen.getByText("No running import was found for this request. It may have finished or never started. This page can't confirm which.");
         await fireEvent.click(screen.getByRole('button', { name: 'Stop import' }));
         await screen.findByText("Asked to stop importing a.mbox. This page can't confirm it stopped. Check Sources before importing again.");
