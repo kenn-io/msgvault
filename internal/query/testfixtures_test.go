@@ -1145,7 +1145,7 @@ func writeTableParquet(tb testing.TB, db *sql.DB, path, columns, values string, 
 	}
 	projection := "*"
 	if columns == conversationsCols {
-		projection += ", id AS group_id"
+		projection += ", id AS group_id, TRUE AS group_visible"
 	}
 	if slices.Contains(expectedColumns, "source_message_id") && !slices.Contains(expectedColumns, "archive_only") {
 		// Ordinary fixture messages belong to their current provider account.

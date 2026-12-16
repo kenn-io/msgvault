@@ -852,7 +852,7 @@ GROUP BY l.name
 const sqlVThreads = `
 CREATE OR REPLACE VIEW v_threads AS
 SELECT
-    c.id AS conversation_id,
+    room.group_id AS conversation_id,
     c.source_conversation_id,
     c.title AS conversation_title,
     c.conversation_type,
@@ -865,11 +865,12 @@ SELECT
             '[]'
         ) AS VARCHAR
     ) AS participant_emails
-FROM conversations c
-JOIN messages m ON m.conversation_id = c.id
+FROM conversations room
+JOIN messages m ON m.conversation_id = room.id
+LEFT JOIN conversations c ON c.id = room.group_id AND c.group_visible
 LEFT JOIN message_recipients mr ON mr.message_id = m.id
 LEFT JOIN participants p ON p.id = mr.participant_id
-GROUP BY c.id, c.source_conversation_id, c.title, c.conversation_type
+GROUP BY room.group_id, c.source_conversation_id, c.title, c.conversation_type
 `
 
 // sqlMessageSenderJoins resolves a message's From recipient before its direct

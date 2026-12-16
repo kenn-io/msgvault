@@ -2210,7 +2210,14 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	}
 	defer release()
 
+	// Keep the shared search and deletion filter scoped to physical rooms.
+	conversationID := filter.ConversationID
+	filter.ConversationID = nil
 	where, args := e.buildFilterConditions(filter)
+	if conversationID != nil {
+		where += " AND " + duckDBConversationMembership
+		args = append(args, *conversationID)
+	}
 
 	// Build ORDER BY
 	var orderBy string

@@ -428,6 +428,21 @@ func verifyForeignKeys(ctx context.Context, db *sql.DB) error {
 func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options CopySubsetOptions) (*CopyResult, error) {
 	result := &CopyResult{}
 
+	hasArchiveMetadata, err := sourceTableExists(ctx, tx, "archive_metadata")
+	if err != nil {
+		return nil, fmt.Errorf("check archive metadata schema: %w", err)
+	}
+	if hasArchiveMetadata {
+		var version int
+		err := tx.QueryRowContext(ctx, "SELECT value FROM src.archive_metadata WHERE key='schema_version'").Scan(&version)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("read source schema version: %w", err)
+		}
+		if version > SchemaVersion {
+			return nil, fmt.Errorf("archive schema version %d is newer than supported version %d", version, SchemaVersion)
+		}
+	}
+
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TEMP TABLE selected_messages AS
 		SELECT id FROM src.messages
@@ -483,10 +498,6 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		}
 	}
 	// Route lookup reports a Beeper source awaiting re-anchor from this marker.
-	hasArchiveMetadata, err := sourceTableExists(ctx, tx, "archive_metadata")
-	if err != nil {
-		return nil, fmt.Errorf("check archive metadata schema: %w", err)
-	}
 	if hasArchiveMetadata {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
 			SELECT key, value FROM src.archive_metadata

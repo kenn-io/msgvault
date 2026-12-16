@@ -128,16 +128,6 @@ func reconcileFullBuildConversationPolicy(
 		return false, "snapshot conversation policy revision did not advance", nil
 	}
 
-	// A policy change can also change a linked chat's visible roster and
-	// survivor metadata. Rebuild those datasets from one pinned snapshot.
-	var linked bool
-	if err := s2.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM conversation_replacements)").Scan(&linked); err != nil {
-		return false, "", err
-	}
-	if linked {
-		return false, "linked conversation visibility may have changed", nil
-	}
-
 	// Verify that no message within the staged boundary was deleted, toggled in
 	// exportability, or reparented to a different source/conversation (e.g.
 	// source merge or channel purge). Harmless fact edits such as subject or
@@ -162,6 +152,7 @@ func reconcileFullBuildConversationPolicy(
 		ctx,
 		state.LastMessageID,
 		"conversation_policy",
+		"conversation_replacements",
 		tableConversations,
 		"sources",
 		"cache_unsent_messages",
@@ -172,6 +163,19 @@ func reconcileFullBuildConversationPolicy(
 	}
 
 	exportDB := s2.DuckDB()
+	// Rewriting message tiers cannot repair a linked room's roster or
+	// metadata. Compare the staged projection even for rooms with no messages.
+	var groupingChanged bool
+	if err := exportDB.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM read_parquet(?) staged JOIN sqlite_db.conversations c ON c.id = staged.id
+		WHERE staged.group_id IS DISTINCT FROM `+cacheRoomSQL(store.ConversationGroupSQL("c.id"))+`
+		   OR staged.group_visible IS DISTINCT FROM `+cacheRoomSQL(store.GroupRoomVisibleSQL("c"))+`
+	)`, filepath.ToSlash(filepath.Join(staging.root, tableConversations, "*.parquet"))).Scan(&groupingChanged); err != nil {
+		return false, "", fmt.Errorf("check staged conversation grouping: %w", err)
+	}
+	if groupingChanged {
+		return false, "linked conversation grouping or visibility changed", nil
+	}
 	messagesDir := filepath.Join(staging.root, tableMessages)
 	if len(factChecks) > 0 {
 		routingChanged, err := stagedMessageRoutingChanged(ctx, exportDB, messagesDir, factChecks)

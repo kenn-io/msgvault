@@ -350,6 +350,6 @@ SELECT
 FROM page p
 LEFT JOIN read_parquet('` + messagesGlob + `',
     hive_partitioning=true, union_by_name=true) m ON m.id = p.anchor_message_id
-LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id
+LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id AND c.group_visible
 ORDER BY p.occurred_at DESC, p.entry_key ASC`
 }

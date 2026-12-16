@@ -2564,9 +2564,14 @@ A running sync, missing or foreign room, self-link, cycle, or second successor
 blocks the batch. Repeating an existing link makes no change. No copies are
 hidden because the Beeper message ID is local to an installation.
 
-Chat lists, windows, discovery, open loops, Explore and activity group eligible
-messages under the final room. Each physical room retains its own policy.
-Search and individual message records keep the original room IDs.
+Chat lists, windows, message filters, discovery, open loops, Explore and
+activity group eligible messages under the final room. Each physical room
+retains its own policy. Search and individual message records keep the
+original room IDs.
+
+Before `merge-account` retires a source, undo its links. Links in the
+destination can stay unless the merge would combine an incoming room with
+a linked room there.
 
 ---
 
@@ -3950,6 +3955,11 @@ Pass that ID to `show-message` to inspect it:
 ```bash
 msgvault show-message 456
 ```
+
+For [linked Beeper rooms](#sync-beeper-replacements), `show-thread` reads the
+message's original room. To read the grouped history, use the result's
+`conversation_id` with `GET /api/v1/messages/filter`, or open
+`GET /api/v1/conversations/{conversation_id}?anchor={message_id}`.
 
 ---
 

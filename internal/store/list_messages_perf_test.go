@@ -256,8 +256,8 @@ func TestConversationWindow_UsesConversationTimelineIndex(t *testing.T) {
 				requirements.NotEmpty(countSQL)
 				requirements.NotEmpty(hydrateSQL)
 
-				before := s.conversationWindowSegments(t.Context(), 1, 1000, dated, true, bound, nil)
-				after := s.conversationWindowSegments(t.Context(), 1, 1000, dated, false, bound, nil)
+				before := s.conversationWindowSegments(t.Context(), 1, 1000, dated, true, false, bound, nil)
+				after := s.conversationWindowSegments(t.Context(), 1, 1000, dated, false, false, bound, nil)
 				_, beforeArgs := conversationSegmentCounts(before)
 				_, afterArgs := conversationSegmentCounts(after)
 				countPlan := explainPlan(t, s, countSQL, append(beforeArgs, afterArgs...)...)

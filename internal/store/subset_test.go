@@ -6352,4 +6352,8 @@ func TestBeeperReplacementSubset(t *testing.T) {
 		_, err = src.BeeperReplacementsContext(ctx, req)
 		require.NoError(t, err)
 	}
+	_, err = src.DB().ExecContext(ctx, "UPDATE archive_metadata SET value=? WHERE key='schema_version'", SchemaVersion+1)
+	require.NoError(t, err)
+	_, err = CopySubset(ctx, path, filepath.Join(t.TempDir(), "future"), 2, false)
+	require.ErrorContains(t, err, "newer")
 }

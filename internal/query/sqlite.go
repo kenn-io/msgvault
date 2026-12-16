@@ -1165,7 +1165,14 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	if filter.Sorting.Field == MessageSortByDate && filter.ConversationID == nil {
 		sourceColumn = e.dialect.SourceTimelineColumn()
 	}
+	// Only navigation expands a room. Search and deletion share the physical filter.
+	conversationID := filter.ConversationID
+	filter.ConversationID = nil
 	filterJoins, conditions, args := e.buildFilterWithSender(filter, sourceColumn, senderPredicate, senderArgs)
+	if conversationID != nil {
+		conditions = append(conditions, "m.conversation_id IN ("+store.ConversationMembersSQL("?")+")")
+		args = append(args, *conversationID)
+	}
 	conditions, args = appendIDFilter(conditions, args, sourceColumn, nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 

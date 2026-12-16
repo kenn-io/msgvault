@@ -241,6 +241,7 @@ func (e *DuckDBEngine) listConversations(
 				MAX(msg.sent_at) AS last_message_at,
 				COALESCE(SUM(CAST(msg.size_estimate AS BIGINT)), 0) AS total_size,
 				FIRST(msg.snippet ORDER BY msg.sent_at DESC, msg.id DESC) AS last_preview,
+				FIRST(room.title ORDER BY msg.sent_at DESC, msg.id DESC) AS last_title,
 				FIRST(msg.source_id) AS source_id
 			FROM msg JOIN conv room ON room.id=msg.conversation_id
             WHERE %s
@@ -248,7 +249,7 @@ func (e *DuckDBEngine) listConversations(
 		)
 		SELECT
 			conv.id,
-			CASE WHEN conv.group_visible THEN COALESCE(conv.title, '') ELSE '' END AS title,
+			COALESCE(CASE WHEN conv.group_visible THEN conv.title ELSE cs.last_title END, '') AS title,
 			COALESCE(src.source_type, '') AS source_type,
 			cs.message_count,
 			cs.participant_count,
@@ -453,14 +454,17 @@ func (e *DuckDBEngine) ListConversationMessagesSnapshot(
 	return rows, revision, err
 }
 
+const duckDBConversationMembership = `msg.conversation_id IN (
+	SELECT id FROM conv WHERE group_visible AND group_id = (SELECT group_id FROM conv WHERE id=?)
+)`
+
 // listConversationMessages reads the Parquet fallback while its caller holds
 // the DuckDB query slot and committed-cache read lock.
 func (e *DuckDBEngine) listConversationMessages(
 	ctx context.Context, convID int64, filter TextFilter,
 ) ([]MessageSummary, error) {
 	where, args := e.buildTextFilterConditions(filter)
-	where += ` AND msg.conversation_id IN (SELECT id FROM conv WHERE group_visible AND group_id =
-     (SELECT group_id FROM conv WHERE id=?))`
+	where += " AND " + duckDBConversationMembership
 	args = append(args, convID)
 
 	limit := filter.Pagination.Limit

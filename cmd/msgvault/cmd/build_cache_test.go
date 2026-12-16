@@ -225,6 +225,7 @@ func setupTestSQLite(t *testing.T) string {
 			content_hash TEXT
 		);
 
+		CREATE TABLE conversation_replacements (conversation_id INTEGER PRIMARY KEY, replacement_id INTEGER NOT NULL, terminal_id INTEGER NOT NULL);
 		CREATE TABLE conversations (
 			id INTEGER PRIMARY KEY,
 			source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -3036,6 +3037,7 @@ func TestBuildCache_EmptyDatabase(t *testing.T) {
 		CREATE TABLE message_labels (message_id INTEGER, label_id INTEGER);
 		CREATE INDEX idx_message_labels_label ON message_labels(label_id);
 		CREATE TABLE attachments (id INTEGER PRIMARY KEY, message_id INTEGER, size INTEGER, filename TEXT);
+		CREATE TABLE conversation_replacements (conversation_id INTEGER PRIMARY KEY, replacement_id INTEGER NOT NULL, terminal_id INTEGER NOT NULL);
 		CREATE TABLE conversations (id INTEGER PRIMARY KEY, source_id INTEGER, source_conversation_id TEXT, title TEXT, conversation_type TEXT NOT NULL DEFAULT 'email');
 		CREATE TABLE conversation_participants (conversation_id INTEGER, participant_id INTEGER, PRIMARY KEY (conversation_id, participant_id));
 		CREATE TABLE conversation_policy (conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, effective_tier TEXT NOT NULL DEFAULT 'full' CHECK(effective_tier IN ('full','cold','stub','skip')), override_tier TEXT CHECK(override_tier IN ('full','cold','stub','skip')), last_activity_at DATETIME);
@@ -3240,6 +3242,7 @@ func BenchmarkBuildCache(b *testing.B) {
 		CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT);
 		CREATE TABLE message_labels (message_id INTEGER, label_id INTEGER);
 		CREATE TABLE attachments (message_id INTEGER, size INTEGER, filename TEXT);
+		CREATE TABLE conversation_replacements (conversation_id INTEGER PRIMARY KEY, replacement_id INTEGER NOT NULL, terminal_id INTEGER NOT NULL);
 		CREATE TABLE conversations (id INTEGER PRIMARY KEY, source_conversation_id TEXT, title TEXT, conversation_type TEXT NOT NULL DEFAULT 'email');
 		INSERT INTO sources VALUES (1, 'test@gmail.com');
 		INSERT INTO labels VALUES (1, 'INBOX'), (2, 'Work');
@@ -3376,6 +3379,7 @@ func setupTestSQLiteEmpty(t *testing.T) string {
 			size INTEGER,
 			content_hash TEXT
 		);
+		CREATE TABLE conversation_replacements (conversation_id INTEGER PRIMARY KEY, replacement_id INTEGER NOT NULL, terminal_id INTEGER NOT NULL);
 		CREATE TABLE conversations (
 			id INTEGER PRIMARY KEY,
 			source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -4652,6 +4656,7 @@ func BenchmarkBuildCacheIncremental(b *testing.B) {
 		CREATE TABLE labels (id INTEGER PRIMARY KEY, name TEXT);
 		CREATE TABLE message_labels (message_id INTEGER, label_id INTEGER);
 		CREATE TABLE attachments (message_id INTEGER, size INTEGER, filename TEXT);
+		CREATE TABLE conversation_replacements (conversation_id INTEGER PRIMARY KEY, replacement_id INTEGER NOT NULL, terminal_id INTEGER NOT NULL);
 		CREATE TABLE conversations (id INTEGER PRIMARY KEY, source_conversation_id TEXT, title TEXT, conversation_type TEXT NOT NULL DEFAULT 'email');
 		INSERT INTO sources VALUES (1, 'test@gmail.com');
 		INSERT INTO labels VALUES (1, 'INBOX');

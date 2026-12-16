@@ -34,7 +34,7 @@ func TestBuildExcludesRooms(t *testing.T) {
 	replaceRelationshipParquet(t, db, root, "messages", "SELECT * FROM room_messages")
 	replaceRelationshipParquet(t, db, root, "message_recipients", `SELECT 100::BIGINT AS message_id, 1::BIGINT AS participant_id, 'from' AS recipient_type, 'Alice' AS display_name UNION ALL SELECT 100, 2, 'to', '' UNION ALL SELECT 100, 5, 'to', 'Room 4B' UNION ALL SELECT 101, 5, 'to', 'Room 4B'`)
 	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE room_conversations AS
-		SELECT * FROM read_parquet(?) UNION ALL
+		SELECT id, source_conversation_id, title, conversation_type FROM read_parquet(?) UNION ALL
 		SELECT 11, 'thread-11', 'Room invitation', 'email_thread'`, parquetDatasetGlob(root, "conversations"))
 	requirements.NoError(err)
 	replaceRelationshipParquet(t, db, root, "conversations", "SELECT * FROM room_conversations")
@@ -1032,7 +1032,7 @@ func writeRelationshipParquet(
 ) {
 	tb.Helper()
 	if dataset == "conversations" {
-		query = "SELECT *, id AS group_id FROM (" + query + ")"
+		query = "SELECT id, source_conversation_id, title, conversation_type, id AS group_id, TRUE AS group_visible FROM (" + query + ")"
 	}
 	if dataset == "messages" && !strings.Contains(query, "archive_only") {
 		query = "SELECT *, false AS archive_only FROM (" + query + ")"

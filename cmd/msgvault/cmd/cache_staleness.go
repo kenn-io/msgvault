@@ -721,7 +721,7 @@ func sourceConversationParticipantsFingerprint(
 	db *sql.DB,
 	lastMessageID int64,
 ) (string, error) {
-	rows, err := db.QueryContext(ctx, conversationParticipantsSQL(lastMessageID)+" ORDER BY 1, 2")
+	rows, err := db.QueryContext(ctx, conversationParticipantsSQL(lastMessageID, "m.id")+" ORDER BY 1, 2")
 	if err != nil {
 		return "", fmt.Errorf("query conversation participants for fingerprint: %w", err)
 	}

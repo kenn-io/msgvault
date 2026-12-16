@@ -73,4 +73,15 @@ func TestBeeperReplacementSync(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, chats, 1)
 	assert.Equal(t, "late message", chats[0].LastPreview)
+	reader := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, id := range []int64{original, survivor} {
+		rows, err := reader.ListMessages(ctx, query.MessageFilter{ConversationID: &id})
+		require.NoError(t, err)
+		assert.Len(t, rows, 4)
+	}
+	for _, ids := range [][]int64{nil, {src.ID}} {
+		stats, err := st.GetStatsForScopeContext(ctx, ids)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, stats.ThreadCount)
+	}
 }

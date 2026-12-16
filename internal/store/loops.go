@@ -193,12 +193,14 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 }
 
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	query := `SELECT c.id, c.source_id, c.conversation_type
+	// A Cold terminal supplies the grouping ID, never the chat type.
+	kind := "CASE WHEN " + GroupRoomVisibleSQL("c") + " THEN c.conversation_type ELSE room.conversation_type END"
+	query := `SELECT c.id, c.source_id, ` + kind + `
 		FROM messages m
 		JOIN conversations room ON room.id=m.conversation_id AND ` + GroupRoomVisibleSQL("room") + `
-        JOIN conversations c ON c.id = ` + ConversationGroupSQL("room.id") + `
+		JOIN conversations c ON c.id = ` + ConversationGroupSQL("room.id") + `
 		JOIN sources src ON src.id = m.source_id
-		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
+		WHERE ` + kind + ` IN ('email_thread', 'direct_chat')
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
 	var args []any
 	if q.ConversationID > 0 {
@@ -215,7 +217,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 				WHERE cp.conversation_id = member_room.id AND cp.participant_id = pp.participant_id))))`
 		args = append(args, q.PersonID)
 	}
-	query += ` GROUP BY c.id, c.source_id, c.conversation_type`
+	query += ` GROUP BY c.id, c.source_id, 3`
 	return query, args
 }
 

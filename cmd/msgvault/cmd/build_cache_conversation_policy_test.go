@@ -481,7 +481,11 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := s.BeeperReplacementsContext(t.Context(), store.BeeperReplacementRequest{
+		SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 2, NewID: 1}},
+	})
+	requirements.NoError(err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
 	buildCacheAfterSnapshotHook = func() {
@@ -508,6 +512,34 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	res, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
 	requirements.NoError(err)
 	assertions.EqualValues(1, res.Rows[0][0])
+}
+
+func TestBeeperReplacementPolicyReconcile(t *testing.T) {
+	ctx := t.Context()
+	c, s := policyCacheFixture(t)
+	_, err := s.DB().ExecContext(ctx, `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title)
+		VALUES(3,1,'empty','group_chat','Successor')`)
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "empty", conversationpolicy.Full))
+	_, err = s.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+		SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "cold-room", conversationpolicy.Full))
+	}
+	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	assert.False(t, cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+
+	// An empty survivor has no message tier to reconcile, but its title and
+	// roster must not be published under the newer policy revision.
+	buildCacheAfterSnapshotHook = func() {
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, 1, "empty", conversationpolicy.Cold))
+	}
+	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.ErrorIs(t, err, store.ErrConversationPolicyStale)
 }
 
 func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *testing.T) {

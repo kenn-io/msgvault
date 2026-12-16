@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -97,6 +98,35 @@ func TestBeeperReplacementCache(t *testing.T) {
 	live := query.NewSQLiteEngine(st.DB())
 	explore := query.NewLiveExploreEngine(st.DB(), cfg.DatabaseDSN())
 	t.Cleanup(func() { assert.NoError(t, explore.Close()) })
+	for _, engine := range []query.Engine{live, cached} {
+		for _, id := range []int64{1, 3} {
+			filter := query.MessageFilter{ConversationID: &id}
+			rows, err := engine.ListMessages(ctx, filter)
+			require.NoError(t, err)
+			if assert.Len(t, rows, 2) {
+				assert.ElementsMatch(t, []int64{1, 3}, []int64{rows[0].ConversationID, rows[1].ConversationID})
+			}
+			// Navigation expands the group. Search stays on the physical
+			// room and Beeper cannot provide any remote deletion targets.
+			hits, err := engine.SearchFast(ctx, search.Parse(""), filter, 10, 0)
+			require.NoError(t, err)
+			require.Len(t, hits, 1)
+			assert.Equal(t, id, hits[0].ConversationID)
+			targets, err := engine.GetDeletionTargetsByFilter(ctx, filter)
+			require.NoError(t, err)
+			assert.Empty(t, targets)
+		}
+		hits, err := engine.SearchFast(ctx, search.Parse("subject:needle"), query.MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		assert.EqualValues(t, 1, hits[0].ConversationID)
+		rows, err := engine.ListMessages(ctx, query.MessageFilter{ConversationID: new(int64(3)), SourceIDs: []int64{99}})
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	}
+	threads, err := cached.QuerySQL(ctx, "SELECT conversation_id, message_count FROM v_threads ORDER BY conversation_id")
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{int64(3), int64(2)}, {int64(4), int64(1)}}, threads.Rows)
 	for offset, id := range []int64{3, 4} {
 		filter := query.TextFilter{Pagination: query.Pagination{Limit: 1, Offset: offset}, SortDirection: query.SortDesc}
 		want, err := live.ListConversations(ctx, filter)
@@ -198,4 +228,41 @@ func TestBeeperReplacementCache(t *testing.T) {
 	chats, err := cached.ListConversations(ctx, query.TextFilter{})
 	require.NoError(t, err)
 	assert.Len(t, chats, 3)
+}
+
+func TestBeeperReplacementCacheVisibility(t *testing.T) {
+	ctx := t.Context()
+	cfg, st := policyCacheFixture(t)
+	_, err := st.DB().ExecContext(ctx, `
+		UPDATE conversations SET title=CASE id WHEN 1 THEN 'Public' ELSE 'Private' END;
+		INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title) VALUES(3,1,'empty','group_chat','Empty');
+		INSERT INTO participants(id,email_address,display_name) VALUES(3,'member@example.test','Taylor');
+		INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(3,3),(2,2);`)
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "empty", "full"))
+	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: 1, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: 1, NewID: 3}, {OldID: 3, NewID: 2}}})
+	require.NoError(t, err)
+	_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.NoError(t, err)
+	cached, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, cached.Close()) })
+	live := query.NewSQLiteEngine(st.DB())
+	for _, engine := range []query.TextEngine{live, cached} {
+		chats, err := engine.ListConversations(ctx, query.TextFilter{ParticipantIDs: []int64{3}})
+		require.NoError(t, err)
+		if assert.Len(t, chats, 1) {
+			assert.EqualValues(t, 2, chats[0].ConversationID)
+			assert.Equal(t, "Public", chats[0].Title)
+			assert.Equal(t, "retained full", chats[0].LastPreview)
+		}
+		chats, err = engine.ListConversations(ctx, query.TextFilter{ParticipantIDs: []int64{2}})
+		require.NoError(t, err)
+		assert.Empty(t, chats)
+	}
+	timeline, err := cached.RelationshipTimeline(ctx, query.RelationshipTimelineRequest{CanonicalID: 1})
+	require.NoError(t, err)
+	require.Len(t, timeline.Rows, 1)
+	assert.NotEqual(t, "Private", timeline.Rows[0].Title)
+	assert.Equal(t, "retained full", timeline.Rows[0].Preview)
 }

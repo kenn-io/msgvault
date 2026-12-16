@@ -107,7 +107,7 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 			return ErrSyncAlreadyRunning
 		}
 	}
-	rooms, stored, previous, err := readReplacementRooms(ctx, tx, req.SourceID)
+	rooms, stored, previous, err := readReplacementRooms(ctx, tx, req)
 	if err != nil {
 		return err
 	}
@@ -135,9 +135,19 @@ func (s *Store) beeperReplacementsTx(ctx context.Context, tx *loggedTx, req Beep
 	return s.bumpDerivedDataRevisionContext(ctx, tx)
 }
 
-func readReplacementRooms(ctx context.Context, tx *loggedTx, sourceID int64) (
+func readReplacementRooms(ctx context.Context, tx *loggedTx, req BeeperReplacementRequest) (
 	map[int64]BeeperReplacementRoom, map[int64]int64, map[int64]int64, error,
 ) {
+	// A batch can only change components containing one of its endpoints.
+	// Avoid counting every unrelated room's messages on each preview.
+	scope := `r.conversation_id IS NOT NULL OR EXISTS (SELECT 1 FROM conversation_replacements cr WHERE cr.terminal_id=c.id)`
+	args := []any{req.SourceID}
+	if len(req.Pairs) > 0 {
+		for _, pair := range req.Pairs {
+			args = append(args, pair.OldID, pair.NewID)
+		}
+		scope = "c.id IN (" + conversationRoomIDsSQL(ConversationGroupSQL("requested.id"), placeholders(len(args)-1)) + " SELECT id FROM room_ids)"
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT c.id, COALESCE(c.source_conversation_id,''), COALESCE(sm.original_conversation_id,''),
 		       COALESCE(r.replacement_id,0), COALESCE(r.terminal_id,0),
@@ -145,7 +155,7 @@ func readReplacementRooms(ctx context.Context, tx *loggedTx, sourceID int64) (
 		FROM conversations c
 		LEFT JOIN conversation_replacements r ON r.conversation_id=c.id
 		LEFT JOIN source_merge_conversations sm ON sm.conversation_id=c.id
-		WHERE c.source_id=?`, sourceID)
+		WHERE c.source_id=? AND (`+scope+`)`, args...)
 	if err != nil {
 		return nil, nil, nil, err
 	}

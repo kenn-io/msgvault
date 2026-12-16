@@ -201,11 +201,13 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		UNION SELECT m.conversation_id, r.participant_id FROM messages m JOIN eligible e ON e.id = m.conversation_id JOIN message_recipients r ON r.message_id = m.id WHERE r.recipient_type <> 'mention' AND ` + LiveMessagesWhere("m", false)
 		aliases = `SELECT b.conversation_id, r.display_name FROM members b JOIN messages m ON m.conversation_id = b.conversation_id JOIN message_recipients r ON r.message_id = m.id AND r.participant_id = b.participant_id WHERE r.recipient_type <> 'mention' AND COALESCE(r.display_name, '') <> '' AND ` + LiveMessagesWhere("m", false)
 	}
+	// An eligible linked room can supply a title and roster before backfill.
+	// Only rooms with a live message can supply the group's anchor.
 	statement := `WITH eligible AS MATERIALIZED (
 		SELECT c.id, c.source_id, c.title, ` + ConversationGroupSQL("c.id") + ` AS group_id,
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
-		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
+		LEFT JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
 			SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND ` + LiveMessagesWhere("m", false) + `
 			ORDER BY ` + sentKey + ` DESC NULLS LAST, m.id DESC LIMIT 1
 		))
@@ -217,7 +219,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 	}
 	statement += `), ranked_rooms AS (
    SELECT e.*, ROW_NUMBER() OVER (PARTITION BY e.group_id ORDER BY ` + strings.ReplaceAll(sentKey, "m.sent_at", "e.last_at") + ` DESC NULLS LAST, e.message_id DESC) AS rn
-   FROM eligible e
+   FROM eligible e WHERE e.message_id IS NOT NULL
   ), raw_members AS (` + members + `), members AS MATERIALIZED (
 		SELECT b.conversation_id, b.participant_id, e.source_id FROM raw_members b
 		JOIN eligible e ON e.id = b.conversation_id
@@ -280,7 +282,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		` + aliases + `
 	)
 	SELECT e.group_id, e.message_id, e.source_id, COALESCE(survivor.source_conversation_id, ''),
-        COALESCE(survivor.title, ''), e.conversation_type, e.last_at,
+        COALESCE(survivor.title, e.title, ''), COALESCE(survivor.conversation_type, e.conversation_type), e.last_at,
 		s.source_type, s.identifier, COALESCE(s.display_name, ''),
 		COALESCE(n.value, '')
 	FROM ranked_rooms e JOIN sources s ON s.id = e.source_id

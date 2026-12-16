@@ -18,7 +18,7 @@ type identityCacheFixtureOptions struct {
 
 func identityFixtureProjection(dataset string) string {
 	if dataset == "conversations" {
-		return "*, id AS group_id"
+		return "*, id AS group_id, TRUE AS group_visible"
 	}
 	if dataset == "message_recipients" {
 		return "*, NULL::VARCHAR AS email_address, false AS is_relayed"

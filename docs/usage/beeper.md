@@ -167,8 +167,13 @@ msgvault sync-beeper replacements --source-id 7 --pair 41=58 --pair 58=73 --yes
 Room 73 now represents the chat. Each room keeps its archive tier, raw
 payloads and attachments. Sync still stores late arrivals under the room
 and message IDs Beeper supplies. Cold rooms contribute no messages to the
-group. Matching text and timestamps cannot prove that a backfill is a copy,
-so both messages remain visible.
+group. To read a Cold message in context, open its conversation window with
+its original room ID and message ID. That window includes only its own room.
+
+Person and participant filters use the combined roster of all eligible rooms.
+A member of one room can therefore match files from another linked room.
+Matching text and timestamps cannot prove that a backfill is a copy, so both
+messages remain visible.
 
 See [the command reference](../cli-reference.md#sync-beeper-replacements)
 to inspect or undo a link.

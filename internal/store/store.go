@@ -3660,7 +3660,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.SourceDeletedCount,
 			},
 			{
-				"SELECT COUNT(*) FROM conversations WHERE EXISTS (" +
+				"SELECT COUNT(DISTINCT " + ConversationGroupSQL("conversations.id") + ") FROM conversations WHERE EXISTS (" +
 					"SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id AND " + LiveMessagesWhere("m", true) +
 					")",
 				nil,
@@ -3724,7 +3724,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.SourceDeletedCount,
 			},
 			{
-				"SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause + plainScope,
+				"SELECT COUNT(DISTINCT " + ConversationGroupSQL("messages.conversation_id") + ") FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause + plainScope,
 				withScope(plainArgs),
 				&stats.ThreadCount,
 			},

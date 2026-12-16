@@ -445,18 +445,23 @@ func TestBeeperReplacementWindow(t *testing.T) {
 	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: rooms[0], NewID: rooms[1]}, {OldID: rooms[2], NewID: rooms[1]}}})
 	require.NoError(t, err)
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
-	get := func(anchor int64) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d&before=2&after=2", rooms[1], anchor), nil)
+	get := func(room, anchor int64) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d&before=2&after=2", room, anchor), nil)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		return w
 	}
-	w := get(anchors[0])
+	w := get(rooms[1], anchors[0])
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var result ConversationResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
 	assert.Len(t, result.Messages, 2)
-	w = get(anchors[2])
+	w = get(rooms[2], anchors[2])
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&result))
+	require.Len(t, result.Messages, 1)
+	assert.Equal(t, anchors[2], result.Messages[0].ID)
+	w = get(rooms[1], anchors[2])
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), "conversation_anchor_not_found")
 }

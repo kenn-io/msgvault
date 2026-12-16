@@ -568,21 +568,22 @@ const participantClustersSelectSQL = `SELECT participant_id, canonical_id FROM t
 const participantClusterMaxBatchRows = 1024
 
 func conversationParticipantsSelectSQL(maxMessageID int64) string {
-	return cacheRoomSQL(conversationParticipantsSQL(maxMessageID))
+	return cacheRoomSQL(conversationParticipantsSQL(maxMessageID, "TRY_CAST(m.id AS BIGINT)"))
 }
 
 // Fingerprint exactly the roster exported to DuckDB, including members who
 // appear in more than one generation of the same room.
-func conversationParticipantsSQL(maxMessageID int64) string {
+func conversationParticipantsSQL(maxMessageID int64, messageID string) string {
 	return fmt.Sprintf(`SELECT `+store.ConversationGroupSQL("c.id")+` AS conversation_id, cp.participant_id
 		FROM conversations c
 		JOIN conversation_participants cp ON c.id=cp.conversation_id
-		WHERE `+store.GroupRoomVisibleSQL("c")+` AND EXISTS (
+		WHERE `+store.GroupRoomVisibleSQL("c")+` AND (EXISTS (
 			SELECT 1 FROM messages m
 			WHERE m.conversation_id = c.id
 			  AND %s
-			  AND m.id <= %d
-		) GROUP BY 1, 2`, exportableMessageWhere("m"), maxMessageID)
+			  AND %s <= %d
+		) OR EXISTS (SELECT 1 FROM conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id))
+		GROUP BY 1, 2`, exportableMessageWhere("m"), messageID, maxMessageID)
 }
 
 // copyParquet writes selectSQL to dir/file as zstd Parquet, creating dir.

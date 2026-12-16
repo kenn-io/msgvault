@@ -23,6 +23,13 @@ func ConversationMembersSQL(id string) string {
 
 // A chunk of already resolved terminal IDs can use the same lookup.
 func conversationRoomsSQL(groupID, ids string) string {
+	return conversationRoomIDsSQL(groupID, ids) + `
+ SELECT room.id, room_ids.group_id FROM room_ids JOIN conversations room ON room.id=room_ids.id
+ WHERE ` + GroupRoomVisibleSQL("room")
+}
+
+// Operator reports also need the physical members that policy excludes.
+func conversationRoomIDsSQL(groupID, ids string) string {
 	return `WITH target AS (
     SELECT ` + groupID + ` AS id FROM conversations requested WHERE requested.id IN (` + ids + `)
  ), room_ids AS (
@@ -30,7 +37,5 @@ func conversationRoomsSQL(groupID, ids string) string {
     UNION ALL
     SELECT cr.conversation_id, cr.terminal_id FROM conversation_replacements cr
     JOIN target ON target.id=cr.terminal_id
- )
- SELECT room.id, room_ids.group_id FROM room_ids JOIN conversations room ON room.id=room_ids.id
- WHERE ` + GroupRoomVisibleSQL("room")
+ )`
 }

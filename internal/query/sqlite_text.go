@@ -391,22 +391,23 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 	}
 	orderBy += " " + sqliteDirection(scope.Filter.SortDirection) + ", c.id DESC"
 
-	args = append(slices.Clone(args), args...)
+	latest := `
+		FROM messages m
+		WHERE m.conversation_id IN (` + store.ConversationMembersSQL("c.id") + `)
+		  AND ` + where + `
+		ORDER BY m.sent_at DESC, m.id DESC LIMIT 1`
+	args = slices.Concat(args, args, args)
 	return fmt.Sprintf(`
 		SELECT
 			c.id,
-			CASE WHEN `+store.FullConversationWhere("c")+` THEN COALESCE(c.title, '') ELSE '' END AS title,
+			COALESCE(CASE WHEN `+store.FullConversationWhere("c")+` THEN c.title ELSE
+				(SELECT (SELECT title FROM conversations WHERE id=m.conversation_id) %s)
+			END, '') AS title,
 			COALESCE(s.source_type, '') AS source_type,
 			COUNT(*) AS message_count,
 			COUNT(DISTINCT COALESCE(m.sender_id, 0)) AS participant_count,
 			COALESCE(CAST(MAX(m.sent_at) AS TEXT), '') AS last_message_at,
-			COALESCE(
-				(SELECT m.snippet FROM messages m
-				 WHERE m.conversation_id IN (`+store.ConversationMembersSQL("c.id")+`)
-				   AND %s
-				 ORDER BY m.sent_at DESC, m.id DESC LIMIT 1),
-				''
-			) AS last_preview,
+			COALESCE((SELECT m.snippet %s), '') AS last_preview,
 			COALESCE(SUM(m.size_estimate), 0) AS total_size
 		FROM conversations c
 		JOIN messages m ON `+store.ConversationGroupSQL("m.conversation_id")+` = c.id
@@ -414,7 +415,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 		WHERE %s
 		GROUP BY c.id, c.title, s.source_type
 		ORDER BY %s
-	`, where, where, orderBy), args
+	`, latest, latest, where, orderBy), args
 }
 
 // sqliteTimestampLayouts lists the datetime string formats emitted by SQLite
