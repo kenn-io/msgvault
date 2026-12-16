@@ -297,17 +297,8 @@ describe('TimelineWorkspace', () => {
     expect(timeline()).toHaveLength(sent);
   });
 
-  it('shows the day of an item anchor in the Around picker', async () => {
-    const { timeline } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
-      ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
-      : only({ history: [entries[2]!] })));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
-    expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
-  });
-
-  it('keeps the day of an item anchor in the Around picker while it reloads', async () => {
-    const anchorResult = only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] });
+  it('keeps the day of an item anchor in the Around picker while it reloads, and lets that day be picked', async () => {
+    const anchorResult = only({ mode: 'anchor', anchor: { ref: entries[2]!.anchor_ref, kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] });
     let hold = false;
     const { timeline } = setup((url) => {
       if (url.searchParams.get('mode') !== 'anchor') return Response.json(only({ history: [entries[2]!] }));
@@ -321,14 +312,8 @@ describe('TimelineWorkspace', () => {
     await waitFor(() => expect(timeline().length).toBeGreaterThan(sent));
     expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
     expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026');
-  });
-
-  it('switches an item anchor to its own day when that day is picked', async () => {
-    const { timeline } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
-      ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
-      : only({ history: [entries[2]!] })));
-    await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
+    // Picking the anchor's own day switches the view from the item to that day.
+    hold = false;
     await pickAround('2026-10-22');
     await waitFor(() => expect(timeline().at(-1)!.searchParams.get('around')).toBe('2026-10-22'));
   });

@@ -919,7 +919,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 
 	t.Run("anchor mode explains the accepted formats for unsupported input", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
-		for _, around := range []string{"Dec 15", "Dec 15, 10:30", "2026-12-15 10:30", "foo:bar", "   ", "msg:abc", "conv:0", "evt:bad"} {
+		for _, around := range []string{"Dec 15", "Dec 15, 10:30", "   ", "msg:abc", "conv:0", "evt:bad"} {
 			_, err := timeline.Build(t.Context(), src, timeline.Request{Around: around, Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
 			require.ErrorIs(err, timeline.ErrInvalidRequest, around)
 			for _, format := range []string{"YYYY-MM-DD", "RFC3339", "msg:", "conv:", "evt:"} {

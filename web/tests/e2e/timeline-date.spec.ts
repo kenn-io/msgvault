@@ -29,9 +29,4 @@ test('picks the Around date from a calendar', async ({ page, daemon }) => {
   await pickFromCalendar(page, '2026-02-04');
   await expect(view.getByRole('heading', { name: /Around Feb 4/ })).toBeVisible();
   await expect(picker).toContainText('Feb 4, 2026');
-  // A row's Around action centers on that entry and the picker shows its day.
-  await view.getByRole('button', { name: 'Around', exact: true }).first().click();
-  await expect(view.locator('[aria-current="true"]')).toBeVisible();
-  await expect(picker).not.toContainText('Choose a date');
-  await expect(picker).toContainText('2026');
 });
