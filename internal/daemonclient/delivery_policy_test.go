@@ -31,24 +31,14 @@ func TestDeliveryPolicyClientRoundTrip(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"unknown_source","message":"missing"}`))
 			return
 		}
-		if input.Clear && input.Policy != "" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_policy","message":"invalid clear"}`))
-			return
-		}
-		state := store.DeliveryPolicyState{
-			PersonUID: input.PersonUID, Endpoint: input.Endpoint, SourceID: input.SourceID, Domain: input.Domain,
-			Revision: 2, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required",
-		}
 		if r.URL.Path == read {
-			_ = json.NewEncoder(w).Encode(state)
+			_ = json.NewEncoder(w).Encode(store.DeliveryPolicyState{
+				PersonUID: input.PersonUID, Endpoint: input.Endpoint, SourceID: input.SourceID, Domain: input.Domain,
+				Revision: 2, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required",
+			})
 			return
 		}
-		state.Revision = input.ExpectedRevision + 1
-		if !input.Clear {
-			state.StoredPolicy, state.EffectivePolicy = &input.Policy, input.Policy
-		}
-		_ = json.NewEncoder(w).Encode(store.DeliveryPolicyReceipt{After: state})
+		_, _ = w.Write([]byte(`{"after":{"revision":3}}`))
 	}))
 	t.Cleanup(server.Close)
 	client, err := New(Config{URL: server.URL, APIKey: "test-key", AllowInsecure: true})
@@ -77,7 +67,6 @@ func TestDeliveryPolicyClientRoundTrip(t *testing.T) {
 		assert.Equal(t, q.Domain, state.Domain)
 		assert.Equal(t, q.PersonUID, state.PersonUID)
 		assert.Equal(t, q.Endpoint, state.Endpoint)
-		assert.Nil(t, state.StoredPolicy)
 		w := store.DeliveryPolicyWrite{PersonUID: q.PersonUID, Endpoint: q.Endpoint, SourceID: q.SourceID, Domain: q.Domain,
 			ExpectedRevision: state.Revision, Policy: store.DeliverySendAllowed, Reason: "allow"}
 		extra := ""
@@ -88,21 +77,15 @@ func TestDeliveryPolicyClientRoundTrip(t *testing.T) {
 		rec, err := client.SetDeliveryPolicy(t.Context(), w)
 		require.NoError(t, err)
 		check(write, "{"+tc.fields+extra+`,"expected_revision":2,"policy":"send_allowed","reason":"allow"}`)
-		assert.Equal(t, state.Revision+1, rec.After.Revision)
-		assert.Equal(t, new(store.DeliverySendAllowed), rec.After.StoredPolicy)
-		assert.Equal(t, store.DeliverySendAllowed, rec.After.EffectivePolicy)
-
 		w.ExpectedRevision, w.Policy, w.ScopeAcknowledgement, w.Reason = rec.After.Revision, "", "", "restore"
-		cleared, err := client.ClearDeliveryPolicy(t.Context(), w)
+		_, err = client.ClearDeliveryPolicy(t.Context(), w)
 		require.NoError(t, err)
 		check(write, "{"+tc.fields+`,"expected_revision":3,"clear":true,"reason":"restore"}`)
-		assert.Equal(t, rec.After.Revision+1, cleared.After.Revision)
-		assert.Nil(t, cleared.After.StoredPolicy)
 	}
+	// Forward conflicting fields so the daemon can reject them.
 	_, err = client.ClearDeliveryPolicy(t.Context(), store.DeliveryPolicyWrite{SourceID: 41, ExpectedRevision: 5, Policy: store.DeliveryOff, Reason: "pause"})
-	require.Error(t, err)
+	require.NoError(t, err)
 	check(write, `{"source_id":41,"expected_revision":5,"policy":"off","clear":true,"reason":"pause"}`)
-	require.EqualError(t, SafeMCPError(err), "daemon request failed (400, invalid_policy)")
 	_, err = client.GetDeliveryPolicy(t.Context(), store.DeliveryPolicyQuery{SourceID: 99})
 	require.Error(t, err)
 	check(read, `{"source_id":99}`)

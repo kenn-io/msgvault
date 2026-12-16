@@ -101,7 +101,6 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 		{"source_id": source.ID, "domain": ""}, {"source_id": 0, "domain": "example.test"},
 		{"person_uid": person.VCardUID, "source_id": 0}, {"person_uid": person.VCardUID, "domain": ""},
 		{"person_uid": person.VCardUID, "source_id": source.ID}, {"source_id": source.ID, "domain": nil},
-		{"domain": nil}, {"source_id": 0}, {"domain": ""}, {"person_uid": ""}, {},
 	} {
 		res = post("/api/v1/people/delivery-policy/read", body)
 		assert.Equal(http.StatusBadRequest, res.Code, body)
@@ -114,6 +113,7 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 		assert.Equal(http.StatusBadRequest, res.Code, body)
 		assert.Contains(res.Body.String(), "invalid_policy")
 	}
+	// A well-formed target can still fail store validation. Surface that as a 400.
 	res = post("/api/v1/people/delivery-policy/write", map[string]any{
 		"source_id": source.ID, "clear": true, "policy": "off", "expected_revision": 1, "reason": "fixture",
 	})

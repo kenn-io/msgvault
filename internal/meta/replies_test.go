@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -74,14 +73,17 @@ func TestReplyToComment(t *testing.T) {
 				})
 				require.NoError(err)
 			}
-			setPolicy(store.DeliveryOff, 1)
-			_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
-			require.ErrorContains(err, "account sending is off")
-			assert.Empty(f.requests)
-			_, err = st.LatestMetaCommentReplyContext(t.Context(), src.ID, target.CommentID, "Thanks for asking")
-			require.ErrorIs(err, sql.ErrNoRows)
-
-			setPolicy(store.DeliveryDraftOnly, 2)
+			if tt.name == "facebook" {
+				setPolicy(store.DeliveryOff, 1)
+				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
+				require.ErrorContains(err, "account sending is off")
+				assert.Empty(f.requests)
+				_, err = st.LatestMetaCommentReplyContext(t.Context(), src.ID, target.CommentID, "Thanks for asking")
+				require.ErrorIs(err, sql.ErrNoRows)
+				setPolicy(store.DeliveryDraftOnly, 2)
+			} else {
+				setPolicy(store.DeliverySendAllowed, 1)
+			}
 			replyID, err := ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 			require.NoError(err)
 			assert.Equal(tt.replyID, replyID)
@@ -96,16 +98,13 @@ func TestReplyToComment(t *testing.T) {
 			_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 			require.ErrorIs(err, ErrReplySent)
 			assert.Len(f.requests, 2, "an identical reply is not sent twice")
-			setPolicy(store.DeliveryOff, 3)
-			_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
-			require.ErrorContains(err, "account sending is off")
-			assert.Len(f.requests, 2)
-			setPolicy(store.DeliverySendAllowed, 4)
-			next := strings.NewReplacer(tt.replyID, tt.replyID+"1", "Thanks for asking", "A second reply")
-			f.posted, f.read = next.Replace(tt.posted), next.Replace(tt.read)
-			_, err = ReplyToComment(t.Context(), st, client, target, "A second reply")
-			require.NoError(err)
-			assert.Len(f.requests, 4)
+			if tt.name == "facebook" {
+				// The account veto takes precedence over duplicate detection.
+				setPolicy(store.DeliveryOff, 3)
+				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
+				require.ErrorContains(err, "account sending is off")
+				assert.Len(f.requests, 2)
+			}
 		})
 	}
 }

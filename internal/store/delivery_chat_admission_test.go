@@ -26,23 +26,17 @@ func TestChatDeliveryAdmission(t *testing.T) {
 		chat            string
 		setup           func(t *testing.T, st *store.Store, conversationID, peer int64)
 		reason          string
+		wantPerson      bool
+		wantScope       string
 	}{
-		{name: "account allow", account: store.DeliverySendAllowed},
-		{name: "account off", account: store.DeliveryOff, policy: store.DeliverySendAllowed, reason: "source_off"},
-		{name: "off for group", account: store.DeliveryOff, kind: "group_chat", reason: "source_off"},
-		{name: "off for missing chat", account: store.DeliveryOff, chat: "!other:example.test", reason: "source_off"},
-		{name: "off for unverified chat", account: store.DeliveryOff, reason: "source_off",
-			setup: func(t *testing.T, st *store.Store, conversationID, peer int64) {
-				t.Helper()
-				writeMessagingEvidence(t, st, conversationID, store.MessagingRouteEvidence{
-					ChatID: chat, AccountID: "account", Network: "whatsapp", ProviderType: "single",
-					ObservedAt: time.Now().UTC(), MembershipComplete: false, ParticipantIDs: []int64{peer},
-				})
-			}},
-		{name: "person veto", account: store.DeliverySendAllowed, policy: store.DeliveryDraftOnly, reason: "draft_required"},
-		{name: "send allowed", policy: store.DeliverySendAllowed},
-		{name: "system default", reason: "draft_required"},
-		{name: "explicit draft only", policy: store.DeliveryDraftOnly, reason: "draft_required"},
+		{name: "account allow", account: store.DeliverySendAllowed, wantPerson: true, wantScope: "source"},
+		{name: "account off", account: store.DeliveryOff, policy: store.DeliverySendAllowed, reason: "source_off", wantPerson: true, wantScope: "source"},
+		{name: "off for group", account: store.DeliveryOff, kind: "group_chat", reason: "source_off", wantScope: "source"},
+		{name: "off for missing chat", account: store.DeliveryOff, chat: "!other:example.test", reason: "source_off", wantScope: "source"},
+		{name: "person veto", account: store.DeliverySendAllowed, policy: store.DeliveryDraftOnly, reason: "draft_required", wantPerson: true, wantScope: "person_default"},
+		{name: "send allowed", policy: store.DeliverySendAllowed, wantPerson: true, wantScope: "person_default"},
+		{name: "system default", reason: "draft_required", wantPerson: true, wantScope: "system_default"},
+		{name: "explicit draft only", policy: store.DeliveryDraftOnly, reason: "draft_required", wantPerson: true, wantScope: "person_default"},
 		{name: "group chat", account: store.DeliverySendAllowed, policy: store.DeliverySendAllowed, kind: "group_chat", reason: "chat_route_unverified"},
 		{name: "chat not archived", policy: store.DeliverySendAllowed, chat: "!other:example.test", reason: "chat_not_archived"},
 		{name: "unbound member", policy: store.DeliverySendAllowed, reason: "chat_route_unverified",
@@ -92,18 +86,18 @@ func TestChatDeliveryAdmission(t *testing.T) {
 				calls++
 				return nil
 			})
-			if tc.reason == "chat_route_unverified" || tc.reason == "chat_not_archived" {
+			if tc.wantScope == "" {
 				assert.Empty(states)
 			} else {
 				require.Len(states, 1)
-				if tc.reason == "source_off" && (tc.kind != "" || tc.chat != "" || tc.setup != nil) {
-					assert.Empty(states[0].PersonUID)
-					assert.Equal("source_off", states[0].Reason)
-				} else {
+				assert.Equal(tc.wantScope, states[0].InheritanceSource)
+				if tc.wantPerson {
 					assert.Equal(person.VCardUID, states[0].PersonUID)
+				} else {
+					assert.Empty(states[0].PersonUID)
 				}
-				if tc.account != "" && tc.policy == "" || tc.account == store.DeliveryOff {
-					assert.Equal("source", states[0].InheritanceSource)
+				if tc.reason != "" {
+					assert.Equal(tc.reason, states[0].Reason)
 				}
 			}
 			if tc.reason == "" {
@@ -119,54 +113,6 @@ func TestChatDeliveryAdmission(t *testing.T) {
 			assert.Zero(calls)
 		})
 	}
-}
-
-func TestChatDeliveryAdmissionPreservesMergedPersonRestriction(t *testing.T) {
-	const chat = "!merged:example.test"
-	ctx := t.Context()
-	st := storetest.New(t).Store
-	survivor, _ := addDeliveryTestPerson(t, st, "Survivor", "")
-	absorbed, peer := messagingPerson(t, st, "absorbed")
-	sourceID, _ := messagingConversation(t, st, "account", chat, "direct_chat", peer)
-	setDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
-	setPersonDeliveryDefault(t, st, absorbed, store.DeliveryDraftOnly)
-	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
-		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
-		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
-		IdempotencyKey: "merge-chat-restriction", Actor: "owner",
-	})
-	require.NoError(t, err)
-
-	noSend := func(context.Context) error {
-		assert.Fail(t, "send attempted")
-		return nil
-	}
-	states, err := st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, noSend)
-	require.Error(t, err)
-	require.Len(t, states, 1)
-	state := states[0]
-	assert.Equal(t, survivor.VCardUID, state.PersonUID)
-	assert.Equal(t, "person_default", state.InheritanceSource)
-	assert.Equal(t, new(store.DeliveryDraftOnly), state.StoredPolicy)
-	assert.Equal(t, store.DeliveryDraftOnly, state.EffectivePolicy)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM delivery_policy_audit
-		WHERE person_uid=? AND scope=? AND revision=? AND reason='person_merged' AND after_policy='draft_only'`),
-		survivor.VCardUID, store.DeliveryPersonAllRoutes, state.Revision).Scan(&count))
-	assert.Equal(t, 1, count)
-
-	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
-		SourcePersonID: survivor.ID, MergeID: merged.Merge.ID, ParticipantIDs: []int64{peer},
-		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "reverse-chat-restriction", Actor: "owner",
-	})
-	require.NoError(t, err)
-	require.True(t, split.ExactReversal)
-	states, err = st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, noSend)
-	require.Len(t, states, 1)
-	assert.Equal(t, split.NewPerson.VCardUID, states[0].PersonUID)
-	assert.Equal(t, new(store.DeliveryDraftOnly), states[0].StoredPolicy)
-	assert.Equal(t, store.DeliveryDraftOnly, states[0].EffectivePolicy)
-	assert.Error(t, err)
 }
 
 func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
