@@ -45,13 +45,8 @@ describe('findSavedPostalDuplicate', () => {
     expect(findSavedPostalDuplicate(second, [first])).toBeUndefined();
   });
 
-  it('recognizes an escaped ADR that agrees with the street and locality', () => {
-    const locality = 'Exampleville';
-    const row = postal('12 Maple Ave, Apt 4', { locality, original_value: ';;12 Maple Ave\\, Apt 4;Exampleville;;;' });
-    expect(findSavedPostalDuplicate(postal('12 Maple Avenue Unit 4', { locality }), [row])).toBe(row);
-  });
-
   it.each([
+    ['street_address', '#12 Main St', 'Main Street, Apt 12'],
     ['street_address', '12 Maple Ave Apt 4', '12 Maple Ave Unit 5'],
     ['street_address', completeAddress, '12 Maple Ave, Apt 4, Example City'],
     ['street_address', '12 Main Street West, Springfield', '12 Main Street, West Springfield'],
@@ -78,6 +73,7 @@ describe('findSavedPostalDuplicate', () => {
     ...['Apt 4', 'Unit A', 'Flat B'].map(label => ['label', label, '']),
     ...['Apt 4', 'Floor 3', 'Flat B'].map(text => ['free_text', text, '']),
     ['original_value', 'Flat B', '12 Maple Ave'],
+    ['original_value', ';12 Maple Ave;;;;;', '12 Maple Ave'],
     ['original_value', '12 Maple Ave Apt 4', '12 Maple Ave'],
     ['address_kind', 'birth_place', 'postal'],
     ['address_kind', 'death_place', 'postal'],

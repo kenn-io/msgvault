@@ -15,7 +15,7 @@
   } from '../../api/generated/models';
   import { isTextProfileDate, profileDateError } from '../../directory/dates';
   import type { PersonProfilePatchRequest } from '../../directory/models';
-  import { findSavedPostalDuplicate, postalAddressText } from '../../directory/postal-address';
+  import { findSavedPostalDuplicate, isGeneratedPostalOriginal, postalAddressText } from '../../directory/postal-address';
   import type { DirectoryProfileController } from '../../directory/profile-controller.svelte';
   import { sourceWho } from './history-format';
 
@@ -111,11 +111,15 @@
     if (!built) return undefined;
     // patch() overwrites original_value with the street. When the street is
     // unchanged, compare with the saved original_value so a conflicting unit
-    // that lives only there still vetoes the match. The payload is unchanged.
+    // that lives only there still vetoes the match. A synthesized original
+    // (generated from the structured fields) goes stale when other fields
+    // such as the postal code are edited, so it is not preserved. The
+    // payload is unchanged.
     const draft =
       currentAddress &&
       streetAddress.trim() === (currentAddress.street_address ?? '').trim() &&
-      currentAddress.original_value.trim()
+      currentAddress.original_value.trim() &&
+      !isGeneratedPostalOriginal(currentAddress)
         ? { ...built, original_value: currentAddress.original_value }
         : built;
     return findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id);

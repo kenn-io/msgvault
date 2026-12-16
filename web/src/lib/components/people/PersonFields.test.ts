@@ -181,6 +181,7 @@ it('opens a new address from More fields and lets the owner cancel without writi
     const street = screen.getByLabelText('Street address');
     expect(street).toHaveProperty('value', '');
     await fireEvent.input(street, { target: { value: '12 Maple Ave' } });
+    expect(screen.getByText(/Possible duplicate of a saved address: 12 Maple Ave/)).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByLabelText('Street address')).toBeNull();
     expect(writes).toHaveLength(0);

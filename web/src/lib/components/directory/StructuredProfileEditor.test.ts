@@ -237,6 +237,18 @@ describe('StructuredProfileEditor', () => {
     expect(screen.getByRole('status').textContent).toContain(savedAddress.street_address);
   });
 
+  it('matches a postal code edit even when the store generated the original from the old fields', async () => {
+    const { controller } = requestHarness();
+    const current = postalAddress('12 Maple Ave', { postal_code: '12345', original_value: ';;12 Maple Ave;;;12345;' });
+    const other = postalAddress('12 Maple Avenue', { postal_code: '12346', envelope: envelope(24) });
+    controller.structuredProfile!.addresses = [current, other];
+    render(StructuredProfileEditor, { controller, section: 'addresses', current });
+    const hint = screen.getByRole('status');
+    expect(hint.textContent).toBe('');
+    await fireEvent.input(screen.getByLabelText('Postal code'), { target: { value: '12346' } });
+    expect(hint.textContent).toContain('12 Maple Avenue, 12346');
+  });
+
   it('keeps a conflicting original unit when checking an unchanged edit', () => {
     const { controller } = requestHarness();
     const current = postalAddress('12 Maple Ave', { original_value: matchingStreet });

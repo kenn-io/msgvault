@@ -12,6 +12,10 @@ function postalComponents(address: PersonAddressInputRequest) {
   ];
 }
 
+export function isGeneratedPostalOriginal(address: PersonAddressInputRequest): boolean {
+  return address.original_value === postalComponents(address).join(';');
+}
+
 const suffixes = new Map([
   ['ave', 'avenue'], ['st', 'street'], ['rd', 'road'], ['blvd', 'boulevard'],
   ['dr', 'drive'], ['ln', 'lane'], ['ct', 'court'],
@@ -38,6 +42,8 @@ function addressLine(text = '') {
     const start = words.findIndex(word => unitWords.has(word));
     if (start >= 0) {
       const size = words[start + 1] === '#' ? 3 : 2;
+      // A leading #12 in "#12 Main St" may be the house number.
+      if (start === 0 && words[start] === '#' && words.length > size) return;
       const value = words[start + size - 1];
       if (unit || !value || unitWords.has(value)) return;
       unit = value;
@@ -54,8 +60,7 @@ function addressLine(text = '') {
 
 function postalKey(address: PersonAddressInputRequest): string | undefined {
   if (address.address_kind !== 'postal') return;
-  const components = postalComponents(address);
-  const [box, extended, street, ...place] = components;
+  const [box, extended, street, ...place] = postalComponents(address);
   const parsed = addressLine(street);
   if (!parsed || !/[\p{L}\p{N}]/u.test(parsed.line)) return;
   const extra = addressLine(extended);
@@ -63,15 +68,12 @@ function postalKey(address: PersonAddressInputRequest): string | undefined {
   const unit = parsed.unit || extra.unit;
   const location = place.map(value => tokens(value).join(' '));
 
-  // The editor copies the street. The store joins seven fields, which may
-  // also appear with vCard TEXT escaping in a structured ADR.
+  // The editor copies the street and the store joins seven fields.
   const original = address.original_value;
   const evidence = [address.free_text];
-  if (original && original !== street && original !== components.join(';')) {
-    if (original.includes(';')) {
-      const adr = components.map(value => value?.replace(/[\\,;]/g, '\\$&').replace(/\n/g, '\\n'));
-      if (original !== adr.join(';')) return;
-    } else evidence.push(original);
+  if (original && original !== street && !isGeneratedPostalOriginal(address)) {
+    if (original.includes(';')) return;
+    evidence.push(original);
   }
 
   // Even digit-free labels can carry a unit, such as "Flat B".
