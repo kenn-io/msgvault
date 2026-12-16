@@ -8,8 +8,9 @@ import (
 	"sync"
 )
 
-// Cache Android schema probes per database and table. Apple probes each
-// column once per import, so the cache never needs to retain a transaction.
+// hasColumn checks whether a table has a given column using PRAGMA table_info.
+// Results are cached per (db pointer, table) to avoid repeated PRAGMA queries
+// while correctly handling multiple databases with different schemas.
 var (
 	columnCache   = make(map[columnCacheKey]map[string]bool)
 	columnCacheMu sync.Mutex
@@ -20,22 +21,15 @@ type columnCacheKey struct {
 	table string
 }
 
-type columnQuerier interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
+func hasColumn(ctx context.Context, db *sql.DB, table, column string) bool {
+	columnCacheMu.Lock()
+	defer columnCacheMu.Unlock()
 
-func hasColumn(ctx context.Context, q columnQuerier, table, column string) bool {
-	db, cacheable := q.(*sql.DB)
 	key := columnCacheKey{db: db, table: table}
-	var cols map[string]bool
-	if cacheable {
-		columnCacheMu.Lock()
-		defer columnCacheMu.Unlock()
-		cols = columnCache[key]
-	}
-	if cols == nil {
+	cols, ok := columnCache[key]
+	if !ok {
 		cols = make(map[string]bool)
-		rows, err := q.QueryContext(
+		rows, err := db.QueryContext(
 			ctx,
 			fmt.Sprintf("PRAGMA table_info(%s)", table),
 		)
@@ -57,7 +51,7 @@ func hasColumn(ctx context.Context, q columnQuerier, table, column string) bool 
 		}
 		// Only cache a fully-read column set; on query or iteration error
 		// re-probe next time rather than memoizing a partial result.
-		if cacheable && err == nil {
+		if err == nil {
 			columnCache[key] = cols
 		}
 	}

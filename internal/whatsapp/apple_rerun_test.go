@@ -99,6 +99,7 @@ func appleTestOptions() ImportOptions {
 
 type afterFirstAppleMessage struct {
 	NullProgress
+
 	write func()
 }
 

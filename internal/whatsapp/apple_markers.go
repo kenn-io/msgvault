@@ -61,13 +61,11 @@ func fetchAppleChatAggregates(
 	ctx context.Context, tx *sql.Tx,
 ) (map[int64]appleChatAggregate, bool, error) {
 	for _, table := range []string{"ZWAMESSAGE", "ZWAGROUPMEMBER"} {
-		var columns int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'Z_OPT'`, table,
-		).Scan(&columns); err != nil {
-			return nil, false, fmt.Errorf("inspect %s columns: %w", table, err)
+		hasOpt, err := appleHasColumn(ctx, tx, table, "Z_OPT")
+		if err != nil {
+			return nil, false, err
 		}
-		if columns == 0 {
+		if !hasOpt {
 			return nil, false, nil
 		}
 	}
@@ -127,17 +125,15 @@ func fetchAppleChatAggregates(
 // which stays with a ChatStorage.sqlite across saves and differs between
 // stores. It returns "" when the database carries none.
 func fetchAppleStoreIdentity(ctx context.Context, tx *sql.Tx) (string, error) {
-	var columns int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM pragma_table_info('Z_METADATA') WHERE name = 'Z_UUID'`,
-	).Scan(&columns); err != nil {
-		return "", fmt.Errorf("inspect Z_METADATA columns: %w", err)
+	hasUUID, err := appleHasColumn(ctx, tx, "Z_METADATA", "Z_UUID")
+	if err != nil {
+		return "", err
 	}
-	if columns == 0 {
+	if !hasUUID {
 		return "", nil
 	}
 	var identity sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT Z_UUID FROM Z_METADATA LIMIT 1`).Scan(&identity)
+	err = tx.QueryRowContext(ctx, `SELECT Z_UUID FROM Z_METADATA LIMIT 1`).Scan(&identity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

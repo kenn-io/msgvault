@@ -190,9 +190,20 @@ func (imp *Importer) importApple(
 		return nil, fmt.Errorf("fetch Apple chats: %w", err)
 	}
 
-	hasQuoteMetadata := hasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM") &&
-		hasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
-	hasActive := hasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
+	hasMedia, err := appleHasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM")
+	if err != nil {
+		return nil, fmt.Errorf("read Apple schema: %w", err)
+	}
+	hasMetadata, err := appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
+	if err != nil {
+		return nil, fmt.Errorf("read Apple schema: %w", err)
+	}
+	hasQuoteMetadata := hasMedia && hasMetadata
+	hasActive, err := appleHasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
+	if err != nil {
+		return nil, fmt.Errorf("read Apple schema: %w", err)
+	}
+
 	aggregates, markersAvailable, err := fetchAppleChatAggregates(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read Apple chat change markers: %w", err)
@@ -514,6 +525,16 @@ func (imp *Importer) importApple(
 	summary.Duration = time.Since(startedAt)
 	imp.progress.OnComplete(summary)
 	return summary, nil
+}
+
+func appleHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column,
+	).Scan(&count); err != nil {
+		return false, fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	return count > 0, nil
 }
 
 func fetchAppleChats(ctx context.Context, tx *sql.Tx) ([]appleChat, error) {
