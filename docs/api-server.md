@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-14"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -2973,6 +2973,14 @@ the available proof:
 | `group_context` | A group or channel containing the person. Membership does not prove a direct endpoint. |
 | `merged_container` | A Beeper container. Its member chat IDs require independent route evidence; `missing_member_chat_ids` identifies missing or ambiguous archived members. |
 
+A merged Beeper chat can appear with `sender_only` when an undeleted incoming
+message comes from a participant bound to the person but the roster omits them.
+An explicit departure prevents this fallback. A sender match does not verify
+the chat as a direct endpoint. Messages from the account owner do not qualify.
+When Beeper confirms a chat is gone, its roster route stays visible as
+`unresolved` with the reason `chat_gone`. Relisting clears that reason even
+before sync refreshes the roster.
+
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that
 importer's source type as `network` (`discordgo` becomes `discord`, and
@@ -2987,18 +2995,27 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `after_id`, while each route section returns `items`, `has_more`, and
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
-Because the route cursor advances over inspected conversations, a
-network-filtered page can be empty with `has_more=true`; keep following it
-until exhausted. Optional `network` accepts a lowercase service name such as
-`whatsapp` or `discord`. Native sources from other networks are skipped without
-consuming page items, whereas Beeper routes are filtered after reading their
-route metadata and unknown-network routes stay visible as unresolved. Optional
-`source_id` narrows route sources; neither filter narrows the contact or
-suggestion sections.
+The route cursor visits current conversations first, then `chat_gone` routes,
+ordered by the archive's `last_message_at` timestamp, newest first within each
+group. Missing timestamps sort last. Ties use ascending conversation ID.
+SQLite compares timestamp text when computing this value. If messages in a
+chat use different UTC offsets, the stored value can refer to an older message.
 
-Paging is live across requests, so restart after a person or identity revision
-changes and reconcile the first page when observations or rosters change, since
-not all of those changes advance the identity revision. Every response sets
+The cursor advances over inspected conversations, so a page can be empty with
+`has_more=true`. Keep following the cursor until exhausted. Optional `network`
+accepts a lowercase service name such as `whatsapp` or `discord`. Native
+sources from other networks are skipped without consuming page items. Beeper
+routes are filtered after reading their route metadata. Unknown-network routes
+stay visible as unresolved. Optional `source_id` narrows route sources. Neither
+filter narrows the contact or suggestion sections.
+
+Restart if a chat disappears, reappears, or receives new messages between pages.
+Those changes can move routes across the cursor, skipping or repeating them.
+If the conversation named by `after_conversation_id` no longer exists in the
+archive, the API returns `400 invalid_contact_lookup`. Restart without the cursor.
+Also restart after a person or identity revision changes.
+Reconcile the first page when observations or rosters change, since those
+changes do not always advance the identity revision. Every response sets
 `Cache-Control: no-store`. Invalid input returns `400 invalid_contact_lookup`,
 unknown UIDs return `404 person_not_found`, retired tombstones return
 `410 person_uid_gone`, and unavailable storage or backends return

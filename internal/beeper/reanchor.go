@@ -349,6 +349,8 @@ func (imp *Importer) planChatReanchor(
 			existsLive = false
 		case err != nil:
 			return report, fmt.Errorf("probe live beeper chat %q: %w", chatID, err)
+		default:
+			return report, fmt.Errorf("probe live beeper chat %q: mismatched chat ID", chatID)
 		}
 	}
 	merged := isMergeContainer(&liveChat)
