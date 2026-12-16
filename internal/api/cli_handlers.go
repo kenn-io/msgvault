@@ -57,6 +57,7 @@ type CLIStore interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	RenameCollectionContext(ctx context.Context, name, newName string) error
 	DeleteCollection(name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
@@ -3047,6 +3048,25 @@ func (s *Server) createCLICollection(
 			err,
 			collectionOperationErrorPolicy,
 			"Failed to create collection",
+		)
+	}
+	return result, nil
+}
+
+func (s *Server) renameCLICollection(
+	ctx context.Context,
+	req collectionops.RenameRequest,
+) (collectionops.MutationResult, error) {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		return collectionops.MutationResult{}, apiErr
+	}
+	result, err := collectionops.Rename(ctx, cliStore, req)
+	if err != nil {
+		return collectionops.MutationResult{}, s.operationError(
+			err,
+			collectionOperationErrorPolicy,
+			"Failed to rename collection",
 		)
 	}
 	return result, nil

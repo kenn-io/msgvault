@@ -67,6 +67,7 @@ func TestLegacyOperationAdmissionIsPreserved(t *testing.T) {
 		"exportCLIMessages": true,
 	}
 	wantRemoteWrite := map[string]bool{
+		"renameCLICollection": true,
 		"createCLICollection": true, "addCLICollectionSources": true, "removeCLICollectionSources": true, "deleteCLICollection": true,
 	}
 	operations := apiV1PolicyOperations(t)
