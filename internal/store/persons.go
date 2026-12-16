@@ -162,7 +162,7 @@ func (s *Store) createPersonFromComponentTx(
 	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
-	bindingsChanged, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	bindingsChanged, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, bindingOwnership{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -221,21 +221,47 @@ func observedPersonDisplayNameTx(ctx context.Context, tx *loggedTx, members []in
 	return nil, nil //nolint:nilnil // A cluster without an observed name has no default.
 }
 
+type bindingOwnership struct {
+	cardDAV, dependent bool
+}
+
+// The union includes both ends of every link, including the one just added.
+// Even a batch that originally bound nobody can propagate a later automatic
+// assignment. Only newly inserted bindings inherit that dependency.
+func automaticBindingOwnershipTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) (bindingOwnership, error) {
+	marks, args := sortedIDPlaceholders(members)
+	var ownership bindingOwnership
+	err := tx.QueryRowContext(ctx, `SELECT
+		COUNT(p.participant_id) > 0 AND COUNT(CASE WHEN NOT p.carddav_owned THEN 1 END) = 0,
+		COUNT(e.batch_id) > 0
+		FROM participants member
+		LEFT JOIN person_participants p ON p.participant_id=member.id AND p.person_id=?
+		LEFT JOIN participant_links l ON l.participant_a=member.id
+		LEFT JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
+		WHERE member.id IN (`+marks+`)`, append([]any{personID}, args...)...).Scan(&ownership.cardDAV, &ownership.dependent)
+	return ownership, err
+}
+
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
 // membership receives the supplied policy.
-func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bindingOwnership) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
 		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
 	)
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned.cardDAV)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
 		changed, err := result.RowsAffected()
 		if err != nil {
 			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
+		}
+		if changed > 0 && owned.dependent {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(participant_id,person_id) VALUES(?,?)`, memberID, personID); err != nil {
+				return false, err
+			}
 		}
 		bindingsChanged = bindingsChanged || changed > 0
 	}
@@ -988,29 +1014,9 @@ func (s *Store) PersonForParticipantsContext(
 func (s *Store) mergePersonBindingsTx(
 	ctx context.Context, tx *loggedTx, personID, absorbed, survivor int64, members []int64,
 ) (bool, error) {
-	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
+	owned, err := automaticBindingOwnershipTx(ctx, tx, personID, members)
 	if err != nil {
 		return false, err
-	}
-	// An importer can merge an unassigned component into a batch member
-	// in either direction. Only bindings created by this merge inherit the
-	// endpoint's claim. Existing peers can have independent assignments.
-	bound, err := ghostMemberClaimsTx(ctx, tx, members)
-	if err != nil {
-		return false, err
-	}
-	batchCandidate, absorbedBound := bound[absorbed]
-	if !absorbedBound {
-		batchCandidate = bound[survivor]
-	}
-	result, err := tx.ExecContext(ctx,
-		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
-	if err != nil {
-		return false, fmt.Errorf("drop absorbed person binding for participant %d: %w", absorbed, err)
-	}
-	removed, err := result.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("check absorbed person binding for participant %d: %w", absorbed, err)
 	}
 	survivors := make([]int64, 0, len(members))
 	for _, memberID := range members {
@@ -1022,21 +1028,30 @@ func (s *Store) mergePersonBindingsTx(
 	if err != nil {
 		return false, err
 	}
-	if !owned {
+	if !owned.cardDAV {
 		marks, args := sortedIDPlaceholders(survivors)
 		if err := clearCardDAVBindingOwnershipTx(ctx, tx, marks, append([]any{personID}, args...)); err != nil {
 			return false, err
 		}
 	}
-	if batchCandidate != 0 && filled {
-		if err := recordGhostMembersTx(ctx, tx, batchCandidate, personID, survivors, bound); err != nil {
+	if owned.dependent {
+		// Either endpoint can independently support the survivor. An existing
+		// independent survivor was untouched by the insert above.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE participant_id=?
+			AND EXISTS (SELECT 1 FROM person_participants p WHERE p.participant_id=?
+				AND NOT EXISTS (SELECT 1 FROM beeper_ghost_link_members m
+					WHERE m.participant_id=p.participant_id AND m.person_id=p.person_id))`, survivor, absorbed); err != nil {
 			return false, err
 		}
-	} else if removed > 0 && batchCandidate == 0 && bound[survivor] != 0 {
-		// A non-batch binding on the absorbed participant is independent support.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE participant_id=?`, survivor); err != nil {
-			return false, err
-		}
+	}
+	result, err := tx.ExecContext(ctx,
+		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
+	if err != nil {
+		return false, fmt.Errorf("drop absorbed person binding for participant %d: %w", absorbed, err)
+	}
+	removed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check absorbed person binding for participant %d: %w", absorbed, err)
 	}
 	if removed > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {

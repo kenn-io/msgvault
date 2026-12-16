@@ -3492,10 +3492,8 @@ CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_edges_batch ON beeper_ghost_lin
 CREATE TABLE IF NOT EXISTS beeper_ghost_link_members (
     participant_id INTEGER PRIMARY KEY REFERENCES person_participants(participant_id) ON DELETE CASCADE,
     -- Snapshot of the original binding. Never redirect undo to a merged person.
-    person_id INTEGER NOT NULL,
-    candidate_id INTEGER NOT NULL REFERENCES identity_match_candidates(id) ON DELETE CASCADE
+    person_id INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_members_edge ON beeper_ghost_link_members(candidate_id);
 
 -- Scoring stores only a fingerprint and redacted outcome. The work row is a
 -- mutable lease/retry slot; the journal itself is append-only.

@@ -31,7 +31,7 @@ type CardDAVParticipantBindingResult struct {
 
 type cardDAVParticipantBinding struct {
 	personID, participantID int64
-	owned                   bool
+	owned, dependent        bool
 }
 type cardDAVParticipantBindingPlan struct {
 	result      CardDAVParticipantBindingResult
@@ -240,6 +240,7 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 			}
 			plan.result.ConflictDetails = append(plan.result.ConflictDetails, CardDAVParticipantBindingConflict{members[0], slices.Sorted(maps.Keys(people)), reason})
 		}
+		first := len(plan.add)
 		for _, id := range members {
 			binding, exists := bindings[id]
 			_, incomplete := uncertainOwners[binding.personID]
@@ -248,6 +249,18 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 			}
 			if (!exists || binding.owned && binding.personID != personID) && personID != 0 && reason == "" && !cleanupOnly {
 				plan.add = append(plan.add, cardDAVParticipantBinding{personID: personID, participantID: id, owned: true})
+			}
+		}
+		// A card arriving after an unassigned batch can bind the whole
+		// component. Only peers without their own match depend on the link.
+		if released == nil && len(members) > 1 && len(plan.add) > first {
+			ownership, err := automaticBindingOwnershipTx(ctx, tx, personID, members)
+			if err != nil {
+				return nil, err
+			}
+			for i := first; i < len(plan.add); i++ {
+				_, exact := matched[plan.add[i].participantID][personID]
+				plan.add[i].dependent = ownership.dependent && !exact
 			}
 		}
 	}
@@ -276,7 +289,8 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		changed[binding.personID] = struct{}{}
 	}
 	for _, binding := range plan.add {
-		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
+		ownership := bindingOwnership{cardDAV: true, dependent: binding.dependent}
+		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, ownership); err != nil {
 			return err
 		}
 		changed[binding.personID] = struct{}{}
@@ -328,18 +342,6 @@ func clearCardDAVBindingOwnershipTx(ctx context.Context, tx *loggedTx, placehold
 	_, err := tx.ExecContext(ctx, `UPDATE person_participants SET carddav_owned = FALSE
   WHERE person_id = ? AND carddav_owned = TRUE AND participant_id IN (`+placeholders+`)`, args...)
 	return err
-}
-
-func cardDAVBindingOwnershipTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) (bool, error) {
-	placeholders, args := sortedIDPlaceholders(members)
-	if placeholders == "" {
-		return false, nil
-	}
-	args = append([]any{personID}, args...)
-	var count, manual int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN carddav_owned THEN 0 ELSE 1 END),0)
- FROM person_participants WHERE person_id = ? AND participant_id IN (`+placeholders+`)`, args...).Scan(&count, &manual)
-	return count > 0 && manual == 0, err
 }
 
 // Carry only baselines proven current before automatic identity bookkeeping;

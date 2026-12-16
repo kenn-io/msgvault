@@ -367,7 +367,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, bindingOwnership{})
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -544,15 +544,15 @@ func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, h
 		); err != nil {
 			return 0, err
 		}
-		var owned bool
+		var owned bindingOwnership
 		if !confirmMembership {
 			var err error
-			owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
+			owned, err = automaticBindingOwnershipTx(ctx, tx, personID, unionMembers)
 			if err != nil {
 				return 0, err
 			}
 		}
-		changed, err := s.bindLinkMembersTx(ctx, tx, personID, unionMembers, owned, confirmMembership, ownerCandidateID, lo, hi)
+		changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 		if err != nil {
 			return 0, err
 		}

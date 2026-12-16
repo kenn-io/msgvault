@@ -303,12 +303,14 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		}
 		// Include existing peers in the review. Joining their component can
 		// attach them to a person even when they have no Beeper identifier.
+		bound := map[int64]bool{}
 		unbound := 0
 		for _, id := range slices.Sorted(maps.Keys(participants)) {
 			sources := group[id]
 			slices.Sort(sources)
 			if bindings[id] != 0 {
 				people[bindings[id]] = true
+				bound[ghostComponent(components, id)] = true
 			} else {
 				unbound++
 			}
@@ -339,15 +341,14 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 				}
 				proposedPerson[root] = person
 			}
-			// Join the covering person first. Each later edge then owns
-			// just the new component it attaches, even if the person has
-			// the highest participant ID in a multi-way match.
-			if bindings[representatives[0]] == 0 {
-				for i, id := range representatives[1:] {
-					if bindings[id] != 0 {
-						representatives[1], representatives[i+1] = id, representatives[1]
-						break
+			// Include the covering person in the first link even when only
+			// a peer of the representative is assigned (e.g. after CardDAV undo).
+			for i, id := range representatives {
+				if bound[ghostComponent(components, id)] {
+					if i > 1 {
+						representatives[1], representatives[i] = id, representatives[1]
 					}
+					break
 				}
 			}
 		}
