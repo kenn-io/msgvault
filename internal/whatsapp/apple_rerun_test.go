@@ -113,10 +113,7 @@ func TestImportAppleWALSnapshot(t *testing.T) {
 	chatDBPath := createAppleMarkerFixture(t)
 	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
 	// Read the direct chat first, with direct-in and direct-out on separate pages.
-	execAppleFixture(t, chatDBPath, `
-		PRAGMA journal_mode=WAL;
-		UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = 800000000 WHERE Z_PK = 1;
-	`)
+	execAppleFixture(t, chatDBPath, `PRAGMA journal_mode=WAL; `+appleDirectChatFirst)
 	opts := appleTestOptions()
 	opts.BatchSize = 1
 	st := testutil.NewTestStore(t)

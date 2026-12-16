@@ -455,6 +455,8 @@ func TestImportAppleRerunReadsChatsWithoutMarkers(t *testing.T) {
 	}
 }
 
+const appleDirectChatFirst = `UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = 800000000 WHERE Z_PK = 1`
+
 func TestImportAppleLimitLeavesTruncatedChatUnmarked(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -462,7 +464,7 @@ func TestImportAppleLimitLeavesTruncatedChatUnmarked(t *testing.T) {
 	chatDBPath := createAppleMarkerFixture(t)
 	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
 	// Chat 1 comes first, so the limit stops between its two messages.
-	execAppleFixture(t, chatDBPath, `UPDATE ZWACHATSESSION SET ZLASTMESSAGEDATE = 800000000 WHERE Z_PK = 1`)
+	execAppleFixture(t, chatDBPath, appleDirectChatFirst)
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, nil)
 	limited := appleTestOptions()

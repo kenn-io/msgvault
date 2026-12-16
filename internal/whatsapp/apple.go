@@ -194,11 +194,13 @@ func (imp *Importer) importApple(
 	if err != nil {
 		return nil, fmt.Errorf("read Apple schema: %w", err)
 	}
-	hasMetadata, err := appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
-	if err != nil {
-		return nil, fmt.Errorf("read Apple schema: %w", err)
+	var hasQuoteMetadata bool
+	if hasMedia {
+		hasQuoteMetadata, err = appleHasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
+		if err != nil {
+			return nil, fmt.Errorf("read Apple schema: %w", err)
+		}
 	}
-	hasQuoteMetadata := hasMedia && hasMetadata
 	hasActive, err := appleHasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
 	if err != nil {
 		return nil, fmt.Errorf("read Apple schema: %w", err)
