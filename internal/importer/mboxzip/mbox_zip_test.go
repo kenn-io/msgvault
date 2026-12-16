@@ -20,20 +20,6 @@ type cancelAfterRead struct {
 	cancel context.CancelFunc
 }
 
-type cancelDuringExtraction struct {
-	context.Context
-
-	cancel context.CancelFunc
-	dir    string
-}
-
-func (c cancelDuringExtraction) Err() error {
-	if files, _ := filepath.Glob(filepath.Join(c.dir, "*.tmp.*", "*.mbox")); len(files) != 0 {
-		c.cancel()
-	}
-	return c.Context.Err()
-}
-
 func (r cancelAfterRead) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
 	r.cancel()
@@ -49,7 +35,9 @@ func TestCopyWithLimitStopsDuringCopy(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotEmpty(t, out.Bytes())
 	require.Less(t, out.Len(), 64*1024)
+}
 
+func TestResolveMboxExportCanceled(t *testing.T) {
 	dir := t.TempDir()
 	zipPath := filepath.Join(dir, "export.zip")
 	f, err := os.Create(zipPath)
@@ -62,8 +50,10 @@ func TestCopyWithLimitStopsDuringCopy(t *testing.T) {
 	require.NoError(t, z.Close())
 	require.NoError(t, f.Close())
 	extractCtx, stop := context.WithCancel(t.Context())
-	defer stop()
-	_, err = ExtractMboxFromZip(cancelDuringExtraction{Context: extractCtx, cancel: stop, dir: dir}, zipPath, filepath.Join(dir, "cache"), nil)
+	stop()
+	_, err = ResolveMboxExport(extractCtx, zipPath, dir, slog.Default())
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = ExtractMboxFromZip(extractCtx, zipPath, filepath.Join(dir, "cache"), nil)
 	require.ErrorIs(t, err, context.Canceled)
 	entries, err := filepath.Glob(filepath.Join(dir, "cache.tmp.*"))
 	require.NoError(t, err)

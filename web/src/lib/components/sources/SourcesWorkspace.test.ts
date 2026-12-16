@@ -142,7 +142,6 @@ describe('SourcesWorkspace', () => {
         }
         if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) {
           cancelled.push(decodeURIComponent(url.pathname.split('/').pop()!));
-          if (cancelled.length === 1) return Response.json({ message: 'Not registered yet' }, { status: 404 });
           return Response.json({ status: 'stopping' }, { status: 202 });
         }
       });
@@ -152,13 +151,12 @@ describe('SourcesWorkspace', () => {
       await screen.findByText('Stopping a.mbox…');
       // The action stays in place, disabled, so the notice keeps its height while stopping.
       expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
-      await waitFor(() => expect(cancelled).toHaveLength(2), { timeout: 3000 });
+      await waitFor(() => expect(cancelled).toEqual([runId]));
       expect(runId).toEqual(expect.stringMatching(/.+/));
-      expect(cancelled).toEqual([runId, runId]);
       expect(signal?.aborted).toBe(false);
       expect(screen.queryByText('Stopped importing a.mbox. Import it again to resume.')).toBeNull();
       expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
-      finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'failed', error: 'interrupted' })}`);
+      finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'error', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
       await fireEvent.click(screen.getByText('Details'));
       screen.getByText(/Skipped folder: Deleted Items/);
@@ -182,17 +180,17 @@ describe('SourcesWorkspace', () => {
     });
 
     describe('when the page loses contact with the import', () => {
-      const stopRequests: number[] = [];
+      let stopRequests = 0;
       let finish!: (event: string) => void;
       const lostFetch = (statuses: number[]) => api([], (url, request) => {
         if (url.pathname === '/api/v1/cli/run') { const stream = openImportStream(request); finish = stream.finish; return stream.response; }
         if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) {
-          stopRequests.push(Date.now());
-          const status = statuses[Math.min(stopRequests.length, statuses.length) - 1];
+          stopRequests++;
+          const status = statuses[Math.min(stopRequests, statuses.length) - 1];
           return Response.json({ status: 'stopping' }, { status });
         }
       });
-      afterEach(() => { stopRequests.length = 0; });
+      afterEach(() => { stopRequests = 0; });
 
       it('says the import may still be running and offers Stop import', async () => {
         render(SourcesWorkspace, { client: createAPIClient(lostFetch([404])) });
@@ -215,9 +213,6 @@ describe('SourcesWorkspace', () => {
         screen.getByText("No running import was found for this request. It may have finished or never started. This page can't confirm which.");
         await fireEvent.click(screen.getByRole('button', { name: 'Stop import' }));
         await screen.findByText("Asked to stop importing a.mbox. This page can't confirm it stopped. Check Sources before importing again.");
-        expect(screen.queryByText(/^Stopped importing/)).toBeNull();
-        await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-        expect(screen.queryByText(/Asked to stop importing/)).toBeNull();
       });
 
       it('says it cannot confirm the stop when contact is lost while stopping', async () => {

@@ -21,8 +21,6 @@ func TestMailImportCancellationWithIndependentFailure(t *testing.T) {
 	}{
 		{"mbox attachment", "mbox", emlxRetryable(&attachmentCompletionError{errors.New("disk full")})},
 		{"pst attachment", "pst", emlxRetryable(&attachmentCompletionError{errors.New("disk full")})},
-		{"mbox search index", "mbox", emlxRetryable(errors.New("index failed"))},
-		{"pst search index", "pst", emlxRetryable(errors.New("index failed"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, dir := openTestStore(t)

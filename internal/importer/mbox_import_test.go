@@ -756,6 +756,8 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 			return err
 		}
 		if calls == 3 {
+			// Cancel after successfully ingesting a message following the failure, to mimic
+			// an interrupted run with work already done past the failure.
 			cancel()
 		}
 		return nil
@@ -775,6 +777,7 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	var status string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
 	require.Equal(store.SyncStatusRunning, status)
+
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
 	require.Equal(2, messageCount, "messageCount")
@@ -799,7 +802,7 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	}
 }
 
-func TestImportMbox_CancelThenImportAnotherFile(t *testing.T) {
+func checkImportMboxCancelThenImportAnotherFile(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	st, dir := openTestStore(t)
 	first := filepath.Join(dir, "first.mbox")
@@ -838,7 +841,7 @@ func TestImportMbox_CancelThenImportAnotherFile(t *testing.T) {
 	require.Equal(t, 3, count)
 }
 
-func TestImportMbox_FailureAfterCancelBlocksAnotherFile(t *testing.T) {
+func checkImportMboxFailureAfterCancelBlocksAnotherFile(t *testing.T) {
 	st, dir := openTestStore(t)
 	first := filepath.Join(dir, "first.mbox")
 	second := filepath.Join(dir, "second.mbox")

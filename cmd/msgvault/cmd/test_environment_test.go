@@ -21,6 +21,9 @@ import (
 var runningInCI = os.Getenv("CI") != ""
 
 func TestMain(m *testing.M) {
+	if os.Getenv("GO_HELPER_MODE") == "mail-checkpoint" || os.Getenv("GO_HELPER_MODE") == "mail-failure" {
+		TestHelperProcess(nil)
+	}
 	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
 		runPlannerRefreshChild()
 	}

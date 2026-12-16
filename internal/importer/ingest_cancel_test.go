@@ -44,7 +44,7 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 		nil, "source-msg-cancel", "fakehash",
 		raw, time.Time{}, slog.New(slog.DiscardHandler),
 		nil)
-	require.ErrorIs(err, context.Canceled, "reply-header write still observes the cancellation")
+	require.ErrorIs(err, context.Canceled, "ingest reports cancellation after finishing committed-message work")
 	require.True(canceled(), "cancellation landed after the message commit")
 
 	var messageID int64

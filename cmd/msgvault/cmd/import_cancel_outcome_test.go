@@ -27,7 +27,7 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			markDaemonCLISubprocessForTest(t)
 			t.Cleanup(tc.restore(t))
-			t.Run("canceled during setup", func(t *testing.T) {
+			t.Run("canceled start returns the interrupted error", func(t *testing.T) {
 				cfg := lifecycleTestConfig(t.TempDir())
 				testCtx := withStoreResolverConfig(t, cfg)
 				ctx, cancel := context.WithCancel(testCtx)
