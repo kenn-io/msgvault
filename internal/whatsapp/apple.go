@@ -150,15 +150,22 @@ func (imp *Importer) importApple(
 
 	imp.progress.OnStart()
 
+	// Keep chat markers, participants and all message pages on one WAL snapshot.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin Apple chat read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	lidMap, err := loadAppleLIDMap(ctx, chatDBPath)
 	if err != nil {
 		return nil, fmt.Errorf("load Apple LID mapping: %w", err)
 	}
-	pushNames, err := loadApplePushNames(ctx, db)
+	pushNames, err := loadApplePushNames(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("load Apple push names: %w", err)
 	}
-	duplicateStanzas, duplicateRows, err := fetchDuplicateAppleTextStanzas(ctx, db)
+	duplicateStanzas, duplicateRows, err := fetchDuplicateAppleTextStanzas(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("find duplicate Apple stanza IDs: %w", err)
 	}
@@ -178,20 +185,21 @@ func (imp *Importer) importApple(
 		return nil, fmt.Errorf("ensure self participant: %w", err)
 	}
 
-	chats, err := fetchAppleChats(ctx, db)
+	chats, err := fetchAppleChats(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("fetch Apple chats: %w", err)
 	}
 
-	hasQuoteMetadata := hasColumn(ctx, db, "ZWAMESSAGE", "ZMEDIAITEM") &&
-		hasColumn(ctx, db, "ZWAMEDIAITEM", "ZMETADATA")
-	aggregates, markersAvailable, err := fetchAppleChatAggregates(ctx, db)
+	hasQuoteMetadata := hasColumn(ctx, tx, "ZWAMESSAGE", "ZMEDIAITEM") &&
+		hasColumn(ctx, tx, "ZWAMEDIAITEM", "ZMETADATA")
+	hasActive := hasColumn(ctx, tx, "ZWAGROUPMEMBER", "ZISACTIVE")
+	aggregates, markersAvailable, err := fetchAppleChatAggregates(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read Apple chat change markers: %w", err)
 	}
 	// Without a store identity, markers cannot tell one database from another,
 	// so every chat is read.
-	storeIdentity, err := fetchAppleStoreIdentity(ctx, db)
+	storeIdentity, err := fetchAppleStoreIdentity(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("read Apple chat change markers: %w", err)
 	}
@@ -263,7 +271,7 @@ func (imp *Importer) importApple(
 		}
 
 		if isAppleGroupJID(chat.RawJID) {
-			members, err := fetchAppleGroupMembers(ctx, db, chat.RowID)
+			members, err := fetchAppleGroupMembers(ctx, tx, chat.RowID, hasActive)
 			if err != nil {
 				return summary, fmt.Errorf("fetch Apple group members: %w", err)
 			}
@@ -334,7 +342,7 @@ func (imp *Importer) importApple(
 			}
 			// Fetch full pages even under --limit: unchanged rows don't count toward it.
 			messages, err := fetchAppleMessages(
-				ctx, db, chat.RowID, afterRowID, batchSize, hasQuoteMetadata,
+				ctx, tx, chat.RowID, afterRowID, batchSize, hasQuoteMetadata,
 			)
 			if err != nil {
 				return summary, fmt.Errorf("fetch Apple messages: %w", err)
@@ -508,8 +516,8 @@ func (imp *Importer) importApple(
 	return summary, nil
 }
 
-func fetchAppleChats(ctx context.Context, db *sql.DB) ([]appleChat, error) {
-	rows, err := db.QueryContext(ctx, `
+func fetchAppleChats(ctx context.Context, tx *sql.Tx) ([]appleChat, error) {
+	rows, err := tx.QueryContext(ctx, `
 		SELECT Z_PK, COALESCE(ZCONTACTJID, ''), COALESCE(ZPARTNERNAME, '')
 		FROM ZWACHATSESSION
 		WHERE TRIM(COALESCE(ZCONTACTJID, '')) <> ''
@@ -533,7 +541,7 @@ func fetchAppleChats(ctx context.Context, db *sql.DB) ([]appleChat, error) {
 
 func fetchAppleMessages(
 	ctx context.Context,
-	db *sql.DB,
+	tx *sql.Tx,
 	chatRowID, afterRowID int64,
 	limit int,
 	hasQuoteMetadata bool,
@@ -542,7 +550,7 @@ func fetchAppleMessages(
 	if hasQuoteMetadata {
 		metadata, mediaJoin = "mi.ZMETADATA", appleMediaJoin
 	}
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT m.Z_PK, m.ZCHATSESSION, COALESCE(m.ZSTANZAID, ''),
 		       COALESCE(m.ZISFROMME, 0), m.ZMESSAGEDATE, m.ZTEXT,
 		       COALESCE(m.ZMESSAGETYPE, 0), COALESCE(m.ZFROMJID, ''),
@@ -580,8 +588,9 @@ func fetchAppleMessages(
 
 func fetchAppleGroupMembers(
 	ctx context.Context,
-	db *sql.DB,
+	tx *sql.Tx,
 	chatRowID int64,
+	hasActive bool,
 ) ([]appleGroupMember, error) {
 	// ZWAGROUPMEMBER also holds rows for people who are not in the group:
 	// former members and people WhatsApp only knows through a shared
@@ -589,10 +598,10 @@ func fetchAppleGroupMembers(
 	// with 33 members can carry 400+ rows. Senders who left are still
 	// attached through their messages.
 	activeFilter := ""
-	if hasColumn(ctx, db, "ZWAGROUPMEMBER", "ZISACTIVE") {
+	if hasActive {
 		activeFilter = " AND COALESCE(ZISACTIVE, 1) <> 0"
 	}
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT COALESCE(ZMEMBERJID, ''), COALESCE(ZCONTACTNAME, ''),
 		       COALESCE(ZFIRSTNAME, ''), COALESCE(ZISADMIN, 0)
 		FROM ZWAGROUPMEMBER
@@ -621,10 +630,10 @@ func fetchAppleGroupMembers(
 
 func fetchDuplicateAppleTextStanzas(
 	ctx context.Context,
-	db *sql.DB,
+	tx *sql.Tx,
 ) (map[string]struct{}, int64, error) {
 	// Match importApple's iOS text (0) and URL (7) message filter.
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT m.ZSTANZAID, COUNT(*)
 		FROM ZWAMESSAGE m
 		JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
@@ -676,8 +685,14 @@ func loadAppleLIDMap(ctx context.Context, chatDBPath string) (map[string]string,
 	}
 	defer func() { _ = db.Close() }()
 
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin Apple LID read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var tableCount int
-	if err := db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'table' AND name = 'ZWAZACCOUNT'
 	`).Scan(&tableCount); err != nil {
@@ -687,7 +702,7 @@ func loadAppleLIDMap(ctx context.Context, chatDBPath string) (map[string]string,
 		return map[string]string{}, nil
 	}
 
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT COALESCE(ZIDENTIFIER, ''), COALESCE(ZPHONENUMBER, '')
 		FROM ZWAZACCOUNT
 		WHERE TRIM(COALESCE(ZIDENTIFIER, '')) <> ''
@@ -718,10 +733,10 @@ func loadAppleLIDMap(ctx context.Context, chatDBPath string) (map[string]string,
 
 func loadApplePushNames(
 	ctx context.Context,
-	db *sql.DB,
+	tx *sql.Tx,
 ) (mapping map[string]string, retErr error) {
 	var tableCount int
-	if err := db.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'table' AND name = 'ZWAPROFILEPUSHNAME'
 	`).Scan(&tableCount); err != nil {
@@ -731,7 +746,7 @@ func loadApplePushNames(
 		return map[string]string{}, nil
 	}
 
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		SELECT COALESCE(ZJID, ''), COALESCE(ZPUSHNAME, '')
 		FROM ZWAPROFILEPUSHNAME
 		WHERE TRIM(COALESCE(ZJID, '')) <> ''
