@@ -5331,8 +5331,8 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 [Saved location filters](usage/people.md#find-people-by-saved-location) require
 daemon API 5.123.0 or newer. They add locality, distance and coverage to the
 table. JSON includes matching postal evidence. A radius uses stored geo URIs
-only and reports people skipped for missing coordinates. If a locality is
-ambiguous, narrow the search with `--region`, `--country` or both.
+only and counts people whose eligible addresses all lack usable coordinates.
+Narrow an ambiguous locality with `--region`, `--country` or both.
 
 For last contact, date-only bounds mean midnight UTC, while RFC3339 bounds accept
 offsets and fractional seconds. Both bounds are inclusive, so

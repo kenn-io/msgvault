@@ -519,7 +519,7 @@ func TestPersonDirectoryLocation(t *testing.T) {
 	assert.Equal(t, url.Values{"sort": {"last_contact_desc"}, "locality": {"Toronto"}, "region": {"Ontario"}, "country": {"CA"}}, (<-requests).URL.Query())
 	for _, args := range [][]string{{"--near", "0"}, {"--near", "0,0"}, {"--radius-km", "40"}, {"--locality", "Toronto", "--present-from", "2020-03-01"}, {"--near", "0,0", "--radius-km", "40", "--locality", "Toronto"}} {
 		_, err = runPersonDirectoryCommand(ctx, t, args...)
-		assert.Error(t, err, args)
+		require.Error(t, err, args)
 	}
 	assert.Empty(t, requests)
 }
@@ -530,7 +530,7 @@ func TestPersonDirectoryLocationRejectsOldDaemon(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"5.122.0"}`)
 	})
 	out, err := runPersonDirectoryCommand(ctx, t, "--locality", "Toronto")
-	assert.ErrorContains(t, err, "older than this CLI")
+	require.ErrorContains(t, err, "older than this CLI")
 	assert.Equal(t, int32(1), healthRequests.Load())
 	assert.Empty(t, out)
 }
@@ -538,6 +538,6 @@ func TestPersonDirectoryLocationRejectsOldDaemon(t *testing.T) {
 func TestPersonDirectoryAmbiguousLocality(t *testing.T) {
 	_, ctx := personDirectoryTestResponse(t, http.StatusBadRequest, `{"error":"ambiguous_locality","message":"Multiple places match this locality. Specify region or country to narrow the search."}`)
 	out, err := runPersonDirectoryCommand(ctx, t, "--locality", "Toronto")
-	assert.ErrorContains(t, err, "region or country")
+	require.ErrorContains(t, err, "region or country")
 	assert.Empty(t, out)
 }

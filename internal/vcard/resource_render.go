@@ -686,15 +686,29 @@ func v3GeoCoordinates(value string) (string, string, bool) {
 // default wgs84, or any other geo parameter has no vCard 3 spelling and is
 // reported as unconvertible rather than silently truncated.
 func geoURICoordinates(value string) (string, string, bool) {
-	geo, ok := ParseGeoURI(value)
-	if !ok || geo.HasAltitude || geo.UncertaintyM != nil || geo.HasExtensions {
+	const scheme = "geo:"
+	if len(value) < len(scheme) || !strings.EqualFold(value[:len(scheme)], scheme) {
 		return "", "", false
 	}
-	return geo.LatitudeText, geo.LongitudeText, true
+	coordinates, parameters, _ := strings.Cut(value[len(scheme):], ";")
+	latitude, longitude, found := strings.Cut(coordinates, ",")
+	if !found || strings.Contains(longitude, ",") {
+		return "", "", false
+	}
+	if parameters != "" {
+		for parameter := range strings.SplitSeq(parameters, ";") {
+			name, parameterValue, _ := strings.Cut(parameter, "=")
+			if !strings.EqualFold(name, "crs") ||
+				!strings.EqualFold(parameterValue, "wgs84") {
+				return "", "", false
+			}
+		}
+	}
+	return v3GeoCoordinates(latitude + ";" + longitude)
 }
 
-// GeoPoint preserves coordinate precision for vCard rendering alongside
-// the WGS-84 values used for horizontal distance calculations.
+// GeoPoint retains the original decimal coordinates alongside the WGS-84
+// values used for horizontal distance calculations.
 type GeoPoint struct {
 	LatitudeText, LongitudeText string
 	Latitude, Longitude         float64
@@ -715,7 +729,7 @@ func ParseGeoURI(value string) (GeoPoint, bool) {
 	coords, params, hasParams := strings.Cut(rest, ";")
 	lat, tail, ok := strings.Cut(coords, ",")
 	lon, altitude, hasAltitude := strings.Cut(tail, ",")
-	if !ok || strings.Contains(coords, "+") {
+	if !ok || strings.Contains(coords, "+") || !geoCoordinateWidth(lat, 2) || !geoCoordinateWidth(lon, 3) {
 		return GeoPoint{}, false
 	}
 	point := GeoPoint{LatitudeText: lat, LongitudeText: lon, HasAltitude: hasAltitude}
@@ -753,6 +767,13 @@ func ParseGeoURI(value string) (GeoPoint, bool) {
 		}
 	}
 	return point, true
+}
+
+// RFC 5870 limits integer digits even when leading zeros leave the value
+// in range. Keep this stricter check out of the legacy vCard 3 conversion.
+func geoCoordinateWidth(value string, width int) bool {
+	whole, _, _ := strings.Cut(strings.TrimPrefix(value, "-"), ".")
+	return len(whole) <= width
 }
 
 // geoCoordinate validates one coordinate against the plain decimal grammar

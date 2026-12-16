@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -70,7 +71,7 @@ func ParseDirectoryDate(raw string, endOfDay bool) (*time.Time, error) {
 	}
 	value, err := time.Parse(layout, raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse directory date: %w", err)
 	}
 	if endOfDay && layout == time.DateOnly {
 		value = value.Add(24*time.Hour - time.Nanosecond)
@@ -200,8 +201,12 @@ func directoryAddressKind(e ValueEnvelope) string {
 		switch strings.ToLower(strings.TrimSpace(token)) {
 		case "work":
 			return "work"
+		case "temporary":
+			kind = "temporary"
 		case "home":
-			kind = "home"
+			if kind == "other" {
+				kind = "home"
+			}
 		}
 	}
 	return kind
@@ -282,25 +287,26 @@ func (f DirectoryLocationFilter) evaluate(addresses []*PersonAddress, now time.T
 	return matches
 }
 
-// Compare only known components across eligible addresses. An absent
-// component cannot establish a second place or erase a previous conflict.
+// Require the same region and country evidence across eligible matches.
+// Only a saved pair can link a country code to a country name.
 type directoryLocality struct {
 	region, countryCode, countryName string
+	seen, paired                     bool
 }
 
-func (p *directoryLocality) accepts(matches []DirectoryLocationMatch) bool {
-	consistent := func(seen *string, raw string) bool {
-		value := normalizeDirectoryText(raw)
-		if *seen == "" {
-			*seen = value
-		}
-		return value == "" || value == *seen
+func (p *directoryLocality) accepts(m DirectoryLocationMatch) bool {
+	region := normalizeDirectoryText(m.Region)
+	code, name := normalizeDirectoryText(m.CountryCode), normalizeDirectoryText(m.CountryName)
+	if p.seen && (region != p.region ||
+		(code == "" && name == "") != (p.countryCode == "" && p.countryName == "") ||
+		(code != "" && p.countryCode != "" && code != p.countryCode) ||
+		(name != "" && p.countryName != "" && name != p.countryName)) {
+		return false
 	}
-	for _, m := range matches {
-		if !consistent(&p.region, m.Region) || !consistent(&p.countryCode, m.CountryCode) || !consistent(&p.countryName, m.CountryName) {
-			return false
-		}
-	}
+	p.seen, p.region = true, region
+	p.countryCode = cmp.Or(code, p.countryCode)
+	p.countryName = cmp.Or(name, p.countryName)
+	p.paired = p.paired || (code != "" && name != "")
 	return true
 }
 
@@ -314,13 +320,21 @@ func (s *Store) filterDirectoryLocationTx(ctx context.Context, tx *loggedTx, f *
 		}
 		for _, c := range chunk {
 			c.summary.LocationMatches = f.evaluate(addresses[c.summary.ID], now, coverage)
-			if f.Locality != "" && !place.accepts(c.summary.LocationMatches) {
-				return nil, ErrAmbiguousDirectoryLocality
+			if f.Locality != "" {
+				for _, match := range c.summary.LocationMatches {
+					if !place.accepts(match) {
+						return nil, ErrAmbiguousDirectoryLocality
+					}
+				}
 			}
 			if len(c.summary.LocationMatches) > 0 {
 				filtered = append(filtered, c)
 			}
 		}
+	}
+	// A later match can supply the saved pair, regardless of sort order.
+	if place.countryCode != "" && place.countryName != "" && !place.paired {
+		return nil, ErrAmbiguousDirectoryLocality
 	}
 	return filtered, nil
 }

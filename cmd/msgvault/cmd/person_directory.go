@@ -161,9 +161,6 @@ func personDirectoryQuery(cmd *cobra.Command, after, before, sort, cursor, query
 }
 
 func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopleResponse, jsonOutput bool) error {
-	if page == nil {
-		return errors.New("person directory response was empty")
-	}
 	if jsonOutput {
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
 	}
@@ -191,12 +188,13 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 			_, _ = fmt.Fprintln(writer, row)
 		}
 		for _, match := range person.LocationMatches {
-			locality := optionalCLIString(match.Locality)
+			parts := []string{optionalCLIString(match.Locality)}
 			for _, component := range []string{pointerString(match.Region), cmp.Or(pointerString(match.CountryCode), pointerString(match.CountryName))} {
 				if component != "" {
-					locality += ", " + component
+					parts = append(parts, component)
 				}
 			}
+			locality := strings.Join(parts, ", ")
 			if match.Conflicting != nil && *match.Conflicting {
 				locality += " (conflict)"
 			}
@@ -212,7 +210,7 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 	}
 	if c := page.LocationCoverage; c != nil {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Location: %d of %d matched, %d missing coordinates, %d missing locality, %d without address, %d past only\n", c.Matched, c.Total, c.NoCoordinates, c.NoLocality, c.NoAddress, c.PastOnly); err != nil {
-			return err
+			return fmt.Errorf("write person directory coverage: %w", err)
 		}
 	}
 	if page.NextCursor != nil && *page.NextCursor != "" {

@@ -246,8 +246,16 @@ describe('StructuredProfileEditor', () => {
     { label: 'Locality', value: 'Ottawa', geo: undefined, code: 'CA' },
     { label: 'Country', value: 'United States', geo: undefined, code: undefined },
     { label: 'Locality', value: ' Toronto ', geo: 'geo:43.65,-79.38', code: 'CA' },
+    { label: 'Locality', value: 'toronto', geo: 'geo:43.65,-79.38', code: 'CA' },
+    { label: 'Country', value: 'CANADA', geo: 'geo:43.65,-79.38', code: 'CA' },
   ])('keeps only applicable postal evidence after changing $label to $value', async ({ label, value, geo, code }) => {
     const { controller, requests } = requestHarness();
+    const eligibility = {
+      type_label: 'Office',
+      type_tokens: ['work'],
+      active_from: '2030-01-01T00:00:00Z',
+      active_until: '2030-12-31T00:00:00Z',
+    };
     const current = {
       person_id: 7,
       address_kind: 'postal',
@@ -256,7 +264,7 @@ describe('StructuredProfileEditor', () => {
       country_name: 'Canada',
       country_code: 'CA',
       geo_uri: 'geo:43.65,-79.38',
-      envelope: { id: 26, ordinal: 8, source: 'vcard_import', created_at: when, updated_at: when, vcard: {} },
+      envelope: { id: 26, ordinal: 8, source: 'vcard_import', created_at: when, updated_at: when, vcard: {}, ...eligibility },
     };
     render(StructuredProfileEditor, { controller, section: 'addresses', current });
     await fireEvent.input(screen.getByLabelText(label), { target: { value } });
@@ -265,6 +273,7 @@ describe('StructuredProfileEditor', () => {
     const { addresses } = await requests[0]!.clone().json();
     expect(addresses.add[0].geo_uri).toBe(geo);
     expect(addresses.add[0].country_code).toBe(code);
+    expect(addresses.add[0].envelope).toEqual({ source: 'user', ordinal: 8, ...eligibility });
   });
 
   it('rejects an address with no server-supported value component', async () => {

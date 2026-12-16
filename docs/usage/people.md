@@ -425,9 +425,12 @@ A locality matches the saved component after case and whitespace normalization.
 If eligible Toronto addresses have different regions or countries, even a
 one-person page returns `ambiguous_locality`. Retry with `--region Ontario`
 or `--country CA` to exclude Toronto in Ohio. Supply both when needed.
-Country accepts a saved name or code. Missing components cannot distinguish
-places. Abbreviations such as `ON` do not expand to `Ontario`. A city lookup
-never expands to its metro area.
+Country accepts a saved name or code. The lookup also reports ambiguity if
+only some matches have a region or only some have a country. A code-only
+address and a name-only address need another matching address that stores
+the two together. A qualifier excludes addresses missing that component.
+Abbreviations such as `ON` do not expand to `Ontario`. A city lookup never
+expands to its metro area.
 
 The circle uses your coordinates and the saved postal address's WGS-84 geo URI.
 It can include King City while keeping that locality in the result. Distance is
@@ -435,8 +438,10 @@ approximate, measured horizontally in kilometers, with the boundary included.
 `uncertainty_m` reports the saved uncertainty when present. Repeated queries
 from different centers can reveal a saved point through the distances.
 No addresses are geocoded and no profiles are updated. Results keep Directory
-order. The Web UI drops saved coordinates when you change postal components.
-Existing and imported coordinates may still be outdated.
+order. The Web UI keeps coordinates for capitalization changes and removes
+them when you change a postal component, such as the street or city. Changing
+the country also removes the previous country code. Existing and imported
+coordinates may still be outdated.
 
 Without dates, the lookup checks the address at the first page's evaluation
 time. Supply both bounds to find addresses active during any part of a trip.
@@ -447,7 +452,9 @@ Neither confirms someone's physical presence.
 
 JSON returns the applied `location` and each person's `location_matches`.
 Each match gives the address ID, source, recording time, available active dates,
-locality details, kind (`home` or `other`) and reason (`locality` or `radius`).
+locality details, kind (`home`, `temporary` or `other`) and reason (`locality`
+or `radius`). Only an explicit temporary label or type marks a stay as
+`temporary`. An end date alone makes it `dated`.
 `conflicting` flags another overlapping home with different saved place
 components. Work addresses, employment, birth and death places, and observed
 contacts without saved profiles are excluded.
@@ -455,8 +462,10 @@ contacts without saved profiles are excluded.
 `location_coverage` counts saved people after ordinary Directory filters,
 before cadence filtering and pagination. Compare `matched` with `total`.
 `past_only` counts people whose only matching evidence expired or was superseded.
-Other gaps include no eligible address (`no_address`), missing requested
-components (`no_locality`) or no usable coordinates (`no_coordinates`).
+Other gaps include no eligible address (`no_address`) and missing requested
+components (`no_locality`). In radius mode, `no_coordinates` counts each person
+with at least one eligible postal address and no usable coordinates on any
+of those addresses. Missing and malformed geo URIs both count as unusable.
 Subtract `matched` and these four counts from `total` to find how many people
 have a known location outside the filter. This includes someone with a distant
 point and another address missing coordinates. Each page scans all candidates,

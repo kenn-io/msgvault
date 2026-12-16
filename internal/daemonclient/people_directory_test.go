@@ -162,6 +162,6 @@ func TestPeopleBrowserDirectoryLocationRequiresSupport(t *testing.T) {
 		writePeopleBrowserJSON(t, w, http.StatusOK, `{"people":[{"id":7,"display_name":"Unfiltered"}]}`)
 	}))
 	page, err := engine.ListDirectoryPeople(t.Context(), store.DirectoryPeopleQuery{Location: &store.DirectoryLocationFilter{Locality: "Toronto"}})
-	assert.ErrorContains(t, err, "5.123.0")
+	require.ErrorContains(t, err, "5.123.0")
 	assert.Nil(t, page)
 }
