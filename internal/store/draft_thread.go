@@ -38,14 +38,16 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	parentArgs = append(parentArgs, sourceID, conversationID, targetID)
 	var kind, sourceType, identifier, metadata string
 	var parentID int64
+	var hasReference bool
 	err = s.db.QueryRowContext(ctx, `
-		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0)
+		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0),
+			COALESCE(`+s.draftThreadMetadataSQL("m", "referenced_message_id")+`, '') <> ''
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
 			AND p.source_id = m.source_id AND `+s.draftThreadMessageSQL("p")+parentScope+`
 		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.draftThreadMessageSQL("m")+scope,
-		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID)
+		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID, &hasReference)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftThreadFacts{MissingThread: true}, nil
 	}
@@ -55,8 +57,8 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 
 	// Slack archives threads even in DMs. Discord archives native threads
 	// and forum posts as separate conversations, with optional reply links.
-	linked := kind == "channel" || sourceType == "slack" || sourceType == "slackdump"
-	if sourceType == "discord" && kind == "channel" {
+	linked := kind == "channel" || sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump
+	if sourceType == sourceTypeDiscord && kind == "channel" {
 		container, _, err := normalizeMessageExportConversation(sourceType, kind, metadata)
 		if err != nil {
 			return DraftThreadFacts{MissingThread: true}, nil
@@ -68,6 +70,9 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		return DraftThreadFacts{}, err
 	}
 	facts := DraftThreadFacts{LatestMine: fromMe, MissingLatest: latestID == 0, Group: kind == "group_chat" || kind == "channel"}
+	// An unresolved reference can leave siblings outside the visible links.
+	// Use the scoped parent so a hidden parent and an absent one look alike.
+	facts.MissingThread = linked && sourceType == sourceTypeDiscord && hasReference && parentID == 0
 	if envelope != nil || kind == "email_thread" {
 		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
 		return facts, err
@@ -81,27 +86,30 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	// Only the explicit mention and authors matter. A channel's membership
 	// list says nothing about who was addressed.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, COALESCE(m.source_is_from_me, FALSE), m.sender_id, mr.recipient_type, mr.participant_id
-		FROM messages m LEFT JOIN message_recipients mr ON mr.message_id = m.id
+		SELECT messages.id, (`+messageSourceAttribution+` OR `+messageIdentityAttributionMatch+`),
+			NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = messages.id AND `+usableFromEnvelope+`),
+			messages.sender_id, mr.recipient_type, mr.participant_id
+		FROM messages LEFT JOIN message_recipients mr ON mr.message_id = messages.id
 			AND mr.recipient_type IN ('from', 'mention')
-		WHERE m.id IN (?, ?, ?)`, targetID, latestID, parentID)
+		WHERE messages.id IN (?, ?, ?)`, targetID, latestID, parentID)
 	if err != nil {
 		return DraftThreadFacts{}, fmt.Errorf("read chat reply roles: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
-		var mine bool
+		var mine, fallback bool
 		var sender, participant sql.NullInt64
 		var role sql.NullString
-		if err := rows.Scan(&id, &mine, &sender, &role, &participant); err != nil {
+		if err := rows.Scan(&id, &mine, &fallback, &sender, &role, &participant); err != nil {
 			return DraftThreadFacts{}, err
 		}
 		isSelf := slices.Contains(self.selfIDs, participant.Int64)
 		if id == targetID && role.String == "mention" && isSelf {
 			facts.Mentioned = true
 		}
-		if mine || slices.Contains(self.selfIDs, sender.Int64) || role.String == "from" && isSelf {
+		// A stored From address takes precedence over participant matches.
+		if mine || fallback && (slices.Contains(self.selfIDs, sender.Int64) || role.String == "from" && isSelf) {
 			facts.LatestMine = facts.LatestMine || id == latestID
 			facts.ReplyToMine = facts.ReplyToMine || facts.Group && id == parentID
 		}
@@ -164,14 +172,19 @@ func draftHeaderCandidates(addresses []string, fallback *identityCandidateSet) *
 	return set
 }
 
+func (s *Store) draftThreadMetadataSQL(m, key string) string {
+	value := m + ".metadata ->> '" + key + "'"
+	if !s.IsPostgreSQL() {
+		value = "CASE WHEN json_valid(" + m + ".metadata) THEN " + value + " END"
+	}
+	return "CAST(" + value + " AS TEXT)"
+}
+
 // Discord links system references (including pins) just like replies. Match
 // discord.isAuthoredMessageType and retain legacy rows without type metadata.
 func (s *Store) draftThreadMessageSQL(m string) string {
-	kind := m + ".metadata ->> 'discord_message_type'"
-	if !s.IsPostgreSQL() {
-		kind = "CASE WHEN json_valid(" + m + ".metadata) THEN " + kind + " END"
-	}
-	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(CAST(" + kind + " AS TEXT), '0') IN ('0','19','20','23'))"
+	kind := s.draftThreadMetadataSQL(m, "discord_message_type")
+	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN ('0','19','20','23'))"
 }
 
 func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, linked bool) (int64, bool, error) {

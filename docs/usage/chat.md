@@ -225,9 +225,14 @@ message deleted at the provider still counts if the archive retains it.
 For example, a Teams reply you deleted upstream can still be your newest
 reply. The daemon follows reply links in Slack channels and DMs, Teams
 channels and ordinary Discord channels. Discord system notices such as
-pins do not count. A Discord thread or forum post is its own conversation,
-so even posts without a reply link count. Email and other chats use the
-conversation on the parent source.
+pins do not count. In an ordinary Discord channel, if the message you are
+answering references a parent the daemon cannot verify, it checks the
+visible replies and reports a partial check. A Discord thread or forum post
+is its own conversation, so even posts without a reply link count.
+
+Email and other chats use the archived conversation on the parent source.
+For IMAP, a reply without a `References` header can land in a different
+conversation and fall outside the check, even with `--strict`.
 
 For email, the daemon checks Sent evidence and confirmed aliases. A grant
 can use aliases on the parent and sending accounts and on other accounts

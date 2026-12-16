@@ -125,7 +125,48 @@ func TestDraftThreadDiscord(t *testing.T) {
 	}
 	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":0}`, Valid: true}))
 	require.NoError(t, st.SetMessageMetadata(pin, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"question"}`, Valid: true}))
+	require.NoError(t, st.SetMessageMetadata(target, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing"}`, Valid: true}))
 	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+	require.NoError(t, err)
+	assert.True(t, facts.MissingThread)
+	assert.True(t, facts.LatestMine, "still check visible replies")
+	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":11}`, Valid: true}))
+	facts, err = st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+	require.NoError(t, err)
+	assert.False(t, facts.MissingThread, "a native thread has its own conversation")
+	assert.True(t, facts.LatestMine)
+}
+
+func TestDraftThreadChatFromEnvelope(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("discord", "guild")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+	require.NoError(t, err)
+	me, err := st.EnsureParticipant("self@example.test", "Self", "example.test")
+	require.NoError(t, err)
+	peer, err := st.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "self@example.test", "manual"))
+	add := func(key string, sender int64, from string, native bool) int64 {
+		t.Helper()
+		id, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: "discord",
+				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}, IsFromMe: native},
+			Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
+		})
+		require.NoError(t, err)
+		return id
+	}
+	parent := add("parent", me, "peer@example.test", false)
+	target := add("target", peer, "SELF@example.test", false)
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), target, parent))
+	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+	require.NoError(t, err)
+	assert.True(t, facts.LatestMine)
+	assert.False(t, facts.ReplyToMine)
+	native := add("native", peer, "peer@example.test", true)
+	facts, err = st.DraftThreadFactsContext(t.Context(), src.ID, conv, native, nil)
 	require.NoError(t, err)
 	assert.True(t, facts.LatestMine)
 }

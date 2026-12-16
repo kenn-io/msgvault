@@ -33,12 +33,12 @@ func Check(in Input) Result {
 		r.Warnings = append(r.Warnings, Warning{Code: CodeUnresolvedPlaceholder, Severity: severity, Span: &Span{start, end}, Message: "The text contains a template placeholder."})
 	}
 	if in.Thread != nil {
-		r.checkThread(in)
+		checkThread(&r, in)
 	}
 	return r
 }
 
-func (r *Result) checkThread(in Input) {
+func checkThread(r *Result, in Input) {
 	severity := "error"
 	if in.Override {
 		severity = "warn"

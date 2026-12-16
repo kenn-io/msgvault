@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"database/sql"
 	"encoding/json"
 	"strconv"
 	"testing"
@@ -10,7 +11,31 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestDraftThreadDiscordAuthoredTypes(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("discord", "guild")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+	require.NoError(t, err)
+	sent := sql.NullTime{Time: time.Now(), Valid: true}
+	root, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "root", MessageType: "discord", SentAt: sent})
+	require.NoError(t, err)
+	reply, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "reply", MessageType: "discord", SentAt: sent, IsFromMe: true})
+	require.NoError(t, err)
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), reply, root))
+	// Cover the current type range, including gaps and unknown values.
+	for kind := range 64 {
+		metadata, err := json.Marshal(buildMessageMetadata(&Message{Type: kind}))
+		require.NoError(t, err)
+		require.NoError(t, st.SetMessageMetadataContext(t.Context(), reply, sql.NullString{String: string(metadata), Valid: true}))
+		facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, root, nil)
+		require.NoError(t, err)
+		assert.Equal(t, isAuthoredMessageType(kind), facts.LatestMine, "Discord type %d", kind)
+	}
+}
 
 func TestMapConversationUsesChannelForChannelsAndThreads(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

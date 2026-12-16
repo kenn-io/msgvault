@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -807,6 +808,73 @@ func TestDraftChatReplyGates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "created", lintObject(t, events)["status"])
 	assert.Contains(t, events[0].Data, "not_addressed")
+}
+
+func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("discord", "guild")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+	require.NoError(t, err)
+	me, err := st.EnsureParticipantByIdentifier("discord_user_id", "123", "Owner")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "123", "manual"))
+	peer, err := st.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	require.NoError(t, err)
+	ref := sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing-parent"}`, Valid: true}
+	sent := sql.NullTime{Time: time.Now(), Valid: true}
+	target, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "question", MessageType: "discord", SentAt: sent},
+		Metadata: &ref,
+		Recipients: []store.RecipientSet{
+			{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}},
+			{Type: "mention", ParticipantIDs: []int64{me}},
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "sibling", MessageType: "discord", SentAt: sent, IsFromMe: true},
+		Metadata: &ref,
+	})
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st}
+	args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10), "--body", "Thanks", "--json"}
+	strict := slices.Concat(args, []string{"--strict", "--override-reply-gates"})
+	events, err := lintRun(t, a, nil, append(strict, "--validate-only")...)
+	require.NoError(t, err)
+	assert.Equal(t, false, lintObject(t, events)["valid"])
+	refuse := func(grant *agentgrant.Grant) string {
+		t.Helper()
+		events, err := lintRun(t, a, grant, strict...)
+		require.EqualError(t, err, "draft_lint_failed")
+		require.Len(t, events, 1)
+		return events[0].Data
+	}
+	refusal := refuse(nil)
+	assert.Contains(t, refusal, "the thread this message belongs to")
+	assert.NotContains(t, refusal, "missing-parent")
+	assertDraftRows(t, st)
+	events, err = lintRun(t, a, nil, args...)
+	require.NoError(t, err)
+	var receipt chatDraftOutput
+	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
+	assert.Equal(t, "created", receipt.Status)
+	require.Len(t, receipt.Warnings, 1)
+	assert.Equal(t, "thread_check_partial", receipt.Warnings[0].Code)
+	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
+
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
+		Sources: []agentgrant.SourceRef{{Type: "discord", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}}}
+	before := refuse(grant)
+	sent.Time = sent.Time.Add(-time.Hour)
+	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "missing-parent", MessageType: "discord", SentAt: sent})
+	require.NoError(t, err)
+	require.NoError(t, st.ResolveDeferredMessageRepliesContext(t.Context(), src.ID, "discord", 10))
+	assert.Equal(t, before, refuse(grant))
+	events, err = lintRun(t, a, nil, append(strict, "--validate-only")...)
+	require.NoError(t, err)
+	assert.Equal(t, true, lintObject(t, events)["valid"])
+	assert.Contains(t, events[0].Data, "latest_message_is_mine")
 }
 
 func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
