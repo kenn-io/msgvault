@@ -39,7 +39,7 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 		return false
 	}
 	count := 0
-	for _, key := range []string{"person_uid", "source_id", "domain"} {
+	for _, key := range []string{"person_uid", sourceSyncSettingsIDParam, "domain"} {
 		if _, present := fields[key]; present {
 			count++
 		}

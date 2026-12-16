@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
@@ -118,6 +119,8 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	}))
 	t.Cleanup(provider.Close)
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-owner-key", AgentAccess: true}, GCal: []config.GCalSource{{Email: "Person@Example.COM", Enabled: true, WriteCalendars: []string{"team@example.com", "other@example.com"}}}}
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
 	adapter := &storeAPIAdapter{store: st, config: cfg, logger: slog.New(slog.DiscardHandler), calendarClientFactory: func(_ context.Context, source config.GCalSource, write bool) (gcal.ControlAPI, error) {
 		assert.Equal(t, "person@example.com", source.Email)
 		writeClient.Store(write)
@@ -229,6 +232,28 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	requirements.Error(err)
 	assertions.Contains(err.Error(), "owner or writer")
 	assertions.Equal(int64(1), creates.Load())
+
+	reader.Store(false)
+	cfg.GCal[0].InviteCalendars = []string{request.CalendarID}
+	_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+		SourceID: source.ID, Policy: store.DeliveryOff, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+	})
+	requirements.NoError(err)
+	for _, updates := range []string{"all", "externalOnly"} {
+		t.Run("source off "+updates, func(t *testing.T) {
+			before := creates.Load()
+			cmd := newCalendarControlCmd(owner.ControlCalendar)
+			cmd.SetArgs([]string{"create", request.CalendarID, "--account", request.Account, "--summary", title,
+				"--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T10:00:00Z",
+				"--attendees", "guest@example.test", "--send-updates", updates})
+			var denied *daemonclient.APIError
+			if assert.ErrorAs(t, cmd.ExecuteContext(t.Context()), &denied) {
+				assert.Equal(t, "calendar_denied", denied.Code)
+				assert.Contains(t, denied.Message, "sending is off")
+			}
+			assert.Equal(t, before, creates.Load(), "source off must prevent provider writes")
+		})
+	}
 }
 
 func TestCalendarControlDelegatedSetupHidesConfiguration(t *testing.T) {

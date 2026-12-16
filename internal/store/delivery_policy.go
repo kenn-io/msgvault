@@ -141,6 +141,13 @@ func deliveryMailbox(endpoint string) string {
 	return key
 }
 
+// Validate rejects a malformed target with ErrDeliveryPolicyInvalid, so callers
+// can refuse it before prompting for confirmation.
+func (q DeliveryPolicyQuery) Validate() error {
+	_, err := resolveDeliveryQuery(q)
+	return err
+}
+
 func resolveDeliveryQuery(q DeliveryPolicyQuery) (DeliveryPolicyQuery, error) {
 	if q.SourceID != 0 || q.Domain != "" {
 		return q, q.validateScope()
@@ -730,26 +737,33 @@ func insertDeliveryAuditTx(ctx context.Context, tx *loggedTx, r deliveryAuditRow
 	return err
 }
 
-func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, absorbed *Person, actor string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only'`, absorbed.ID)
+// deliveryDraftOnlyMailboxesTx lists a person's explicit draft_only scopes; the
+// empty mailbox is the person-wide restriction.
+func deliveryDraftOnlyMailboxesTx(ctx context.Context, tx *loggedTx, personID int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only' ORDER BY mailbox`, personID)
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]struct{})
-	var restricted []string
+	var mailboxes []string
 	for rows.Next() {
 		var mailbox string
 		if err := rows.Scan(&mailbox); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		if _, ok := seen[mailbox]; !ok {
-			seen[mailbox] = struct{}{}
-			restricted = append(restricted, mailbox)
-		}
+		mailboxes = append(mailboxes, mailbox)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	return mailboxes, errors.Join(rows.Err(), rows.Close())
+}
+
+func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, absorbed *Person, actor string) ([]string, error) {
+	restricted, err := deliveryDraftOnlyMailboxesTx(ctx, tx, absorbed.ID)
+	if err != nil {
 		return nil, err
+	}
+	seen := make(map[string]struct{}, len(restricted))
+	for _, mailbox := range restricted {
+		seen[mailbox] = struct{}{}
 	}
 	// Keep the empty mailbox for the survivor's person-wide restriction.
 	if _, wideDraftOnly := seen[""]; wideDraftOnly {
@@ -783,8 +797,25 @@ func (s *Store) mergeSurvivorDeliveryPoliciesTx(ctx context.Context, tx *loggedT
 	if err := s.endDeliveryPoliciesTx(ctx, tx, survivor, revision, actor, "person_merged", true); err != nil {
 		return err
 	}
-	for _, mailbox := range restrictedMailboxes {
-		before, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: survivor.VCardUID, Endpoint: mailbox}, false, false, nil)
+	return s.restrictDeliveryMailboxesTx(ctx, tx, survivor.VCardUID, actor, "person_merged", restrictedMailboxes)
+}
+
+// splitDeliveryRestrictionsTx carries the source person's draft_only scopes
+// (person-wide and per-address, never an allow) to the person a split creates,
+// because a split cannot tell which side a restriction protected.
+func (s *Store) splitDeliveryRestrictionsTx(ctx context.Context, tx *loggedTx, sourceID int64, newUID, actor string) error {
+	mailboxes, err := deliveryDraftOnlyMailboxesTx(ctx, tx, sourceID)
+	if err != nil {
+		return err
+	}
+	return s.restrictDeliveryMailboxesTx(ctx, tx, newUID, actor, "person_split", mailboxes)
+}
+
+// restrictDeliveryMailboxesTx stores an audited draft_only policy for each
+// mailbox ("" is person-wide) that is not already draft_only.
+func (s *Store) restrictDeliveryMailboxesTx(ctx context.Context, tx *loggedTx, personUID, actor, reason string, mailboxes []string) error {
+	for _, mailbox := range mailboxes {
+		before, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: personUID, Endpoint: mailbox}, false, false, nil)
 		if err != nil {
 			return err
 		}
@@ -792,7 +823,7 @@ func (s *Store) mergeSurvivorDeliveryPoliciesTx(ctx context.Context, tx *loggedT
 			continue
 		}
 		if _, err := s.applyDeliveryPolicyTx(ctx, tx, DeliveryPolicyWrite{
-			PersonUID: survivor.VCardUID, Policy: DeliveryDraftOnly, Actor: actor, Reason: "person_merged",
+			PersonUID: personUID, Policy: DeliveryDraftOnly, Actor: actor, Reason: reason,
 		}, false, before, sql.NullInt64{}, nil); err != nil {
 			return err
 		}

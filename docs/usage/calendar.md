@@ -311,8 +311,12 @@ msgvault calendar delete team EVENT_ID --account person@example.com
 
 Guest notifications default to `sendUpdates=none`, which suppresses
 notifications without preventing guest or invitation state from changing. Pass
-`--send-updates all` or `externalOnly` to send notifications. Guest changes,
-RSVPs, and edits, deletes, or moves of events with guests require
+`--send-updates all` or `externalOnly` to send notifications. If an affected
+calendar's [delivery policy](../cli-reference.md#person-delivery-policies) is
+`off`, msgvault refuses the entire write for either notification mode.
+You can still use `none` for a silent change.
+
+Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. Moving an event also checks
 roles and permissions on both calendars. The `respond` command changes only the
 attendee marked as self by Google, and organizers can't respond to their own

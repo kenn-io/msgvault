@@ -33,7 +33,7 @@ func decodeDeliveryToolArgs(req toolRequest, dst any) error {
 	args := req.GetArguments()
 	// Check presence before the daemon client omits zero-valued selectors.
 	count := 0
-	for _, key := range []string{"person_uid", "source_id", "domain"} {
+	for _, key := range []string{"person_uid", toolArgSourceID, "domain"} {
 		if value, present := args[key]; present {
 			if value == nil || value == "" || value == float64(0) {
 				return store.ErrDeliveryPolicyInvalid
@@ -46,6 +46,14 @@ func decodeDeliveryToolArgs(req toolRequest, dst any) error {
 	}
 	data, err := json.Marshal(args)
 	if err != nil {
+		return err
+	}
+	// Validate the target here so no malformed selector reaches a prompt.
+	var target store.DeliveryPolicyQuery
+	if err := json.Unmarshal(data, &target); err != nil {
+		return err
+	}
+	if err := target.Validate(); err != nil {
 		return err
 	}
 	return json.Unmarshal(data, dst)

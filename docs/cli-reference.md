@@ -5225,9 +5225,11 @@ msgvault person clear-delivery-policy --domain example.com --expected-revision 2
 
 Each target accepts `send_allowed` or `draft_only`. Only an account accepts
 `off`, which blocks every send through that account, including
-[comment replies](#comment-reply), and leaves drafting available.
-Otherwise, msgvault checks these rules in order and uses the first one
-that applies to the recipient.
+[comment replies](#comment-reply) and [calendar guest notifications](usage/calendar.md#control-events).
+Drafting stays available.
+
+When the account is not `off`, msgvault checks these rules in order and
+uses the first one that applies to the recipient.
 
 1. A saved email address, selected by `<person-uid> --endpoint <email>`.
 2. A person, selected by `<person-uid>`. Approving all routes requires
@@ -5236,6 +5238,10 @@ that applies to the recipient.
    IDNA ASCII spelling (`xn--`) for international names. List subdomains separately,
    including `www`.
 4. One source account, selected by `--source-id`. The default is `draft_only`.
+
+When you merge people, the surviving profile keeps both people's explicit
+`draft_only` restrictions. If you split the profile, both profiles keep those
+restrictions. The new profile inherits no approvals.
 
 When checking a send, msgvault can allow an email address through a domain
 or account rule only if it is saved and declared for exactly one person.

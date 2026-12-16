@@ -22,7 +22,6 @@ func TestChatDeliveryAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		policy, account store.DeliveryPolicy
-		retired         bool
 		kind            string
 		chat            string
 		setup           func(t *testing.T, st *store.Store, conversationID, peer int64)
@@ -41,7 +40,6 @@ func TestChatDeliveryAdmission(t *testing.T) {
 				})
 			}},
 		{name: "person veto", account: store.DeliverySendAllowed, policy: store.DeliveryDraftOnly, reason: "draft_required"},
-		{name: "retired", account: store.DeliverySendAllowed, retired: true, reason: "source_retired"},
 		{name: "send allowed", policy: store.DeliverySendAllowed},
 		{name: "system default", reason: "draft_required"},
 		{name: "explicit draft only", policy: store.DeliveryDraftOnly, reason: "draft_required"},
@@ -84,10 +82,6 @@ func TestChatDeliveryAdmission(t *testing.T) {
 			}
 			if tc.account != "" {
 				setDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, tc.account)
-			}
-			if tc.retired {
-				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO source_settings(source_id,merged_into_source_id) VALUES (?,?)`), sourceID, f.Source.ID)
-				require.NoError(err)
 			}
 			target := chat
 			if tc.chat != "" {
@@ -136,17 +130,18 @@ func TestChatDeliveryAdmissionPreservesMergedPersonRestriction(t *testing.T) {
 	sourceID, _ := messagingConversation(t, st, "account", chat, "direct_chat", peer)
 	setDeliveryRule(t, st, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
 	setPersonDeliveryDefault(t, st, absorbed, store.DeliveryDraftOnly)
-	_, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
 		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
 		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
 		IdempotencyKey: "merge-chat-restriction", Actor: "owner",
 	})
 	require.NoError(t, err)
 
-	states, err := st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, func(context.Context) error {
+	noSend := func(context.Context) error {
 		assert.Fail(t, "send attempted")
 		return nil
-	})
+	}
+	states, err := st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, noSend)
 	require.Error(t, err)
 	require.Len(t, states, 1)
 	state := states[0]
@@ -159,6 +154,19 @@ func TestChatDeliveryAdmissionPreservesMergedPersonRestriction(t *testing.T) {
 		WHERE person_uid=? AND scope=? AND revision=? AND reason='person_merged' AND after_policy='draft_only'`),
 		survivor.VCardUID, store.DeliveryPersonAllRoutes, state.Revision).Scan(&count))
 	assert.Equal(t, 1, count)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: survivor.ID, MergeID: merged.Merge.ID, ParticipantIDs: []int64{peer},
+		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "reverse-chat-restriction", Actor: "owner",
+	})
+	require.NoError(t, err)
+	require.True(t, split.ExactReversal)
+	states, err = st.WithChatDeliveryAdmissionContext(ctx, sourceID, chat, noSend)
+	require.Len(t, states, 1)
+	assert.Equal(t, split.NewPerson.VCardUID, states[0].PersonUID)
+	assert.Equal(t, new(store.DeliveryDraftOnly), states[0].StoredPolicy)
+	assert.Equal(t, store.DeliveryDraftOnly, states[0].EffectivePolicy)
+	assert.Error(t, err)
 }
 
 func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {

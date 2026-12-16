@@ -86,6 +86,19 @@ func TestDeliveryPolicyMCPRejectsInvalidTargetsBeforeConfirmation(t *testing.T) 
 	assert.Zero(t, backend.writes)
 }
 
+func TestDeliveryPolicyMCPInvalidScopeSkipsPrompt(t *testing.T) {
+	opts := ServeOptions{Engine: &querytest.MockEngine{}, DeliveryPolicies: &deliveryPolicyMCPStub{}, AllowDeliveryPolicyWrites: true}
+	for _, args := range []map[string]any{
+		{"source_id": -1}, {"domain": "example.test", "endpoint": "alice@example.test"},
+	} {
+		args["policy"], args["expected_revision"], args["reason"] = "draft_only", 1, "fixture"
+		res := confirmedCallTool(t, opts, ToolSetDeliveryPolicy, args, false, func(prompt string) {
+			assert.Fail(t, "unexpected prompt", "%s", prompt)
+		})
+		assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
+	}
+}
+
 func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, prefix, target string
