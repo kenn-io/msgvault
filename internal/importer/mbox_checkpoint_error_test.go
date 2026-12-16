@@ -99,3 +99,27 @@ func TestImportMbox_CancelDuringFinalFlush(t *testing.T) {
 	require.EqualValues(t, 1, run.MessagesProcessed)
 	require.Zero(t, summary.Errors)
 }
+
+func TestImportMbox_CancelAtFinalCheckpoint(t *testing.T) {
+	st, tmp := openTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_final_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs WHEN NEW.status = 'running' AND NEW.messages_processed = 1 BEGIN SELECT RAISE(FAIL, 'checkpoint failed'); END`)
+	require.NoError(t, err)
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	log := slog.New(&cancelOnLogMessageHandler{
+		msg: "failed to save checkpoint", cancel: cancel,
+		next: slog.NewTextHandler(io.Discard, nil), //nolint:sloglint
+	})
+	summary, err := ImportMbox(ctx, st, path, MboxImportOptions{
+		Identifier: "owner@example.test", CheckpointInterval: 200, Logger: log,
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	run, err := st.GetLatestSync(summary.SourceID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusCancelled, run.Status)
+	assert.EqualValues(t, 1, run.MessagesProcessed)
+	assert.EqualValues(t, 1, summary.Errors)
+}

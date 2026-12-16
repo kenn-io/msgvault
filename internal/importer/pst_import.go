@@ -257,10 +257,6 @@ func importPstWithBatchSize(
 					} else if sameFile {
 						saved.Cancelled = false
 						resume = saved
-						cp.MessagesProcessed = active.MessagesProcessed
-						cp.MessagesAdded = active.MessagesAdded
-						cp.MessagesUpdated = active.MessagesUpdated
-						cp.ErrorsCount = active.ErrorsCount
 						// Keep the position, but don't carry a prior stop into this run.
 						cursor, err := json.Marshal(saved, json.Deterministic(true))
 						if err != nil {

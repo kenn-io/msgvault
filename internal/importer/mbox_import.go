@@ -757,6 +757,10 @@ func ImportMbox(
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
 	}
+	if ctx.Err() != nil {
+		stopCancelled()
+		return summary, runErr
+	}
 
 	if hardErrors {
 		if err := st.FailSync(syncID, fmt.Sprintf("completed with %d errors", cp.ErrorsCount)); err != nil {
