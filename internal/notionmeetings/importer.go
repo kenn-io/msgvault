@@ -112,6 +112,9 @@ func (s syncState) marshal() (string, error) {
 }
 
 func (s syncState) validate() error {
+	if s.Version == 1 {
+		return fmt.Errorf("unsupported Notion sync cursor version 1; run a Notion sync with msgvault v0.27.0 on a compatible archive, then upgrade again; if needed, restore a compatible backup first (this loses newer archive changes)")
+	}
 	if s.Version != syncStateVersion {
 		return fmt.Errorf("unsupported Notion sync cursor version %d", s.Version)
 	}
