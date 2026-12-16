@@ -135,8 +135,47 @@ func (s *Server) listMessages(ctx context.Context, offset, limit int, sourceIDs 
 	return s.store.ListMessages(offset, limit)
 }
 
+// The store retains hidden messages for undo. Check visibility before
+// reading their details or serving cached content.
+func (s *Server) checkMessageVisibility(ctx context.Context, id int64) error {
+	reader, ok := s.store.(interface {
+		MessageVisibleContext(ctx context.Context, id int64) (bool, error)
+	})
+	if !ok {
+		engine := s.queryEngineForContext(ctx)
+		if s.store != nil || engine == nil {
+			return nil
+		}
+		// Embedded servers can have only an engine. Resolve without loading
+		// the body, rejecting any fallback to a numeric provider ID.
+		if resolver, ok := engine.(query.MessageIDResolver); ok {
+			resolved, _, err := resolver.ResolveMessageID(ctx, strconv.FormatInt(id, 10))
+			if errors.Is(err, query.ErrAmbiguousReference) || (err == nil && resolved != id) {
+				return store.ErrMessageNotFound
+			}
+			return err
+		}
+		msg, err := engine.GetMessage(ctx, id)
+		if err == nil && msg == nil {
+			return store.ErrMessageNotFound
+		}
+		return err
+	}
+	visible, err := reader.MessageVisibleContext(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return store.ErrMessageNotFound
+	}
+	return nil
+}
+
 // getMessage calls the context-aware store variant when available.
 func (s *Server) getMessage(ctx context.Context, id int64) (*APIMessage, error) {
+	if err := s.checkMessageVisibility(ctx, id); err != nil {
+		return nil, err
+	}
 	if cs, ok := s.store.(CtxMessageStore); ok {
 		return cs.GetMessageContext(ctx, id)
 	}

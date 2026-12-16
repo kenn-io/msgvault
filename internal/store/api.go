@@ -292,6 +292,16 @@ func (s *Store) GetMessageSourceContext(ctx context.Context, messageID int64) (*
 	return s.GetSourceByIDContext(ctx, sourceID)
 }
 
+// MessageVisibleContext checks the current archive row before serving cached
+// content or using a retained message reader that also supports recovery.
+func (s *Store) MessageVisibleContext(ctx context.Context, id int64) (bool, error) {
+	var visible bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM messages WHERE id = ? AND `+LiveMessagesWhere("", false)+`)`, id,
+	).Scan(&visible)
+	return visible, err
+}
+
 // GetMessage returns a single message with full details.
 // Only this method accesses message_bodies (single PK lookup).
 func (s *Store) GetMessage(id int64) (*APIMessage, error) {

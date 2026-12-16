@@ -437,7 +437,7 @@ func isURLStoragePath(path string) bool {
 }
 
 func attachmentCASPath(contentHash string) string {
-	if len(contentHash) != 64 || contentHash != strings.ToLower(contentHash) {
+	if len(contentHash) != 64 {
 		return ""
 	}
 	if _, err := hex.DecodeString(contentHash); err != nil {
@@ -522,7 +522,7 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 // rebind rewrites the ? placeholders for the driver in use; it is applied
 // to every sub-query this function dispatches.
 func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, lower func(string) string, tablePrefix string, whereClause string, args ...any) (*MessageDetail, error) {
-	conditions, args := appendSourceFilter([]string{whereClause}, args, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args := appendSourceFilter([]string{whereClause, store.LiveMessagesWhere("m", false)}, args, "m.", nil, sourcescope.IDs(ctx))
 	whereClause = strings.Join(conditions, " AND ")
 	query := fmt.Sprintf(`
 		SELECT

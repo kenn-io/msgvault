@@ -153,7 +153,16 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 		if err != nil {
 			return nil, err
 		}
-		return &downloadSnapshot{data: original.MIME, original: original}, nil
+		snapshot := &downloadSnapshot{data: original.MIME, original: original}
+		snapshot.validate = func(ctx context.Context) error {
+			// Resolve the live anchor without loading the body or raw MIME again.
+			page, err := reader.ListThread(ctx, query.ThreadQuery{MessageRef: ref, Limit: 1})
+			if errors.Is(err, store.ErrMessageNotFound) || (err == nil && page.MessageID != original.MessageID) {
+				return errDownloadExpired
+			}
+			return err
+		}
+		return snapshot, nil
 	})
 	if err != nil {
 		return originalExportError("read original message", err)

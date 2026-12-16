@@ -2892,6 +2892,14 @@ func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, mess
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
 }
 
+func (a *storeAPIAdapter) MessageVisibleContext(ctx context.Context, id int64) (bool, error) {
+	return a.store.MessageVisibleContext(ctx, id)
+}
+
+func (a *storeAPIAdapter) AttachmentBlobHiddenContext(ctx context.Context, hash string) (bool, error) {
+	return a.store.AttachmentBlobHiddenContext(ctx, hash)
+}
+
 func (a *storeAPIAdapter) GetMessageContext(ctx context.Context, id int64) (*api.APIMessage, error) {
 	return a.store.GetMessageContext(ctx, id)
 }
