@@ -26,6 +26,12 @@ func TestDraftThreadEmail(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.DraftThreadFacts{LatestMine: true, OnCc: true, OnTo: true}, facts)
 
+	// An original header overrides participant evidence for that role alone.
+	envelope := &store.DraftReplyEnvelope{Cc: []string{"peer@example.test"}}
+	facts, err = f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, conv, target, envelope)
+	require.NoError(t, err)
+	assert.Equal(t, store.DraftThreadFacts{LatestMine: true, OnTo: true}, facts)
+
 	ctx := sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{f.Source.ID: {loopAlex}})
 	facts, err = f.Store.DraftThreadFactsContext(ctx, f.Source.ID, conv, target, nil)
 	require.NoError(t, err)
@@ -100,16 +106,12 @@ func TestDraftThreadDiscord(t *testing.T) {
 	require.NoError(t, err)
 	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "question", MessageType: "discord", SentAt: sql.NullTime{Time: loopNow, Valid: true}})
 	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "answer", MessageType: "discord", SentAt: sql.NullTime{Time: loopNow, Valid: true}, IsFromMe: true})
-	require.NoError(t, err)
 	owner, err := st.EnsureParticipantByIdentifier("discord_user_id", "123", "Owner")
 	require.NoError(t, err)
 	require.NoError(t, st.AddAccountIdentity(src.ID, "123", "manual"))
-	pin, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "pin", MessageType: "discord",
+	answer, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "answer", MessageType: "discord",
 		SenderID: sql.NullInt64{Int64: owner, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}})
 	require.NoError(t, err)
-	require.NoError(t, st.SetMessageMetadata(pin, sql.NullString{String: `{"discord_message_type":6,"referenced_message_id":"question"}`, Valid: true}))
-	require.NoError(t, st.SetMessageReplyContext(t.Context(), pin, target))
 	for _, tc := range []struct {
 		metadata string
 		mine     bool
@@ -124,7 +126,7 @@ func TestDraftThreadDiscord(t *testing.T) {
 		assert.Equal(t, tc.mine, facts.LatestMine, tc.metadata)
 	}
 	require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: `{"discord_channel_type":0}`, Valid: true}))
-	require.NoError(t, st.SetMessageMetadata(pin, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"question"}`, Valid: true}))
+	require.NoError(t, st.SetMessageReplyContext(t.Context(), answer, target))
 	require.NoError(t, st.SetMessageMetadata(target, sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing"}`, Valid: true}))
 	facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
 	require.NoError(t, err)
@@ -139,9 +141,9 @@ func TestDraftThreadDiscord(t *testing.T) {
 
 func TestDraftThreadChatFromEnvelope(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("discord", "guild")
+	src, err := st.GetOrCreateSource("google_chat", "self@example.test")
 	require.NoError(t, err)
-	conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+	conv, err := st.EnsureConversationWithType(src.ID, "space-1", "group_chat", "General")
 	require.NoError(t, err)
 	me, err := st.EnsureParticipant("self@example.test", "Self", "example.test")
 	require.NoError(t, err)
@@ -151,7 +153,7 @@ func TestDraftThreadChatFromEnvelope(t *testing.T) {
 	add := func(key string, sender int64, from string, native bool) int64 {
 		t.Helper()
 		id, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
-			Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: "discord",
+			Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: store.MessageTypeGoogleChat,
 				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}, IsFromMe: native},
 			Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
 		})
@@ -203,15 +205,45 @@ func TestDraftThreadExcludesInactiveReplies(t *testing.T) {
 	assert.Equal(t, store.DraftThreadFacts{OnTo: true}, facts)
 }
 
-func TestDraftThreadGmailSent(t *testing.T) {
+func TestDraftThreadMixedDates(t *testing.T) {
 	f := storetest.New(t)
-	target := f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, SentAt: loopNow})
-	reply := f.PersistEmail(storetest.EmailSpec{From: "old@example.test", To: []string{loopAlex}, SentAt: loopNow})
-	sent := f.EnsureLabels(map[string]string{"SENT": "Sent"}, "system")
-	require.NoError(t, f.Store.LinkMessageLabel(t.Context(), reply, sent["SENT"]))
-	facts, err := f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, f.ConvID, target, nil)
-	require.NoError(t, err)
-	assert.True(t, facts.LatestMine)
+	target := f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, SentAt: loopAgo(loopDay)})
+	reply := f.PersistEmail(storetest.EmailSpec{From: loopOwner, To: []string{loopAlex}, SentAt: loopNow})
+	for _, tc := range []struct {
+		received, internal any
+		want               store.DraftThreadFacts
+	}{
+		{nil, nil, store.DraftThreadFacts{OnTo: true, MissingLatest: true}},
+		{loopNow, nil, store.DraftThreadFacts{OnTo: true, LatestMine: true}},
+		{nil, loopNow, store.DraftThreadFacts{OnTo: true, LatestMine: true}},
+	} {
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			"UPDATE messages SET sent_at = NULL, received_at = ?, internal_date = ? WHERE id = ?"), tc.received, tc.internal, reply)
+		require.NoError(t, err)
+		facts, err := f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, f.ConvID, target, nil)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, facts, "received=%v internal=%v", tc.received, tc.internal)
+	}
+}
+
+func TestDraftThreadSent(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	for _, provider := range []string{"gmail", "imap"} {
+		src, err := st.GetOrCreateSource(provider, loopOwner)
+		require.NoError(t, err)
+		f := &storetest.Fixture{T: t, Store: st, Source: src}
+		target := f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, SentAt: loopAgo(loopDay)})
+		reply := f.PersistEmail(storetest.EmailSpec{From: "old@example.test", To: []string{loopAlex}, SentAt: loopNow})
+		if provider == "gmail" {
+			sent := f.EnsureLabels(map[string]string{"SENT": "Sent"}, "system")
+			require.NoError(t, st.LinkMessageLabel(t.Context(), reply, sent["SENT"]))
+		} else {
+			require.NoError(t, st.SetMessageMetadata(reply, sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}))
+		}
+		facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conversationOf(t, f, target), target, nil)
+		require.NoError(t, err)
+		assert.True(t, facts.LatestMine, provider)
+	}
 }
 
 func TestDraftThreadTeamsDeletedAtSource(t *testing.T) {

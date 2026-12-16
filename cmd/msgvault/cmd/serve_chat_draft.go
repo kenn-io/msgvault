@@ -123,11 +123,6 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 		return err
 	}
 	if intent.ValidateOnly {
-		ctx, release, err := a.store.BeginReadSnapshotContext(ctx)
-		if err != nil {
-			return chatDraftStoreError(err, grant)
-		}
-		defer release()
 		dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
 		if err != nil {
 			if sourceFullyAuthorized {

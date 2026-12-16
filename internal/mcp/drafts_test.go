@@ -381,6 +381,14 @@ func TestDraftToolLintFlagsPassed(t *testing.T) {
 			if command == "draft-reply" || command == "draft-compose" {
 				assert.Equal([]string{"true"}, runner.request.Flags["override-reply-gates"])
 			}
+			if command == "draft-compose" {
+				result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolDraftCompose, Arguments: map[string]any{
+					"source_id": 1, "to": []string{"peer@example.test"}, "body": "Thanks", "override_reply_gates": false, "validate_only": true,
+				}})
+				require.NoError(err)
+				require.False(result.IsError)
+				assert.NotContains(runner.request.Flags, "override-reply-gates")
+			}
 		})
 	}
 }

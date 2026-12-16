@@ -136,14 +136,6 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 		}
 		senders := map[int64][]string{sourceID: incoming}
 		if envelope != nil && len(grant.Sources) > 1 {
-			// Match current sources in the same snapshot as their identities.
-			// Grant IDs are diagnostic and can change after a re-add.
-			readCtx, release, err := a.store.BeginReadSnapshotContext(ctx)
-			if err != nil {
-				return nil, draftReplyError("local_store_failed", err)
-			}
-			defer release()
-			ctx = readCtx
 			sources, err := a.store.ListSourcesContext(ctx, "")
 			if err != nil {
 				return nil, draftReplyError("local_store_failed", err)
