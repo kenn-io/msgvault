@@ -188,8 +188,9 @@ func newDaemonCLISubprocessCommand(ctx context.Context, commandArgs []string, en
 		}
 		return signalDaemonProcess(cmd.Process)
 	}
-	if !isMailImportCommand(commandArgs) {
-		cmd.WaitDelay = 30 * time.Second
+	cmd.WaitDelay = 30 * time.Second
+	if isMailImportCommand(commandArgs) {
+		cmd.WaitDelay = 5 * time.Minute
 	}
 	consolewindow.Hide(cmd)
 	return cmd, nil

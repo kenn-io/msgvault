@@ -336,7 +336,7 @@ func importPstWithBatchSize(
 			cp.PageToken = string(b)
 			err = st.UpdateSyncCheckpoint(syncID, &cp)
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
 			log.Warn("failed to save cancelled checkpoint", "error", err)
 			retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 		}

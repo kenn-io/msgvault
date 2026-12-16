@@ -163,6 +163,18 @@ describe('SourcesWorkspace', () => {
       screen.getByText(/Skipped attachment warning/);
     });
 
+    it('shows a failed stop request and lets the user retry', async () => {
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) throw new Error('Connection lost');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Connection lost');
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
       const fetchFn = api([], (url) => {
         if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\nResult: added=3 with_errors=false file=a.mbox\\n  Added:          3 messages\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');

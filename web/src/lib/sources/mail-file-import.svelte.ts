@@ -36,7 +36,7 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      if (err instanceof CLIRunError && err.interrupted) this.state = 'stopped';
+      if (err instanceof CLIRunError && err.interrupted) { this.state = 'stopped'; this.error = ''; }
       else {
         const message = err instanceof Error ? err.message : String(err);
         this.error = mailFileNotFound(message) ?? message;
@@ -51,11 +51,12 @@ class MailFileImport {
     if (this.state !== 'running' || !this.#runId) return;
     const runId = this.#runId;
     this.state = 'stopping';
+    this.error = '';
     while (this.state === 'stopping' && this.#runId === runId) {
       try {
         if (await cancelMailFileImport(client, runId)) return;
-      } catch {
-        if (this.state === 'stopping' && this.#runId === runId) this.state = 'running';
+      } catch (err) {
+        if (this.state === 'stopping' && this.#runId === runId) { this.error = err instanceof Error ? err.message : String(err); this.state = 'running'; }
         return;
       }
       if (this.state === 'stopping' && this.#runId === runId) await new Promise(resolve => setTimeout(resolve, 1000));
