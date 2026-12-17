@@ -250,6 +250,17 @@ func (r ollamaProbeResult) hasModel(name string) bool {
 	return false
 }
 
+func (r ollamaProbeResult) graniteTextModel() string {
+	for _, name := range []string{setupOllamaTextModel, "granite-embedding:latest"} {
+		for _, model := range r.Models {
+			if model == name {
+				return model
+			}
+		}
+	}
+	return ""
+}
+
 // setupDetection is everything the plan is keyed off: which keys exist, what
 // the local Ollama server offers, which probe manifests are already written,
 // and which vector backend the archive selects.
@@ -329,7 +340,7 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 		detection.ollamaLoopback = embeddingProviderName(server) == "local"
 		skipOllama = skipOllama || server == "http://localhost:11434" || server == "http://127.0.0.1:11434"
 	}
-	if needsLocalText && !detection.localEmbeddings && detection.ollamaLoopback && detection.ollama.Reachable && detection.ollama.hasModel(setupOllamaTextModel) {
+	if needsLocalText && !detection.localEmbeddings && detection.ollamaLoopback && detection.ollama.Reachable && detection.ollama.graniteTextModel() != "" {
 		detection.embeddingEndpoint = detection.ollamaEndpoint
 	} else if detection.localEmbeddings || needsLocalText {
 		model := builtinTextModel(loaded.Vector.Embeddings)
@@ -654,8 +665,8 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 		// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
 		model, dimension, docPrefix, queryPrefix, maxInput := info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
-		if !localOnly {
-			model = setupOllamaTextModel
+		if installed := detection.ollama.graniteTextModel(); !localOnly && installed != "" {
+			model = installed
 		}
 		if embeddings.LocalCompatible() {
 			// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.

@@ -164,10 +164,10 @@ consent identities. Configured providers remain tied to their endpoints.
 To configure vector search by hand, add a `[vector]` block to
 `~/.msgvault/config.toml`.
 
-Guided Ollama setup sets `max_input_chars = 510` for Granite 30M. If you
-use a different model, keep that chunk size or raise it as appropriate; to use
-`6000` with Nomic as shown below,
-first check representative content against the
+Guided Ollama setup sets `max_input_chars = 510` for Granite 30M's 512-token window.
+The manual Nomic example below uses `6000`. If you use a different model,
+keep that chunk size or raise it as appropriate. Before using `6000` with Nomic,
+check representative content against the
 [sizing guidance](#matching-max_input_chars-to-your-embedders-context-window),
 then update `max_input_chars` under `[vector.embeddings]` in
 `~/.msgvault/config.toml`.

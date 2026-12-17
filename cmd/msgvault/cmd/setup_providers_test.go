@@ -991,6 +991,28 @@ func TestSetupProvidersOllamaOtherModelsUseBuiltin(t *testing.T) {
 	}
 }
 
+func TestSetupProvidersOllamaGraniteTags(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		models []string
+		want   string
+	}{
+		{"latest", []string{"granite-embedding:latest"}, "granite-embedding:latest"},
+		{"both", []string{"granite-embedding:latest", "granite-embedding:30m"}, "granite-embedding:30m"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+			fixture.ollama = ollamaProbeResult{Reachable: true, Models: tc.models}
+			output, err := fixture.run(t, "providers", "--allow-sensitive")
+			require.NoError(t, err, output)
+			loaded := fixture.load(t)
+			assert.Equal(t, tc.want, loaded.Vector.Embeddings.Model)
+			assert.Equal(t, "http://localhost:11434/v1", loaded.Vector.Embeddings.Endpoint)
+			assert.False(t, loaded.Vector.Embeddings.LocalOnly)
+		})
+	}
+}
+
 func TestSetupProvidersKeepsSavedOllamaNomic(t *testing.T) {
 	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
 [vector]

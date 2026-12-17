@@ -151,7 +151,7 @@ func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
 		return false
 	}
 	probe := probeOllamaServer(ctx, server)
-	return probe.Reachable && probe.hasModel(setupOllamaTextModel)
+	return probe.Reachable && probe.graniteTextModel() != ""
 }
 
 // refuseNewerActiveGeneration fails when the active index differs from the

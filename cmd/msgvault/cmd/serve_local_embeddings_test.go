@@ -130,7 +130,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
+		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel || body.Model == "granite-embedding:latest" {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
@@ -594,15 +594,17 @@ func TestLocalEmbeddingsActivationAppliesSavedTextSettings(t *testing.T) {
 }
 
 func TestLocalEmbeddingsOllamaGranitePreference(t *testing.T) {
-	for _, tc := range []struct{ model, provider string }{
-		{"granite-embedding:30m", "ollama"},
-		{"nomic-embed-text:latest", ""},
-		{"granite-embedding:278m", ""},
+	for _, tc := range []struct{ name, catalog, provider, model string }{
+		{"30m", `{"models":[{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
+		{"latest", `{"models":[{"name":"granite-embedding:latest"}]}`, "ollama", "granite-embedding:latest"},
+		{"both", `{"models":[{"name":"granite-embedding:latest"},{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
+		{"nomic", `{"models":[{"name":"nomic-embed-text:latest"}]}`, "", ""},
+		{"278m", `{"models":[{"name":"granite-embedding:278m"}]}`, "", ""},
 	} {
-		t.Run(tc.model, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
 			f.ollamaTags = true
-			f.ollamaCatalog = fmt.Sprintf(`{"models":[{"name":%q}]}`, tc.model)
+			f.ollamaCatalog = tc.catalog
 			f.start(t)
 			status, err := f.controller.Inspect(f.ctx)
 			require.NoError(t, err)
@@ -613,7 +615,7 @@ func TestLocalEmbeddingsOllamaGranitePreference(t *testing.T) {
 				require.NoError(t, err)
 				saved, err := f.cfg.ReloadConfigFile(snapshot)
 				require.NoError(t, err)
-				assert.Equal(t, setupOllamaTextModel, saved.Vector.Embeddings.Model)
+				assert.Equal(t, tc.model, saved.Vector.Embeddings.Model)
 				assert.Equal(t, f.cfg.Chat.Server+"/v1", saved.Vector.Embeddings.Endpoint)
 			}
 		})
