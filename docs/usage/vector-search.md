@@ -71,7 +71,7 @@ MsgVault rebuilds the message index at its next start.
 
 The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
 
-An active people-search consent for the current Nomic model keeps that model in place. To move to Granite, run `msgvault person provider revoke --semantic-embeddings`, then restart msgvault with `msgvault daemon restart`. After migration, review the new policy with `msgvault person provider consent --semantic-embeddings` and grant consent with `msgvault person provider consent --semantic-embeddings --yes`. Consent for Nomic does not transfer to Granite.
+An active people-search consent for Nomic keeps that model in place until you review `msgvault person provider consent --semantic-embeddings --granite` and grant consent with `msgvault person provider consent --semantic-embeddings --granite --yes`. Restart msgvault to begin the migration; people search stays available while Granite builds. Consent for Nomic does not transfer to Granite.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 

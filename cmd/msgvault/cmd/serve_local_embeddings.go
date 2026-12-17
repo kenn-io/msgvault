@@ -232,18 +232,13 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	}
 	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
 		if !recovery {
-			// An invalid policy cannot have a matching consent; disabled people
-			// search commonly has no retention or training posture configured.
-			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
-			if profileErr == nil {
-				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
-				if err != nil {
-					return fmt.Errorf("check people search consent: %w", err)
-				}
-				if active {
-					loggerFromContext(ctx).Info("Keeping Nomic for people search; to move to Granite, run `msgvault person provider revoke --semantic-embeddings`, restart msgvault, wait until `msgvault embeddings list` shows the Granite index active, then review `msgvault person provider consent --semantic-embeddings`, check that it names Granite, and grant consent with `msgvault person provider consent --semantic-embeddings --yes`")
-					return nil
-				}
+			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, loaded.Vector)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				loggerFromContext(ctx).Info("Keeping Nomic for people search; review `msgvault person provider consent --semantic-embeddings --granite`, then grant consent with `--yes`")
+				return nil
 			}
 		}
 		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)

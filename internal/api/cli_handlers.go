@@ -1956,11 +1956,13 @@ func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet,
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
 	case "consent":
+		flags.Bool("granite", false, "")
 		flags.Bool("yes", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
 	case "revoke":
 		flags.Bool("all", false, "")
+		flags.Bool("granite", false, "")
 		flags.Bool("json", false, "")
 		flags.Bool("semantic-embeddings", false, "")
 		flags.String("if-fingerprint", "", "")
