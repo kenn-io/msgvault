@@ -188,7 +188,7 @@ func TestSemanticPersonLocalConsentIdentity(t *testing.T) {
 	got, err := other.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	assert.Equal(t, local.Fingerprint, got.Fingerprint)
-	for _, endpoint := range []string{"http://localhost:11434/v1"} {
+	for _, endpoint := range []string{"http://localhost:11434/v1", "https://server.example/v1"} {
 		cfg := base
 		cfg.Embeddings.LocalOnly = false
 		cfg.Embeddings.Endpoint = endpoint

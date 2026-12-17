@@ -1812,6 +1812,41 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 }
 
 func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
+	for _, tc := range []struct {
+		name, embeddings, endpoint string
+		wantFlags                  bool
+	}{
+		{"built-in to loopback", "local_only = true\n", "http://127.0.0.1:8080/v1", false},
+		{"built-in to remote", "local_only = true\n", "https://server.example/v1", true},
+		{"ollama to loopback", "endpoint = \"http://127.0.0.1:11434/v1\"\n", "http://127.0.0.1:8080/v1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "[vector]\nenabled = true\n[vector.embeddings]\n" + tc.embeddings + "model = \"nomic-embed-text\"\ndimension = 768\n[vector.people]\nenabled = true\nretention_posture = \"no retention\"\ntraining_posture = \"no training\"\n"
+			f := newSetupProvidersFixture(t, content)
+			deps := f.deps(t)
+			(&serverSetupSteps{}).install(&deps)
+			args := func(extra ...string) []string {
+				return serverSetupArgs("nomic-embed-text", 768, append([]string{"--embedding-server", tc.endpoint}, extra...)...)
+			}
+			stdout, err := runServerSetup(t, deps, nil, args("--dry-run", "--json")...)
+			require.NoError(t, err)
+			var preview setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+			index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
+			require.NotEqual(t, -1, index)
+			if tc.wantFlags {
+				assert.Equal(t, []string{"--retention-posture", "--training-posture"}, preview.Plan[index].RequiredFlags)
+				_, err = runServerSetup(t, deps, nil, args("--yes")...)
+				require.ErrorContains(t, err, "--retention-posture")
+				return
+			}
+			assert.Empty(t, preview.Plan[index].RequiredFlags)
+			_, err = runServerSetup(t, deps, nil, args("--yes")...)
+			require.NoError(t, err)
+			assert.Equal(t, "no retention", f.load(t).Vector.People.RetentionPosture)
+			assert.Equal(t, "no training", f.load(t).Vector.People.TrainingPosture)
+		})
+	}
 	sameEndpointConfig := `[vector]
 enabled = true
 [vector.embeddings]
