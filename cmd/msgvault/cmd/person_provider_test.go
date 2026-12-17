@@ -801,6 +801,8 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	cfg := semanticPersonProviderTestConfig()
 	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim, DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput}
 	cfg.ApplyDefaults()
+	saved := cfg
+	cfg.Embeddings.Endpoint = "http://127.0.0.1:43111/v1"
 	deps.vectorConfig = func() vector.Config { return cfg }
 	nomic, err := cfg.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
@@ -808,8 +810,8 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), nomic.Fingerprint, "test")
 	require.NoError(t, err)
-	candidate := cfg
-	candidate.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+	candidate := saved
+	candidate.Embeddings, err = graniteEmbeddings(saved.Embeddings)
 	require.NoError(t, err)
 	granite, err := candidate.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
@@ -828,6 +830,20 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, active)
 	}
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
+	require.NoError(t, err)
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), nomic.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--granite")
+	require.ErrorContains(t, err, "requires --semantic-embeddings")
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite", "--all")
+	require.ErrorContains(t, err, "cannot be combined with --all")
+	_, err = executePersonProviderCommand(t, deps, "revoke", "alpha", "--semantic-embeddings", "--granite")
+	require.ErrorContains(t, err, "named people provider cannot be combined")
 	_, err = executePersonProviderCommand(t, deps, "consent", "--granite")
 	require.ErrorContains(t, err, "requires --semantic-embeddings")
 	cfg.People.Enabled = false
@@ -837,6 +853,27 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	cfg.Embeddings.Model = "custom"
 	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
 	require.ErrorContains(t, err, "standard built-in Nomic")
+}
+
+func TestPersonProviderGraniteRevokeRoutesToDaemon(t *testing.T) {
+	called := false
+	deps := personProviderCommandDeps{
+		isDaemonSubprocess: func() bool { return false },
+		proxy: func(command *cobra.Command, args []string, _ map[string]string) error {
+			called = true
+			granite, err := command.Flags().GetBool("granite")
+			require.NoError(t, err)
+			assert.True(t, granite)
+			semantic, err := command.Flags().GetBool("semantic-embeddings")
+			require.NoError(t, err)
+			assert.True(t, semantic)
+			assert.Empty(t, args)
+			return nil
+		},
+	}
+	_, err := executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
+	require.NoError(t, err)
+	assert.True(t, called)
 }
 
 // TestSemanticPersonProviderStatusAllPreservesHistoricalQueryDisclosure
