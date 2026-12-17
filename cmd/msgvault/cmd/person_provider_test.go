@@ -799,7 +799,7 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	st := testutil.NewSQLiteTestStore(t)
 	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
 	cfg := semanticPersonProviderTestConfig()
-	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim, DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput}
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: setupNomicTextModel, Dimension: setupNomicTextDim, DocumentPrefix: setupNomicDocPrefix, QueryPrefix: setupNomicQueryPrefix, MaxInputChars: setupNomicMaxInput}
 	cfg.ApplyDefaults()
 	saved := cfg
 	nomicSaved := saved
