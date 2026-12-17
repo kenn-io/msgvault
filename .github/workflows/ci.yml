@@ -186,10 +186,6 @@ jobs:
       # renovate: datasource=docker
       DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          sparse-checkout: .github/actions/docker-hub-mirror
-
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
 
       - uses: $/.github/actions/docker-hub-mirror
@@ -1114,6 +1110,9 @@ jobs:
             --health-interval 5s --health-timeout 5s --health-retries 10 \
             "$PG_IMAGE"
           for ((i = 0; i <= 24; i++)); do
+            if [ "$(docker inspect -f '{{.State.Running}}' postgres)" != true ]; then
+              break
+            fi
             if [ "$(docker inspect -f '{{.State.Health.Status}}' postgres)" = healthy ]; then
               exit 0
             fi
