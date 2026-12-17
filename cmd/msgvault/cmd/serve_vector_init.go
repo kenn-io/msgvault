@@ -346,24 +346,29 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 	if err != nil {
 		return visual.WorkerResult{}, err
 	}
+	var worked visual.WorkerResult
 	if len(result.Work) > 0 {
-		return vf.Worker.Run(ctx, result.Work)
+		worked, err = vf.Worker.Run(ctx, result.Work)
+		if err != nil {
+			return worked, err
+		}
 	}
 	if result.PageLimitReached {
-		return visual.WorkerResult{PageLimitReached: result.ActiveClaims == 0}, nil
+		worked.PageLimitReached = result.ActiveClaims == 0
+		return worked, nil
 	}
 	status, err := vf.Reconciler.Status(ctx, visual.ProviderUsage{}, false, false)
 	if err != nil {
 		return visual.WorkerResult{}, err
 	}
 	if status.ReconciliationComplete && status.JournalLag == 0 && status.ActiveLeases == 0 &&
-		status.Stale == 0 && status.Retryable == 0 && status.Converged == status.ConvergenceTotal {
+		status.Stale == 0 {
 		if _, err := vf.Reconciler.Activate(ctx); err != nil {
 			return visual.WorkerResult{}, err
 		}
-		return visual.WorkerResult{}, cleanupRetiredVisualGenerations(ctx, vf)
+		return worked, cleanupRetiredVisualGenerations(ctx, vf)
 	}
-	return visual.WorkerResult{}, nil
+	return worked, nil
 }
 
 // cleanupRetiredVisualGenerations deletes retired generations' backend
@@ -447,7 +452,7 @@ func runBuiltinVisualJob(ctx context.Context, vf *visualFeatures, builtin *visua
 			total.Succeeded += result.Succeeded
 			total.Failed += result.Failed
 			total.Skipped += result.Skipped
-			if err != nil || result.Retryable > 0 || (result.Published == 0 && result.Terminal == 0 && !result.PageLimitReached) {
+			if err != nil || (result.Published == 0 && result.Terminal == 0 && !result.PageLimitReached) {
 				return total, err
 			}
 		}

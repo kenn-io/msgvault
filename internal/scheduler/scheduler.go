@@ -731,7 +731,12 @@ func (s *Scheduler) StartVisualPostSync() {
 		defer done()
 		visualCtx, endVisual := s.jobContext("post-sync multimodal", true, false, 0)
 		defer endVisual()
-		if err := run(visualCtx); err != nil {
+		err := run(visualCtx)
+		if errors.Is(context.Cause(visualCtx), ErrYieldedToWaiter) {
+			s.mu.Lock()
+			s.visualPostPending = true
+			s.mu.Unlock()
+		} else if err != nil {
 			s.logger.Error("post-sync multimodal pass failed", "error", err)
 		}
 	}()

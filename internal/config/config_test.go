@@ -2765,7 +2765,6 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 		{"animated gifs", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_animated_gifs=true\n", "voyage", false},
 		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false},
 		{"text off", "[vector]\nenabled=false\n", "voyage", false},
-		{"model pinned", "[vector]\nenabled=true\n[vector.multimodal]\nmodel='old'\n", "builtin", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
@@ -2788,4 +2787,24 @@ func TestBuiltinVisualScheduleWithEmptyTextSchedule(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, cfg.Vector.Multimodal.Schedule.RunAfterSync)
 	assert.Equal(t, "*/15 * * * *", cfg.Vector.Multimodal.Schedule.Cron)
+}
+
+func TestExplicitBuiltinVisualDefaultSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name, schedule, cron string
+		after                bool
+	}{
+		{"empty", "[vector.embed.schedule]\ncron=''\nrun_after_sync=false\n", "*/15 * * * *", true},
+		{"text schedule", "[vector.embed.schedule]\ncron='0 * * * *'\nrun_after_sync=false\n", "0 * * * *", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			content := "[vector]\nenabled=true\n[vector.multimodal]\nprovider='builtin'\nenabled=true\n" + tc.schedule + "[vector.embeddings]\nendpoint='http://localhost:8080/v1'\nmodel='test'\ndimension=768\n"
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.cron, cfg.Vector.Multimodal.Schedule.Cron)
+			assert.Equal(t, tc.after, cfg.Vector.Multimodal.Schedule.RunAfterSync)
+		})
+	}
 }

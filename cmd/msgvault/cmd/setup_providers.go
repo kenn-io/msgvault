@@ -726,7 +726,7 @@ func planVisualSearch(loaded *config.Config, detection setupDetection) setupLane
 	lane := setupLanePlan{Lane: laneVisualSearch, Label: "Visual attachment search", Provider: loaded.Vector.Multimodal.Provider, Model: loaded.Vector.Multimodal.Model}
 	switch {
 	case loaded.Vector.Multimodal.Provider == "builtin":
-		lane.Action, lane.Reason = planActionKeep, "runs on this computer"
+		lane.Action, lane.Reason = planActionKeep, `runs on this computer; set vector.multimodal.provider = "voyage" to use Voyage`
 	case loaded.Vector.Multimodal.UsesKit():
 		switch {
 		case detection.visualUnavailable != "":

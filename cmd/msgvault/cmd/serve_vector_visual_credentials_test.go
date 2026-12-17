@@ -506,3 +506,90 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.ErrorIs(t, err, visual.ErrProviderUnauthorized)
 	assert.Equal(t, before+1, requests.Load())
 }
+
+func TestVisualActivationWithRetryablePhoto(t *testing.T) {
+	images := make([][]byte, 2)
+	for i, shade := range []uint8{50, 200} {
+		width, height := 2, 2
+		if i == 0 {
+			width, height = 4001, 4000
+		}
+		images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
+		require.LessOrEqual(t, len(images[i]), 20<<20)
+	}
+	documentRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "Bearer synthetic-kit-key", r.Header.Get("Authorization"))
+		assert.Equal(t, "/v1/embed", r.URL.Path)
+		var payload struct {
+			Inputs []struct {
+				Data string `json:"data"`
+			} `json:"inputs"`
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) || !assert.Len(t, payload.Inputs, 1) {
+			return
+		}
+		data := payload.Inputs[0].Data
+		if data != "" {
+			documentRequests++
+		}
+		if data == base64.StdEncoding.EncodeToString(images[1]) {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		vector := make([]float32, 1024)
+		vector[0] = 1
+		if data == base64.StdEncoding.EncodeToString(images[1]) {
+			vector[0], vector[1] = 0, 1
+		}
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": vector}}}))
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, mainPath)
+	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	source, err := st.GetOrCreateSource("gmail", "visual@example.com")
+	require.NoError(t, err)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	opener := kitTestOpener{}
+	var messages []int64
+	for i, hash := range []string{strings.Repeat("a1", 32), strings.Repeat("b2", 32)} {
+		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
+		require.NoError(t, err)
+		messages = append(messages, id)
+		opener[hash] = images[i]
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.png", MIMEType: "image/png", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(images[i])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Multimodal.Enabled = true
+	cfg.Vector.Multimodal.Provider = "kit"
+	cfg.Vector.Multimodal.Endpoint = server.URL + "/v1"
+	cfg.Vector.Multimodal.Model = "model"
+	cfg.Vector.Multimodal.Dimension = 1024
+	cfg.Vector.Multimodal.APIKeyEnv = ""
+	cfg.Vector.Multimodal.CapabilitiesFile = ""
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), APIKey: "synthetic-kit-key"})
+	require.NoError(t, err)
+	require.NoError(t, st.ConsentVisualGeneration(t.Context(), runtime.Generation.ID, runtime.PolicyFingerprint))
+	assert.True(t, setupVisualConsent(t.Context(), cfg, st))
+	for range 10 {
+		_, err = executeVisualPass(t.Context(), runtime)
+		require.NoError(t, err)
+		if _, err = st.ActiveVisualGeneration(t.Context()); err == nil {
+			break
+		}
+	}
+	_, err = st.ActiveVisualGeneration(t.Context())
+	require.NoError(t, err)
+	search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
+	require.NoError(t, err)
+	response, err := search.Search(t.Context(), visual.SearchQuery{Text: "beach at sunset", Limit: 5})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 1)
+	assert.Equal(t, messages[0], response.Results[0].MessageID)
+	assert.GreaterOrEqual(t, documentRequests, 2)
+}

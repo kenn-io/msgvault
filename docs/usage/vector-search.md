@@ -930,7 +930,7 @@ msgvault multimodal build --yes
 msgvault multimodal status --json
 ```
 
-For Voyage, set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
+For Voyage, first set `vector.multimodal.provider = "voyage"` in your configuration. Set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
 
 ```bash
 msgvault multimodal probe \

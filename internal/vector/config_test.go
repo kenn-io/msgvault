@@ -894,3 +894,20 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 		})
 	}
 }
+
+func TestBuiltinVisualRejectsUnsupportedOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		video       *bool
+		model, want string
+	}{
+		{"video", new(true), "", "include_video"},
+		{"model", nil, "other-model", "model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Multimodal: MultimodalConfig{Provider: "builtin", IncludeVideo: tc.video, Model: tc.model}}
+			cfg.ApplyDefaults()
+			require.ErrorContains(t, cfg.Multimodal.Validate(), tc.want)
+		})
+	}
+}

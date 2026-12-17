@@ -717,6 +717,12 @@ func (m MultimodalConfig) validate() error {
 		return errors.New("vector.multimodal: at least one document media type must be enabled")
 	}
 	if m.Provider == "builtin" {
+		if m.IncludeVideo != nil && *m.IncludeVideo {
+			return errors.New("vector.multimodal.include_video: builtin does not support video")
+		}
+		if m.Model != "" && m.Model != BuiltinVisualModel {
+			return fmt.Errorf("vector.multimodal.model: builtin requires %q", BuiltinVisualModel)
+		}
 		if m.configuredAnimatedGIFs() {
 			return errors.New("vector.multimodal.include_animated_gifs: builtin does not support GIFs")
 		}
@@ -851,7 +857,7 @@ func (c *Config) ApplyDefaults() {
 		c.Multimodal.APIKeyEnv = "VOYAGE_API_KEY"
 	}
 	c.Multimodal.Model = strings.TrimSpace(c.Multimodal.Model)
-	if c.Multimodal.Provider == "builtin" {
+	if c.Multimodal.Provider == "builtin" && c.Multimodal.Model == "" {
 		c.Multimodal.Model = BuiltinVisualModel
 	}
 	if c.Multimodal.Provider == "voyage" && c.Multimodal.Model == "" {

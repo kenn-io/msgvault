@@ -1306,12 +1306,12 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		if !metadata.IsDefined("vector", "multimodal", "enabled") {
 			cfg.Vector.Multimodal.Enabled = true
 		}
-		if cfg.Vector.Multimodal.Enabled && !metadata.IsDefined("vector", "multimodal", "schedule") {
-			cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
-			if cfg.Vector.Multimodal.Schedule.Cron == "" && !cfg.Vector.Multimodal.Schedule.RunAfterSync {
-				cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
-				cfg.Vector.Multimodal.Schedule.RunAfterSync = true
-			}
+	}
+	if cfg.Vector.Multimodal.Provider == "builtin" && cfg.Vector.Multimodal.Enabled && !metadata.IsDefined("vector", "multimodal", "schedule") {
+		cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
+		if cfg.Vector.Multimodal.Schedule.Cron == "" && !cfg.Vector.Multimodal.Schedule.RunAfterSync {
+			cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
+			cfg.Vector.Multimodal.Schedule.RunAfterSync = true
 		}
 	}
 	if metadata.IsDefined("server", "bind_addr") {

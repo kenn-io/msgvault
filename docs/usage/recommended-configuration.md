@@ -167,7 +167,7 @@ for the build and search workflow.
 
 ### `[vector.multimodal]`
 
-For `provider = "voyage"`, the visual lane needs a capability manifest from an
+First set `vector.multimodal.provider = "voyage"` in your configuration. The visual lane needs a capability manifest from an
 authenticated probe of Voyage using private synthetic fixtures. To run the
 probe, supply four seed files: a WebP and an MP4, each with a contrasting
 variant. Enabling Voyage without the manifest makes the daemon refuse every

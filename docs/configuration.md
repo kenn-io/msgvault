@@ -3102,7 +3102,7 @@ Configure the independently consented visual attachment lane. Voyage requires a 
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on the visual lane. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. |
 | `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
 | `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. |
 | `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit leaves it unset by default. |
