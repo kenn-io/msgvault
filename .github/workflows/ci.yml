@@ -58,44 +58,50 @@ jobs:
         goarch: &linux-smoke-architectures ${{ fromJSON(github.event_name == 'merge_group' && '["amd64"]' || '["amd64", "arm64"]') }}
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
-    container:
-      # Build against the oldest runtime exercised below. Newer builders can
-      # introduce glibc/libstdc++ requirements that stock bookworm cannot load.
-      # Same image as the Dockerfile's runtime stage.
-      image: mirror.gcr.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+    env:
+      # Build against the oldest runtime exercised below, matching the Dockerfile.
+      # renovate: datasource=docker
+      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
+      - uses: actions/checkout@v7.0.1
+
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
 
-      - name: Install build tools
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      - uses: $/.github/actions/docker-hub-mirror
+
+      - name: Start build container
         run: |
+          kit-retry 3 5 docker pull "$DEBIAN_IMAGE"
+          docker run -d --name release-build \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
+            -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
+            -e GITHUB_WORKSPACE -e GITHUB_SHA -e GOPROXY -e GOTRACEBACK -e GOFLAGS \
+            -e GOOS=linux -e GOARCH="${{ matrix.goarch }}" -e CGO_ENABLED=1 \
+            -e POSTHOG_PROJECT_KEY=phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf \
+            -e DISTRIBUTION= "$DEBIAN_IMAGE" sleep infinity
+
+      - name: Install build tools
+        run: |
+          docker exec -i -e DEBIAN_FRONTEND=noninteractive release-build bash -e <<'EOF'
           kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
           kit-retry 3 5 apt-get install -y gcc g++ make git curl tar gzip file binutils libsqlite3-dev
-
-      - uses: actions/checkout@v7.0.1
+          EOF
 
       - name: Install Go
         run: |
+          docker exec -i release-build bash -e <<'EOF'
           GO_VERSION=$(grep '^go ' go.mod | awk '{print $2}')
           # workflowretry: allow Cap each attempt so a slow transfer leaves time to retry.
           kit-retry 6 1 curl -fsSL --connect-timeout 30 --max-time 120 \
             "https://go.dev/dl/go${GO_VERSION}.linux-${{ matrix.goarch }}.tar.gz" -o go.tar.gz
           tar -C /usr/local -xzf go.tar.gz
           rm go.tar.gz
-          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
-          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          EOF
 
       - name: Build Linux release binary
-        env:
-          GOOS: linux
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '1'
-          # Public PostHog ingest key for anonymous telemetry. Builds without it send no telemetry.
-          POSTHOG_PROJECT_KEY: phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf
-          # Package manager that owns the binary. Empty: this binary may replace itself.
-          DISTRIBUTION: ''
         run: |
+          docker exec -i release-build bash -e <<'EOF'
           export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
           COMMIT="$GITHUB_SHA"
           VERSION="ci-$(printf '%s' "$GITHUB_SHA" | cut -c1-8)"
@@ -121,14 +127,15 @@ jobs:
           RECORD=$(dist/msgvault version --json)
           echo "$RECORD"
           echo "$RECORD" | grep -q "\"commit\":\"$GITHUB_SHA\"" || { echo "FATAL: version --json commit is not the full build commit"; exit 1; }
+          EOF
 
       - name: Test built CLI on a synthetic archive
-        run: make test-cli-e2e TEST_TIMEOUT=5m MSGVAULT_E2E_BINARY="$PWD/dist/msgvault"
+        run: docker exec -e PATH="/usr/local/go/bin:/root/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" release-build bash -e -c 'make test-cli-e2e TEST_TIMEOUT=5m MSGVAULT_E2E_BINARY="$PWD/dist/msgvault"'
 
       # Keep modes inside a tar: artifact downloads do not preserve +x.
       # This payload tests the direct executable, independently of the image build.
       - name: Package standalone smoke input
-        run: tar -cf dist/standalone.tar -C dist msgvault -C "$GITHUB_WORKSPACE" scripts/smoke-standalone.sh
+        run: docker exec release-build bash -e -c 'tar -cf dist/standalone.tar -C dist msgvault -C "$GITHUB_WORKSPACE" scripts/smoke-standalone.sh'
 
       - name: Upload standalone smoke input
         uses: actions/upload-artifact@v7.0.2
@@ -167,16 +174,25 @@ jobs:
         goarch: *linux-smoke-architectures
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 5
-    container:
-      image: mirror.gcr.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+    env:
+      # renovate: datasource=docker
+      DEBIAN_IMAGE: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
+
+      - uses: $/.github/actions/docker-hub-mirror
+
+      - name: Pull runtime image
+        run: kit-retry 3 5 docker pull "$DEBIAN_IMAGE"
+
       - uses: actions/download-artifact@v8.0.2
         with:
           name: standalone-linux-${{ matrix.goarch }}
+          path: runtime
 
       - name: Exercise the executable in a stock runtime
-        shell: sh
         run: |
+          docker run --rm -i -v "$GITHUB_WORKSPACE/runtime:/runtime" -w /runtime "$DEBIAN_IMAGE" sh -e <<'EOF'
           # Do not install build tools or DuckDB in this job.
           for tool in go gcc g++ cc duckdb; do
             if command -v "$tool" >/dev/null 2>&1; then
@@ -186,6 +202,7 @@ jobs:
           done
           tar -xf standalone.tar
           sh scripts/smoke-standalone.sh "$PWD/msgvault"
+          EOF
 
   checks:
     env:
@@ -1044,23 +1061,11 @@ jobs:
     if: *go-changed-outside-queue
     runs-on: ubuntu-26.04
     timeout-minutes: 109
-    services:
-      postgres:
-        image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
-        env:
-          POSTGRES_USER: msgvault_test
-          POSTGRES_PASSWORD: testpw
-          POSTGRES_DB: msgvault_test
-          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256 -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql/data:rw,size=4g
-          --health-cmd "pg_isready -U msgvault_test -d msgvault_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
+      # renovate: datasource=docker
+      PG_IMAGE: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+      PG_PASSWORD: testpw
+      PG_TMPFS: "/var/lib/postgresql/data:rw,size=4g"
       MSGVAULT_TEST_DB: postgres://msgvault_test:testpw@localhost:5432/msgvault_test
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1077,12 +1082,43 @@ jobs:
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
 
+      - uses: $/.github/actions/docker-hub-mirror
+
+      - name: Start PostgreSQL
+        id: postgres
+        run: &start-postgres |
+          kit-retry 3 5 docker pull "$PG_IMAGE"
+          tmpfs=()
+          if [ -n "$PG_TMPFS" ]; then
+            tmpfs=(--tmpfs "$PG_TMPFS")
+          fi
+          docker run -d --name postgres -p 5432:5432 \
+            -e POSTGRES_USER=msgvault_test \
+            -e POSTGRES_PASSWORD="$PG_PASSWORD" \
+            -e POSTGRES_DB=msgvault_test \
+            -e POSTGRES_INITDB_ARGS="-c max_locks_per_transaction=256 -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
+            "${tmpfs[@]}" \
+            --health-cmd "pg_isready -h 127.0.0.1 -U msgvault_test -d msgvault_test" \
+            --health-interval 5s --health-timeout 5s --health-retries 10 \
+            "$PG_IMAGE"
+          for ((i = 0; i <= 24; i++)); do
+            if [ "$(docker inspect -f '{{.State.Running}}' postgres)" != true ]; then
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' postgres)" = healthy ]; then
+              exit 0
+            fi
+            if ((i < 24)); then sleep 5; fi
+          done
+          docker logs postgres
+          exit 1
+
       - name: Install test dependencies
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
 
       - name: Enable pgvector extension
         run: |
-          docker exec "${{ job.services.postgres.id }}" \
+          docker exec postgres \
             psql -U msgvault_test -d msgvault_test \
             -c "CREATE EXTENSION IF NOT EXISTS vector"
 
@@ -1114,7 +1150,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test package in isolated shards (pgvector-tagged)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
         run: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec pgvector" 18m pgvector-cli
 
       - name: Upload test events
@@ -1129,6 +1165,10 @@ jobs:
       - name: Test store cold-policy vector cleanup (pgvector-tagged)
         run: go test -timeout 60m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1 ./internal/store -run '^(TestVisualColdPolicyCleanupAllGenerations|TestVisualColdPolicyDeletionPreservesCurrentAndAllowsAbort|TestVisualColdPolicyNativeTokensWithOneConnection|TestPostgresColdPolicyNativeLanesSerializePublicationAndTransition)$'
 
+      - name: Show PostgreSQL logs on failure
+        if: failure()
+        run: docker logs postgres || true
+
   # The shipped-build remainder runs here; test-postgres-sharded covers large packages and follow-up checks.
   # Tests using testutil.NewTestStore read MSGVAULT_TEST_DB and switch backends without recompiling.
   test-postgres:
@@ -1136,23 +1176,11 @@ jobs:
     if: *go-changed-outside-queue
     runs-on: ubuntu-26.04
     timeout-minutes: 55
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:18
-        env:
-          POSTGRES_USER: msgvault_test
-          POSTGRES_PASSWORD: msgvault_test
-          POSTGRES_DB: msgvault_test
-          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256 -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql:rw,size=4g
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
+      # renovate: datasource=docker
+      PG_IMAGE: postgres:18
+      PG_PASSWORD: msgvault_test
+      PG_TMPFS: "/var/lib/postgresql:rw,size=4g"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1169,6 +1197,12 @@ jobs:
           trim: "true"
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
+
+      - uses: $/.github/actions/docker-hub-mirror
+
+      - name: Start PostgreSQL
+        id: postgres
+        run: *start-postgres
 
       - name: Install SQLite development headers
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev
@@ -1212,6 +1246,10 @@ jobs:
       - name: Save Go caches
         uses: $/.github/actions/go-cache-save
 
+      - name: Show PostgreSQL logs on failure
+        if: failure()
+        run: docker logs postgres || true
+
   # test-postgres for SHARDED_TEST_PKGS: the same shard script as test-sharded,
   # each with its own PostgreSQL service so four shards' connections never
   # compete with the rest of the suite. One job runs additional packages.
@@ -1229,25 +1267,12 @@ jobs:
         name: ${{ fromJSON(github.event_name == 'merge_group' && '["store"]' || '["cli", "store", "api", "pg_extra"]') }}
     runs-on: ubuntu-26.04
     timeout-minutes: ${{ matrix.name == 'store' && 84 || matrix.name == 'api' && 30 || 36 }}
-    services:
-      postgres:
-        image: mirror.gcr.io/library/postgres:18
-        env:
-          POSTGRES_USER: msgvault_test
-          POSTGRES_PASSWORD: msgvault_test
-          POSTGRES_DB: msgvault_test
-          POSTGRES_INITDB_ARGS: "-c max_locks_per_transaction=256 -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-        ports:
-          - 5432:5432
-        # CI tmpfs peaks: api 427 MiB, pgvector 258 MiB, test-postgres 214 MiB, cli 213 MiB.
-        # Store stays on disk: median test time rose from 709s to 792s with tmpfs in five paired CI runs.
-        options: >-
-          ${{ matrix.name != 'store' && '--tmpfs /var/lib/postgresql:rw,size=4g' || '' }}
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
+      # renovate: datasource=docker
+      PG_IMAGE: postgres:18
+      PG_PASSWORD: msgvault_test
+      # Store stays on disk: tmpfs slowed its tests in paired CI runs.
+      PG_TMPFS: "${{ matrix.name != 'store' && '/var/lib/postgresql:rw,size=4g' || '' }}"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1263,6 +1288,12 @@ jobs:
           group: linux-postgres
 
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
+
+      - uses: $/.github/actions/docker-hub-mirror
+
+      - name: Start PostgreSQL
+        id: postgres
+        run: *start-postgres
 
       - name: Set API contract base
         if: ${{ matrix.name == 'api' }}
@@ -1363,3 +1394,7 @@ jobs:
           path: gotestsum/store-concurrency.json
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Show PostgreSQL logs on failure
+        if: failure()
+        run: docker logs postgres || true

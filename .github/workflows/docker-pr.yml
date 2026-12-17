@@ -4,6 +4,7 @@ name: Docker
 on:
   pull_request:
     paths:
+      - '.github/actions/docker-hub-mirror/**'
       - 'Dockerfile'
       - 'docker-bake.hcl'
       - 'scripts/smoke-container.sh'
