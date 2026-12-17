@@ -62,7 +62,7 @@ jobs:
       # Build against the oldest runtime exercised below. Newer builders can
       # introduce glibc/libstdc++ requirements that stock bookworm cannot load.
       # Same image as the Dockerfile's runtime stage.
-      image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      image: mirror.gcr.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
 
@@ -168,7 +168,7 @@ jobs:
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     container:
-      image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      image: mirror.gcr.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -1046,7 +1046,7 @@ jobs:
     timeout-minutes: 109
     services:
       postgres:
-        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+        image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
         env:
           POSTGRES_USER: msgvault_test
           POSTGRES_PASSWORD: testpw
@@ -1138,7 +1138,7 @@ jobs:
     timeout-minutes: 55
     services:
       postgres:
-        image: postgres:18
+        image: mirror.gcr.io/library/postgres:18
         env:
           POSTGRES_USER: msgvault_test
           POSTGRES_PASSWORD: msgvault_test
@@ -1231,7 +1231,7 @@ jobs:
     timeout-minutes: ${{ matrix.name == 'store' && 84 || matrix.name == 'api' && 30 || 36 }}
     services:
       postgres:
-        image: postgres:18
+        image: mirror.gcr.io/library/postgres:18
         env:
           POSTGRES_USER: msgvault_test
           POSTGRES_PASSWORD: msgvault_test
