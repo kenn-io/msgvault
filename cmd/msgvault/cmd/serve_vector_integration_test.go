@@ -20,66 +20,6 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-func TestRunServeCarriesLegacyLocalPersonConsent(t *testing.T) {
-	c := lifecycleTestConfig(t.TempDir())
-	c.Server.APIPort = freeTCPPort(t)
-	c.Analytics.AutoBuildCache = false
-	c.Vector = semanticPersonProviderTestConfig()
-	c.Vector.Enabled, c.Vector.People.Enabled = true, true
-	c.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
-	c.Vector.ApplyDefaults()
-	legacy, err := c.Vector.ExactSemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	shared, err := c.Vector.SemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
-	_, err = s.EnsurePersonSemanticEmbeddingProfile(t.Context(), legacy)
-	require.NoError(t, err)
-	_, _, err = s.GrantPersonSemanticEmbeddingConsent(t.Context(), legacy.Fingerprint, "test")
-	require.NoError(t, err)
-	require.NoError(t, s.Close())
-	overrideSetupVectorFeatures(t, func(ctx context.Context, _ *store.Store, _ string, _ bool) (*vectorFeatures, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	})
-	ctx, cancel := context.WithCancel(t.Context())
-	cmd := &cobra.Command{Use: "serve"}
-	cmd.SetContext(testInvocationContext(ctx, c, invocationOptions{}))
-	done := make(chan error, 1)
-	go func() {
-		done <- runServe(cmd, nil)
-		close(done)
-	}()
-	stopped := false
-	t.Cleanup(func() {
-		cancel()
-		if stopped {
-			return
-		}
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-		case <-time.After(10 * time.Second):
-			require.FailNow(t, "runServe did not stop")
-		}
-	})
-	waitForServeHealth(t, c.Server.APIPort, done)
-	cancel()
-	select {
-	case err := <-done:
-		stopped = true
-		require.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		require.FailNow(t, "runServe did not stop")
-	}
-	s, err = store.Open(c.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	active, err := s.HasActivePersonSemanticEmbeddingConsent(t.Context(), shared.Fingerprint)
-	require.NoError(t, err)
-	assert.True(t, active)
-}
-
 // TestRunServeServesHealthWhileVectorInitBlocked verifies the daemon starts
 // serving the HTTP API — with /health reporting vector status "initializing"
 // — before the expensive vector backend setup completes. The vector init
@@ -95,11 +35,13 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	c := lifecycleTestConfig(dataDir)
 	c.Server.APIPort = freeTCPPort(t)
 	c.Analytics.AutoBuildCache = false
+	c.Vector = semanticPersonProviderTestConfig()
+	c.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
 	c.Vector.ApplyDefaults()
-	c.Vector.Enabled = true
-	c.Vector.Embeddings.Endpoint = "http://localhost:11434/v1/embeddings"
-	c.Vector.Embeddings.Model = "test-model"
-	c.Vector.Embeddings.Dimension = 768
+	legacy, err := c.Vector.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(err)
+	shared, err := c.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(err)
 	cfg = c
 	t.Cleanup(func() { cfg = oldCfg })
 
@@ -109,13 +51,17 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	// can replace the sampled statistics.
 	t.Cleanup(store.OverrideSampledAnalysisLimitForTest(100))
 	s := testutil.NewSQLiteTestStoreAt(t, c.DatabaseDSN())
+	_, err = s.EnsurePersonSemanticEmbeddingProfile(t.Context(), legacy)
+	require.NoError(err)
+	_, _, err = s.GrantPersonSemanticEmbeddingConsent(t.Context(), legacy.Fingerprint, "test")
+	require.NoError(err)
 	fixture := &dbtest.TestDB{DB: s.DB(), T: t}
 	source := fixture.AddSource(dbtest.SourceOpts{Identifier: "account@example.com"})
 	conversation := fixture.AddConversation(dbtest.ConversationOpts{SourceID: source})
 	for range 400 {
 		fixture.AddMessage(dbtest.MessageOpts{SourceID: source, ConversationID: conversation})
 	}
-	_, err := s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=100; ANALYZE messages")
+	_, err = s.DB().ExecContext(t.Context(), "PRAGMA analysis_limit=100; ANALYZE messages")
 	require.NoError(err)
 	var stat string
 	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'").Scan(&stat))
@@ -139,8 +85,12 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	go func() {
 		errCh <- runServe(cmd, nil)
 	}()
+	stopped := false
 	t.Cleanup(func() {
 		cancel()
+		if stopped {
+			return
+		}
 		select {
 		case err := <-errCh:
 			require.NoError(err, "runServe")
@@ -180,6 +130,17 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	require.Eventually(func() bool {
 		return s.DB().QueryRowContext(t.Context(), "SELECT stat FROM sqlite_stat1 WHERE idx='idx_messages_source'").Scan(&stat) == nil && stat != sampled
 	}, serveLifecycleTestTimeout, 25*time.Millisecond, "daemon startup must replace sampled message statistics")
+	cancel()
+	select {
+	case err := <-errCh:
+		stopped = true
+		require.NoError(err, "runServe")
+	case <-time.After(10 * time.Second):
+		require.FailNow("runServe did not stop after context cancellation")
+	}
+	active, err := s.HasActivePersonSemanticEmbeddingConsent(t.Context(), shared.Fingerprint)
+	require.NoError(err)
+	assert.True(active)
 }
 
 func TestRunServeStartsVectorWhileAnalyticsInitializationBlocked(t *testing.T) {

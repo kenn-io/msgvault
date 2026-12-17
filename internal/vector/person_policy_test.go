@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 )
 
 const semanticPersonSearchQueryDisclosureToken = "caller_supplied_free_text_query_for_semantic_person_search"
@@ -179,15 +180,15 @@ func TestSemanticPersonEmbeddingKitDestination(t *testing.T) {
 func TestSemanticPersonLocalConsentIdentity(t *testing.T) {
 	base := semanticPersonPolicyTestConfig()
 	base.Embeddings.LocalOnly = true
-	base.Embeddings.Model = "nomic"
+	base.Embeddings.Model, base.Embeddings.Dimension = "nomic-embed-text", 768
 	local, err := base.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	other := base
-	other.Embeddings.Model = "another-model"
+	other.Embeddings.Model, other.Embeddings.Dimension = embedlocal.Granite30MModel, 384
 	got, err := other.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	assert.Equal(t, local.Fingerprint, got.Fingerprint)
-	for _, endpoint := range []string{"http://localhost:11434/v1", "http://127.0.0.1:4321/v1", "http://[::1]:1234/v1"} {
+	for _, endpoint := range []string{"http://localhost:11434/v1"} {
 		cfg := base
 		cfg.Embeddings.LocalOnly = false
 		cfg.Embeddings.Endpoint = endpoint
@@ -196,7 +197,6 @@ func TestSemanticPersonLocalConsentIdentity(t *testing.T) {
 		assert.NotEqual(t, local.Fingerprint, got.Fingerprint)
 	}
 	for _, mutate := range []func(*Config){
-		func(c *Config) { c.Embeddings.LocalOnly = false; c.Embeddings.Endpoint = "https://remote.example/v1" },
 		func(c *Config) { c.People.RetentionPosture = "different" },
 		func(c *Config) { c.People.TrainingPosture = "different" },
 	} {

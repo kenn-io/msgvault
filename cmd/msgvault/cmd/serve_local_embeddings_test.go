@@ -1186,6 +1186,22 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+	}}})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	configured, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	profile, err := configured.Vector.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
 	dir, err := localEmbeddingsDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -1261,33 +1277,6 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	results, _, err = f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
-}
-
-func TestGraniteMigrationCarriesPersonConsent(t *testing.T) {
-	f := stockNomicFixture(t)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
-		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
-	}}})
-	require.NoError(t, err)
-	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	configured, err := f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	profile, err := configured.Vector.ExactSemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
-	require.NoError(t, err)
-	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
-	require.NoError(t, err)
-	require.NoError(t, carryLocalPersonConsent(f.ctx, f.store, configured.Vector))
-	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
-	configured.Vector.Embeddings.Model = embedlocal.Granite30MModel
-	gate := vector.NewExactSemanticPersonEmbeddingGate(func() (vector.Config, error) { return configured.Vector, nil }, f.store)
-	require.NoError(t, gate.Check(f.ctx))
 }
 
 type migrationRunnerFunc func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error
