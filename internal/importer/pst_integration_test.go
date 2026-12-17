@@ -616,11 +616,11 @@ func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
 func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
 	require := require.New(t)
 	st := openIntegrationStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' AND NEW.source_message_id NOT LIKE '%#saving' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge})
 	require.NoError(err)
-	require.Len(summary.NotImported, 1)
+	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: the message is over the size limit`}, summary.NotImported)
 	require.True(summary.HardErrors, "an omission Sources can't show fails the run")
 }
 
