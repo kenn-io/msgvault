@@ -90,6 +90,8 @@ func TestImportMboxCancelDuringInterruptedImageRepair(t *testing.T) {
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), sourceID)
 	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Contains(t, items[0].ErrorKind, "remote_image")
 	var markerFound bool
 	for _, item := range items {
 		markerFound = markerFound || strings.HasSuffix(item.SourceMessageID, "#saving")

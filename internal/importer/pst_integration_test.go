@@ -1035,10 +1035,10 @@ func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
 	resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", CheckpointInterval: 1})
 	require.NoError(err)
 	require.True(resumed.WasResumed)
-	require.Equal([]string{"earlier: couldn't save the message"}, resumed.NotImported)
+	require.Equal([]string{"earlier: couldn't save the message", `support.pst › "Release 9.5.2" in Drafts: couldn't save the message`}, resumed.NotImported)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
-	require.EqualValues(1, unresolved.Messages)
+	require.EqualValues(2, unresolved.Messages)
 
 	_, err = ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
 	require.NoError(err)
@@ -1135,10 +1135,23 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
 	require.NoError(err)
 	require.True(summary.HardErrors)
-	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`}, summary.NotImported)
+	require.Len(summary.NotImported, 17)
+	require.Contains(summary.NotImported, `support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`)
 	var saved int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
 	require.Zero(saved)
+}
+
+func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
+	st := openIntegrationStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(t, err)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	require.NoError(t, err)
+	require.True(t, summary.HardErrors)
+	var saved int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&saved))
+	require.Zero(t, saved)
 }
 
 func TestImportPst_SettledPendingSavesAreNoFailures(t *testing.T) {

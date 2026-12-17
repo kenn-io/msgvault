@@ -347,7 +347,7 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if storedCount != attachmentCount && (attachmentsDir != "" || storedCount > attachmentCount) {
+		} else if attachmentsDir != "" || storedCount > attachmentCount {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",

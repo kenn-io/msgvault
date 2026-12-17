@@ -1278,6 +1278,8 @@ func TestImportMbox_InterruptedSaveRepair(t *testing.T) {
 				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
 				_, err := st.DB().ExecContext(ctx, `DELETE FROM attachments`)
 				require.NoError(t, err)
+				_, err = st.DB().ExecContext(ctx, `UPDATE messages SET has_attachments = false, attachment_count = 0`)
+				require.NoError(t, err)
 				clearIndex := `DELETE FROM messages_fts`
 				if st.IsPostgreSQL() {
 					clearIndex = `UPDATE messages SET search_fts = NULL`
@@ -1311,7 +1313,9 @@ func TestImportMbox_InterruptedSaveRepair(t *testing.T) {
 				require.Positive(t, summary.Errors)
 				items, err := st.ListUnresolvedSyncItemErrors(t.Context(), sourceID)
 				require.NoError(t, err)
-				require.Len(t, items, 2)
+				require.Len(t, items, 1)
+				require.True(t, strings.HasSuffix(items[0].SourceMessageID, "#saving"))
+				require.Contains(t, items[0].ErrorKind, "attachment")
 			}
 			summary, err := ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
@@ -1321,6 +1325,10 @@ func TestImportMbox_InterruptedSaveRepair(t *testing.T) {
 			}
 			var count int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+			assert.Equal(t, 1, count)
+			var hasAttachments bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT has_attachments, attachment_count FROM messages WHERE subject = 'uniquerepairneedle'`).Scan(&hasAttachments, &count))
+			assert.True(t, hasAttachments)
 			assert.Equal(t, 1, count)
 			_, hits, err := st.SearchMessages("uniquerepairneedle", 0, 10)
 			require.NoError(t, err)

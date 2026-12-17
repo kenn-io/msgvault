@@ -607,7 +607,7 @@ func ImportMbox(
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 					if _, missingImages := errors.AsType[*remoteImageCompletionError](err); missingImages {
-						if recordErr := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, importErrorKind("mbox", err), p.Seq); recordErr != nil {
+						if recordErr := recordItem(marker.id, store.SyncRunItemStatusError, failureKind(importErrorKind("mbox", err), kind), p.Seq); recordErr != nil {
 							runErr = fmt.Errorf("record mbox item: %w", recordErr)
 							failSync(runErr.Error())
 							return true
@@ -620,7 +620,7 @@ func ImportMbox(
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("failed to ingest message", "source_msg", p.SourceMsg, "next_offset", p.NextOffset, "error", err)
-				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, importErrorKind("mbox", err), p.Seq); err != nil {
+				if err := recordItem(marker.id, store.SyncRunItemStatusError, failureKind(importErrorKind("mbox", err), kind), p.Seq); err != nil {
 					runErr = fmt.Errorf("record mbox item: %w", err)
 					failSync(runErr.Error())
 					return true
