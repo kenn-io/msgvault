@@ -192,7 +192,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 	}
 	ordinary := make(map[string]string)
 	for _, item := range items {
-		if strings.HasPrefix(item.ErrorKind, "mbox_") && !strings.HasSuffix(item.SourceMessageID, "#saving") {
+		if (strings.HasPrefix(item.ErrorKind, "mbox_") || strings.HasPrefix(item.ErrorKind, "directory_")) && !strings.HasSuffix(item.SourceMessageID, "#saving") {
 			ordinary[item.SourceMessageID] = item.ErrorKind
 		}
 	}
@@ -210,6 +210,8 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		id := item.SourceMessageID
 		if strings.HasPrefix(item.ErrorKind, "pst_") {
 			id = strings.TrimSuffix(strings.TrimSuffix(id, "#attachments"), "#saving")
+		} else if strings.HasPrefix(item.ErrorKind, "directory_") {
+			id = strings.TrimSuffix(id, "#saving")
 		} else if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(id, "#saving") {
 			id = strings.TrimSuffix(id, "#saving")
 			if len(id) >= 65 && id[len(id)-65] == '#' {
@@ -257,7 +259,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		example := ""
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
-			example = item.SourceMessageID
+			example = id
 		case strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:
