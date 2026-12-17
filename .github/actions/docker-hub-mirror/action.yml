@@ -1,0 +1,16 @@
+name: Configure Docker Hub mirror
+description: Try the Docker Hub mirror before Docker Hub
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        config=$(mktemp)
+        if sudo test -f /etc/docker/daemon.json; then
+          sudo cat /etc/docker/daemon.json | jq '."registry-mirrors" = ["https://mirror.gcr.io"]' > "$config"
+        else
+          echo '{"registry-mirrors": ["https://mirror.gcr.io"]}' > "$config"
+        fi
+        sudo install -D -m 644 "$config" /etc/docker/daemon.json
+        find "$config" -delete
+        sudo systemctl restart docker
