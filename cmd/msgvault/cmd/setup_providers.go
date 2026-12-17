@@ -654,7 +654,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 		// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
 		model, dimension, docPrefix, queryPrefix, maxInput := info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
-		if !localOnly && detection.ollama.hasModel(setupOllamaTextModel) {
+		if !localOnly {
 			model = setupOllamaTextModel
 		}
 		if embeddings.LocalCompatible() {

@@ -130,7 +130,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel || body.Model == "granite-embedding:latest" {
+		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
