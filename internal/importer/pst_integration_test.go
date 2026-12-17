@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"os"
@@ -359,54 +360,51 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 
 func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		batchSize int
+		name                string
+		batchSize, cancelAt int
+		cancelDuring        bool
 	}{
-		{"inside a batch", 2},
-		{"between batches", 1},
+		{"inside a batch", 2, 1, false},
+		{"between batches", 1, 1, false},
+		{"during ingest", 2, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
 			st := openIntegrationStore(t)
-			pstPath := filepath.Join(pstTestdataDir, "support.pst")
+			path := filepath.Join(pstTestdataDir, "support.pst")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-
-			var ingestCalls int
-			interrupted, err := importPstWithBatchSize(ctx, st, pstPath, PstImportOptions{
-				Identifier:         "owner@example.test",
-				CheckpointInterval: 200,
-				IngestFunc: func(
-					ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string,
-					labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-					log *slog.Logger,
-				) error {
-					ingestCalls++
-					err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-						sourceMsgID, rawHash, raw, fallbackDate, log, nil)
-					if err == nil && ingestCalls == 1 {
+			calls := 0
+			interrupted, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{
+				Identifier: "owner@example.test", CheckpointInterval: 200,
+				IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+					calls++
+					if calls == tc.cancelAt && tc.cancelDuring {
+						cancel()
+						return context.Canceled
+					}
+					err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
+					if err == nil && calls == tc.cancelAt {
 						cancel()
 					}
 					return err
 				},
 			}, tc.batchSize)
-			require.NoError(err, "an interrupted import reports through the summary, not an error")
-			require.Equal(1, ingestCalls)
-			require.Equal(int64(1), interrupted.MessagesAdded)
-
-			resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-				Identifier: "owner@example.test",
-			})
-			require.NoError(err)
-			assert.True(resumed.WasResumed)
-
-			var messageCount int64
-			require.NoError(st.DB().QueryRowContext(
-				t.Context(),
-				`SELECT COUNT(*) FROM messages WHERE source_id = ?`, interrupted.SourceID,
-			).Scan(&messageCount))
-			assert.Equal(int64(17), messageCount)
+			require.NoError(t, err)
+			require.Equal(t, tc.cancelAt, calls)
+			run, err := st.GetLatestSync(interrupted.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCancelled, run.Status)
+			if tc.cancelDuring {
+				var cursor pstCheckpoint
+				require.NoError(t, json.Unmarshal([]byte(run.CursorBefore.String), &cursor))
+				require.EqualValues(t, 1, cursor.MsgIndex)
+			}
+			resumed, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "owner@example.test"})
+			require.NoError(t, err)
+			assert.True(t, resumed.WasResumed)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ?`, interrupted.SourceID).Scan(&count))
+			assert.Equal(t, 17, count)
 		})
 	}
 }

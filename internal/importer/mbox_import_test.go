@@ -316,7 +316,7 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	runID, err := st.StartSync(summary.SourceID, "import-mbox")
 	require.NoError(t, err)
-	require.NoError(t, saveMboxCheckpoint(st, runID, path, path, &store.Checkpoint{MessagesProcessed: 1}, false))
+	require.NoError(t, saveMboxCheckpoint(st, runID, path, path, &store.Checkpoint{MessagesProcessed: 1}))
 	require.NoError(t, st.FailSync(runID, "interrupted"))
 
 	opts.NoResume = true
@@ -775,7 +775,7 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 
 	var status string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
-	require.Equal(store.SyncStatusRunning, status)
+	require.Equal(store.SyncStatusCancelled, status)
 
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
@@ -820,7 +820,7 @@ func TestImportMboxThenImportAnotherFile(t *testing.T) {
 				require.NoError(t, err)
 				id, err := execution.StartSyncContext(t.Context(), "import-mbox", "")
 				require.NoError(t, err)
-				require.NoError(t, saveMboxCheckpoint(st, id, first, first, &store.Checkpoint{MessagesAdded: 42}, false))
+				require.NoError(t, saveMboxCheckpoint(st, id, first, first, &store.Checkpoint{MessagesAdded: 42}))
 				require.NoError(t, execution.Release())
 				_, err = st.RecoverSyncRunsContext(t.Context(), time.Now())
 				require.NoError(t, err)
