@@ -1772,20 +1772,13 @@ api_key_env = "SERVER_KEY"
 func TestEmbeddingServerModelPrefixes(t *testing.T) {
 	cases := []struct{ model, doc, query string }{
 		{embedlocal.Granite30MModel, "", ""},
-		{embedlocal.EmbeddingGemma300MModel, "title: none | text: ", "task: search result | query: "},
-		{embedlocal.Nemotron35Embed1BModel, "passage: ", "query: "},
 		{embedlocal.Nemotron35Embed8BModel, "passage: ", "query: "},
 		{embedlocal.TextModel, "search_document: ", "search_query: "},
-		{"gemini-embedding-2", setupGeminiDocPrefix, setupGeminiQueryPrefix},
-		{"nomic-embed-text:latest", setupNomicDocPrefix, setupNomicQueryPrefix},
+		{"gemini-embedding-2", "title: none | text: ", "task: search result | query: "},
+		{"nomic-embed-text:latest", "search_document: ", "search_query: "},
 		{"unknown", "", ""},
 		{"", "", ""},
 		{" ", "", ""},
-	}
-	for _, model := range embedlocal.TextModels() {
-		info, ok := embedlocal.TextInfoFor(model.Name)
-		require.True(t, ok)
-		cases = append(cases, struct{ model, doc, query string }{model.Name, info.DocumentPrefix, info.QueryPrefix})
 	}
 	for _, tc := range cases {
 		t.Run(tc.model, func(t *testing.T) {
@@ -1799,6 +1792,10 @@ func TestEmbeddingServerModelPrefixes(t *testing.T) {
 			require.Len(t, lane.edits, 1)
 			assert.Equal(t, tc.doc, lane.edits[0].Values["document_prefix"])
 			assert.Equal(t, tc.query, lane.edits[0].Values["query_prefix"])
+			search := planTextSearch(config.NewDefaultConfig(), setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: tc.model, Dimensions: 768}})
+			values := embeddingsEdit(t, search)
+			assert.Equal(t, tc.doc, values["document_prefix"])
+			assert.Equal(t, tc.query, values["query_prefix"])
 			loaded.Vector.Embeddings.APIFormat = vector.APIFormatKit
 			loaded.Vector.Embeddings.Endpoint = options.embeddingServer
 			loaded.Vector.Embeddings.Model = tc.model

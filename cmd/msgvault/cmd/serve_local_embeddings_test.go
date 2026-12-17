@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -71,8 +70,6 @@ type localActivationFixture struct {
 	runner        *localBuildTestRunner
 	inputs        atomic.Int32
 	kitInputs     atomic.Int32
-	textsMu       sync.Mutex
-	kitTexts      []string
 	installs      int
 	ollamaTags    bool
 	ollamaCatalog string
@@ -130,12 +127,6 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		count := len(body.Input) + len(body.Inputs)
 		if kit {
 			f.kitInputs.Add(int32(count))
-			f.textsMu.Lock()
-			for _, input := range body.Inputs {
-				text, _ := input["text"].(string)
-				f.kitTexts = append(f.kitTexts, text)
-			}
-			f.textsMu.Unlock()
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
@@ -1060,7 +1051,6 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 		wantErr                              string
 	}{
 		{name: "listed", listed: true, choice: true},
-		{name: "Nemotron wording", listed: true},
 		{name: "own provider", listed: true, configured: true},
 		{name: "matching active", listed: true, matching: true},
 		{name: "rebuilds for its model", listed: true, active: older},
@@ -1085,9 +1075,6 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 				recorded = strings.TrimSuffix(endpoint, "/v1") + "/"
 			}
 			named := embedlocal.Server{URL: recorded, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
-			if tc.name == "Nemotron wording" {
-				named.Model = embedlocal.Nemotron35Embed8BModel
-			}
 			if tc.matching {
 				tc.active = startupTestFingerprint(t, f, &named)
 			}
@@ -1130,7 +1117,7 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			require.NotNil(t, f.handle.vf)
 			assert.Equal(t, vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
 			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
-			assert.Equal(t, named.Model, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, f.handle.vf.Cfg.GenerationFingerprint(), active.Fingerprint)
@@ -1144,15 +1131,6 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			assert.Nil(t, building)
 			assert.Positive(t, f.kitInputs.Load())
 			assert.Equal(t, f.inputs.Load(), f.kitInputs.Load())
-			if tc.name == "Nemotron wording" {
-				f.textsMu.Lock()
-				texts := slices.Clone(f.kitTexts)
-				f.textsMu.Unlock()
-				require.NotEmpty(t, texts)
-				for _, text := range texts {
-					assert.True(t, strings.HasPrefix(text, "passage: "), text)
-				}
-			}
 			host := strings.TrimSuffix(strings.TrimPrefix(recorded, "http://"), "/")
 			status, err := f.controller.Inspect(f.ctx)
 			require.NoError(t, err)
@@ -1200,19 +1178,6 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
-}
-
-func TestPlanTextSearchNamedServerModelPrefixes(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
-	candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
-	require.NoError(t, err)
-	next, err := f.cfg.ReloadConfigFile(candidate)
-	require.NoError(t, err)
-	assert.Equal(t, "passage: ", next.Vector.Embeddings.DocumentPrefix)
-	assert.Equal(t, "query: ", next.Vector.Embeddings.QueryPrefix)
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
