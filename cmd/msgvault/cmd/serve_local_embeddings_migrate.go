@@ -38,7 +38,7 @@ func (c *localEmbeddingsController) granitePeopleConsentAllowsMigration(ctx cont
 	// An invalid policy cannot have matching consent.
 	profile, err := cfg.SemanticPersonEmbeddingProfile()
 	if err != nil {
-		return true, nil
+		return true, nil //nolint:nilerr // Invalid policy has no consent to preserve.
 	}
 	active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
 	if err != nil {
@@ -133,7 +133,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 				return err
 			}
 			if !allowed {
-				return errors.New("Granite people search consent is no longer active")
+				return errors.New("people search consent for Granite is no longer active")
 			}
 		}
 		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)

@@ -1413,7 +1413,7 @@ func TestGraniteMigrationPeopleConsent(t *testing.T) {
 			err = <-done
 			done <- err
 			if tc.revokeGranite {
-				require.ErrorContains(t, err, "Granite people search consent is no longer active")
+				require.ErrorContains(t, err, "people search consent for Granite is no longer active")
 				saved, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				loaded, err := f.cfg.ReloadConfigFile(saved)
