@@ -18,7 +18,7 @@
     {
       "customType": "regex",
       "managerFilePatterns": ["/.github/workflows/ci.yml/"],
-      "matchStrings": ["# renovate: datasource=docker\\s+PG_IMAGE: (?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?"],
+      "matchStrings": ["# renovate: datasource=docker\\s+(?:PG_IMAGE|DEBIAN_IMAGE): (?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?"],
       "datasourceTemplate": "docker"
     }
   ],
