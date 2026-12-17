@@ -130,7 +130,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel {
+		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
@@ -593,6 +593,45 @@ func TestLocalEmbeddingsActivationAppliesSavedTextSettings(t *testing.T) {
 	}
 }
 
+func TestLocalEmbeddingsOllamaGranitePreference(t *testing.T) {
+	for _, tc := range []struct{ name, catalog, provider, model string }{
+		{"30m", `{"models":[{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
+		{"latest", `{"models":[{"name":"granite-embedding:latest"}]}`, "", embedlocal.Granite30MModel},
+		{"nomic", `{"models":[{"name":"nomic-embed-text:latest"}]}`, "", embedlocal.Granite30MModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.ollamaTags = true
+			f.ollamaCatalog = tc.catalog
+			if tc.provider == "" {
+				localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+					if !opts.SkipOllama {
+						return "", embedlocal.ErrNotFound
+					}
+					return f.endpoint.URL + "/v1", nil
+				}
+			}
+			f.start(t)
+			status, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.provider, status.Provider)
+			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			saved, err := f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			assert.Equal(t, tc.model, saved.Vector.Embeddings.Model)
+			if tc.provider == "ollama" {
+				assert.Equal(t, f.cfg.Chat.Server+"/v1", saved.Vector.Embeddings.Endpoint)
+				assert.False(t, saved.Vector.Embeddings.LocalOnly)
+			} else {
+				assert.Empty(t, saved.Vector.Embeddings.Endpoint)
+				assert.True(t, saved.Vector.Embeddings.LocalOnly)
+			}
+		})
+	}
+}
+
 func TestLocalEmbeddingsFirstOllamaActivationRetriesAfterCredentialRepair(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.ollamaTags = true
@@ -985,12 +1024,12 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 
 func stockNomicFixture(t *testing.T) *localActivationFixture {
 	t.Helper()
-	f := newLocalActivationFixture(t, setupOllamaTextModel)
+	f := newLocalActivationFixture(t, setupNomicTextModel)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	edits := []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
-		"local_only": true, "endpoint": "", "document_prefix": setupOllamaDocPrefix,
-		"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+		"local_only": true, "endpoint": "", "document_prefix": setupNomicDocPrefix,
+		"query_prefix": setupNomicQueryPrefix, "max_input_chars": setupNomicMaxInput,
 	}}}
 	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, edits)
 	require.NoError(t, err)
@@ -1200,10 +1239,10 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, stopped, "the Nomic server should keep running during the build")
 	assert.Equal(t, embedlocal.Granite30MModel, candidate.Embeddings.Model)
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	current, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
-	assert.Contains(t, string(current), setupOllamaTextModel)
+	assert.Contains(t, string(current), setupNomicTextModel)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
@@ -1240,7 +1279,7 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
@@ -1348,7 +1387,7 @@ func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
 	after, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 }
 
 func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
@@ -1473,9 +1512,9 @@ func TestGraniteMigrationRollback(t *testing.T) {
 				assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 				return
 			}
-			assert.Contains(t, string(contents), setupOllamaTextModel)
+			assert.Contains(t, string(contents), setupNomicTextModel)
 			assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			if !tc.download {
 				assert.Contains(t, string(contents), "value = \"saved\"")
 			}
@@ -1532,7 +1571,7 @@ func TestGraniteMigrationRejectsConcurrentIndexingConfig(t *testing.T) {
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, old.ID, active.ID)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			assert.Equal(t, saved, contents)
@@ -1578,7 +1617,7 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 			active, err := backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, old.ID, active.ID)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 			require.NoError(t, err)
 			assert.NotEmpty(t, results)

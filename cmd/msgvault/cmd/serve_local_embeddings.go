@@ -131,7 +131,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
-	// Turning on prefers an existing local Nomic model over a download.
+	// Turning on prefers an existing local Granite 30M model over a download.
 	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
 		provider, status.DownloadBytes = "ollama", 0
 	}
@@ -143,7 +143,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
-// on this machine and holds the Nomic text model, which setup prefers for an
+// on this machine and holds the Granite 30M text model, which setup prefers for an
 // unconfigured install.
 func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
 	server := strings.TrimRight(strings.TrimSpace(c.state.cfg.Chat.Server), "/")

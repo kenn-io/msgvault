@@ -75,7 +75,7 @@ An active people-search consent for the current Nomic model keeps that model in 
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
-If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an
+If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
@@ -148,7 +148,7 @@ go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 ## Enable
 
 Run `msgvault setup providers` to pick default embedding settings. When you do
-not have a hosted key, setup uses Ollama with `nomic-embed-text` or offers the
+not have a hosted key, setup uses Ollama with `granite-embedding:30m` or offers the
 shared local server, asking once before downloading any missing model and
 runtime files.
 
@@ -164,12 +164,10 @@ consent identities. Configured providers remain tied to their endpoints.
 To configure vector search by hand, add a `[vector]` block to
 `~/.msgvault/config.toml`.
 
-Guided Ollama setup sets a conservative `max_input_chars = 2000` to leave
-extra room for token-dense content. To raise it to `6000` as shown below,
-first check representative content against the
-[sizing guidance](#matching-max_input_chars-to-your-embedders-context-window),
-then update `max_input_chars` under `[vector.embeddings]` in
-`~/.msgvault/config.toml`.
+Guided Ollama setup sets `max_input_chars = 510` to fit Granite 30M's
+512-token window. The Nomic example below uses `6000`; before using that
+value, check representative content against the
+[sizing guidance](#matching-max_input_chars-to-your-embedders-context-window).
 
 This manual example uses an OpenAI-compatible endpoint:
 
