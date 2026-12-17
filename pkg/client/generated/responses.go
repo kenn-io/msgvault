@@ -689,6 +689,8 @@ type GetCLIMessageErrorResponse = ErrorResponse
 
 type GetCLIMessageErrorResponseJSON = ErrorResponse
 
+type GetCLIMessageErrorResponseJSONDefault = ErrorResponse
+
 type GetCLIMessageOriginalResponse = CliOriginalMessageResponse
 
 type GetCLIMessageOriginalErrorResponse = ErrorResponse
@@ -5375,8 +5377,9 @@ type GetCLIMessageResp struct {
 	Body         []byte
 	StatusCode   int
 	JSON200      *GetCLIMessageResponse
-	JSON413      *GetCLIMessageErrorResponse
-	JSONDefault  *GetCLIMessageErrorResponseJSON
+	JSON409      *GetCLIMessageErrorResponse
+	JSON413      *GetCLIMessageErrorResponseJSON
+	JSONDefault  *GetCLIMessageErrorResponseJSONDefault
 }
 
 type GetCLIMessageOriginalResp struct {

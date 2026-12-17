@@ -475,6 +475,50 @@ func TestGetMessageBySourceID(t *testing.T) {
 	}
 }
 
+func TestGetMessageBySourceIDAmbiguous(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	first, err := env.Engine.GetMessageBySourceID(env.Ctx, "msg3", nil)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	other := env.AddSource(dbtest.SourceOpts{Identifier: "other@example.test"})
+	conv := env.AddConversation(dbtest.ConversationOpts{SourceID: other})
+	id := env.AddMessage(dbtest.MessageOpts{
+		SourceID: other, ConversationID: conv, Subject: "Another message", SentAt: "2026-03-01 10:00:00",
+	})
+	_, err = env.DB.ExecContext(env.Ctx, "UPDATE messages SET source_message_id = ? WHERE id = ?", "msg3", id)
+	require.NoError(t, err)
+
+	both := []int64{first.SourceID, other}
+	for _, ids := range [][]int64{nil, both} {
+		msg, err := env.Engine.GetMessageBySourceID(env.Ctx, "msg3", ids)
+		require.ErrorIs(t, err, ErrAmbiguousReference)
+		assert.Nil(t, msg)
+	}
+
+	ctx := sourcescope.WithSourceIDs(env.Ctx, []int64{other})
+	msg, err := env.Engine.GetMessageBySourceID(ctx, "msg3", both)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Equal(t, id, msg.ID)
+	msg, err = env.Engine.GetMessageBySourceID(ctx, "msg3", []int64{first.SourceID})
+	require.NoError(t, err)
+	assert.Nil(t, msg)
+
+	ctx = sourcescope.WithIncomingSenders(env.Ctx, map[int64][]string{first.SourceID: nil, other: {"sender@example.test"}})
+	msg, err = env.Engine.GetMessageBySourceID(ctx, "msg3", nil)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Equal(t, first.ID, msg.ID)
+
+	_, err = env.DB.ExecContext(env.Ctx, "UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", first.ID)
+	require.NoError(t, err)
+	msg, err = env.Engine.GetMessageBySourceID(env.Ctx, "msg3", nil)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Equal(t, id, msg.ID)
+}
+
 func TestListAccounts(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
