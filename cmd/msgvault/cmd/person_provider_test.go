@@ -848,51 +848,6 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	cfg.People.Enabled = false
 	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
 	require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingsDisabled)
-	cfg.People.Enabled = true
-	saved.Embeddings.Model = "custom"
-	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
-	require.ErrorContains(t, err, "standard built-in Nomic")
-}
-
-func TestPersonProviderGraniteRejectsSavedEndpoint(t *testing.T) {
-	f := stockNomicFixture(t)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
-		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": "http://127.0.0.1:43111/v1"}},
-		{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
-	})
-	require.NoError(t, err)
-	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	cfg, err := f.cfg.ReloadConfigFile(snapshot)
-	require.NoError(t, err)
-	deps := defaultPersonProviderCommandDeps()
-	deps.isDaemonSubprocess = func() bool { return true }
-	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
-	_, err = executePersonProviderCommandContext(ctx, t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
-	require.ErrorContains(t, err, "standard built-in Nomic")
-}
-
-func TestPersonProviderGraniteRevokeRoutesToDaemon(t *testing.T) {
-	called := false
-	deps := personProviderCommandDeps{
-		isDaemonSubprocess: func() bool { return false },
-		proxy: func(command *cobra.Command, args []string, _ map[string]string) error {
-			called = true
-			granite, err := command.Flags().GetBool("granite")
-			require.NoError(t, err)
-			assert.True(t, granite)
-			semantic, err := command.Flags().GetBool("semantic-embeddings")
-			require.NoError(t, err)
-			assert.True(t, semantic)
-			assert.Empty(t, args)
-			return nil
-		},
-	}
-	_, err := executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
-	require.NoError(t, err)
-	assert.True(t, called)
 }
 
 // TestSemanticPersonProviderStatusAllPreservesHistoricalQueryDisclosure
