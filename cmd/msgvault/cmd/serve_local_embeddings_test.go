@@ -1306,9 +1306,11 @@ func TestGraniteMigrationPeopleConsent(t *testing.T) {
 		disabled      bool
 		revokeNomic   bool
 		revokeGranite bool
+		changePolicy  bool
 	}{
 		{name: "Granite consent granted"},
 		{name: "Granite consent revoked before activation", revokeGranite: true},
+		{name: "people policy changed before activation", changePolicy: true},
 		{name: "people search disabled", disabled: true},
 		{name: "Nomic consent revoked", revokeNomic: true},
 	} {
@@ -1409,10 +1411,24 @@ func TestGraniteMigrationPeopleConsent(t *testing.T) {
 				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, graniteProfile.Fingerprint, "test")
 				require.NoError(t, err)
 			}
+			if tc.changePolicy {
+				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				file, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{"training_posture": "changed_policy"}}})
+				require.NoError(t, err)
+				changed, err := f.cfg.ReloadConfigFile(file)
+				require.NoError(t, err)
+				changedProfile, err := changed.Vector.SemanticPersonEmbeddingProfile()
+				require.NoError(t, err)
+				_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, changedProfile)
+				require.NoError(t, err)
+				_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, changedProfile.Fingerprint, "test")
+				require.NoError(t, err)
+			}
 			close(release)
 			err = <-done
 			done <- err
-			if tc.revokeGranite {
+			if tc.revokeGranite || tc.changePolicy {
 				require.ErrorContains(t, err, "people search consent for Granite is no longer active")
 				saved, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)

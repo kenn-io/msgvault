@@ -802,6 +802,7 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim, DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput}
 	cfg.ApplyDefaults()
 	saved := cfg
+	nomicSaved := saved
 	cfg.Embeddings.Endpoint = "http://127.0.0.1:43111/v1"
 	deps.vectorConfig = func() vector.Config { return cfg }
 	deps.savedVectorConfig = func() (vector.Config, error) { return saved, nil }
@@ -831,6 +832,9 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, active)
 	}
+	saved = candidate
+	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+	require.NoError(t, err)
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
 	require.NoError(t, err)
 	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
@@ -839,6 +843,9 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), nomic.Fingerprint)
 	require.NoError(t, err)
 	assert.True(t, active)
+	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
+	require.ErrorContains(t, err, "requires the standard built-in Nomic recipe")
+	saved = nomicSaved
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--granite")
 	require.ErrorContains(t, err, "requires --semantic-embeddings")
 	_, err = executePersonProviderCommand(t, deps, "revoke", "alpha", "--semantic-embeddings", "--granite")

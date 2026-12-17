@@ -128,7 +128,15 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	edited, committed := false, config.ConfigFile{}
 	edit := func(ctx context.Context) error {
 		if !recovery {
-			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, loaded.Vector)
+			file, err := config.ReadConfigFile(loaded.ConfigFilePath())
+			if err != nil {
+				return err
+			}
+			current, err := loaded.ReloadConfigFile(file)
+			if err != nil {
+				return err
+			}
+			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, current.Vector)
 			if err != nil {
 				return err
 			}

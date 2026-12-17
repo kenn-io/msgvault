@@ -1187,7 +1187,13 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 				}
 			}
 			if granite {
-				var err error
+				saved, err := runDeps.savedVectorConfig()
+				if err != nil {
+					return err
+				}
+				if !stockBuiltinNomic(saved.Embeddings) {
+					return errors.New("--granite requires the standard built-in Nomic recipe")
+				}
 				runDeps, err = personProviderGraniteDeps(runDeps)
 				if err != nil {
 					return err
@@ -1213,13 +1219,7 @@ func personProviderGraniteDeps(deps personProviderCommandDeps) (personProviderCo
 		return deps, errors.New("semantic person embedding configuration is unavailable")
 	}
 	cfg := deps.vectorConfig()
-	saved, err := deps.savedVectorConfig()
-	if err != nil {
-		return deps, err
-	}
-	if !stockBuiltinNomic(saved.Embeddings) {
-		return deps, errors.New("--granite requires the standard built-in Nomic recipe")
-	}
+	var err error
 	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
 	if err != nil {
 		return deps, err
