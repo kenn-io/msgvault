@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -328,7 +329,11 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 			return visual.WorkerResult{}, reconcileErr
 		}
 		if len(result.Work) > 0 {
-			return vf.Worker.Run(ctx, result.Work)
+			worked, err := vf.Worker.Run(ctx, result.Work)
+			if err == nil && worked.Retryable > 0 {
+				worked.PageLimitReached = true
+			}
+			return worked, err
 		}
 		// A page-bounded pass can find no work without reaching the end of
 		// the archive. Replay rejects consumers whose baseline is still
@@ -362,8 +367,16 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 		return visual.WorkerResult{}, err
 	}
 	_, builtin := vf.Provider.(*visual.BuiltinProvider)
+	converged := status.Retryable == 0 && status.Converged == status.ConvergenceTotal
+	if builtin && !converged {
+		active, activeErr := vf.Archive.ActiveVisualGeneration(ctx)
+		if activeErr != nil && !errors.Is(activeErr, sql.ErrNoRows) {
+			return visual.WorkerResult{}, activeErr
+		}
+		converged = (activeErr == nil && active.ID == vf.Generation.ID) || (errors.Is(activeErr, sql.ErrNoRows) && status.Current > 0)
+	}
 	if status.ReconciliationComplete && status.JournalLag == 0 && status.ActiveLeases == 0 &&
-		status.Stale == 0 && (builtin || (status.Retryable == 0 && status.Converged == status.ConvergenceTotal)) {
+		status.Stale == 0 && converged {
 		if _, err := vf.Reconciler.Activate(ctx); err != nil {
 			return visual.WorkerResult{}, err
 		}

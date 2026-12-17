@@ -27,6 +27,7 @@ type BuiltinProvider struct {
 	fingerprint string
 	mu          sync.Mutex
 	provider    *KitProvider
+	connecting  chan struct{}
 }
 
 func NewBuiltinProvider(connect func(context.Context) (string, error), client *http.Client, fingerprint string) *BuiltinProvider {
@@ -37,21 +38,37 @@ func (p *BuiltinProvider) Connect(ctx context.Context) error {
 	return err
 }
 func (p *BuiltinProvider) getProvider(ctx context.Context) (*KitProvider, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.provider != nil {
-		return p.provider, nil
+	for {
+		p.mu.Lock()
+		if p.provider != nil {
+			provider := p.provider
+			p.mu.Unlock()
+			return provider, nil
+		}
+		if p.connecting != nil {
+			connecting := p.connecting
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-connecting:
+				continue
+			}
+		}
+		p.connecting = make(chan struct{})
+		p.mu.Unlock()
+		endpoint, err := p.connect(ctx)
+		var provider *KitProvider
+		if err == nil {
+			provider, err = newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)
+		}
+		p.mu.Lock()
+		p.provider = provider
+		close(p.connecting)
+		p.connecting = nil
+		p.mu.Unlock()
+		return provider, err
 	}
-	endpoint, err := p.connect(ctx)
-	if err != nil {
-		return nil, err
-	}
-	provider, err := newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)
-	if err != nil {
-		return nil, err
-	}
-	p.provider = provider
-	return provider, nil
 }
 func (p *BuiltinProvider) invalidateOnConnectionError(ctx context.Context, provider *KitProvider, err error) {
 	var providerErr *ProviderError

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -120,4 +121,29 @@ func TestBuiltinJPEGOrientationAndTransparency(t *testing.T) {
 	assert.Greater(t, r, uint32(64000))
 	assert.Greater(t, g, uint32(64000))
 	assert.Greater(t, b, uint32(64000))
+}
+
+func TestBuiltinConnectWaitHonorsCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan error, 1)
+		p := NewBuiltinProvider(func(context.Context) (string, error) { close(started); <-release; return "http://example.test/v1", nil }, nil, "test")
+		go func() { done <- p.Connect(t.Context()) }()
+		<-started
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		result := make(chan error, 1)
+		go func() { result <- p.Connect(ctx) }()
+		synctest.Wait()
+		var err error
+		select {
+		case err = <-result:
+		default:
+			assert.Fail(t, "waiting connect ignored cancellation")
+		}
+		close(release)
+		require.NoError(t, <-done)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }

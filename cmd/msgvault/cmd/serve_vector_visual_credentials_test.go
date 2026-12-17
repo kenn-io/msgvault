@@ -466,13 +466,13 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 		hash := fmt.Sprintf("%064x", i+1)
 		opener[hash] = mediatest.JPEG(64, 64, color.White)
 		switch i {
-		case 0:
+		case 1:
 			opener[hash] = opener[hash][:len(opener[hash])-2]
 			_, _, err := image.DecodeConfig(bytes.NewReader(opener[hash]))
 			require.NoError(t, err)
 			_, _, err = image.Decode(bytes.NewReader(opener[hash]))
 			require.Error(t, err)
-		case 1:
+		case 0:
 			opener[hash] = mediatest.JPEG(64, 64, color.Black)
 		case 2:
 			ids = append(ids, id)
@@ -494,12 +494,7 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 		MediaPolicy: builtin.VisualPolicy(), ContextPolicy: visual.ContextPolicy{ExcludeContext: true, InputVersion: fingerprint, EligibilityVersion: fingerprint},
 	})
 	require.NoError(t, err)
-	for range 10 {
-		require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
-		if _, err := st.ActiveVisualGeneration(t.Context()); err == nil {
-			break
-		}
-	}
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
 	status, err := runtime.Reconciler.Status(t.Context(), visual.ProviderUsage{}, false, false)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, status.Terminal)
@@ -532,4 +527,60 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	fail.Store(true)
 	err = runBuiltinVisualJob(t.Context(), runtime, builtin)
 	require.ErrorIs(t, err, visual.ErrProviderUnauthorized)
+}
+
+func TestBuiltinVisualOutageDoesNotReplaceGeneration(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+			}))
+			t.Cleanup(server.Close)
+			dir := t.TempDir()
+			mainPath := filepath.Join(dir, "msgvault.db")
+			st := testutil.NewSQLiteTestStoreAt(t, mainPath)
+			backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 1024})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = backend.Close() })
+			var old store.VisualGeneration
+			if existing {
+				old, err = st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{Fingerprint: "old", Model: "old", Dimension: 1024})
+				require.NoError(t, err)
+				require.NoError(t, st.ConsentVisualGeneration(t.Context(), old.ID, "old"))
+				_, err = st.ActivateVisualGeneration(t.Context(), old.ID, 0)
+				require.NoError(t, err)
+			}
+			source, err := st.GetOrCreateSource("gmail", "visual@example.test")
+			require.NoError(t, err)
+			conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: "photo", MessageType: "email"})
+			require.NoError(t, err)
+			hash := fmt.Sprintf("%064x", 1)
+			data := mediatest.JPEG(64, 64, color.White)
+			opener := kitTestOpener{hash: data}
+			require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(data)), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+			cfg := config.NewDefaultConfig()
+			cfg.Vector.Multimodal.Enabled = true
+			cfg.Vector.Multimodal.Provider = "builtin"
+			cfg.Vector.ApplyDefaults()
+			runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+			require.NoError(t, err)
+			builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
+			require.True(t, ok)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			require.NoError(t, runBuiltinVisualJob(ctx, runtime, builtin))
+			generation, err := st.GetVisualGeneration(t.Context(), runtime.Generation.ID)
+			require.NoError(t, err)
+			assert.Equal(t, store.VisualGenerationBuilding, generation.State)
+			active, err := st.ActiveVisualGeneration(t.Context())
+			if existing {
+				require.NoError(t, err)
+				assert.Equal(t, old.ID, active.ID)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
 }
