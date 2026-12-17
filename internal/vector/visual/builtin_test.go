@@ -6,14 +6,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image"
-	"image/png"
+	"image/color"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 func TestBuiltinProvider(t *testing.T) {
@@ -44,9 +44,7 @@ func TestBuiltinProvider(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	p := NewBuiltinProvider(func(_ context.Context) (string, error) { return server.URL + "/v1", nil }, server.Client(), "test")
-	var data bytes.Buffer
-	require.NoError(t, png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 1200, 2000))))
-	media := &MediaInput{Bytes: data.Bytes(), MIMEType: "image/png"}
+	media := &MediaInput{Bytes: mediatest.PNG(1200, 2000, color.White), MIMEType: "image/png"}
 	docs, err := p.EmbedDocuments(t.Context(), []DocumentInput{{Parts: []InputPart{{Media: media}}}})
 	require.NoError(t, err)
 	require.Len(t, docs[0].Vector, 1024)
@@ -69,5 +67,25 @@ func TestBuiltinProvider(t *testing.T) {
 		assert.Equal(t, "jpeg", format)
 		assert.LessOrEqual(t, max(cfg.Width, cfg.Height), 1024)
 	}
-	assert.True(t, strings.HasPrefix(requests[1].Inputs[0].Text, "search_query: "))
+}
+
+func TestBuiltinJPEGOrientationAndTransparency(t *testing.T) {
+	jpeg := mediatest.JPEG(4, 2, color.White)
+	// EXIF orientation 6 rotates the stored landscape image 90 degrees clockwise.
+	exif := []byte{0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0}
+	oriented := append(append(append([]byte{}, jpeg[:2]...), exif...), jpeg[2:]...)
+	output, err := builtinJPEG(&MediaInput{Bytes: oriented})
+	require.NoError(t, err)
+	img, _, err := image.Decode(bytes.NewReader(output.Bytes))
+	require.NoError(t, err)
+	assert.Equal(t, image.Rect(0, 0, 2, 4), img.Bounds())
+
+	output, err = builtinJPEG(&MediaInput{Bytes: mediatest.PNG(2, 2, color.Transparent)})
+	require.NoError(t, err)
+	img, _, err = image.Decode(bytes.NewReader(output.Bytes))
+	require.NoError(t, err)
+	r, g, b, _ := img.At(0, 0).RGBA()
+	assert.Greater(t, r, uint32(64000))
+	assert.Greater(t, g, uint32(64000))
+	assert.Greater(t, b, uint32(64000))
 }

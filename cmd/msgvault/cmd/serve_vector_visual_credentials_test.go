@@ -11,8 +11,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
-	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/document/voyage/voyagetest"
 	"go.kenn.io/msgvault/internal/config"
@@ -245,11 +244,7 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 		if i == 0 {
 			width, height = 4001, 4000
 		}
-		img := image.NewRGBA(image.Rect(0, 0, width, height))
-		img.Set(0, 0, color.RGBA{R: shade, A: 255})
-		var buf bytes.Buffer
-		require.NoError(t, png.Encode(&buf, img))
-		images[i] = buf.Bytes()
+		images[i] = mediatest.PNG(width, height, color.RGBA{R: shade, A: 255})
 		require.LessOrEqual(t, len(images[i]), 20<<20)
 	}
 	documentRequests := 0
@@ -431,15 +426,21 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.NoError(t, err)
 	opener := kitTestOpener{}
 	var ids []int64
-	for i := range 5 {
+	for i := range 6 {
 		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
 		require.NoError(t, err)
-		ids = append(ids, id)
 		hash := fmt.Sprintf("%064x", i+1)
-		var buf bytes.Buffer
-		require.NoError(t, jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil))
-		opener[hash] = buf.Bytes()
-		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(buf.Len()), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+		opener[hash] = mediatest.JPEG(64, 64, color.White)
+		if i == 0 {
+			opener[hash] = opener[hash][:len(opener[hash])-2]
+			_, _, err := image.DecodeConfig(bytes.NewReader(opener[hash]))
+			require.NoError(t, err)
+			_, _, err = image.Decode(bytes.NewReader(opener[hash]))
+			require.Error(t, err)
+		} else {
+			ids = append(ids, id)
+		}
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
 	}
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Multimodal.Enabled = true
@@ -457,6 +458,9 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	status, err := runtime.Reconciler.Status(t.Context(), visual.ProviderUsage{}, false, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, status.Terminal)
 	_, err = st.ActiveVisualGeneration(t.Context())
 	require.NoError(t, err)
 	search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
@@ -469,12 +473,18 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 		found = append(found, result.MessageID)
 	}
 	assert.ElementsMatch(t, ids, found)
-	for i := 5; i < 7; i++ {
+	for i := 6; i < 9; i++ {
 		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
 		require.NoError(t, err)
 		hash := fmt.Sprintf("%064x", i+1)
-		opener[hash] = opener[fmt.Sprintf("%064x", 1)]
+		opener[hash] = opener[fmt.Sprintf("%064x", 2)]
 		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+		if i == 6 {
+			require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+			response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
+			require.NoError(t, err)
+			require.Len(t, response.Results, 6)
+		}
 	}
 	foreign, err := visual.NewReconciler(st, opener, visual.ReconcileConfig{
 		GenerationID: runtime.Generation.ID, ConsumerKey: "visual/" + fingerprint, PageSize: 10,

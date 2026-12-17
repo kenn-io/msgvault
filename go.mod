@@ -25,6 +25,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/creachadair/tomledit v0.0.29
 	github.com/danielgtaylor/huma/v2 v2.41.0
+	github.com/disintegration/imaging v1.6.2
 	github.com/doordash-oss/oapi-codegen-dd/v3 v3.76.5
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/emersion/go-ical v0.0.0-20250609112844-439c63cef608

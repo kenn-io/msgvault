@@ -2759,7 +2759,10 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 		enabled                 bool
 	}{
 		{"default", "[vector]\nenabled=true\n", "builtin", true},
-		{"disabled", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=false\n", "voyage", false},
+		{"disabled", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=false\n", "builtin", false},
+		{"enabled again", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=true\n", "builtin", true},
+		{"images off", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_images=false\n", "voyage", false},
+		{"animated gifs", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_animated_gifs=true\n", "voyage", false},
 		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false},
 		{"text off", "[vector]\nenabled=false\n", "voyage", false},
 		{"model pinned", "[vector]\nenabled=true\n[vector.multimodal]\nmodel='old'\n", "builtin", true},
@@ -2776,4 +2779,13 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuiltinVisualScheduleWithEmptyTextSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[vector]\nenabled=true\n[vector.embed.schedule]\ncron=''\nrun_after_sync=false\n[vector.embeddings]\nendpoint='http://localhost:8080/v1'\nmodel='test'\ndimension=768\n"), 0o600))
+	cfg, err := Load(path, "")
+	require.NoError(t, err)
+	assert.True(t, cfg.Vector.Multimodal.Schedule.RunAfterSync)
+	assert.Equal(t, "*/15 * * * *", cfg.Vector.Multimodal.Schedule.Cron)
 }

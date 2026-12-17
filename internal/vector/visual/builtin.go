@@ -5,15 +5,17 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/jpeg"
 	_ "image/png" // Register PNG decoding.
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/disintegration/imaging"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/msgvault/internal/vector"
-	"golang.org/x/image/draw"
+	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // Register WebP decoding.
 )
 
@@ -54,7 +56,7 @@ func (p *BuiltinProvider) VisualPolicy() MediaPolicy {
 	return MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 64_000_000, IncludeImages: true, AuthorizedCapabilities: p.AuthorizedCapabilities()}
 }
 func builtinJPEG(input *MediaInput) (*MediaInput, error) {
-	img, _, err := image.Decode(bytes.NewReader(input.Bytes))
+	img, err := imaging.Decode(bytes.NewReader(input.Bytes), imaging.AutoOrientation(true))
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -66,7 +68,8 @@ func builtinJPEG(input *MediaInput) (*MediaInput, error) {
 		h = max(1, h*1024/scale)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
+	draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
 	var data bytes.Buffer
 	if err := jpeg.Encode(&data, dst, nil); err != nil {
 		return nil, fmt.Errorf("encode JPEG preview: %w", err)
@@ -85,7 +88,7 @@ func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInp
 		copies[i].Parts = append([]InputPart(nil), doc.Parts...)
 		media, err := builtinJPEG(doc.Parts[0].Media)
 		if err != nil {
-			return nil, err
+			return nil, providerError(ErrProviderRejected, 0, err)
 		}
 		copies[i].Parts[0].Media = media
 	}

@@ -738,7 +738,7 @@ func (m MultimodalConfig) validate() error {
 		return nil
 	}
 	if m.Provider != "voyage" {
-		return fmt.Errorf("vector.multimodal.provider: must be voyage, kit, or vertex, got %q", m.Provider)
+		return fmt.Errorf("vector.multimodal.provider: must be voyage, kit, vertex, or builtin, got %q", m.Provider)
 	}
 	normalizedEndpoint, err := normalizedMultimodalEndpoint(m.Endpoint)
 	if err != nil {

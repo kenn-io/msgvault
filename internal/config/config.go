@@ -1299,12 +1299,16 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
-	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "enabled") && !metadata.IsDefined("vector", "multimodal", "provider") {
-		cfg.Vector.Multimodal.Enabled = true
+	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
+		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
+		cfg.Vector.Multimodal.ConfiguredImages() && !cfg.Vector.Multimodal.ConfiguredAnimatedGIFs() {
 		cfg.Vector.Multimodal.Provider = "builtin"
-		if !metadata.IsDefined("vector", "multimodal", "schedule") {
+		if !metadata.IsDefined("vector", "multimodal", "enabled") {
+			cfg.Vector.Multimodal.Enabled = true
+		}
+		if cfg.Vector.Multimodal.Enabled && !metadata.IsDefined("vector", "multimodal", "schedule") {
 			cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
-			if !metadata.IsDefined("vector", "embed", "schedule") {
+			if cfg.Vector.Multimodal.Schedule.Cron == "" && !cfg.Vector.Multimodal.Schedule.RunAfterSync {
 				cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
 				cfg.Vector.Multimodal.Schedule.RunAfterSync = true
 			}

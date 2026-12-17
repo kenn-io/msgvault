@@ -447,7 +447,7 @@ func runBuiltinVisualJob(ctx context.Context, vf *visualFeatures, builtin *visua
 			total.Succeeded += result.Succeeded
 			total.Failed += result.Failed
 			total.Skipped += result.Skipped
-			if err != nil || result.Failed > 0 || (result.Published == 0 && !result.PageLimitReached) {
+			if err != nil || result.Retryable > 0 || (result.Published == 0 && result.Terminal == 0 && !result.PageLimitReached) {
 				return total, err
 			}
 		}
@@ -488,7 +488,7 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 	if schedule == "" {
 		return nil
 	}
-	return sched.AddJob(scheduler.Job{Name: "multimodal-attachments", Schedule: schedule, Run: func(ctx context.Context) error {
+	return sched.AddJob(scheduler.Job{Name: "multimodal-attachments", Schedule: schedule, Preemptible: true, Run: func(ctx context.Context) error {
 		return runScheduled(ctx)
 	}})
 }
