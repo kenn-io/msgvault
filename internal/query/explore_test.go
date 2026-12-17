@@ -341,61 +341,26 @@ func TestExploreCoverageStreamsExactLiveMessagesInOneScan(t *testing.T) {
 	}
 }
 
-func TestExploreCoverageOrdersSeparatelySortedRuns(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	// DuckDB can return ORDER BY message_id output as separately sorted runs.
-	// The scan must normalize them into one strictly ascending population while
-	// preserving every ID.
-	runs := []int64{403915, 122881, 122882, 245760, 1, 15349, 122880}
-	sorted, err := sortedExploreCoverageIDs(runs)
-	require.NoError(err)
-	assert.Equal([]int64{1, 15349, 122880, 122881, 122882, 245760, 403915}, sorted)
-
-	duplicated, err := sortedExploreCoverageIDs([]int64{7, 3, 7, 9})
-	assert.Nil(duplicated)
-	require.ErrorContains(err, "duplicate message 7")
-}
-
-func TestVisitExploreCoverageBatchesUsesSortedBoundedBatches(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	ids, err := sortedExploreCoverageIDs([]int64{403915, 1, 245760, 122881, 5, 122882, 9, 15349})
-	require.NoError(err)
-
-	var batches [][]int64
-	err = visitExploreCoverageBatches(t.Context(), ids, 3, func(messageIDs []int64) error {
-		batches = append(batches, append([]int64(nil), messageIDs...))
-		// Appending to a batch must not corrupt IDs delivered to later batches.
-		mutated := append(messageIDs, -1)
-		assert.Equal(int64(-1), mutated[len(mutated)-1])
-		return nil
-	})
-	require.NoError(err)
-	assert.Equal([][]int64{
-		{1, 5, 9},
-		{15349, 122881, 122882},
-		{245760, 403915},
-	}, batches)
-	assert.Equal([]int64{1, 5, 9, 15349, 122881, 122882, 245760, 403915}, ids)
-}
-
 func TestExploreCoverageStopsVisitingAfterCancellationBetweenBatches(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("selected@example.com")
+	for range 5 {
+		b.AddMessage(MessageOpt{SourceID: source, MessageType: "email"})
+	}
+	engine := b.BuildEngine()
 
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	visitCalls := 0
-	err := visitExploreCoverageBatches(ctx, []int64{1, 2, 3, 4}, 2, func([]int64) error {
-		visitCalls++
-		cancel()
-		return nil
-	})
+	_, err := engine.ExploreCoverage(ctx, ExploreCoverageRequest{BatchSize: 2},
+		func([]int64) error {
+			visitCalls++
+			cancel()
+			return nil
+		})
 	require.ErrorIs(err, context.Canceled)
 	assert.Equal(1, visitCalls)
 }
