@@ -37,11 +37,11 @@ func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg ve
 	}
 	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
 	if err != nil {
-		return nil // An invalid policy cannot have an active grant.
+		return nil //nolint:nilerr // An invalid policy cannot have an active grant.
 	}
 	local, err := cfg.SemanticPersonEmbeddingProfile()
 	if err != nil {
-		return nil
+		return nil //nolint:nilerr // An invalid local profile cannot receive a grant.
 	}
 	active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, exact.Fingerprint)
 	if err != nil || !active {
