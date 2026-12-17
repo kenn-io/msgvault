@@ -1706,6 +1706,8 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
+			wantText: planActionEnable, wantVisual: planActionSkip, doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
 			wantText: planActionEnable, wantVisual: planActionSkip},
 		{name: "Voyage contextual text stays", config: `[vector]
@@ -1773,9 +1775,8 @@ func TestEmbeddingServerModelPrefixes(t *testing.T) {
 	cases := []struct{ model, doc, query string }{
 		{embedlocal.Granite30MModel, "", ""},
 		{embedlocal.Nemotron35Embed8BModel, "passage: ", "query: "},
-		{embedlocal.TextModel, "search_document: ", "search_query: "},
+		{"nomic-ai/nomic-embed-text-v1.5-GGUF:F16", "search_document: ", "search_query: "},
 		{"gemini-embedding-2", "title: none | text: ", "task: search result | query: "},
-		{"nomic-embed-text:latest", "search_document: ", "search_query: "},
 		{"unknown", "", ""},
 	}
 	for _, tc := range cases {
@@ -1783,25 +1784,6 @@ func TestEmbeddingServerModelPrefixes(t *testing.T) {
 			doc, query := serverTextPrefixes(tc.model)
 			assert.Equal(t, tc.doc, doc)
 			assert.Equal(t, tc.query, query)
-			f := newSetupProvidersFixture(t, serverSetupOllamaText)
-			loaded := f.load(t)
-			options := serverSetupOptions(tc.model, 768)
-			lane := planServerText(loaded, options)
-			require.Len(t, lane.edits, 1)
-			assert.Equal(t, tc.doc, lane.edits[0].Values["document_prefix"])
-			assert.Equal(t, tc.query, lane.edits[0].Values["query_prefix"])
-			search := planTextSearch(config.NewDefaultConfig(), setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: tc.model, Dimensions: 768}})
-			values := embeddingsEdit(t, search)
-			assert.Equal(t, tc.doc, values["document_prefix"])
-			assert.Equal(t, tc.query, values["query_prefix"])
-			loaded.Vector.Embeddings.APIFormat = vector.APIFormatKit
-			loaded.Vector.Embeddings.Endpoint = options.embeddingServer
-			loaded.Vector.Embeddings.Model = tc.model
-			loaded.Vector.Embeddings.Dimension = 768
-			loaded.Vector.Embeddings.LocalOnly = false
-			loaded.Vector.Embeddings.DocumentPrefix = tc.doc
-			loaded.Vector.Embeddings.QueryPrefix = tc.query
-			assert.Empty(t, planServerText(loaded, options).edits)
 		})
 	}
 }

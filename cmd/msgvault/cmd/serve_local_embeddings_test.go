@@ -1178,6 +1178,10 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
+	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
+	values := embeddingsEdit(t, lane)
+	assert.Equal(t, "passage: ", values["document_prefix"])
+	assert.Equal(t, "query: ", values["query_prefix"])
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
