@@ -32,8 +32,10 @@ func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, erro
 }
 
 func (c *localEmbeddingsController) granitePeopleConsentAllowsMigration(ctx context.Context, cfg vector.Config) (bool, error) {
-	// An invalid policy cannot have matching consent; disabled people search
-	// commonly has no retention or training posture configured.
+	if !cfg.People.Enabled {
+		return true, nil
+	}
+	// An invalid policy cannot have matching consent.
 	profile, err := cfg.SemanticPersonEmbeddingProfile()
 	if err != nil {
 		return true, nil

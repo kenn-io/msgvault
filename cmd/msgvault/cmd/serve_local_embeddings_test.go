@@ -1259,6 +1259,29 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
+func TestGraniteMigrationWithDisabledPeopleConsent(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+		"enabled": false, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+	}}})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	configured, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	profile, err := configured.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	f.controller.runner = &storeAPIAdapter{config: configured, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+}
+
 func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	testGraniteMigrationPersonSearch(t, false)
 }

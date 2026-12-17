@@ -804,6 +804,7 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	saved := cfg
 	cfg.Embeddings.Endpoint = "http://127.0.0.1:43111/v1"
 	deps.vectorConfig = func() vector.Config { return cfg }
+	deps.savedVectorConfig = func() (vector.Config, error) { return saved, nil }
 	nomic, err := cfg.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), nomic)
@@ -850,8 +851,28 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
 	require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingsDisabled)
 	cfg.People.Enabled = true
-	cfg.Embeddings.Model = "custom"
+	saved.Embeddings.Model = "custom"
 	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
+	require.ErrorContains(t, err, "standard built-in Nomic")
+}
+
+func TestPersonProviderGraniteRejectsSavedEndpoint(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
+		{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": "http://127.0.0.1:43111/v1"}},
+		{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+	})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	cfg, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	deps := defaultPersonProviderCommandDeps()
+	deps.isDaemonSubprocess = func() bool { return true }
+	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+	_, err = executePersonProviderCommandContext(ctx, t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
 	require.ErrorContains(t, err, "standard built-in Nomic")
 }
 

@@ -69,6 +69,7 @@ type personProviderCommandDeps struct {
 	bind                       func(personProviderCommandDeps, context.Context) personProviderCommandDeps
 	config                     func() peoplesweep.Config
 	vectorConfig               func() vector.Config
+	savedVectorConfig          func() (vector.Config, error)
 	openStore                  func() (personProviderStore, func(), error)
 	openReadStore              func() (personProviderStore, func(), error)
 	newChecker                 func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error)
@@ -209,6 +210,20 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 					return vector.Config{}
 				}
 				return currentCfg.Vector
+			}
+			deps.savedVectorConfig = func() (vector.Config, error) {
+				if currentCfg == nil {
+					return vector.Config{}, errors.New("configuration is unavailable")
+				}
+				snapshot, err := config.ReadConfigFile(currentCfg.ConfigFilePath())
+				if err != nil {
+					return vector.Config{}, err
+				}
+				loaded, err := currentCfg.ReloadConfigFile(snapshot)
+				if err != nil {
+					return vector.Config{}, err
+				}
+				return loaded.Vector, nil
 			}
 			deps.openReadStore = func() (personProviderStore, func(), error) {
 				if currentCfg == nil {
@@ -1201,9 +1216,15 @@ func personProviderGraniteDeps(deps personProviderCommandDeps) (personProviderCo
 	if !cfg.Enabled || !cfg.People.Enabled {
 		return deps, vector.ErrSemanticPersonEmbeddingsDisabled
 	}
-	saved := cfg.Embeddings
-	saved.Endpoint = ""
-	if !stockBuiltinNomic(saved) {
+	saved := cfg
+	if deps.savedVectorConfig != nil {
+		var err error
+		saved, err = deps.savedVectorConfig()
+		if err != nil {
+			return deps, err
+		}
+	}
+	if !stockBuiltinNomic(saved.Embeddings) {
 		return deps, errors.New("--granite requires the standard built-in Nomic recipe")
 	}
 	var err error
