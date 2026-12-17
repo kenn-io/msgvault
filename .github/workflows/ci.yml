@@ -137,10 +137,6 @@ jobs:
       - name: Package standalone smoke input
         run: docker exec release-build bash -e -c 'tar -cf dist/standalone.tar -C dist msgvault -C "$GITHUB_WORKSPACE" scripts/smoke-standalone.sh'
 
-      - name: Make build outputs readable to the runner
-        if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-
       - name: Upload standalone smoke input
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -169,10 +165,6 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
-
-      - name: Remove build container
-        if: always()
-        run: docker rm --force release-build || true
 
   standalone-linux-runtime:
     needs: release-linux-smoke
