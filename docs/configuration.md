@@ -1259,6 +1259,25 @@ take effect after you restart the daemon, and the UI shows a restart banner
 when the running daemon still holds an old value. Changing `server.api_key`
 also requires a restart and invalidates existing browser sessions.
 
+### `[search]`
+
+Set defaults for the `msgvault search` command. The web UI, TUI, and MCP
+tools keep their own deletion controls and ignore this section.
+
+| Key | Default | Description |
+|---|---|---|
+| `default_deletion_scope` | `active` | Source-deletion scope for full-text search when `--deletion-scope` is not passed: `active`, `deleted`, or `any` |
+
+```toml
+[search]
+default_deletion_scope = "any"
+```
+
+An explicit `--deletion-scope` flag always wins. Vector and hybrid search
+ignore this default and stay active-only because their index covers active
+messages only. See
+[Source-deleted messages](usage/searching.md#source-deleted-messages).
+
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to

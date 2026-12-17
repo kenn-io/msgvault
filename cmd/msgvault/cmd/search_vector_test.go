@@ -276,6 +276,36 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	assert.Contains(out, `"accelerator": "vec1_ivf_opq"`, "accelerator path")
 }
 
+// A configured non-active deletion scope must not reach the vector and hybrid
+// paths, which reject any scope but active.
+func TestSearchCmd_ConfiguredDeletionScopeKeepsSemanticModesActive(t *testing.T) {
+	for _, mode := range []string{"vector", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			requests := &atomic.Int32{}
+			srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, mode, r.URL.Query().Get("mode"), "mode")
+				writeVectorSearchResponse(t, w, "carol@example.com", "", 0)
+			})
+			testCtx, restore := configureVectorSearchHTTPTest(t, t.TempDir(), false, srv.URL)
+			defer restore()
+			invocationFromContext(testCtx).cfg.Search.DefaultDeletionScope = "any"
+
+			done := captureStdout(t)
+			root := newTestRootCmd()
+			root.SetContext(testCtx)
+			root.AddCommand(searchCmd)
+			root.SetArgs([]string{"search", "--mode", mode, "--json", "lunch"})
+
+			err := root.Execute()
+			out := done()
+			require.NoError(t, err, "a configured deletion scope must not fail semantic search")
+			assert.Equal(t, int32(1), requests.Load(), "search endpoint calls")
+			assert.Contains(t, out, "carol@example.com", "semantic result is printed")
+		})
+	}
+}
+
 func TestSearchCmd_HintsUseConfiguredRemoteHTTP(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

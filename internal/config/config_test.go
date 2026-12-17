@@ -497,6 +497,27 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	assert.Equal("archive", loaded.Integrations.Tasks.DefaultProject)
 }
 
+func TestSearchConfigDefaultDeletionScope(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "omitted", content: "", want: "active"},
+		{name: "any", content: "[search]\ndefault_deletion_scope = \"any\"\n", want: "any"},
+		{name: "normalized", content: "[search]\ndefault_deletion_scope = \" Deleted \"\n", want: "deleted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
+			loaded, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, loaded.Search.DefaultDeletionScope)
+		})
+	}
+}
+
 func TestWebConfigRejectsInvalidValues(t *testing.T) {
 	tests := []struct {
 		key   string
