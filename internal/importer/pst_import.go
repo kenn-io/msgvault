@@ -588,7 +588,7 @@ func importPstWithBatchSize(
 			// commits. Record that work as pending first, so a save whose
 			// failure can't be recorded still shows in Sources and is retried.
 			savingID := p.SourceMsgID + "#saving"
-			saving := ""
+			saving := "pst_ingest"
 			if err == nil && opts.AttachmentsDir != "" {
 				switch {
 				case p.HasAttachments && opts.RemoteImages != nil:
@@ -599,7 +599,7 @@ func importPstWithBatchSize(
 					saving = "pst_remote_image"
 				}
 			}
-			if saving != "" {
+			if err == nil {
 				if recErr := st.RecordSyncRunItemContext(ownershipCtx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: savingID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: failureKind(saving, unresolvedHere[savingID].ErrorKind), ErrorMessage: p.Where}); recErr != nil {
 					log.Warn("failed to record pending pst content", "error", recErr)
 					cp.ErrorsCount++

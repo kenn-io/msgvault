@@ -142,28 +142,12 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if strict && parseErr != nil {
 		log.Warn("archived malformed MIME with salvaged headers", "source_msg", sourceMsgID, "error", parseErr)
 	}
-	var completionErr error
-	incomplete := func(err error) {
-		if strict {
-			completionErr = errors.Join(completionErr, err)
-		}
-	}
 
 	subject := textutil.EnsureUTF8(parsed.Subject)
 	bodyText := textutil.EnsureUTF8(parsed.GetBodyText())
 	bodyHTML := textutil.EnsureUTF8(parsed.BodyHTML)
 
-	// Sanitize address fields in place so all downstream consumers
-	// (participantMap, senderID lookup, buildRecipientSet) use consistent keys.
-	for _, addrs := range [][]mime.Address{
-		parsed.From, parsed.To, parsed.Cc, parsed.Bcc,
-	} {
-		for i := range addrs {
-			addrs[i].Email = textutil.SanitizeUTF8(addrs[i].Email)
-			addrs[i].Name = textutil.SanitizeUTF8(addrs[i].Name)
-			addrs[i].Domain = textutil.SanitizeUTF8(addrs[i].Domain)
-		}
-	}
+	sanitizeMessageAddresses(parsed)
 
 	allAddresses := make(
 		[]mime.Address, 0,
@@ -294,6 +278,38 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if err != nil {
 		return err
 	}
+	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, subject, bodyText, bodyHTML, log, images, strict, requireImages)
+}
+
+func sanitizeMessageAddresses(parsed *mime.Message) {
+	// Sanitize address fields in place so all downstream consumers
+	// (participantMap, senderID lookup, buildRecipientSet) use consistent keys.
+	for _, addrs := range [][]mime.Address{
+		parsed.From, parsed.To, parsed.Cc, parsed.Bcc,
+	} {
+		for i := range addrs {
+			addrs[i].Email = textutil.SanitizeUTF8(addrs[i].Email)
+			addrs[i].Name = textutil.SanitizeUTF8(addrs[i].Name)
+			addrs[i].Domain = textutil.SanitizeUTF8(addrs[i].Domain)
+		}
+	}
+}
+
+func repairSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, raw []byte, log *slog.Logger, images *remoteimage.Fetcher) error {
+	parsed, _ := mime.ParseWithRecovery(raw, "(MIME parse error)")
+	parsed.OmitNULIdentities()
+	sanitizeMessageAddresses(parsed)
+	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, textutil.EnsureUTF8(parsed.Subject), textutil.EnsureUTF8(parsed.GetBodyText()), textutil.EnsureUTF8(parsed.BodyHTML), log, images, true, true)
+}
+
+func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
+	var completionErr error
+	incomplete := func(err error) {
+		if strict {
+			completionErr = errors.Join(completionErr, err)
+		}
+	}
+	attachmentCount := len(parsed.Attachments)
 	// The message row is committed. Finish its local attachment and search
 	// writes so a cancellation cannot leave it permanently incomplete.
 	postCommit := context.WithoutCancel(ctx)
@@ -331,7 +347,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if storedCount != attachmentCount && (attachmentsDir != "" || storedCount > attachmentCount) {
+		} else if attachmentsDir != "" || storedCount > attachmentCount {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",

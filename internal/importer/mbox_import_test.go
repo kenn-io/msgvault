@@ -1250,3 +1250,216 @@ func TestImportMbox_StandaloneFileCannotClearZipMember(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, unresolved.Messages)
 }
+
+func TestImportMbox_InterruptedSaveRepair(t *testing.T) {
+	for _, scenario := range []string{"reordered", "renamed", "zip failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			st, dir := testutil.NewTestStore(t), t.TempDir()
+			entry := func(subject string, attach bool) string {
+				msg := email.NewMessage().From("a@example.com").To("b@example.com").Subject(subject).Body(subject)
+				if attach {
+					msg = msg.WithAttachment("a.txt", "text/plain", []byte("attachment"))
+				}
+				return "From a@example.com Mon Jan 1 00:00:00 2024\n" + strings.TrimRight(string(msg.Bytes()), "\n") + "\n\n"
+			}
+			path := filepath.Join(dir, "export#old.mbox")
+			a, b := entry("uniquerepairneedle", true), entry("other", false)
+			data := a
+			if scenario == "reordered" {
+				data += b
+			}
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: filepath.Join(dir, "attachments")}
+			if scenario == "zip failure" {
+				opts.Export, opts.Member = filepath.Join(dir, "export.zip"), "mail/inbox.mbox"
+			}
+			crash := opts
+			crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+				_, err := st.DB().ExecContext(ctx, `DELETE FROM attachments`)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(ctx, `UPDATE messages SET has_attachments = false, attachment_count = 0`)
+				require.NoError(t, err)
+				clearIndex := `DELETE FROM messages_fts`
+				if st.IsPostgreSQL() {
+					clearIndex = `UPDATE messages SET search_fts = NULL`
+				}
+				_, err = st.DB().ExecContext(ctx, clearIndex)
+				require.NoError(t, err)
+				panic("interrupted")
+			}
+			require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+			var sourceID int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id FROM messages WHERE subject = 'uniquerepairneedle'`).Scan(&sourceID))
+			switch scenario {
+			case "reordered":
+				other := filepath.Join(dir, "other.mbox")
+				require.NoError(t, os.WriteFile(other, []byte(entry("third", false)), 0o600))
+				_, err := ImportMbox(t.Context(), st, other, opts)
+				require.NoError(t, err)
+				moved := strings.Replace(a, "Mon Jan 1 00:00:00 2024", "Tue Jan 2 00:00:00 2024", 1)
+				require.NoError(t, os.WriteFile(path, []byte(b+moved), 0o600))
+			case "renamed":
+				renamed := filepath.Join(dir, "renamed.mbox")
+				require.NoError(t, os.Rename(path, renamed))
+				path = renamed
+			case "zip failure":
+				blocked := filepath.Join(dir, "blocked")
+				require.NoError(t, os.WriteFile(blocked, []byte("not a directory"), 0o600))
+				failing := opts
+				failing.AttachmentsDir = blocked
+				summary, err := ImportMbox(t.Context(), st, path, failing)
+				require.NoError(t, err)
+				require.Positive(t, summary.Errors)
+				items, err := st.ListUnresolvedSyncItemErrors(t.Context(), sourceID)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				require.True(t, strings.HasSuffix(items[0].SourceMessageID, "#saving"))
+				require.Contains(t, items[0].ErrorKind, "attachment")
+			}
+			summary, err := ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, summary.MessagesUpdated)
+			if scenario == "reordered" {
+				assert.EqualValues(t, 1, summary.MessagesAdded)
+			}
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+			assert.Equal(t, 1, count)
+			var hasAttachments bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT has_attachments, attachment_count FROM messages WHERE subject = 'uniquerepairneedle'`).Scan(&hasAttachments, &count))
+			assert.True(t, hasAttachments)
+			assert.Equal(t, 1, count)
+			_, hits, err := st.SearchMessages("uniquerepairneedle", 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, hits)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.Zero(t, unresolved.Messages)
+		})
+	}
+}
+
+func TestImportMbox_InterruptedRepairAppliesLabelsBeforeResolving(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger")
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: Label repair\n\nBody\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
+	crash := opts
+	crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+		panic("interrupted")
+	}
+	require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+	var sourceID, messageID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, id FROM messages`).Scan(&sourceID, &messageID))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_repair_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(FAIL, 'label failed'); END`)
+	require.NoError(t, err)
+	opts.Labels = []string{"New label"}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.Positive(t, summary.Errors)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), sourceID)
+	require.NoError(t, err)
+	var markerFound bool
+	for _, item := range items {
+		markerFound = markerFound || strings.HasSuffix(item.SourceMessageID, "#saving")
+	}
+	require.True(t, markerFound)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_repair_labels`)
+	require.NoError(t, err)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	label, err := st.EnsureLabel(t.Context(), sourceID, "New label", "New label", "user")
+	require.NoError(t, err)
+	labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+	require.NoError(t, err)
+	assert.Contains(t, labels, label)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Zero(t, unresolved.Messages)
+}
+
+func TestImportMbox_InterruptedRepairPreservesMissingDates(t *testing.T) {
+	for _, tc := range []struct{ name, original, changed string }{
+		{"dated", "Mon Jan 1 00:00:00 2024", "Tue Jan 2 00:00:00 2024"},
+		{"undated", "Mon Jan 1 00:00:00 XYZ 2024", "Mon Jan 1 00:00:00 XYZ 2024"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, dir := openTestStore(t)
+			path := filepath.Join(dir, "export.mbox")
+			data := "From a@example.com " + tc.original + "\nFrom: a@example.com\nDate: invalid\nSubject: Date repair\n\nBody\n"
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
+			crash := opts
+			crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+				panic("interrupted")
+			}
+			require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+			var sourceID int64
+			var sentBefore, internalBefore sql.NullTime
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, sent_at, internal_date FROM messages`).Scan(&sourceID, &sentBefore, &internalBefore))
+			_, hasDate := mbox.ParseFromSeparatorDateStrict("From a@example.com " + tc.original)
+			assert.Equal(t, tc.name == "dated", hasDate)
+			require.NoError(t, os.WriteFile(path, []byte(strings.Replace(data, tc.original, tc.changed, 1)), 0o600))
+			_, err := ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			var sentAfter, internalAfter sql.NullTime
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sent_at, internal_date FROM messages`).Scan(&sentAfter, &internalAfter))
+			assert.Equal(t, sentBefore, sentAfter)
+			assert.Equal(t, internalBefore, internalAfter)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.Zero(t, unresolved.Messages)
+		})
+	}
+}
+
+func TestImportMbox_InterruptedImagesStayPending(t *testing.T) {
+	for _, missing := range []string{"attachments directory", "remote images"} {
+		t.Run(missing, func(t *testing.T) {
+			st, dir := testutil.NewTestStore(t), t.TempDir()
+			path := filepath.Join(dir, "images.mbox")
+			data := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: b@example.com\nSubject: Images\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n"
+			require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+			opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: filepath.Join(dir, "attachments"), RemoteImages: imageServerFetcher(t)}
+			crash := opts
+			crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+				require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+				panic("interrupted")
+			}
+			require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+			var sourceID int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id FROM messages`).Scan(&sourceID))
+			incomplete := opts
+			if missing == "attachments directory" {
+				incomplete.AttachmentsDir = ""
+			} else {
+				incomplete.RemoteImages = nil
+			}
+			_, err := ImportMbox(t.Context(), st, path, incomplete)
+			require.NoError(t, err)
+			items, err := st.ListUnresolvedSyncItemErrors(t.Context(), sourceID)
+			require.NoError(t, err)
+			require.NotEmpty(t, items)
+			var markerFound bool
+			for _, item := range items {
+				markerFound = markerFound || strings.HasSuffix(item.SourceMessageID, "#saving")
+			}
+			require.True(t, markerFound)
+			unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.True(t, unresolved.PendingImages)
+			_, err = ImportMbox(t.Context(), st, path, opts)
+			require.NoError(t, err)
+			unresolved, err = st.SummarizeUnresolved(t.Context(), sourceID)
+			require.NoError(t, err)
+			assert.Zero(t, unresolved.Messages)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+			assert.Equal(t, 1, count)
+		})
+	}
+}
