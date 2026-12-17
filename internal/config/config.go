@@ -1299,6 +1299,25 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
+		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
+		!metadata.IsDefined("vector", "multimodal", "endpoint") &&
+		!metadata.IsDefined("vector", "multimodal", "api_key_env") &&
+		!metadata.IsDefined("vector", "multimodal", "model") &&
+		cfg.Vector.Multimodal.ConfiguredImages() && !cfg.Vector.Multimodal.ConfiguredAnimatedGIFs() &&
+		(cfg.Vector.Multimodal.IncludeVideo == nil || !*cfg.Vector.Multimodal.IncludeVideo) {
+		cfg.Vector.Multimodal.Provider = "builtin"
+		if !metadata.IsDefined("vector", "multimodal", "enabled") {
+			cfg.Vector.Multimodal.Enabled = true
+		}
+	}
+	if cfg.Vector.Multimodal.Provider == "builtin" && cfg.Vector.Multimodal.Enabled && !metadata.IsDefined("vector", "multimodal", "schedule") {
+		cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
+		if cfg.Vector.Multimodal.Schedule.Cron == "" && !cfg.Vector.Multimodal.Schedule.RunAfterSync {
+			cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
+			cfg.Vector.Multimodal.Schedule.RunAfterSync = true
+		}
+	}
 	if metadata.IsDefined("server", "bind_addr") {
 		cfg.bindSource = path
 	}

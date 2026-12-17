@@ -168,7 +168,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"vector.people.retention_posture": {"Provider retention statement", "Your statement of how long the provider keeps person data.", "people"},
 	"vector.people.training_posture":  {"Provider training statement", "Your statement of whether the provider trains on person data.", "people"},
 
-	"vector.multimodal.enabled":                 {"Visual attachment search", "Index images and videos with a hosted visual model. Semantic search must also be on.", sectionVisual},
+	"vector.multimodal.enabled":                 {"Visual attachment search", "Index photos locally with the built-in provider, or images and videos with a hosted provider. Semantic search must also be on.", sectionVisual},
 	"vector.multimodal.provider":                {"Visual embedding provider", "Vertex uses Google application default credentials.", sectionVisual},
 	"vector.multimodal.endpoint":                {"Visual embedding endpoint", "Base URL of the visual embedding API.", sectionVisual},
 	"vector.multimodal.api_key_env":             {"Visual embedding key variable", "Environment variable the daemon reads when no stored credential exists.", sectionVisual},

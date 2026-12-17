@@ -531,6 +531,53 @@ func TestRetryableOutcomeRecoversWhenTransientConditionClears(t *testing.T) {
 	assert.Empty(result.Work)
 }
 
+type selectiveRetryOpener struct {
+	data    []byte
+	healthy map[string]bool
+}
+
+func (o *selectiveRetryOpener) OpenStream(ctx context.Context, hash string) (io.ReadCloser, int64, error) {
+	if !o.healthy[hash] {
+		return nil, 0, ErrContentUnavailable
+	}
+	return memoryOpener{data: o.data}.OpenStream(ctx, hash)
+}
+
+func TestVisualRetrySweepReachesHealthyPhotosPastMissingFiles(t *testing.T) {
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	opener := &selectiveRetryOpener{data: encodedPNG(t, 2, 2), healthy: map[string]bool{}}
+	var healthy []int64
+	for i := range 8 {
+		hash := strings.Repeat(strconv.Itoa(i+1), 64)
+		id := testVisualCandidate(t, f, "retry-"+strconv.Itoa(i), hash)
+		if i >= 4 {
+			healthy = append(healthy, id)
+		}
+	}
+	reconciler := testReconciler(t, f, generation.ID, opener, "visual-test/retry-sweep")
+	result, err := reconciler.FullReconcile(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 8, result.Retryable)
+	for i := 5; i <= 8; i++ {
+		opener.healthy[strings.Repeat(strconv.Itoa(i), 64)] = true
+	}
+	reconciler.config.PageSize = 2
+	var found []int64
+	for {
+		result, err = reconciler.Replay(t.Context())
+		require.NoError(t, err)
+		for _, work := range result.Work {
+			found = append(found, work.Candidate.Owner.MessageID)
+			publishReconciledWork(t, f, work)
+		}
+		if len(result.Work) == 0 {
+			break
+		}
+	}
+	assert.ElementsMatch(t, healthy, found)
+}
+
 type countingOpener struct {
 	data  []byte
 	opens map[string]int
@@ -669,6 +716,11 @@ func TestFullReconcilePassIsPageBounded(t *testing.T) {
 	needsFull, err := reconciler.NeedsFullReconcile(t.Context())
 	require.NoError(err)
 	assert.True(needsFull, "the baseline must stay open after a bounded pass")
+	publishReconciledWork(t, f, result.Work[0])
+	resumed, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	assert.True(resumed.PageLimitReached)
+	assert.Empty(resumed.Work)
 }
 
 func TestPersistentProviderRetryableDoesNotLoopTheBaseline(t *testing.T) {

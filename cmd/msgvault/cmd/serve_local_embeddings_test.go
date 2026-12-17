@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -35,6 +36,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
+	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 type localBuildTestRunner struct {
@@ -150,6 +152,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	if model != "" {
 		content = "[data]\ndata_dir = " + strconv.Quote(dir) + "\n[vector]\nenabled = true\n[vector.embeddings]\nmodel = " + strconv.Quote(model) + "\ndimension = 768\nendpoint = " + strconv.Quote(endpoint.URL+"/v1") + "\ndocument_prefix = \"document: \"\nquery_prefix = \"query: \"\nmax_input_chars = 1000\n"
 	}
+	content += "\n[vector.multimodal]\nenabled = false\n"
 	content += "\n[chat]\nserver = " + strconv.Quote(endpoint.URL) + "\n"
 	path := filepath.Join(dir, "config.toml")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
@@ -1877,4 +1880,27 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 			assert.Equal(t, want, got)
 		})
 	}
+}
+
+func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	path := f.cfg.ConfigFilePath()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	content = bytes.Replace(content, []byte("\n[vector.multimodal]\nenabled = false\n"), nil, 1)
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	f.controller.openers = []visual.StreamOpener{vectorInitVisualOpener{}}
+	previous := setupVectorFeaturesForRun
+	setupVectorFeaturesForRun = func(ctx context.Context, st *store.Store, path string, readOnly bool, openers ...visual.StreamOpener) (*vectorFeatures, error) {
+		vf, err := previous(ctx, st, path, readOnly, openers...)
+		if err == nil && vf != nil && vf.Visual != nil {
+			vf.Visual.Provider = visual.NewBuiltinProvider(func(context.Context) (string, error) { return f.endpoint.URL + "/v1", nil }, f.endpoint.Client(), vf.Visual.PolicyFingerprint)
+		}
+		return vf, err
+	}
+	t.Cleanup(func() { setupVectorFeaturesForRun = previous })
+	f.start(t)
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	require.NotNil(t, f.handle.vf.Visual)
+	assert.Equal(t, "builtin", f.handle.vf.Cfg.Multimodal.Provider)
 }

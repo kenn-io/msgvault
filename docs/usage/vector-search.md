@@ -915,9 +915,9 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description or a similar image, returning the attachment and its containing message. It uses a separate index, so enabling message search does not enable visual uploads. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled without an explicit visual provider, photo search runs on this computer and downloads about 650 MB of models on first use. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
-Choose Voyage, Vertex, or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. All providers receive the text or image used as a query.
+To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
 ### Enable and build
 
@@ -930,7 +930,7 @@ msgvault multimodal build --yes
 msgvault multimodal status --json
 ```
 
-For Voyage, set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
+For Voyage, first set `vector.multimodal.provider = "voyage"` in your configuration. Set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
 
 ```bash
 msgvault multimodal probe \
