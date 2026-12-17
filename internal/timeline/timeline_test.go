@@ -975,6 +975,18 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		}
 	})
 
+	t.Run("anchor mode explains the accepted formats for unsupported input", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		for _, around := range []string{"Dec 15", "Dec 15, 10:30", "   ", "msg:abc", "conv:0", "evt:bad"} {
+			_, err := timeline.Build(t.Context(), src, timeline.Request{Around: around, Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
+			require.ErrorIs(err, timeline.ErrInvalidRequest, around)
+			for _, format := range []string{"YYYY-MM-DD", "RFC3339", "msg:", "conv:", "evt:"} {
+				assert.Contains(err.Error(), format, around)
+			}
+			assert.NotContains(err.Error(), "--around", around)
+		}
+	})
+
 	t.Run("uninitialized activity index surfaces build guidance in Markdown even with notes", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
 		fresh := storetest.New(t)
