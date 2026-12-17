@@ -255,7 +255,18 @@ func ImportMbox(
 	// imported again, so a clean read proves the file complete.
 	// unresolvedHere maps each failure in this file to its kind.
 	unresolvedHere := make(map[string]string)
+	type savingMarker struct{ id, kind string }
+	savingHere := make(map[string]savingMarker)
 	for _, item := range unresolvedBefore {
+		if strings.HasPrefix(item.SourceMessageID, itemPrefix) && strings.HasSuffix(item.SourceMessageID, "#saving") {
+			part := strings.TrimSuffix(strings.TrimPrefix(item.SourceMessageID, itemPrefix), "#saving")
+			seq, hash, ok := strings.Cut(part, "#")
+			_, seqErr := strconv.ParseInt(seq, 10, 64)
+			decoded, hashErr := hex.DecodeString(hash)
+			if ok && seqErr == nil && hashErr == nil && len(decoded) == sha256.Size {
+				savingHere[hash] = savingMarker{item.SourceMessageID, item.ErrorKind}
+			}
+		}
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
 			unresolvedHere[item.SourceMessageID] = item.ErrorKind
 		}
@@ -479,7 +490,8 @@ func ImportMbox(
 				}
 			}
 
-			if exists && !retryFile {
+			marker, needsRepair := savingHere[p.RawHash]
+			if exists && !retryFile && !needsRepair {
 				summary.MessagesSkipped++
 
 				// Add labels to existing message (same pattern as emlx importer).
@@ -544,15 +556,50 @@ func ImportMbox(
 			if runErr = startRun(); runErr != nil {
 				return true
 			}
+			markSaving := !exists || needsRepair
+			if !needsRepair {
+				marker.id = itemPrefix + strconv.FormatInt(p.Seq, 10) + "#" + p.RawHash + "#saving"
+			}
+			kind := "mbox_ingest"
+			if opts.AttachmentsDir != "" {
+				kind += "+attachment"
+				if opts.RemoteImages != nil {
+					kind += "+remote_image"
+				}
+			}
+			kind = failureKind(kind, marker.kind)
+			if markSaving {
+				if err := recordItem(marker.id, store.SyncRunItemStatusError, kind, p.Seq); err != nil {
+					cp.ErrorsCount++
+					summary.Errors++
+					checkpointBlocked, hardErrors = true, true
+					runErr = fmt.Errorf("record mbox saving item: %w", err)
+					failSync(runErr.Error())
+					return true
+				}
+			}
 			var err error
-			if exists {
+			if exists && !needsRepair {
 				// A retry keeps the labels the archived message already has.
 				var current []int64
 				current, err = st.MessageLabelIDsContext(ctx, existingWithRaw[p.SourceMsg])
 				messageLabelIDs = slices.Concat(current, store.MissingLabelIDs(current, messageLabelIDs))
 			}
 			if err == nil {
-				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
+				if exists && needsRepair {
+					err = repairSavedMessage(ctx, st, src.ID, opts.AttachmentsDir, existingWithRaw[p.SourceMsg], p.Msg.Raw, log, opts.RemoteImages)
+				} else {
+					err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
+				}
+			}
+			_, missingImages := errors.AsType[*remoteImageCompletionError](err)
+			if markSaving && (err == nil || OnlyErrorsOf(err, context.Canceled) && !missingImages) && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
+				if recordErr := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); recordErr != nil {
+					runErr = fmt.Errorf("resolve mbox saving item: %w", recordErr)
+					failSync(runErr.Error())
+					return true
+				}
+				delete(savingHere, p.RawHash)
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
