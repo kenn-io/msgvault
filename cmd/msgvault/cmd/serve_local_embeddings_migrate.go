@@ -31,6 +31,35 @@ func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, erro
 	return e, nil
 }
 
+func (c *localEmbeddingsController) granitePeopleConsentAllowsMigration(ctx context.Context, cfg vector.Config) (bool, error) {
+	// An invalid policy cannot have matching consent; disabled people search
+	// commonly has no retention or training posture configured.
+	profile, err := cfg.SemanticPersonEmbeddingProfile()
+	if err != nil {
+		return true, nil
+	}
+	active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+	if err != nil {
+		return false, fmt.Errorf("check people search consent: %w", err)
+	}
+	if !active {
+		return true, nil
+	}
+	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+	if err != nil {
+		return false, err
+	}
+	graniteProfile, err := cfg.SemanticPersonEmbeddingProfile()
+	if err != nil {
+		return false, err
+	}
+	consented, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, graniteProfile.Fingerprint)
+	if err != nil {
+		return false, fmt.Errorf("check Granite people search consent: %w", err)
+	}
+	return consented, nil
+}
+
 func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
 	c.handle.mu.Lock()
 	live := c.handle.vf
@@ -95,7 +124,16 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
 	}
 	edited, committed := false, config.ConfigFile{}
-	edit := func(context.Context) error {
+	edit := func(ctx context.Context) error {
+		if !recovery {
+			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, loaded.Vector)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return errors.New("Granite people search consent is no longer active")
+			}
+		}
 		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}

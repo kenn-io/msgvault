@@ -1260,6 +1260,14 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 }
 
 func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
+	testGraniteMigrationPersonSearch(t, false)
+}
+
+func TestGraniteMigrationAbortsWhenConsentRevoked(t *testing.T) {
+	testGraniteMigrationPersonSearch(t, true)
+}
+
+func testGraniteMigrationPersonSearch(t *testing.T, revoke bool) {
 	f := stockNomicFixture(t)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
@@ -1342,9 +1350,30 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	assert.Equal(t, person.ID, results[0].Person.ID)
+	if revoke {
+		_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, graniteProfile.Fingerprint, "test")
+		require.NoError(t, err)
+	}
 	close(release)
 	err = <-done
 	done <- err
+	if revoke {
+		require.ErrorContains(t, err, "Granite people search consent is no longer active")
+		saved, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		loaded, err := f.cfg.ReloadConfigFile(saved)
+		require.NoError(t, err)
+		assert.Equal(t, setupOllamaTextModel, loaded.Vector.Embeddings.Model)
+		assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+		current, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+		require.NoError(t, err)
+		assert.Equal(t, active.ID, current.ID)
+		results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, person.ID, results[0].Person.ID)
+		return
+	}
 	require.NoError(t, err)
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
