@@ -99,9 +99,7 @@ REQUIRED_OG_IMAGES = [
     ("og:image", WIDE_IMAGE),
     ("og:image:width", "1200"),
     ("og:image:height", "630"),
-    ("og:image", "https://msgvault.io/docs/assets/static/og-image-square.png"),
-    ("og:image:width", "1200"),
-    ("og:image:height", "1200"),
+    ("og:image:alt", "msgvault. Your offline email and chat archive. Secure. Fast."),
 ]
 
 REQUIRED_METADATA = [
@@ -519,7 +517,7 @@ def main() -> None:
             if meta.get("property", "").startswith("og:image")
         ]
         if images != REQUIRED_OG_IMAGES:
-            fail(f"expected wide then square Open Graph images with dimensions in {current}, got {images}")
+            fail(f"expected one wide Open Graph image with dimensions and alt text in {current}, got {images}")
         twitter = {meta.get("name"): meta.get("content") for meta in parser.meta}
         if (
             twitter.get("twitter:card") != "summary_large_image"
