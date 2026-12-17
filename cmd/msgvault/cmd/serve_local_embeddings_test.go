@@ -1903,5 +1903,4 @@ func TestLocalEmbeddingsTurnOnPublishesBuiltinVisual(t *testing.T) {
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.NotNil(t, f.handle.vf.Visual)
 	assert.Equal(t, "builtin", f.handle.vf.Cfg.Multimodal.Provider)
-	assert.Equal(t, laneStateOn, visualSearchLane(&config.Config{Vector: f.handle.vf.Cfg}, setupEnvironment{}).State)
 }

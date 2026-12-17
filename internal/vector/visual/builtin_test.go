@@ -99,9 +99,9 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 			endpoint := first.URL + "/v1"
 			p := NewBuiltinProvider(func(context.Context) (string, error) { return endpoint, nil }, first.Client(), "test")
 			require.NoError(t, tc.embed(t.Context(), p))
-			first.Close()
 			second := httptest.NewServer(handler)
 			t.Cleanup(second.Close)
+			first.Close()
 			require.NotEqual(t, first.URL, second.URL)
 			endpoint = second.URL + "/v1"
 			require.ErrorIs(t, tc.embed(t.Context(), p), ErrProviderRetryable)

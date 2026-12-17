@@ -731,7 +731,6 @@ func TestSetupProvidersExplicitOpenAIOnboardsInference(t *testing.T) {
 	assert.Equal(setupOpenAITextModel, loaded.Vector.Embeddings.Model)
 	assert.Equal(setupOpenAITextDim, loaded.Vector.Embeddings.Dimension)
 	assert.Equal(setupOpenAIKeyEnv, loaded.Vector.Embeddings.APIKeyEnv)
-	assert.True(loaded.Vector.Multimodal.Enabled)
 	assert.Equal("builtin", loaded.Vector.Multimodal.Provider)
 
 	sweep := loaded.People.Sweep

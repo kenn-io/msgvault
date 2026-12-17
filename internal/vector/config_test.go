@@ -655,6 +655,14 @@ func TestMultimodalValidation(t *testing.T) {
 		{name: "dimension", mutate: func(c *Config) { c.Multimodal.Dimension = 768 }, wantErr: "dimension"},
 		{name: "context cap", mutate: func(c *Config) { c.Multimodal.MaxContextChars = -1 }, wantErr: "max_context_chars"},
 		{name: "key env", mutate: func(c *Config) { c.Multimodal.APIKeyEnv = "BAD-NAME" }, wantErr: "api_key_env"},
+		{name: "builtin video", mutate: func(c *Config) {
+			c.Multimodal = MultimodalConfig{Enabled: true, Provider: "builtin", IncludeVideo: new(true)}
+			c.ApplyDefaults()
+		}, wantErr: "include_video"},
+		{name: "builtin model", mutate: func(c *Config) {
+			c.Multimodal = MultimodalConfig{Enabled: true, Provider: "builtin", Model: "other-model"}
+			c.ApplyDefaults()
+		}, wantErr: "model"},
 		{name: "no document media", mutate: func(c *Config) {
 			c.Multimodal.IncludeImages = new(false)
 			c.Multimodal.IncludeAnimatedGIFs = new(false)
@@ -891,23 +899,6 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 			require.ErrorAs(t, err, &field)
 			require.ErrorIs(t, err, ErrRequired)
 			assert.Equal(t, "vector.embeddings.model", field.Key)
-		})
-	}
-}
-
-func TestBuiltinVisualRejectsUnsupportedOptions(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		video       *bool
-		model, want string
-	}{
-		{"video", new(true), "", "include_video"},
-		{"model", nil, "other-model", "model"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := Config{Multimodal: MultimodalConfig{Provider: "builtin", IncludeVideo: tc.video, Model: tc.model}}
-			cfg.ApplyDefaults()
-			require.ErrorContains(t, cfg.Multimodal.Validate(), tc.want)
 		})
 	}
 }

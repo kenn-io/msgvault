@@ -1051,9 +1051,5 @@ func TestBuiltinVisualJobStartsWithoutPostSync(t *testing.T) {
 	sched := scheduler.New(nil)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	require.NoError(t, registerVisualJob(sched, &visualFeatures{Archive: st, Generation: generation, Provider: provider}, c))
-	select {
-	case <-called:
-	case <-time.After(5 * time.Second):
-		require.FailNow(t, "startup did not connect")
-	}
+	<-called
 }
