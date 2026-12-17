@@ -115,7 +115,7 @@ func TestSetupProvidersRejectsUnusableVisualManifest(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+"\n[vector.multimodal]\nprovider = \"voyage\"\nenabled = false\n")
 			fixture.env[setupVoyageKeyEnv] = setupProvidersTestKey
 			path := filepath.Join(fixture.dir, setupVoyageManifestName)
 			if kind == "malformed" {
@@ -731,7 +731,8 @@ func TestSetupProvidersExplicitOpenAIOnboardsInference(t *testing.T) {
 	assert.Equal(setupOpenAITextModel, loaded.Vector.Embeddings.Model)
 	assert.Equal(setupOpenAITextDim, loaded.Vector.Embeddings.Dimension)
 	assert.Equal(setupOpenAIKeyEnv, loaded.Vector.Embeddings.APIKeyEnv)
-	assert.False(loaded.Vector.Multimodal.Enabled)
+	assert.True(loaded.Vector.Multimodal.Enabled)
+	assert.Equal("builtin", loaded.Vector.Multimodal.Provider)
 
 	sweep := loaded.People.Sweep
 	require.True(sweep.Enabled)

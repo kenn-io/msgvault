@@ -2764,6 +2764,10 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 		{"images off", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_images=false\n", "voyage", false},
 		{"animated gifs", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_animated_gifs=true\n", "voyage", false},
 		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false},
+		{"endpoint", "[vector]\nenabled=true\n[vector.multimodal]\nendpoint='https://example.com/v1'\n", "voyage", false},
+		{"credential", "[vector]\nenabled=true\n[vector.multimodal]\napi_key_env='CUSTOM_KEY'\n", "voyage", false},
+		{"model", "[vector]\nenabled=true\n[vector.multimodal]\nmodel='custom'\n", "voyage", false},
+		{"capabilities", "[vector]\nenabled=true\n[vector.multimodal]\ncapabilities_file='manifest.json'\n", "voyage", false},
 		{"text off", "[vector]\nenabled=false\n", "voyage", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
