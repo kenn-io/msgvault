@@ -1318,6 +1318,44 @@ func TestImportMbox_InterruptedSaveRepair(t *testing.T) {
 	assert.Zero(t, unresolved.Messages)
 }
 
+func TestImportMbox_InterruptedSaveRepairAfterRename(t *testing.T) {
+	st, dir := testutil.NewTestStore(t), t.TempDir()
+	message := email.NewMessage().From("a@example.com").To("b@example.com").Subject("renamedrepairneedle").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment"))
+	path := filepath.Join(dir, "export#old.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\n"+string(message.Bytes())+"\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: filepath.Join(dir, "attachments")}
+	crash := opts
+	crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+		_, err := st.DB().ExecContext(ctx, `DELETE FROM attachments`)
+		require.NoError(t, err)
+		clearIndex := `DELETE FROM messages_fts`
+		if st.IsPostgreSQL() {
+			clearIndex = `UPDATE messages SET search_fts = NULL`
+		}
+		_, err = st.DB().ExecContext(ctx, clearIndex)
+		require.NoError(t, err)
+		panic("interrupted")
+	}
+	require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+	var sourceID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id FROM messages`).Scan(&sourceID))
+	renamed := filepath.Join(dir, "renamed.mbox")
+	require.NoError(t, os.Rename(path, renamed))
+	summary, err := ImportMbox(t.Context(), st, renamed, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesUpdated)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+	assert.Equal(t, 1, count)
+	_, hits, err := st.SearchMessages("renamedrepairneedle", 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, hits)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Zero(t, unresolved.Messages)
+}
+
 func TestImportMbox_InterruptedZipRepairAfterFailure(t *testing.T) {
 	st, dir := testutil.NewTestStore(t), t.TempDir()
 	message := email.NewMessage().From("a@example.com").To("b@example.com").Subject("zip repair").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment"))

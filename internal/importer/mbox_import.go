@@ -258,12 +258,12 @@ func ImportMbox(
 	type savingMarker struct{ id, kind string }
 	savingHere := make(map[string]savingMarker)
 	for _, item := range unresolvedBefore {
-		if strings.HasPrefix(item.SourceMessageID, itemPrefix) && strings.HasSuffix(item.SourceMessageID, "#saving") {
-			part := strings.TrimSuffix(strings.TrimPrefix(item.SourceMessageID, itemPrefix), "#saving")
-			seq, hash, ok := strings.Cut(part, "#")
-			_, seqErr := strconv.ParseInt(seq, 10, 64)
+		if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(item.SourceMessageID, "#saving") {
+			part := strings.TrimSuffix(item.SourceMessageID, "#saving")
+			index := strings.LastIndex(part, "#")
+			hash := part[index+1:]
 			decoded, hashErr := hex.DecodeString(hash)
-			if ok && seqErr == nil && hashErr == nil && len(decoded) == sha256.Size {
+			if index >= 0 && hashErr == nil && len(decoded) == sha256.Size {
 				savingHere[hash] = savingMarker{item.SourceMessageID, item.ErrorKind}
 			}
 		}
