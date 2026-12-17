@@ -22,10 +22,11 @@ type WorkerConfig struct {
 }
 
 type WorkerResult struct {
-	Attempted int64
-	Succeeded int64
-	Failed    int64
-	Skipped   int64
+	PageLimitReached bool
+	Attempted        int64
+	Succeeded        int64
+	Failed           int64
+	Skipped          int64
 
 	ProviderRequests int64
 	Published        int64

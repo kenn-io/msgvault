@@ -294,7 +294,7 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 		if err := env.googleCredentialError(); err != nil {
 			detection.visualUnavailable = "Google Application Default Credentials are unavailable"
 		}
-	} else {
+	} else if multimodal.Provider != "builtin" {
 		credentials, _ := providercredentials.Read(loaded.TokensDir())
 		credential, _, err := credentials.Resolve(providercredentials.VectorMultimodalID, multimodal.Endpoint, multimodal.APIKeyEnv, deps.lookupEnv)
 		if err != nil {
@@ -725,6 +725,8 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 func planVisualSearch(loaded *config.Config, detection setupDetection) setupLanePlan {
 	lane := setupLanePlan{Lane: laneVisualSearch, Label: "Visual attachment search", Provider: loaded.Vector.Multimodal.Provider, Model: loaded.Vector.Multimodal.Model}
 	switch {
+	case loaded.Vector.Multimodal.Provider == "builtin":
+		lane.Action, lane.Reason = planActionKeep, "runs on this computer"
 	case loaded.Vector.Multimodal.UsesKit():
 		switch {
 		case detection.visualUnavailable != "":

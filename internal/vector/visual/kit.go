@@ -24,6 +24,10 @@ type KitProvider struct {
 }
 
 func NewKitProvider(api, endpoint, model string, dimension int, key string, client *http.Client, fingerprint string) (*KitProvider, error) {
+	return newKitProvider(api, endpoint, model, dimension, key, client, fingerprint, 45*time.Second)
+}
+
+func newKitProvider(api, endpoint, model string, dimension int, key string, client *http.Client, fingerprint string, timeout time.Duration) (*KitProvider, error) {
 	roles := embedconfig.Roles{}
 	if strings.HasPrefix(model, "gemini-embedding-2") {
 		roles.QueryPrefix = vector.GeminiQueryPrefix
@@ -43,7 +47,7 @@ func NewKitProvider(api, endpoint, model string, dimension int, key string, clie
 	c, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: model, Dimensions: dimension, Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone, RequestDimensions: true}, Roles: roles,
 		Deployment: embedconfig.Deployment{API: embedconfig.API(api), BaseURL: endpoint, TrustPrivateNetwork: true},
-		Batch:      embedconfig.Batch{Items: 1}, Transport: embedconfig.Transport{Timeout: 45 * time.Second}, APIKey: key, HTTP: httpClient,
+		Batch:      embedconfig.Batch{Items: 1}, Transport: embedconfig.Transport{Timeout: timeout}, APIKey: key, HTTP: httpClient,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create visual embedding client: %w", err)

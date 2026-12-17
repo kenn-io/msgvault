@@ -1,0 +1,122 @@
+package visual
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/jpeg"
+	_ "image/png" // Register PNG decoding.
+	"net/http"
+	"sync"
+	"time"
+
+	"go.kenn.io/docbank/document/voyage"
+	"go.kenn.io/msgvault/internal/vector"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/webp" // Register WebP decoding.
+)
+
+// BuiltinProvider prepares still images for the local embedding server.
+type BuiltinProvider struct {
+	connect     func(context.Context) (string, error)
+	client      *http.Client
+	fingerprint string
+	mu          sync.Mutex
+	provider    *KitProvider
+}
+
+func NewBuiltinProvider(connect func(context.Context) (string, error), client *http.Client, fingerprint string) *BuiltinProvider {
+	return &BuiltinProvider{connect: connect, client: client, fingerprint: fingerprint}
+}
+func (p *BuiltinProvider) Connect(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.provider != nil {
+		return nil
+	}
+	endpoint, err := p.connect(ctx)
+	if err != nil {
+		return err
+	}
+	provider, err := newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)
+	if err != nil {
+		return err
+	}
+	p.provider = provider
+	return nil
+}
+func (p *BuiltinProvider) PolicyFingerprint() string { return p.fingerprint }
+func (p *BuiltinProvider) AuthorizedCapabilities() []string {
+	return []string{voyage.CapabilityImageJPEG, voyage.CapabilityImagePNG, voyage.CapabilityImageWebP}
+}
+func (p *BuiltinProvider) VisualPolicy() MediaPolicy {
+	return MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 64_000_000, IncludeImages: true, AuthorizedCapabilities: p.AuthorizedCapabilities()}
+}
+func builtinJPEG(input *MediaInput) (*MediaInput, error) {
+	img, _, err := image.Decode(bytes.NewReader(input.Bytes))
+	if err != nil {
+		return nil, fmt.Errorf("decode image: %w", err)
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if max(w, h) > 1024 {
+		scale := max(w, h)
+		w = max(1, w*1024/scale)
+		h = max(1, h*1024/scale)
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, dst, nil); err != nil {
+		return nil, fmt.Errorf("encode JPEG preview: %w", err)
+	}
+	out := *input
+	out.Bytes, out.MIMEType = data.Bytes(), "image/jpeg"
+	return &out, nil
+}
+func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInput) ([]EmbeddingResult, error) {
+	if err := p.Connect(ctx); err != nil {
+		return nil, err
+	}
+	copies := make([]DocumentInput, len(docs))
+	for i, doc := range docs {
+		copies[i] = doc
+		copies[i].Parts = append([]InputPart(nil), doc.Parts...)
+		media, err := builtinJPEG(doc.Parts[0].Media)
+		if err != nil {
+			return nil, err
+		}
+		copies[i].Parts[0].Media = media
+	}
+	result, err := p.provider.EmbedDocuments(ctx, copies)
+	if err != nil {
+		return nil, err
+	}
+	for i := range result {
+		result[i].Vector = append(result[i].Vector, make([]float32, 256)...)
+	}
+	return result, nil
+}
+func (p *BuiltinProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]float32, Usage, error) {
+	if err := p.Connect(ctx); err != nil {
+		return nil, Usage{}, err
+	}
+	if query.Image != nil {
+		media, err := builtinJPEG(query.Image)
+		if err != nil {
+			return nil, Usage{}, err
+		}
+		result, err := p.provider.EmbedDocuments(ctx, []DocumentInput{{Parts: []InputPart{{Media: media}}}})
+		if err != nil {
+			return nil, Usage{}, err
+		}
+		return append(result[0].Vector, make([]float32, 256)...), Usage{}, nil
+	}
+	query.Text = "search_query: " + query.Text
+	result, usage, err := p.provider.EmbedQuery(ctx, query)
+	if err != nil {
+		return nil, usage, err
+	}
+	return append(result, make([]float32, 256)...), usage, nil
+}

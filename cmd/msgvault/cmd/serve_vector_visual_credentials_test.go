@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -389,4 +391,108 @@ func TestKitVisualSetupReportsCredentials(t *testing.T) {
 	assert.Equal(t, laneStatePending, visualSearchLane(cfg, env).State)
 	env.googleADC = func() error { return nil }
 	assert.Equal(t, laneStateOn, visualSearchLane(cfg, env).State)
+}
+
+func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
+	var fail atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if fail.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var payload struct {
+			Inputs []struct {
+				Role string `json:"role"`
+				Text string `json:"text"`
+			} `json:"inputs"`
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) || !assert.Len(t, payload.Inputs, 1) {
+			return
+		}
+		if payload.Inputs[0].Role == "query" {
+			assert.Equal(t, "search_query: dog on the beach", payload.Inputs[0].Text)
+		}
+		vec := make([]float32, 768)
+		vec[0] = 1
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": vec}}}))
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, mainPath)
+	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	source, err := st.GetOrCreateSource("gmail", "visual@example.test")
+	require.NoError(t, err)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	opener := kitTestOpener{}
+	var ids []int64
+	for i := range 5 {
+		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
+		require.NoError(t, err)
+		ids = append(ids, id)
+		hash := fmt.Sprintf("%064x", i+1)
+		var buf bytes.Buffer
+		require.NoError(t, jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil))
+		opener[hash] = buf.Bytes()
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(buf.Len()), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Multimodal.Enabled = true
+	cfg.Vector.Multimodal.Provider = "builtin"
+	cfg.Vector.ApplyDefaults()
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	require.NoError(t, err)
+	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
+	require.True(t, ok)
+	fingerprint := runtime.Generation.Fingerprint
+	runtime.Reconciler, err = visual.NewReconciler(st, opener, visual.ReconcileConfig{
+		GenerationID: runtime.Generation.ID, ConsumerKey: "visual/" + fingerprint,
+		PageSize: 1, MaxScanPagesPerPass: 1, LeaseOwner: "visual/" + fingerprint, LeaseDuration: 6 * time.Minute,
+		MediaPolicy: builtin.VisualPolicy(), ContextPolicy: visual.ContextPolicy{ExcludeContext: true, InputVersion: fingerprint, EligibilityVersion: fingerprint},
+	})
+	require.NoError(t, err)
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	_, err = st.ActiveVisualGeneration(t.Context())
+	require.NoError(t, err)
+	search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
+	require.NoError(t, err)
+	response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, response.Results, 5)
+	found := make([]int64, 0, 5)
+	for _, result := range response.Results {
+		found = append(found, result.MessageID)
+	}
+	assert.ElementsMatch(t, ids, found)
+	for i := 5; i < 7; i++ {
+		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
+		require.NoError(t, err)
+		hash := fmt.Sprintf("%064x", i+1)
+		opener[hash] = opener[fmt.Sprintf("%064x", 1)]
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+	}
+	foreign, err := visual.NewReconciler(st, opener, visual.ReconcileConfig{
+		GenerationID: runtime.Generation.ID, ConsumerKey: "visual/" + fingerprint, PageSize: 10,
+		LeaseOwner: "other-worker", LeaseDuration: 6 * time.Minute, MediaPolicy: builtin.VisualPolicy(),
+		ContextPolicy: visual.ContextPolicy{ExcludeContext: true, InputVersion: fingerprint, EligibilityVersion: fingerprint},
+	})
+	require.NoError(t, err)
+	claimed, err := foreign.FullReconcile(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, claimed.Work)
+	before := requests.Load()
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	assert.Equal(t, before, requests.Load())
+	for _, item := range claimed.Work {
+		require.NoError(t, st.ReleaseVisualWork(t.Context(), item.Claim))
+	}
+	fail.Store(true)
+	err = runBuiltinVisualJob(t.Context(), runtime, builtin)
+	require.ErrorIs(t, err, visual.ErrProviderUnauthorized)
+	assert.Equal(t, before+1, requests.Load())
 }

@@ -339,7 +339,7 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 			return visual.WorkerResult{}, err
 		}
 		if stillNeedsFull {
-			return visual.WorkerResult{}, nil
+			return visual.WorkerResult{PageLimitReached: result.PageLimitReached && result.ActiveClaims == 0}, nil
 		}
 	}
 	result, err := vf.Reconciler.Replay(ctx)
@@ -348,6 +348,9 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 	}
 	if len(result.Work) > 0 {
 		return vf.Worker.Run(ctx, result.Work)
+	}
+	if result.PageLimitReached {
+		return visual.WorkerResult{PageLimitReached: result.ActiveClaims == 0}, nil
 	}
 	status, err := vf.Reconciler.Status(ctx, visual.ProviderUsage{}, false, false)
 	if err != nil {
@@ -429,6 +432,28 @@ func cleanupObsoleteVisualVectors(ctx context.Context, vf *visualFeatures) error
 	}
 }
 
+func runBuiltinVisualJob(ctx context.Context, vf *visualFeatures, builtin *visual.BuiltinProvider) error {
+	if err := builtin.Connect(ctx); err != nil {
+		return err
+	}
+	return runVisualOperation(ctx, vf, newOperationPassScope("scheduled:visual", operations.TriggerScheduled), func(ctx context.Context) (visual.WorkerResult, error) {
+		if err := vf.Archive.ConsentVisualGeneration(ctx, vf.Generation.ID, vf.PolicyFingerprint); err != nil {
+			return visual.WorkerResult{}, err
+		}
+		var total visual.WorkerResult
+		for {
+			result, err := runVisualOnce(ctx, vf)
+			total.Attempted += result.Attempted
+			total.Succeeded += result.Succeeded
+			total.Failed += result.Failed
+			total.Skipped += result.Skipped
+			if err != nil || result.Failed > 0 || (result.Published == 0 && !result.PageLimitReached) {
+				return total, err
+			}
+		}
+	})
+}
+
 func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *config.Config) error {
 	if cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -439,6 +464,9 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 			(generation.State != store.VisualGenerationBuilding && generation.State != store.VisualGenerationActive) {
 			return err
 		}
+		if builtin, ok := vf.Provider.(*visual.BuiltinProvider); ok {
+			return runBuiltinVisualJob(ctx, vf, builtin)
+		}
 		// Consent (bound to the manifest in force) gates every scheduled
 		// pass; before it is recorded the schedule is a silent no-op.
 		if consentErr := requireVisualConsent(ctx, vf); consentErr != nil {
@@ -447,8 +475,14 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 		return runVisualPass(ctx, vf,
 			newOperationPassScope("scheduled:visual", operations.TriggerScheduled))
 	}
-	if cfg.Vector.Multimodal.Schedule.RunAfterSync {
+	if cfg.Vector.Multimodal.Schedule.RunAfterSync || cfg.Vector.Multimodal.Provider == "builtin" {
 		sched.SetVisualPostSyncJob(runScheduled)
+	}
+	if cfg.Vector.Multimodal.Provider == "builtin" {
+		sched.StartVisualPostSync()
+		if !cfg.Vector.Multimodal.Schedule.RunAfterSync {
+			sched.SetVisualPostSyncJob(nil)
+		}
 	}
 	schedule := cfg.Vector.Multimodal.Schedule.Cron
 	if schedule == "" {

@@ -1299,6 +1299,17 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "enabled") && !metadata.IsDefined("vector", "multimodal", "provider") {
+		cfg.Vector.Multimodal.Enabled = true
+		cfg.Vector.Multimodal.Provider = "builtin"
+		if !metadata.IsDefined("vector", "multimodal", "schedule") {
+			cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
+			if !metadata.IsDefined("vector", "embed", "schedule") {
+				cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
+				cfg.Vector.Multimodal.Schedule.RunAfterSync = true
+			}
+		}
+	}
 	if metadata.IsDefined("server", "bind_addr") {
 		cfg.bindSource = path
 	}

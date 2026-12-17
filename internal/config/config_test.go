@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 func TestPersonMatchConfigLoadsWithoutCredentialValue(t *testing.T) {
@@ -2750,4 +2751,29 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	require.ErrorContains(t, err, "[microsoft.apps.missing]")
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
+}
+
+func TestBuiltinVisualDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, provider string
+		enabled                 bool
+	}{
+		{"default", "[vector]\nenabled=true\n", "builtin", true},
+		{"disabled", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=false\n", "voyage", false},
+		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false},
+		{"text off", "[vector]\nenabled=false\n", "voyage", false},
+		{"model pinned", "[vector]\nenabled=true\n[vector.multimodal]\nmodel='old'\n", "builtin", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content+"\n[vector.embeddings]\nendpoint='http://localhost:8080/v1'\nmodel='test'\ndimension=768\n"), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.provider, cfg.Vector.Multimodal.Provider)
+			assert.Equal(t, tc.enabled, cfg.Vector.Multimodal.Enabled)
+			if tc.provider == "builtin" {
+				assert.Equal(t, vector.BuiltinVisualModel, cfg.Vector.Multimodal.Model)
+			}
+		})
+	}
 }

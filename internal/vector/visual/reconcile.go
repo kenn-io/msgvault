@@ -47,15 +47,16 @@ type WorkItem struct {
 }
 
 type ReconcileResult struct {
-	SourceFence     int64
-	CandidateOwners int64
-	Claimed         int64
-	AlreadyCurrent  int64
-	ActiveClaims    int64
-	Terminal        int64
-	Retryable       int64
-	Tombstoned      int64
-	Work            []WorkItem
+	PageLimitReached bool
+	SourceFence      int64
+	CandidateOwners  int64
+	Claimed          int64
+	AlreadyCurrent   int64
+	ActiveClaims     int64
+	Terminal         int64
+	Retryable        int64
+	Tombstoned       int64
+	Work             []WorkItem
 }
 
 type Reconciler struct {
@@ -237,6 +238,7 @@ func (r *Reconciler) FullReconcile(ctx context.Context) (ReconcileResult, error)
 	pages := 0
 	for after := r.scanCursor; ; {
 		if pages >= maxPages {
+			result.PageLimitReached = true
 			// Bounded pass: resume from the cursor next time. Completion,
 			// tombstoning, and the fence advance only happen when the scan
 			// truly reaches the end.
@@ -309,6 +311,7 @@ func (r *Reconciler) Replay(ctx context.Context) (ReconcileResult, error) {
 	maxPages := r.maxScanPages()
 	for pages := 0; ; pages++ {
 		if pages >= maxPages {
+			result.PageLimitReached = true
 			// Bounded pass: the consumer cursor holds the frontier and the
 			// remaining journal lag keeps activation gated until a later
 			// pass drains it.

@@ -3096,12 +3096,14 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
+When search by meaning is enabled and neither `enabled` nor `provider` is set here, local photo search starts automatically. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP images on this computer. To switch to Voyage, set `provider = "voyage"` and configure its credentials and capability manifest.
+
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Turn on the visual lane. |
-| `provider` | `voyage` | `voyage`, `kit`, or `vertex`. |
+| `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
 | `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. |
 | `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit leaves it unset by default. |
 | `model` | `voyage-multimodal-3.5` | Voyage requires this model. |

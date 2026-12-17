@@ -434,6 +434,16 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
 		lane.Dimension = multimodal.Dimension
 	}
+	if multimodal.Provider == "builtin" {
+		if multimodal.Enabled {
+			lane.State = laneStateOn
+		} else {
+			lane.State = laneStateOff
+		}
+		lane.Reason = "runs on this computer"
+		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
+		return lane
+	}
 	if multimodal.Enabled {
 		lane.State = laneStateOn
 		lane.Schedule = embedScheduleSummary(multimodal.Schedule)

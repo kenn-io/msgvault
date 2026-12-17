@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,8 +17,10 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document/voyage"
+	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/kit/embedlocal"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -685,8 +688,9 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 }
 
 type visualRuntimeCredential struct {
-	APIKey     string
-	HTTPClient *http.Client
+	APIKey         string
+	HTTPClient     *http.Client
+	ConnectBuiltin func(context.Context) (string, error)
 }
 
 func newVisualRuntime(
@@ -782,7 +786,35 @@ func newVisualRuntime(
 		AuthorizedCapabilities() []string
 		PolicyFingerprint() string
 	}
-	if vecCfg.Multimodal.UsesKit() {
+	if vecCfg.Multimodal.Provider == "builtin" {
+		connect := func(ctx context.Context) (string, error) {
+			dir, err := localEmbeddingsDirFor(ctx, "nomic-embed-text")
+			if err != nil {
+				return "", err
+			}
+			installation, err := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: "nomic-embed-text", Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+			if err != nil {
+				return "", fmt.Errorf("install local visual server: %w", err)
+			}
+			command := exec.CommandContext(ctx, installation.Executable, "--data-dir", dir, "--resolve-model", "nomic-embed-multimodal-v1.5") //nolint:gosec // executable is installed by embedlocal
+			consolewindow.Hide(command)
+			out, err := command.Output()
+			if err != nil {
+				return "", fmt.Errorf("resolve local visual model: %w", err)
+			}
+			if strings.TrimSpace(string(out)) != vector.BuiltinVisualModel {
+				return "", errors.New("local visual model identity differs from configured model")
+			}
+			return localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: "nomic-embed-text", SkipOllama: true})
+		}
+		if credential.ConnectBuiltin != nil {
+			connect = credential.ConnectBuiltin
+		}
+		builtin := visual.NewBuiltinProvider(connect, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
+		mediaPolicy = builtin.VisualPolicy()
+		mediaPolicy.IncludeImages = vecCfg.Multimodal.ImagesEnabled()
+		provider = builtin
+	} else if vecCfg.Multimodal.UsesKit() {
 		if vecCfg.Multimodal.Provider == "vertex" && credential.HTTPClient == nil {
 			if httpClient, err = embedclient.GoogleHTTPClient(); err != nil {
 				return nil, fmt.Errorf("create Google embedding client: %w", err)
@@ -832,6 +864,10 @@ func newVisualRuntime(
 	}
 	buildScope := vecCfg.Multimodal.Scope.BuildScope()
 	scopeCheck := visualScopeCheck(mainStore, vecCfg.Multimodal.Scope.Accounts, buildScope.SourceIDs)
+	leaseDuration, providerTimeout := 2*time.Minute, 45*time.Second
+	if vecCfg.Multimodal.Provider == "builtin" {
+		leaseDuration, providerTimeout = 6*time.Minute, 5*time.Minute
+	}
 	reconciler, err := visual.NewReconciler(mainStore, opener, visual.ReconcileConfig{
 		GenerationID: generation.ID, ConsumerKey: consumerKey,
 		MessageTypes: buildScope.MessageTypes, SourceIDs: buildScope.SourceIDs,
@@ -840,7 +876,7 @@ func newVisualRuntime(
 		// OWNER cap (not just a message page size), so each scheduled pass is
 		// bounded by two paid owners and roughly 40 MiB of decoded media even
 		// when one message carries many standalone attachments.
-		PageSize: 2, LeaseOwner: consumerKey, LeaseDuration: 2 * time.Minute,
+		PageSize: 2, LeaseOwner: consumerKey, LeaseDuration: leaseDuration,
 		MediaPolicy: mediaPolicy,
 		ContextPolicy: visual.ContextPolicy{ExcludeContext: vecCfg.Multimodal.UsesKit(), MaxChars: vecCfg.Multimodal.MaxContextChars,
 			InputVersion: fingerprint, EligibilityVersion: fingerprint},
@@ -854,8 +890,8 @@ func newVisualRuntime(
 		maxBatch = 2
 	}
 	worker, err := visual.NewWorker(mainStore, provider, visualBackend, visual.WorkerConfig{
-		Dimension: vecCfg.Multimodal.Dimension, ProviderTimeout: 45 * time.Second,
-		LeaseDuration: 2 * time.Minute, MaxBatchItems: maxBatch,
+		Dimension: vecCfg.Multimodal.Dimension, ProviderTimeout: providerTimeout,
+		LeaseDuration: leaseDuration, MaxBatchItems: maxBatch,
 	})
 	if err != nil {
 		return nil, err

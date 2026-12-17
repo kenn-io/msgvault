@@ -669,6 +669,11 @@ func TestFullReconcilePassIsPageBounded(t *testing.T) {
 	needsFull, err := reconciler.NeedsFullReconcile(t.Context())
 	require.NoError(err)
 	assert.True(needsFull, "the baseline must stay open after a bounded pass")
+	publishReconciledWork(t, f, result.Work[0])
+	resumed, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	assert.True(resumed.PageLimitReached)
+	assert.Empty(resumed.Work)
 }
 
 func TestPersistentProviderRetryableDoesNotLoopTheBaseline(t *testing.T) {

@@ -424,7 +424,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	multimodal := runtimeConfig.Vector.Multimodal
 	runtimeConfig.Vector = nextConfig.Vector
-	runtimeConfig.Vector.Multimodal = multimodal
+	if live != nil {
+		runtimeConfig.Vector.Multimodal = multimodal
+	}
 	state := *c.state
 	state.cfg = &runtimeConfig
 	nextCtx := withInvocation(runtimeCtx, &state)
