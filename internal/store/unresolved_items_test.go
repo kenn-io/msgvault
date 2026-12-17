@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -335,16 +336,38 @@ func TestSummarizeUnresolvedCountsPstMessageOncePerCause(t *testing.T) {
 }
 
 func TestSummarizeUnresolvedCountsPendingPstSaveAsItsMessage(t *testing.T) {
-	f := storetest.New(t)
-	run, err := f.Store.StartSync(f.Source.ID, "import-pst")
-	require.NoError(t, err)
-	for _, id := range []string{"pst-a-1", "pst-a-1#saving"} {
-		require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: "error", ErrorKind: "pst_attachment", ErrorMessage: `a.pst › "Pics" in Inbox`}))
+	hash := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name, importer, example string
+		items                   []store.SyncRunItem
+		groups                  []store.UnresolvedItemGroup
+	}{
+		{"pst", "import-pst", `a.pst › "Pics" in Inbox`, []store.SyncRunItem{
+			{SourceMessageID: "pst-a-1", ErrorKind: "pst_attachment"},
+			{SourceMessageID: "pst-a-1#saving", ErrorKind: "pst_attachment"},
+		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}}}},
+		{"mbox failure and marker", "import-mbox", "mail#old.mbox, message 1", []store.SyncRunItem{
+			{SourceMessageID: "mbox:/mail#old.mbox#1", ErrorKind: "mbox_attachment"},
+			{SourceMessageID: "mbox:/mail#old.mbox#1#" + hash + "#saving", ErrorKind: "mbox_ingest"},
+		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{"mail#old.mbox, message 1"}}}},
+		{"mbox marker alone", "import-mbox", "mail.mbox, message 1", []store.SyncRunItem{
+			{SourceMessageID: "mbox:/mail.mbox#1#" + hash + "#saving", ErrorKind: "mbox_ingest"},
+		}, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseSave, Count: 1, Examples: []string{"mail.mbox, message 1"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			run, err := f.Store.StartSync(f.Source.ID, tc.importer)
+			require.NoError(t, err)
+			for _, item := range tc.items {
+				item.SyncRunID, item.Phase, item.Status, item.ErrorMessage = run, "ingest", "error", tc.example
+				require.NoError(t, f.Store.RecordSyncRunItemContext(t.Context(), item))
+			}
+			summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.groups, summary.Groups)
+			assert.Equal(t, int64(1), summary.Messages)
+		})
 	}
-	summary, err := f.Store.SummarizeUnresolved(t.Context(), f.Source.ID)
-	require.NoError(t, err)
-	assert.Equal(t, []store.UnresolvedItemGroup{{Cause: store.UnresolvedCauseAttachments, Count: 1, Examples: []string{`a.pst › "Pics" in Inbox`}}}, summary.Groups)
-	assert.Equal(t, int64(1), summary.Messages)
 }
 
 func TestSummarizeUnresolvedNotesImportAttachmentNeeds(t *testing.T) {
