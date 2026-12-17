@@ -30,7 +30,7 @@ func withCooldown(tokensDir string, userID int64, now func() time.Time, fn func(
 	if flood, ok := errors.AsType[*FloodWaitError](err); ok {
 		until := now().Add(min(flood.Wait, maxCooldown)).UTC()
 		if saveErr := os.WriteFile(path, []byte(until.Format(time.RFC3339Nano)), 0o600); saveErr != nil {
-			err = errors.Join(err, &cooldownSaveError{err: saveErr})
+			err = errors.Join(err, &cooldownSaveError{err: storageError(saveErr)})
 		}
 	}
 	return err

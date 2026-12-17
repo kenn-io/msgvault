@@ -27,29 +27,35 @@ func newSyncTelegramCmd() *cobra.Command {
 }
 
 func newSyncTelegramCmdWithDeps(syncAccount telegramAccountSyncer) *cobra.Command {
-	var account, afterFlag string
-	var limit int
+	var afterFlag string
+	var flags telegramSyncFlags
 	cmd := &cobra.Command{
 		Use:   "sync-telegram",
-		Short: "Sync text messages from Telegram accounts added with add-telegram",
-		Long: `Download new text messages from Telegram accounts added with add-telegram.
+		Short: "Sync messages from Telegram accounts added with add-telegram",
+		Long: `Download new messages from Telegram accounts added with add-telegram.
 
 The first sync of a chat reads its whole history, or the messages after
 --after. Later syncs read only messages newer than the last stored one.
 [telegram] chats, exclude_chats, and channels in config.toml select the chats;
 list-telegram-chats shows their keys.
 
+With [telegram] media = true, the sync also downloads the media of new
+messages, up to max_media_mb. Media of messages stored earlier is not
+downloaded.
+
 Examples:
   msgvault sync-telegram
   msgvault sync-telegram --after 2026-11-01
-  msgvault sync-telegram --account user123456 --limit 1000`,
+  msgvault sync-telegram --account user123456 --limit 1000
+  msgvault sync-telegram --no-media`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			after, err := parseTelegramAfter(afterFlag)
+			var err error
+			flags.after, err = parseTelegramAfter(afterFlag)
 			if err != nil {
 				return usageErr(cmd, err)
 			}
-			if limit < 0 {
+			if flags.limit < 0 {
 				return usageErr(cmd, errors.New("--limit must be non-negative"))
 			}
 			if !isDaemonCLISubprocess() {
@@ -66,7 +72,7 @@ Examples:
 			defer cleanup()
 			ctx, stop := withInterruptCancel(cmd, "\nInterrupted. Saving Telegram checkpoint...")
 			defer stop()
-			paused, err := runTelegramSync(ctx, s, state.cfg, account, after, limit, cmd.OutOrStdout(), syncAccount)
+			paused, err := runTelegramSync(ctx, s, state.cfg, flags, cmd.OutOrStdout(), syncAccount)
 			cacheErr := rebuildCacheAfterManualSync(state.cfg.DatabaseDSN(), state)
 			if joined := errors.Join(err, cacheErr); joined != nil {
 				return joined
@@ -78,13 +84,22 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&account, "account", "", "sync only this Telegram account (user<id>)")
+	cmd.Flags().StringVar(&flags.account, "account", "", "sync only this Telegram account (user<id>)")
 	cmd.Flags().StringVar(&afterFlag, "after", "", "for chats with no stored messages, start after this time (YYYY-MM-DD or RFC3339)")
-	cmd.Flags().IntVar(&limit, "limit", 0, "store at most this many new messages per account, then pause (0 = no limit)")
+	cmd.Flags().IntVar(&flags.limit, "limit", 0, "store at most this many new messages per account, then pause (0 = no limit)")
+	cmd.Flags().BoolVar(&flags.noMedia, "no-media", false, "do not download media of the new messages in this run")
 	return addManualSyncCacheFlags(cmd)
 }
 
-func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, account string, after time.Time, limit int, out io.Writer, syncAccount telegramAccountSyncer) (bool, error) {
+type telegramSyncFlags struct {
+	account string
+	after   time.Time
+	limit   int
+	noMedia bool
+}
+
+func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, flags telegramSyncFlags, out io.Writer, syncAccount telegramAccountSyncer) (bool, error) {
+	account := flags.account
 	sources, err := s.ListSourcesContext(ctx, telegramsync.SourceType)
 	if err != nil {
 		return false, fmt.Errorf("list Telegram sources: %w", err)
@@ -97,7 +112,8 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 	}
 	opts := telegramsync.SyncOptions{
 		Chats: cfg.Telegram.Chats, ExcludeChats: cfg.Telegram.ExcludeChats, Channels: cfg.Telegram.Channels,
-		After: after, Limit: limit,
+		After: flags.after, Limit: flags.limit,
+		NoMedia: flags.noMedia, AttachmentsDir: cfg.AttachmentsDir(), MediaPolicy: cfg.Telegram.MediaPolicy(),
 		Progress: func(line string) { _, _ = fmt.Fprintln(out, "  "+textutil.SanitizeTerminal(line)) },
 	}
 	found := false
@@ -119,14 +135,24 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 		summary, err := syncAccount(ctx, cfg.TokensDir(), userID, s, source.ID, opts)
 		_ = recordSyncAttempt(ctx, telegramsync.SourceType, source.Identifier, err)
 		if summary != nil && (err == nil || summary.Chats > 0 || summary.MessagesAdded > 0 || summary.Paused != nil || summary.LimitReached || len(summary.NoAccess) > 0) {
-			_, _ = fmt.Fprintf(out, "%s: %d %s, %d new %s\n", textutil.SanitizeTerminal(telegramAccountLabel(source)),
+			_, _ = fmt.Fprintf(out, "%s: %d %s, %d new %s", textutil.SanitizeTerminal(telegramAccountLabel(source)),
 				summary.Chats, plural(int64(summary.Chats), "chat", "chats"),
 				summary.MessagesAdded, plural(summary.MessagesAdded, "message", "messages"))
-			resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(account, after, limit))
+			if summary.MediaDownloaded > 0 {
+				_, _ = fmt.Fprintf(out, ", %d media %s", summary.MediaDownloaded, plural(summary.MediaDownloaded, "file", "files"))
+			}
+			_, _ = fmt.Fprintln(out)
+			if summary.MediaFailed > 0 {
+				_, _ = fmt.Fprintf(out, "%d media %s failed to download.\n", summary.MediaFailed, plural(summary.MediaFailed, "file", "files"))
+			}
+			resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(flags))
 			switch {
 			case summary.Paused != nil:
 				anyPaused = true
 				_, _ = fmt.Fprintf(out, "Paused: %v. %s\n", summary.Paused, resume)
+				if cfg.Telegram.MediaEnabled() && !flags.noMedia {
+					_, _ = fmt.Fprintln(out, "Media of the stopped page is not downloaded.")
+				}
 			case summary.LimitReached:
 				anyPaused = true
 				_, _ = fmt.Fprintf(out, "Paused at --limit. %s\n", resume)
@@ -137,6 +163,9 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", source.Identifier, err))
+			if errors.Is(err, telegramsync.ErrLocalStorage) {
+				break
+			}
 		}
 	}
 	if account != "" && !found {
@@ -153,7 +182,7 @@ func runConfiguredTelegramSync(ctx context.Context, s *store.Store, syncAccount 
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	paused, syncErr := runTelegramSync(ctx, s, state.cfg, "", time.Time{}, 0, io.Discard, syncAccount)
+	paused, syncErr := runTelegramSync(ctx, s, state.cfg, telegramSyncFlags{}, io.Discard, syncAccount)
 	// A failed or paused run can still have committed pages; refresh after
 	// every run and keep the refresh when the job is canceled.
 	cacheErr := rebuildTelegramCacheAfterScheduledSync(context.WithoutCancel(ctx), telegramsync.SourceType)
@@ -194,16 +223,19 @@ func parseTelegramAfter(value string) (time.Time, error) {
 	return parsed, nil
 }
 
-func telegramResumeCommand(account string, after time.Time, limit int) string {
+func telegramResumeCommand(flags telegramSyncFlags) string {
 	parts := []string{"msgvault sync-telegram"}
-	if account != "" {
-		parts = append(parts, "--account "+account)
+	if flags.account != "" {
+		parts = append(parts, "--account "+flags.account)
 	}
-	if !after.IsZero() {
-		parts = append(parts, "--after "+formatTelegramAfter(after))
+	if !flags.after.IsZero() {
+		parts = append(parts, "--after "+formatTelegramAfter(flags.after))
 	}
-	if limit > 0 {
-		parts = append(parts, fmt.Sprintf("--limit %d", limit))
+	if flags.limit > 0 {
+		parts = append(parts, fmt.Sprintf("--limit %d", flags.limit))
+	}
+	if flags.noMedia {
+		parts = append(parts, "--no-media")
 	}
 	return strings.Join(parts, " ")
 }

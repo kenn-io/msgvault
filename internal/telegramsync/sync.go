@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
 )
@@ -53,15 +54,22 @@ type SyncOptions struct {
 	Limit        int
 	PageSize     int
 	Progress     func(string)
+	// NoMedia leaves media slots pending.
+	NoMedia        bool
+	AttachmentsDir string
+	MediaPolicy    attachmentpolicy.Policy
 }
 
 type SyncSummary struct {
 	Chats         int
 	MessagesAdded int64
-	LimitReached  bool
-	Paused        *FloodWaitError
-	NoAccess      []string
-	Failures      []string
+	// MediaDownloaded and MediaFailed count media files of this run.
+	MediaDownloaded int64
+	MediaFailed     int64
+	LimitReached    bool
+	Paused          *FloodWaitError
+	NoAccess        []string
+	Failures        []string
 }
 
 func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions) (summary *SyncSummary, retErr error) {
@@ -76,7 +84,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	}
 	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
 	if err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
 	scoped := st.ScopedToSync(sourceID, syncID)
 	checkpoint := func() (*store.Checkpoint, error) { return stateCheckpoint(state, summary) }
@@ -92,18 +100,22 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			if len(summary.Failures) > 0 {
 				retErr = errors.Join(retErr, fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; ")))
 			}
-			retErr = errors.Join(retErr, scoped.InterruptSyncWithCheckpoint(ctx, syncID, retErr, cp))
+			retErr = errors.Join(retErr, storageError(scoped.InterruptSyncWithCheckpoint(ctx, syncID, retErr, cp)))
 		case len(summary.Failures) > 0:
 			chatErr := fmt.Errorf("sync Telegram chats: %s", strings.Join(summary.Failures, "; "))
 			retErr = errors.Join(
 				chatErr,
-				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
-				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
+				storageError(scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp)),
+				storageError(scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; "))),
 			)
 		case summary.LimitReached || summary.Paused != nil:
-			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
+			retErr = storageError(scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp))
 		default:
-			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
+			if retErr = storageError(scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp)); retErr != nil {
+				retErr = errors.Join(retErr, scoped.FailSyncContext(cleanup, syncID, retErr.Error()))
+			} else {
+				retErr = storageError(scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken))
+			}
 		}
 	}()
 	self, err := selfUser(ctx, api)
@@ -127,12 +139,13 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	selected := selectDialogs(all, opts.Chats, opts.ExcludeChats, opts.Channels)
 	writer, err := telegram.NewWriter(ctx, scoped, sourceID, ownerKey, personName(self))
 	if err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
+	media := newMediaFetcher(api, scoped, sourceID, opts, summary)
 	owner := peerUsernames{}
 	owner.addUser(self)
 	if err := owner.record(ctx, scoped, sourceID); err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
 
 	for i, dialog := range selected {
@@ -145,22 +158,24 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			}
 		}
 		before := summary.MessagesAdded
-		err := syncChat(ctx, api, scoped, sourceID, writer, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
+		err := syncChat(ctx, api, scoped, sourceID, writer, media, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
 			cp, err := checkpoint()
 			if err != nil {
 				return err
 			}
 			// A stored page must keep its cursor even if the run stops now.
-			return scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp)
+			return storageError(scoped.UpdateSyncCheckpointContext(context.WithoutCancel(ctx), syncID, cp))
 		})
 		if err == nil && dialog.usernameKnown {
-			err = telegram.RecordUsername(ctx, scoped, sourceID, dialog.Key, dialog.Username)
+			err = storageError(telegram.RecordUsername(ctx, scoped, sourceID, dialog.Key, dialog.Username))
 		}
 		switch {
 		case paused(summary, err):
-			return summary, nil
-		case err != nil && (ctx.Err() != nil || IsSessionRevoked(err)):
+			return summary, storageError(writer.Finish(ctx))
+		case err != nil && ctx.Err() != nil:
 			return summary, err
+		case IsSessionRevoked(err) || errors.Is(err, ErrLocalStorage):
+			return summary, errors.Join(err, storageError(writer.Finish(ctx)))
 		case isNoAccess(err):
 			summary.NoAccess = append(summary.NoAccess, dialog.Key)
 			progress("no access, skipped")
@@ -176,7 +191,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		}
 	}
 	if err := writer.Finish(ctx); err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
 	return summary, nil
 }
@@ -205,7 +220,7 @@ func stateCheckpoint(state syncState, summary *SyncSummary) (*store.Checkpoint, 
 	if err != nil {
 		return nil, err
 	}
-	return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures))}, nil
+	return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures)) + summary.MediaFailed}, nil
 }
 
 func SyncAccount(ctx context.Context, tokensDir string, userID int64, appVersion string, st *store.Store, sourceID int64, opts SyncOptions) (*SyncSummary, error) {
@@ -252,9 +267,9 @@ func recordPause(ctx context.Context, st *store.Store, sourceID int64, pause *Fl
 	}
 	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
 	if err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
-	return summary, st.ScopedToSync(sourceID, syncID).PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp)
+	return summary, storageError(st.ScopedToSync(sourceID, syncID).PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp))
 }
 
 func chatLabel(d Dialog) string {
@@ -310,7 +325,7 @@ func selfUser(ctx context.Context, api *tg.Client) (*tg.User, error) {
 	return nil, errors.New("telegram did not return the signed-in user")
 }
 
-func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, writer *telegram.Writer, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
+func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, writer *telegram.Writer, media *mediaFetcher, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
 	if high := state.Peers[dialog.Key]; high > 0 && dialog.top > 0 && dialog.top <= high {
 		return nil
 	}
@@ -341,6 +356,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		}
 		n := newNames(page.GetUsers(), page.GetChats())
 		var messages []telegram.Message
+		var withMedia []mediaItem
 		next := high
 		for _, raw := range page.GetMessages() {
 			if raw.GetID() <= high {
@@ -359,6 +375,9 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 				return err
 			}
 			messages = append(messages, mapped)
+			if mapped.PendingMedia != nil && media.wants(mapped.PendingMedia) {
+				withMedia = append(withMedia, mediaItem{msg: msg, pm: mapped.PendingMedia})
+			}
 		}
 		if next == high {
 			if high == 0 && !opts.After.IsZero() && dialog.top > 0 {
@@ -376,7 +395,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		writeRes, err := writer.WriteChat(ctx, chat, remaining)
 		summary.MessagesAdded += writeRes.Added
 		if err != nil {
-			return err
+			return storageError(err)
 		}
 		// The page's usernames are stored before its cursor moves, because a
 		// resumed run skips the page.
@@ -385,7 +404,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 			pageUsers.addUser(u)
 		}
 		if err := pageUsers.record(ctx, st, sourceID); err != nil {
-			return err
+			return storageError(err)
 		}
 		if writeRes.LimitReached {
 			next = max(high, int(writeRes.LastMessageID))
@@ -395,6 +414,9 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		}
 		state.Peers[dialog.Key] = next
 		if err := saveCursor(); err != nil {
+			return err
+		}
+		if err := media.page(ctx, dialog.Key, withMedia, writeRes.Inserted); err != nil {
 			return err
 		}
 		if summary.LimitReached {

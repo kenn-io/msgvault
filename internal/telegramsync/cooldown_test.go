@@ -121,6 +121,7 @@ func TestSyncAccountReportsCooldownSaveFailure(t *testing.T) {
 
 	_, err := syncAccount(t.Context(), session, st, sourceID, SyncOptions{})
 	require.ErrorContains(t, err, "save Telegram cooldown")
+	require.ErrorIs(t, err, ErrLocalStorage)
 }
 
 func TestSyncAccountReportsCooldownSaveFailureBeforeSync(t *testing.T) {
@@ -132,8 +133,28 @@ func TestSyncAccountReportsCooldownSaveFailureBeforeSync(t *testing.T) {
 
 	summary, err := syncAccount(t.Context(), session, st, sourceID, SyncOptions{})
 	require.ErrorContains(t, err, "save Telegram cooldown")
+	require.ErrorIs(t, err, ErrLocalStorage)
 	require.NotNil(t, summary.Paused)
 	run, err := st.GetLatestSyncContext(t.Context(), sourceID, 0)
 	require.NoError(t, err)
 	assert.Equal(t, store.SyncStatusPaused, run.Status)
+}
+
+func TestSyncAccountStopsWhenPausedRunCannotBeStored(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	if st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_sync_run() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_sync_run BEFORE INSERT ON sync_runs FOR EACH ROW EXECUTE FUNCTION fail_sync_run()`)
+		require.NoError(t, err)
+	} else {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_sync_run BEFORE INSERT ON sync_runs BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+		require.NoError(t, err)
+	}
+	session := func(func(context.Context, *tg.Client) error) error {
+		return &FloodWaitError{Wait: 10 * time.Minute}
+	}
+
+	_, err := syncAccount(t.Context(), session, st, sourceID, SyncOptions{})
+	require.ErrorIs(t, err, ErrLocalStorage)
 }

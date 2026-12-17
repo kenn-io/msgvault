@@ -112,7 +112,10 @@ export const SOURCE_SETTING_PREFIX: Readonly<Record<string, string>> = {
   inline: 'inline',
   discord: 'discord',
   teams: 'teams',
+  telegram_sync: 'telegram',
 };
+
+export const SOURCE_SETTINGS_WITHOUT_OVERRIDES: ReadonlySet<string> = new Set(['telegram_sync']);
 
 
 const SYNC_UNAVAILABLE: Readonly<Record<string, string>> = {

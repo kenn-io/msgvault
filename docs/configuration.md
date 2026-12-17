@@ -1822,6 +1822,8 @@ schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
 channels = false    # with empty chats, also sync broadcast channels
+media = false       # true downloads photos, files, and voice notes
+max_media_mb = 8    # largest file to download, in MiB
 ```
 
 | Key | Default | Description |
@@ -1831,6 +1833,8 @@ channels = false    # with empty chats, also sync broadcast channels
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
+| `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
+| `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
 Telegram** in the Web UI edits the same keys and lists the chats to choose.
