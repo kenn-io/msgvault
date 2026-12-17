@@ -6562,7 +6562,7 @@ The wizard also saves the remote URL and API key in the `remote` config block so
 Configure optional search and people features based on your available API keys.
 The command checks `VOYAGE_API_KEY` and `OPENAI_API_KEY`. For each unset text
 feature, it picks Voyage contextual embeddings first, then OpenAI embeddings,
-then an available Ollama `nomic-embed-text` model, and finally the shared local
+then an available Ollama `granite-embedding:30m` model, and finally the shared local
 server. Hosted people inference requires an explicit `--provider` and `--model`;
 an OpenAI key alone does not select it. Without an OpenAI key or explicit
 provider choice, setup can offer the configured local Ollama chat model. Once

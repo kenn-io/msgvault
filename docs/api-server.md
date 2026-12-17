@@ -4254,7 +4254,7 @@ download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
-search. If Ollama already serves `nomic-embed-text`, setup reuses it;
+search. If Ollama already serves `granite-embedding:30m`, setup reuses it;
 otherwise, setup downloads the local model when needed, saves the
 message-search configuration, publishes it to the running daemon, and builds
 the message index. Poll `GET` for completion; setup continues after the HTTP
