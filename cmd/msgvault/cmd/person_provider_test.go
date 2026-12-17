@@ -841,8 +841,6 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	assert.True(t, active)
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--granite")
 	require.ErrorContains(t, err, "requires --semantic-embeddings")
-	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite", "--all")
-	require.ErrorContains(t, err, "cannot be combined with --all")
 	_, err = executePersonProviderCommand(t, deps, "revoke", "alpha", "--semantic-embeddings", "--granite")
 	require.ErrorContains(t, err, "named people provider cannot be combined")
 	_, err = executePersonProviderCommand(t, deps, "consent", "--granite")

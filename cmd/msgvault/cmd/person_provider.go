@@ -1213,21 +1213,13 @@ func personProviderGraniteDeps(deps personProviderCommandDeps) (personProviderCo
 		return deps, errors.New("semantic person embedding configuration is unavailable")
 	}
 	cfg := deps.vectorConfig()
-	if !cfg.Enabled || !cfg.People.Enabled {
-		return deps, vector.ErrSemanticPersonEmbeddingsDisabled
-	}
-	saved := cfg
-	if deps.savedVectorConfig != nil {
-		var err error
-		saved, err = deps.savedVectorConfig()
-		if err != nil {
-			return deps, err
-		}
+	saved, err := deps.savedVectorConfig()
+	if err != nil {
+		return deps, err
 	}
 	if !stockBuiltinNomic(saved.Embeddings) {
 		return deps, errors.New("--granite requires the standard built-in Nomic recipe")
 	}
-	var err error
 	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
 	if err != nil {
 		return deps, err
@@ -1250,9 +1242,6 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 		RunE: func(command *cobra.Command, args []string) error {
 			if granite && !semanticEmbeddings {
 				return errors.New("--granite requires --semantic-embeddings")
-			}
-			if granite && all {
-				return errors.New("--granite cannot be combined with --all")
 			}
 			deps := personProviderDepsForContext(command.Context(), deps)
 			if fingerprint != "" {
