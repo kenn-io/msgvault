@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1096,13 +1097,20 @@ func TestResolverV1RejectsMutatedFrozenV1Policy(t *testing.T) {
 		{name: "ordinary weight", mutate: func(policy *Policy) { policy.AuthorityWeights[AuthorityOrdinary]++ }},
 		{name: "aggregator weight", mutate: func(policy *Policy) { policy.AuthorityWeights[AuthorityAggregator]++ }},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			policy := DefaultPolicyV1()
-			test.mutate(&policy)
-			_, err := NewResolver(policy)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "frozen")
+	for _, version := range []struct {
+		name   string
+		policy func() Policy
+	}{{"v1", DefaultPolicyV1}, {"v2", DefaultPolicyV2}} {
+		t.Run(version.name, func(t *testing.T) {
+			for _, test := range tests {
+				t.Run(test.name, func(t *testing.T) {
+					policy := version.policy()
+					test.mutate(&policy)
+					_, err := NewResolver(policy)
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "frozen")
+				})
+			}
 		})
 	}
 
@@ -1276,9 +1284,11 @@ func TestResolverScoreMaximaMatchesMaximumClaim(t *testing.T) {
 	input.Claims = []ResolvedClaim{resolverTestClaim("max", "value", 1000, evidence...)}
 	resolution := resolverTestResolve(t, input)
 	decision := resolverTestDecision(t, resolution, "max", DecisionApplied)
-	maxima := ScoreMaxima(ResolverVersionV1)
-	require.NotNil(t, maxima)
-	assert.Equal(t, *maxima, decision.Score)
+	for _, version := range []string{ResolverVersionV1, ResolverVersionV2} {
+		maxima := ScoreMaxima(version)
+		require.NotNil(t, maxima)
+		assert.Equal(t, *maxima, decision.Score)
+	}
 	assert.Equal(t, 1550, decision.Score.Total)
 }
 
@@ -1293,5 +1303,91 @@ func TestDecisionOutcomeForWithoutProjection(t *testing.T) {
 		outcome, known := DecisionOutcomeFor(tc.facts)
 		require.True(t, known)
 		assert.Equal(t, tc.want, outcome)
+	}
+}
+
+func TestResolverV2GroupsEquivalentFreeText(t *testing.T) {
+	input := resolverTestInput(resolverTestSingleTarget())
+	input.Claims = []ResolvedClaim{
+		resolverTestClaim("first", "Lisbon", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+		resolverTestClaim("second", "lisbon", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+	}
+	v1 := resolverTestResolve(t, input)
+	resolverTestDecision(t, v1, "first", DecisionAmbiguousRetained)
+	resolverTestDecision(t, v1, "second", DecisionAmbiguousRetained)
+	assert.Empty(t, v1.Projections)
+	policy := DefaultPolicyV2()
+	resolver, err := NewResolver(policy)
+	require.NoError(t, err)
+	v2, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	decision := resolverTestDecision(t, v2, "first", DecisionApplied)
+	assert.Equal(t, 50, decision.Score.Corroboration)
+	require.Len(t, v2.Projections, 1)
+	assert.Equal(t, "first", v2.Projections[0].ClaimKey)
+}
+
+func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
+	target := resolverTestSingleTarget()
+	value := func(s string) NormalizedValue {
+		return NormalizedValue{JSON: json.RawMessage(strconv.Quote(s)), Fingerprint: s}
+	}
+	key := func(target TargetDescriptor, s string) string {
+		return DirectionKey(ResolverVersionV2, target, value(s))
+	}
+	for _, mutate := range []func(*TargetDescriptor){
+		func(t *TargetDescriptor) { t.Cardinality = CardinalityMulti },
+		func(t *TargetDescriptor) { t.ValueType = ValueInteger },
+		func(t *TargetDescriptor) { t.ValueType = ValueDate },
+		func(t *TargetDescriptor) { t.Kind = TargetEmployment },
+		func(t *TargetDescriptor) { t.Choices = []ChoiceDescriptor{{}} },
+	} {
+		other := target
+		mutate(&other)
+		assert.NotEqual(t, key(other, "Lisbon"), key(other, "lisbon"))
+	}
+	for _, relation := range []ClaimRelation{RelationSupport, RelationContradict} {
+		t.Run(string(relation), func(t *testing.T) {
+			input := resolverTestInput(target)
+			input.Current = []CurrentProjection{resolverTestCurrent("Lisbon", false, 42)}
+			input.Claims = []ResolvedClaim{resolverTestClaimWithRelation("claim", "LISBON .", relation, 1000, resolverTestEvidence("source", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0))}
+			resolver, err := NewResolver(DefaultPolicyV2())
+			require.NoError(t, err)
+			result, err := resolver.Resolve(input)
+			require.NoError(t, err)
+			resolverTestDecision(t, result, "claim", DecisionApplied)
+			if relation == RelationSupport {
+				assert.Empty(t, result.Projections)
+			} else {
+				require.Len(t, result.Projections, 1)
+				assert.Equal(t, ProjectionRetire, result.Projections[0].Operation)
+				assert.Equal(t, input.Current[0].Ref, *result.Projections[0].CurrentRef)
+			}
+		})
+	}
+}
+
+func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
+	target := resolverTestSingleTarget()
+	key := func(s string) string {
+		return DirectionKey(ResolverVersionV2, target, NormalizedValue{
+			JSON: json.RawMessage(strconv.Quote(s)), Fingerprint: s,
+		})
+	}
+	for _, pair := range [][2]string{
+		{"Café", "CAFE\u0301"},
+		{"Straße  Berlin .", "STRASSE Berlin"},
+		{"東京", "東京 。 ！ …"},
+		{"Lisbon", "lisbon .,;:!?"},
+		{"東京", "東京 ，、；：！？．"},
+		{"दिल्ली", "दिल्ली।"},
+		{"दिल्ली", "दिल्ली॥"},
+		{"القاهرة", "القاهرة؟"},
+		{"القاهرة", "القاهرة ، ؛ ۔"},
+	} {
+		assert.Equal(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
+	}
+	for _, pair := range [][2]string{{"Lisbon", "Porto"}, {".", "!"}, {"C", "C#"}, {"100", "100%"}, {"A", "A+"}, {"A", "A-"}} {
+		assert.NotEqual(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
 	}
 }

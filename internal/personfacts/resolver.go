@@ -11,9 +11,14 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 const ResolverVersionV1 = "person-fact-resolver-v1"
+const ResolverVersionV2 = "person-fact-resolver-v2"
 
 type resolverCandidate struct {
 	claim             ResolvedClaim
@@ -64,9 +69,42 @@ func DefaultPolicyV1() Policy {
 	}
 }
 
+// DefaultPolicyV2 groups equivalent single-valued free-text directions.
+func DefaultPolicyV2() Policy {
+	policy := DefaultPolicyV1()
+	policy.Version = ResolverVersionV2
+	return policy
+}
+
+// EligibleForTextGrouping identifies targets using the V2 text policy.
+func EligibleForTextGrouping(target TargetDescriptor) bool {
+	return target.Kind == TargetAttribute && target.Cardinality == CardinalitySingle &&
+		target.ValueType == ValueText && len(target.Choices) == 0
+}
+
+// DirectionKey identifies equivalent values for a frozen resolver policy.
+func DirectionKey(version string, target TargetDescriptor, value NormalizedValue) string {
+	if version != ResolverVersionV2 || !EligibleForTextGrouping(target) {
+		return value.Fingerprint
+	}
+	text, err := canonicalScalarString(value.JSON)
+	if err != nil {
+		return value.Fingerprint
+	}
+	text = norm.NFC.String(cases.Fold().String(norm.NFC.String(text)))
+	text = normalizeHumanText(text)
+	text = strings.TrimRightFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.Is(unicode.Terminal_Punctuation, r) || r == '…'
+	})
+	if text == "" {
+		return value.Fingerprint
+	}
+	return "text-fold\x00" + text
+}
+
 // ScoreMaxima returns the limits of a known frozen resolver policy.
 func ScoreMaxima(version string) *ScoreBreakdown {
-	if version != ResolverVersionV1 {
+	if version != ResolverVersionV1 && version != ResolverVersionV2 {
 		return nil
 	}
 	policy := DefaultPolicyV1()
@@ -164,7 +202,7 @@ func (r Resolver) Resolve(input ResolutionInput) (Resolution, error) {
 		}
 		decision.DecisionKey = decisionKey
 		resolution.Decisions = append(resolution.Decisions, decision)
-		resolution.Projections = append(resolution.Projections, candidates[index].projectionPlans(input)...)
+		resolution.Projections = append(resolution.Projections, candidates[index].projectionPlans(input, r.Policy.Version)...)
 	}
 	return resolution, nil
 }
@@ -332,7 +370,7 @@ func (r Resolver) resolveSingle(input ResolutionInput, candidates []resolverCand
 		}
 		return
 	}
-	directions := r.singleValueDirections(input.ResolvedAt, candidates)
+	directions := r.singleValueDirections(input, candidates)
 	directions = r.scopeSingleValueNegativeDirections(input, candidates, directions)
 	if len(directions) == 0 {
 		return
@@ -381,7 +419,7 @@ func (r Resolver) resolveSingle(input ResolutionInput, candidates []resolverCand
 		}
 		return
 	}
-	if len(activeCurrent) == 1 && directionChangesCurrent(winner, activeCurrent[0]) {
+	if len(activeCurrent) == 1 && directionChangesCurrent(winner, DirectionKey(r.Policy.Version, input.Target, activeCurrent[0].Normalized)) {
 		required := r.Policy.ApplyThreshold + r.Policy.ReplacementMargin + r.Policy.HysteresisMargin
 		if winner.score.Total < required {
 			setDirectionDecision(input.PersonID, candidates, winner,
@@ -414,7 +452,7 @@ func (r Resolver) scopeSingleValueNegativeDirections(
 ) []resolverDirection {
 	currentFingerprint := ""
 	if current := activeResolverCurrent(input); len(current) == 1 {
-		currentFingerprint = current[0].Normalized.Fingerprint
+		currentFingerprint = DirectionKey(r.Policy.Version, input.Target, current[0].Normalized)
 	}
 	byFingerprint := make(map[string][]resolverDirection)
 	for _, direction := range directions {
@@ -493,7 +531,7 @@ func (r Resolver) resolveAbsentSingleValueDirections(
 }
 
 func (r Resolver) singleValueDirections(
-	resolvedAt time.Time, candidates []resolverCandidate,
+	input ResolutionInput, candidates []resolverCandidate,
 ) []resolverDirection {
 	grouped := make(map[resolverDirectionKey][]int)
 	for index := range candidates {
@@ -502,15 +540,15 @@ func (r Resolver) singleValueDirections(
 		}
 		negative := candidates[index].claim.Claim.Relation != RelationSupport
 		key := resolverDirectionKey{
-			fingerprint: candidates[index].claim.Normalized.Fingerprint,
+			fingerprint: DirectionKey(r.Policy.Version, input.Target, *candidates[index].claim.Normalized),
 			negative:    negative,
 		}
 		grouped[key] = append(grouped[key], index)
 	}
 	directions := make([]resolverDirection, 0, len(grouped))
-	for _, indexes := range grouped {
+	for key, indexes := range grouped {
 		direction := resolverDirection{
-			fingerprint: candidates[indexes[0]].claim.Normalized.Fingerprint,
+			fingerprint: key.fingerprint,
 			negative:    candidates[indexes[0]].claim.Claim.Relation != RelationSupport,
 			indexes:     append([]int(nil), indexes...),
 		}
@@ -531,7 +569,7 @@ func (r Resolver) singleValueDirections(
 				candidates[index].claim.Claim.Confidence.ReportedScore)
 			evidence = append(evidence, candidates[index].supportedEvidence...)
 		}
-		direction.score = r.scoreEvidence(resolvedAt, reportedConfidence, evidence)
+		direction.score = r.scoreEvidence(input.ResolvedAt, reportedConfidence, evidence)
 		for _, index := range direction.indexes {
 			candidates[index].score = direction.score
 		}
@@ -540,11 +578,11 @@ func (r Resolver) singleValueDirections(
 	return directions
 }
 
-func directionChangesCurrent(direction resolverDirection, current CurrentProjection) bool {
+func directionChangesCurrent(direction resolverDirection, currentFingerprint string) bool {
 	if direction.negative {
-		return direction.fingerprint == current.Normalized.Fingerprint
+		return direction.fingerprint == currentFingerprint
 	}
-	return direction.fingerprint != current.Normalized.Fingerprint
+	return direction.fingerprint != currentFingerprint
 }
 
 func setWinningDirection(
@@ -592,7 +630,7 @@ func negativeDecisionReason(relation ClaimRelation) DecisionReason {
 
 func (r Resolver) resolveMulti(input ResolutionInput, candidates []resolverCandidate) {
 	byFingerprint := make(map[string][]resolverDirection)
-	for _, direction := range r.singleValueDirections(input.ResolvedAt, candidates) {
+	for _, direction := range r.singleValueDirections(input, candidates) {
 		byFingerprint[direction.fingerprint] = append(byFingerprint[direction.fingerprint], direction)
 	}
 	for _, directions := range byFingerprint {
@@ -651,7 +689,7 @@ func setMultiDirectionDecision(
 	}
 }
 
-func (c resolverCandidate) projectionPlans(input ResolutionInput) []ProjectionPlan {
+func (c resolverCandidate) projectionPlans(input ResolutionInput, version string) []ProjectionPlan {
 	if c.decision.Action != DecisionApplied {
 		return nil
 	}
@@ -660,9 +698,10 @@ func (c resolverCandidate) projectionPlans(input ResolutionInput) []ProjectionPl
 		activeFrom = *c.claim.Claim.ValidFrom
 	}
 	current := activeResolverCurrent(input)
+	claimKey := DirectionKey(version, input.Target, *c.claim.Normalized)
 	if c.claim.Claim.Relation == RelationSupport {
 		for _, item := range current {
-			if item.Normalized.Fingerprint == c.claim.Normalized.Fingerprint {
+			if DirectionKey(version, input.Target, item.Normalized) == claimKey {
 				return nil
 			}
 		}
@@ -677,7 +716,7 @@ func (c resolverCandidate) projectionPlans(input ResolutionInput) []ProjectionPl
 		return []ProjectionPlan{plan}
 	}
 	for _, item := range current {
-		if item.Normalized.Fingerprint == c.claim.Normalized.Fingerprint {
+		if DirectionKey(version, input.Target, item.Normalized) == claimKey {
 			ref := item.Ref
 			return []ProjectionPlan{{
 				Operation: ProjectionRetire, Target: resolverTargetRef(input.Target),
@@ -886,6 +925,9 @@ func validateResolverPolicy(policy Policy) error {
 	}
 	if policy.Version == ResolverVersionV1 && !sameResolverPolicy(policy, DefaultPolicyV1()) {
 		return errors.New("resolver-v1 policy must match its frozen definition")
+	}
+	if policy.Version == ResolverVersionV2 && !sameResolverPolicy(policy, DefaultPolicyV2()) {
+		return errors.New("resolver-v2 policy must match its frozen definition")
 	}
 	return nil
 }
