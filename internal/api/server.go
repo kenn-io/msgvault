@@ -256,12 +256,19 @@ type analyticsEngineState struct {
 	engine                        query.Engine
 	mode                          string
 	analyticsInitializationActive bool
+	// provisional marks a cache installed before the archive-wide freshness
+	// check, which may still list changes made while the daemon was stopped.
+	provisional bool
 }
 
 type analyticsEngineContextKey struct{}
 
 // Server represents the HTTP API server.
 type Server struct {
+	cliRuns struct {
+		mu sync.Mutex
+		m  map[string]context.CancelFunc
+	}
 	nativeMCP nativeMCPHandlers
 
 	// statsSnapshots bounds /stats latency under load (see snapshotCache).
@@ -455,6 +462,7 @@ type Server struct {
 	messageRecordings        *MessageRecordingReader
 	docbankAttachments       *DocbankAttachmentReader
 	mcpEvents                *mcpevents.Service
+	analyticsRefreshPending  func() bool
 	syncAlerts               func() syncalert.Snapshot
 	onSourceLifecycleChanged func()
 	// remoteImages is the SSRF-hardened fetcher behind
@@ -639,6 +647,10 @@ type ServerOptions struct {
 	// the first request cannot mistake active initialization for a terminal
 	// SQL fallback.
 	AnalyticsInitializationActive bool
+	// AnalyticsRefreshPending reports that a cache rebuild is running or
+	// scheduled, so results served from the current cache may be replaced.
+	// Nil means none is ever scheduled.
+	AnalyticsRefreshPending func() bool
 	// SPAHandler overrides the embedded browser application handler. Nil uses
 	// internal/web.Handler and is the production default. Tests may inject a
 	// handler built over an in-memory filesystem.
@@ -766,6 +778,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,
+		analyticsRefreshPending:  opts.AnalyticsRefreshPending,
 	}
 	s.analyticsState.Store(&analyticsEngineState{
 		engine: opts.Engine, mode: opts.AnalyticsMode,
@@ -876,6 +889,9 @@ func (s *Server) setupRouter() http.Handler {
 	h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.archiveUpgradePending() {
 			w.Header().Set(archiveUpgradeHeaderName, "pending")
+		}
+		if s.AnalyticsInitializationActive() || (s.analyticsRefreshPending != nil && s.analyticsRefreshPending()) {
+			w.Header().Set(analyticsRefreshHeaderName, "pending")
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -1099,6 +1115,7 @@ func (s *Server) analyticsEngineMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state := s.analyticsState.Load()
 		ctx := context.WithValue(r.Context(), analyticsEngineContextKey{}, state)
+		s.stampAnalyticsEngine(ctx, w)
 		if r.Header.Get(apiprotocol.AgentTokenHeader) != "" {
 			boundary := &readResponseWriter{ResponseWriter: w}
 			ctx = context.WithValue(ctx, readResponseKey{}, boundary)
@@ -1106,6 +1123,16 @@ func (s *Server) analyticsEngineMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// stampAnalyticsEngine names the engine serving the request, as /health reports
+// it for the same caller. A view served now can be replaced once the engine
+// changes, so clients compare against this rather than the engine they see at
+// their next health check.
+func (s *Server) stampAnalyticsEngine(ctx context.Context, w http.ResponseWriter) {
+	if mode := s.healthAnalyticsMode(ctx); mode != "" {
+		w.Header().Set(analyticsEngineHeaderName, mode)
+	}
 }
 
 func (s *Server) analyticsStateForContext(ctx context.Context) *analyticsEngineState {
@@ -1139,6 +1166,11 @@ func (s *Server) analyticsModeForContext(ctx context.Context) string {
 
 func (s *Server) analyticsInitializingForContext(ctx context.Context) bool {
 	return s.analyticsModeForContext(ctx) == AnalyticsModeInitializing
+}
+
+func (s *Server) analyticsProvisionalForContext(ctx context.Context) bool {
+	state := s.analyticsStateForContext(ctx)
+	return state != nil && state.provisional
 }
 
 func (s *Server) analyticsCacheInitializingForContext(ctx context.Context) bool {
@@ -1178,9 +1210,20 @@ func (s *Server) AnalyticsMode() string {
 // daemon-owned engines remain live until HTTP shutdown and background workers
 // have stopped.
 func (s *Server) SetAnalyticsEngine(engine query.Engine, mode string) {
+	s.setAnalyticsEngine(engine, mode, false)
+}
+
+// SetProvisionalAnalyticsEngine installs a cache engine whose freshness check
+// has not finished. Lists may read it, but destructive selections wait for
+// SetAnalyticsEngine to replace it.
+func (s *Server) SetProvisionalAnalyticsEngine(engine query.Engine, mode string) {
+	s.setAnalyticsEngine(engine, mode, true)
+}
+
+func (s *Server) setAnalyticsEngine(engine query.Engine, mode string, provisional bool) {
 	for {
 		current := s.currentAnalyticsState()
-		next := &analyticsEngineState{engine: engine, mode: mode}
+		next := &analyticsEngineState{engine: engine, mode: mode, provisional: provisional}
 		if current != nil {
 			next.analyticsInitializationActive = current.analyticsInitializationActive
 		}
@@ -1201,6 +1244,7 @@ func (s *Server) SetAnalyticsInitializationActive(active bool) {
 		if current != nil {
 			next.engine = current.engine
 			next.mode = current.mode
+			next.provisional = current.provisional
 		}
 		if s.analyticsState.CompareAndSwap(current, next) {
 			return

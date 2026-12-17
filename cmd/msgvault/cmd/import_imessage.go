@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -377,7 +378,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
 		}
-		if retErr != nil && !attachmentImportOnly(retErr) {
+		if retErr != nil && !importer.OnlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
 			if summary != nil {
 				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
 			} else {
@@ -415,22 +416,6 @@ func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items [
 	}
 }
 
-// attachmentImportOnly excludes cancellation and archive failures joined with the warning.
-func attachmentImportOnly(err error) bool {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, child := range joined.Unwrap() {
-			if !attachmentImportOnly(child) {
-				return false
-			}
-		}
-		return len(joined.Unwrap()) > 0
-	}
-	if wrapped := errors.Unwrap(err); wrapped != nil {
-		return attachmentImportOnly(wrapped)
-	}
-	return errors.Is(err, imessage.ErrAttachmentImport)
-}
-
 func imessageCheckpoint(sum imessage.ImportSummary) *store.Checkpoint {
 	return &store.Checkpoint{
 		MessagesProcessed: int64(sum.MessagesImported + sum.Skipped),
@@ -450,24 +435,20 @@ func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string,
 	}
 
 	if importImessageAfter != "" {
-		t, err := time.ParseInLocation(
-			"2006-01-02", importImessageAfter, time.Local,
-		)
+		t, err := parseChatImportDate(importImessageAfter)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --after date: %w (use YYYY-MM-DD format)", err,
+				"invalid --after date: %w", err,
 			)
 		}
 		opts = append(opts, imessage.WithAfterDate(t))
 	}
 
 	if importImessageBefore != "" {
-		t, err := time.ParseInLocation(
-			"2006-01-02", importImessageBefore, time.Local,
-		)
+		t, err := parseChatImportDate(importImessageBefore)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --before date: %w (use YYYY-MM-DD format)", err,
+				"invalid --before date: %w", err,
 			)
 		}
 		opts = append(opts, imessage.WithBeforeDate(t))

@@ -372,6 +372,58 @@ func TestSearchCmd_DeletionScopeForwardsToRemoteFTS(t *testing.T) {
 	assert.Equal(t, int32(1), searchRequests.Load(), "search endpoint calls")
 }
 
+func TestSearchCmd_ConfiguredDeletionScopeDefault(t *testing.T) {
+	tests := []struct {
+		name       string
+		configured string
+		args       []string
+		wantScope  string
+		wantSent   bool
+	}{
+		{name: "config default applies", configured: "any", args: []string{"statement"}, wantScope: "any", wantSent: true},
+		{name: "deleted config default applies", configured: "deleted", args: []string{"statement"}, wantScope: "deleted", wantSent: true},
+		{name: "active config keeps daemon default", configured: "active", args: []string{"statement"}},
+		{name: "explicit flag wins", configured: "any", args: []string{"--deletion-scope", "active", "statement"}, wantScope: "active", wantSent: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			defer resetSearchFlags()
+			resetSearchFlags()
+
+			searchRequests := &atomic.Int32{}
+			var gotScope string
+			var gotSent bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/health" {
+					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.12.0"}`))
+					return
+				}
+				searchRequests.Add(1)
+				assert.Equal(t, "/api/v1/cli/search", r.URL.Path, "path")
+				gotSent = r.URL.Query().Has("deletion_scope")
+				gotScope = r.URL.Query().Get("deletion_scope")
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			}))
+			defer srv.Close()
+
+			cfg := &config.Config{Search: config.SearchConfig{DefaultDeletionScope: tt.configured}}
+			cfg.Remote.URL = srv.URL
+			cfg.Remote.AllowInsecure = true
+
+			root := newTestRootCmd()
+			root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+			root.AddCommand(searchCmd)
+			root.SetArgs(append([]string{"search"}, tt.args...))
+
+			require.NoError(t, root.Execute(), "full-text search")
+			assert.Equal(t, int32(1), searchRequests.Load(), "search endpoint calls")
+			assert.Equal(t, tt.wantSent, gotSent, "deletion_scope sent")
+			assert.Equal(t, tt.wantScope, gotScope, "deletion_scope query")
+		})
+	}
+}
+
 func TestSearchCmd_DeletionScopeRejectsInvalidValue(t *testing.T) {
 	defer resetSearchFlags()
 

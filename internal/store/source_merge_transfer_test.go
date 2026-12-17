@@ -779,28 +779,90 @@ func TestMergeSourcesAllowsOverlappingBeeperNetworkFamilies(t *testing.T) {
 	}
 }
 
-func TestMergeSourcesRejectsKnownDifferentBeeperObservationServices(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "history-example")
-	require.NoError(err)
-	into, err := st.GetOrCreateSource("beeper", "live-example")
-	require.NoError(err)
-	participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
-	require.NoError(err)
-	for _, item := range []struct {
-		sourceID int64
-		service  string
-	}{{from.ID, "signal"}, {into.ID, "whatsapp"}} {
-		ref := fmt.Sprintf("beeper:example:%d", item.sourceID)
-		_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
-			SourceID: &item.sourceID, AddressKind: store.ContactAddressPhone, ServiceSlug: &item.service, OriginalValue: "+12025550123",
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
+	for _, tt := range []struct {
+		name, from, into         string
+		fromNetwork, intoNetwork string
+		refusal                  string
+	}{
+		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", "", "", ""},
+		{"reverse WeChat", "wechat", "sh-wechat", "", "", ""},
+		{"LINE", "line", "sh-line sh-line-example", "", "", ""},
+		{"reverse LINE", "sh-line", "line", "", "", ""},
+		{"X", "x", "sh-twitter", "", "", ""},
+		{"reverse X", "sh-twitter", "x", "", "", ""},
+		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", "", "", "facebookgo"},
+		{"Instagram on Meta", "facebookgo", "sh-meta", "", "instagram", "instagram"},
+		{"ambiguous Meta", "instagram", "sh-meta", "", "", "sh-meta"},
+		{"different networks", "signal", "whatsapp", "", "", "from [signal], into [whatsapp]"},
+		{"mixed families", "signal line", "whatsapp sh-line", "", "", "from [line signal], into [sh-line whatsapp]"},
+		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
+		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
+		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
+		{"metadata only", "", "", "line", "sh-line", "from [line], into [sh-line]"},
+		{"conflicting metadata", "line", "sh-line", "", "signal", "signal"},
+		{"shared room conflict", "line", "sh-line", "line", "sh-line", "shared conversation has incompatible provider identity"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			from, err := st.GetOrCreateSource("beeper", "history-example")
+			require.NoError(err)
+			into, err := st.GetOrCreateSource("beeper", "live-example")
+			require.NoError(err)
+			oldMessage, oldRoom := mergeFixtureMessage(t, st, from.ID, "shared-room", "old", "history", 1)
+			_, liveRoom := mergeFixtureMessage(t, st, into.ID, "shared-room", "new", "current", 2)
+			for room, network := range map[int64]string{oldRoom: tt.fromNetwork, liveRoom: tt.intoNetwork} {
+				if network != "" {
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`),
+						`{"network":"`+network+`"}`, room)
+					require.NoError(err)
+				}
+			}
+			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
+			require.NoError(err)
+			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
+				for slug := range strings.FieldsSeq(services) {
+					_, _, err := st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
+						Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
+						Normalization: store.NormalizationLower, NormalizationVersion: 1,
+					})
+					require.NoError(err)
+					ref := fmt.Sprintf("beeper:example:%d:%s", id, slug)
+					_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
+						SourceID: &id, AddressKind: store.ContactAddressPhone, ServiceSlug: &slug, OriginalValue: "+12025550123",
+						Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+					})
+					require.NoError(err)
+				}
+			}
+			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
+			preview, err := st.MergeSourcesContext(t.Context(), req)
+			if tt.refusal != "" {
+				require.ErrorIs(err, store.ErrSourceMergeInvalid)
+				require.ErrorContains(err, tt.refusal)
+				assert.NotContains(t, err.Error(), "example")
+				return
+			}
+			require.NoError(err)
+			assert.Equal(t, int64(1), preview.MessagesMoved)
+			assert.Zero(t, preview.DuplicatesHidden)
+			req.DryRun = false
+			_, err = st.MergeSourcesContext(t.Context(), req)
+			require.NoError(err)
+			var room int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id FROM messages WHERE id = ?`), oldMessage).Scan(&room))
+			assert.Equal(t, liveRoom, room)
+			observations, err := st.ListParticipantObservationsContext(t.Context(), participant, false)
+			require.NoError(err)
+			var got []string
+			for _, obs := range observations {
+				require.NotNil(obs.ServiceSlug)
+				got = append(got, *obs.ServiceSlug)
+			}
+			assert.ElementsMatch(t, strings.Fields(tt.from+" "+tt.into), got)
 		})
-		require.NoError(err)
 	}
-	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true})
-	require.ErrorIs(err, store.ErrSourceMergeInvalid)
 }
 
 func TestMergeSourcesCanConsolidatePreviouslyMergedHistory(t *testing.T) {

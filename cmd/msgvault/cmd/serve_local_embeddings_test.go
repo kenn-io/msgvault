@@ -130,7 +130,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel {
+		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
@@ -593,6 +593,45 @@ func TestLocalEmbeddingsActivationAppliesSavedTextSettings(t *testing.T) {
 	}
 }
 
+func TestLocalEmbeddingsOllamaGranitePreference(t *testing.T) {
+	for _, tc := range []struct{ name, catalog, provider, model string }{
+		{"30m", `{"models":[{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
+		{"latest", `{"models":[{"name":"granite-embedding:latest"}]}`, "", embedlocal.Granite30MModel},
+		{"nomic", `{"models":[{"name":"nomic-embed-text:latest"}]}`, "", embedlocal.Granite30MModel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.ollamaTags = true
+			f.ollamaCatalog = tc.catalog
+			if tc.provider == "" {
+				localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+					if !opts.SkipOllama {
+						return "", embedlocal.ErrNotFound
+					}
+					return f.endpoint.URL + "/v1", nil
+				}
+			}
+			f.start(t)
+			status, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tc.provider, status.Provider)
+			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			saved, err := f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			assert.Equal(t, tc.model, saved.Vector.Embeddings.Model)
+			if tc.provider == "ollama" {
+				assert.Equal(t, f.cfg.Chat.Server+"/v1", saved.Vector.Embeddings.Endpoint)
+				assert.False(t, saved.Vector.Embeddings.LocalOnly)
+			} else {
+				assert.Empty(t, saved.Vector.Embeddings.Endpoint)
+				assert.True(t, saved.Vector.Embeddings.LocalOnly)
+			}
+		})
+	}
+}
+
 func TestLocalEmbeddingsFirstOllamaActivationRetriesAfterCredentialRepair(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.ollamaTags = true
@@ -985,12 +1024,12 @@ func TestLocalEmbeddingsStart(t *testing.T) {
 
 func stockNomicFixture(t *testing.T) *localActivationFixture {
 	t.Helper()
-	f := newLocalActivationFixture(t, setupOllamaTextModel)
+	f := newLocalActivationFixture(t, setupNomicTextModel)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	edits := []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
-		"local_only": true, "endpoint": "", "document_prefix": setupOllamaDocPrefix,
-		"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+		"local_only": true, "endpoint": "", "document_prefix": setupNomicDocPrefix,
+		"query_prefix": setupNomicQueryPrefix, "max_input_chars": setupNomicMaxInput,
 	}}}
 	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, edits)
 	require.NoError(t, err)
@@ -1139,6 +1178,10 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
+	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
+	values := embeddingsEdit(t, lane)
+	assert.Equal(t, "passage: ", values["document_prefix"])
+	assert.Equal(t, "query: ", values["query_prefix"])
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
@@ -1200,10 +1243,10 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.True(t, ok)
 	assert.False(t, stopped, "the Nomic server should keep running during the build")
 	assert.Equal(t, embedlocal.Granite30MModel, candidate.Embeddings.Model)
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	current, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
-	assert.Contains(t, string(current), setupOllamaTextModel)
+	assert.Contains(t, string(current), setupNomicTextModel)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
@@ -1220,7 +1263,203 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
-func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
+func TestPersonProviderGraniteSavedConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		savedEndpoint string
+	}{
+		{name: "resolved endpoint only"},
+		{name: "endpoint in saved config", savedEndpoint: "http://127.0.0.1:43111/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
+				{Path: []string{"vector", "embeddings"}, Values: map[string]any{"endpoint": tc.savedEndpoint}},
+				{Path: []string{"vector", "people"}, Values: map[string]any{"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training"}},
+			})
+			require.NoError(t, err)
+			snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			cfg, err := f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			candidate := cfg.Vector
+			candidate.Embeddings, err = graniteEmbeddings(candidate.Embeddings)
+			require.NoError(t, err)
+			profile, err := candidate.SemanticPersonEmbeddingProfile()
+			require.NoError(t, err)
+			cfg.Vector.Embeddings.Endpoint = "http://127.0.0.1:43111/v1"
+			deps := defaultPersonProviderCommandDeps()
+			deps.isDaemonSubprocess = func() bool { return true }
+			ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+			out, err := executePersonProviderCommandContext(ctx, t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
+			if tc.savedEndpoint != "" {
+				require.ErrorContains(t, err, "standard built-in Nomic")
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, out, "Consent: active ("+profile.Fingerprint+")")
+		})
+	}
+}
+
+func TestGraniteMigrationPeopleConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		disabled      bool
+		revokeNomic   bool
+		revokeGranite bool
+		changePolicy  bool
+	}{
+		{name: "Granite consent granted"},
+		{name: "Granite consent revoked before activation", revokeGranite: true},
+		{name: "people policy changed before activation", changePolicy: true},
+		{name: "people search disabled", disabled: true},
+		{name: "Nomic consent revoked", revokeNomic: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+				"enabled": !tc.disabled, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+			}}})
+			require.NoError(t, err)
+			snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			configured, err := f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			profile, err := configured.Vector.SemanticPersonEmbeddingProfile()
+			require.NoError(t, err)
+			_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+			require.NoError(t, err)
+			_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+			require.NoError(t, err)
+			if tc.revokeNomic {
+				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+				require.NoError(t, err)
+			}
+			if tc.disabled || tc.revokeNomic {
+				f.controller.runner = &storeAPIAdapter{config: configured, store: f.store, operationGate: f.controller.gate}
+				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+				assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+				return
+			}
+			participantID, err := f.store.EnsureParticipantByIdentifier("email", "orchard@example.test", "Orchard Person")
+			require.NoError(t, err)
+			person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participantID)
+			require.NoError(t, err)
+			f.handle.CloseFeatures(f.state.logger)
+			f.cfg = configured
+			f.state.cfg = configured
+			f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+			require.True(t, f.handle.WaitContext(t.Context()))
+			f.controller.handle = f.handle
+			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			_, err = f.handle.vf.Runner.RunOnce(f.ctx, active.ID, testCLIEmbeddingPassScope())
+			require.NoError(t, err)
+			results, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, person.ID, results[0].Person.ID)
+			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			candidate := configured.Vector
+			candidate.Embeddings, err = graniteEmbeddings(candidate.Embeddings)
+			require.NoError(t, err)
+			graniteProfile, err := candidate.SemanticPersonEmbeddingProfile()
+			require.NoError(t, err)
+			_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, graniteProfile)
+			require.NoError(t, err)
+			_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, graniteProfile.Fingerprint, "test")
+			require.NoError(t, err)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			done := make(chan error, 1)
+			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+				before := api.BeforeActivation(ctx)
+				return runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
+					close(started)
+					select {
+					case <-release:
+						return before(ctx)
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}), req, emit)
+			})
+			go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				<-done
+			})
+			select {
+			case <-started:
+			case err := <-done:
+				done <- err
+				require.FailNow(t, "migration returned before activation", "%v", err)
+			}
+			results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, person.ID, results[0].Person.ID)
+			if tc.revokeGranite {
+				_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, graniteProfile.Fingerprint, "test")
+				require.NoError(t, err)
+			}
+			if tc.changePolicy {
+				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				file, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{"training_posture": "changed_policy"}}})
+				require.NoError(t, err)
+				changed, err := f.cfg.ReloadConfigFile(file)
+				require.NoError(t, err)
+				changedProfile, err := changed.Vector.SemanticPersonEmbeddingProfile()
+				require.NoError(t, err)
+				_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, changedProfile)
+				require.NoError(t, err)
+				_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, changedProfile.Fingerprint, "test")
+				require.NoError(t, err)
+			}
+			close(release)
+			err = <-done
+			done <- err
+			if tc.revokeGranite || tc.changePolicy {
+				require.ErrorContains(t, err, "people search consent for Granite is no longer active")
+				saved, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				loaded, err := f.cfg.ReloadConfigFile(saved)
+				require.NoError(t, err)
+				assert.Equal(t, setupNomicTextModel, loaded.Vector.Embeddings.Model)
+				assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
+				current, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+				require.NoError(t, err)
+				assert.Equal(t, active.ID, current.ID)
+				results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				assert.Equal(t, person.ID, results[0].Person.ID)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+			results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, person.ID, results[0].Person.ID)
+		})
+	}
+}
+
+func TestGraniteMigrationAfterPersonConsentRevocation(t *testing.T) {
 	f := stockNomicFixture(t)
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
@@ -1240,7 +1479,7 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
@@ -1348,7 +1587,7 @@ func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
 	after, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 }
 
 func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
@@ -1473,9 +1712,9 @@ func TestGraniteMigrationRollback(t *testing.T) {
 				assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 				return
 			}
-			assert.Contains(t, string(contents), setupOllamaTextModel)
+			assert.Contains(t, string(contents), setupNomicTextModel)
 			assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			if !tc.download {
 				assert.Contains(t, string(contents), "value = \"saved\"")
 			}
@@ -1532,7 +1771,7 @@ func TestGraniteMigrationRejectsConcurrentIndexingConfig(t *testing.T) {
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, old.ID, active.ID)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			assert.Equal(t, saved, contents)
@@ -1578,7 +1817,7 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 			active, err := backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, old.ID, active.ID)
-			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+			assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 			require.NoError(t, err)
 			assert.NotEmpty(t, results)

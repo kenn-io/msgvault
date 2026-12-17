@@ -1,0 +1,4 @@
+# Production deploys upload the prebuilt static output from docs/site/.
+# Ignore everything here so an accidental `vercel` command in docs/ cannot
+# upload unpublished source or internal docs.
+*

@@ -2,6 +2,7 @@ package mboxzip
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -34,12 +35,21 @@ type ExtractLimits struct {
 	MaxTotalBytes int64
 }
 
-func ResolveMboxExport(exportPath string, importsDir string, log *slog.Logger) ([]string, error) {
+func ResolveMboxExport(ctx context.Context, exportPath string, importsDir string, log *slog.Logger) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	st, err := os.Stat(exportPath)
 	if err != nil {
 		return nil, fmt.Errorf("export file: %w", err)
 	}
 	if !st.Mode().IsRegular() {
+		if st.IsDir() {
+			inner := filepath.Join(exportPath, "mbox")
+			if file, err := os.Stat(inner); err == nil && file.Mode().IsRegular() {
+				return nil, fmt.Errorf("this is a mailbox folder; enter the path to the mbox file inside: %s", inner)
+			}
+		}
 		return nil, fmt.Errorf("export file %q is not a regular file", exportPath)
 	}
 	abs, err := filepath.Abs(exportPath)
@@ -97,7 +107,7 @@ func ResolveMboxExport(exportPath string, importsDir string, log *slog.Logger) (
 		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 			return nil, fmt.Errorf("extract dir %q escapes imports dir %q", destDir, importsAbs)
 		}
-		return ExtractMboxFromZip(abs, destDir, log)
+		return ExtractMboxFromZip(ctx, abs, destDir, log)
 	}
 
 	// Any non-zip file is treated as mbox. Invalid files fail at parse
@@ -159,14 +169,14 @@ func zipMboxCacheKey(zipPath string) (string, error) {
 	return "z" + sum[:16], nil
 }
 
-func ExtractMboxFromZip(zipPath, destDir string, log *slog.Logger) ([]string, error) {
-	return ExtractMboxFromZipWithLimits(zipPath, destDir, ExtractLimits{
+func ExtractMboxFromZip(ctx context.Context, zipPath, destDir string, log *slog.Logger) ([]string, error) {
+	return ExtractMboxFromZipWithLimits(ctx, zipPath, destDir, ExtractLimits{
 		MaxEntryBytes: DefaultMaxZipEntryBytes,
 		MaxTotalBytes: DefaultMaxZipTotalBytes,
 	}, log)
 }
 
-func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits, log *slog.Logger) ([]string, error) {
+func ExtractMboxFromZipWithLimits(ctx context.Context, zipPath, destDir string, limits ExtractLimits, log *slog.Logger) ([]string, error) {
 	if st, err := os.Lstat(filepath.Dir(destDir)); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("extract parent dir %q is a symlink", filepath.Dir(destDir))
@@ -189,7 +199,10 @@ func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits,
 	// Use a sentinel file so we can reuse the extracted path across retries/resumes.
 	sentinel := filepath.Join(destDir, ".done")
 	if _, err := os.Stat(sentinel); err == nil {
-		files, err := validateExtractedMboxCache(zipPath, destDir, limits)
+		files, err := validateExtractedMboxCache(ctx, zipPath, destDir, limits)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err == nil && len(files) > 0 {
 			return files, nil
 		}
@@ -222,6 +235,9 @@ func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits,
 	var totalWritten int64
 
 	for _, zf := range zr.File {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if zf.FileInfo().IsDir() {
 			continue
 		}
@@ -277,7 +293,7 @@ func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits,
 			}
 		}
 
-		n, copyErr := CopyWithLimit(w, rc, limit)
+		n, copyErr := CopyWithLimit(ctx, w, rc, limit)
 		closeErr := w.Close()
 		rcCloseErr := rc.Close()
 
@@ -301,6 +317,9 @@ func ExtractMboxFromZipWithLimits(zipPath, destDir string, limits ExtractLimits,
 		outFiles = append(outFiles, outPath)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(outFiles) == 0 {
 		return nil, errors.New("zip contains no .mbox or .mbx files")
 	}
@@ -406,11 +425,11 @@ func zipCacheValidateCRC32() bool {
 	return true
 }
 
-func ValidateExtractedMboxCache(zipPath, destDir string, limits ExtractLimits) ([]string, error) {
-	return validateExtractedMboxCache(zipPath, destDir, limits)
+func ValidateExtractedMboxCache(ctx context.Context, zipPath, destDir string, limits ExtractLimits) ([]string, error) {
+	return validateExtractedMboxCache(ctx, zipPath, destDir, limits)
 }
 
-func validateExtractedMboxCache(zipPath, destDir string, limits ExtractLimits) ([]string, error) {
+func validateExtractedMboxCache(ctx context.Context, zipPath, destDir string, limits ExtractLimits) ([]string, error) {
 	expected, err := expectedMboxFilesFromZip(zipPath, destDir, limits)
 	if err != nil {
 		return nil, err
@@ -497,7 +516,7 @@ func validateExtractedMboxCache(zipPath, destDir string, limits ExtractLimits) (
 		}
 
 		if validateCRC32 || !exp.SizeKnown {
-			gotCRC, err := crc32File(p)
+			gotCRC, err := crc32File(ctx, p)
 			if err != nil {
 				return nil, fmt.Errorf("crc32 cached extraction file %q: %w", p, err)
 			}
@@ -510,7 +529,7 @@ func validateExtractedMboxCache(zipPath, destDir string, limits ExtractLimits) (
 	return expectedFiles, nil
 }
 
-func crc32File(path string) (uint32, error) {
+func crc32File(ctx context.Context, path string) (uint32, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -518,7 +537,7 @@ func crc32File(path string) (uint32, error) {
 	defer func() { _ = f.Close() }()
 
 	h := crc32.NewIEEE()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := CopyWithLimit(ctx, h, f, 0); err != nil {
 		return 0, err
 	}
 	return h.Sum32(), nil
@@ -650,18 +669,16 @@ func safeJoinUnderDir(dir, name string) (string, error) {
 	return outPath, nil
 }
 
-func CopyWithLimit(dst io.Writer, src io.Reader, limit int64) (int64, error) {
-	if limit <= 0 {
-		n, err := io.Copy(dst, src)
-		return n, err
-	}
-
+func CopyWithLimit(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, error) {
 	// On overflow, this function may read (and discard) one extra byte from src to
 	// detect that more data exists, so src should not be reused after a limit error.
 	var n int64
 	buf := make([]byte, 32*1024)
 	for {
-		if n == limit {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		if limit > 0 && n == limit {
 			// Peek one byte to determine whether there's more data.
 			var one [1]byte
 			nr, er := src.Read(one[:])
@@ -679,7 +696,7 @@ func CopyWithLimit(dst io.Writer, src io.Reader, limit int64) (int64, error) {
 
 		toRead := len(buf)
 		rem := limit - n
-		if rem < int64(toRead) {
+		if limit > 0 && rem < int64(toRead) {
 			toRead = int(rem)
 		}
 

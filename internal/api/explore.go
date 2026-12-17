@@ -689,7 +689,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	}
 	engine := s.queryEngineForContext(r.Context())
 	analyzer, ok := engine.(query.Explorer)
-	if !ok {
+	if !ok || s.analyticsProvisionalForContext(r.Context()) {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
 	}

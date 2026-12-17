@@ -297,6 +297,11 @@ func officialToolHandler(
 			}
 			result = translateDaemonRequestError(err)
 			if result == nil {
+				if toolName == ToolQuerySQL {
+					if sqlErr := mapArchiveSQLFailure(err); sqlErr != nil {
+						return nil, nil, sqlErr
+					}
+				}
 				return nil, nil, mapInternalError(err)
 			}
 		}
@@ -317,7 +322,10 @@ func officialToolHandler(
 		if result.isError {
 			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.text}}
 			if len(result.structuredContent) > 0 {
-				return wireResult, result.structuredContent, nil
+				// SDK v1.9 ignores typed output for tool errors. Preserve partial
+				// results and conflict details explicitly on the error result.
+				wireResult.StructuredContent = result.structuredContent
+				return wireResult, nil, nil
 			}
 			return wireResult, nil, nil
 		}
@@ -416,6 +424,34 @@ func attributeValidationValue(value any) any {
 	default:
 		return value
 	}
+}
+
+func mapArchiveSQLFailure(err error) error {
+	apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+	if !ok {
+		return nil
+	}
+	var message string
+	switch {
+	case apiErr.Status == http.StatusBadRequest && apiErr.Code == "query_error":
+		message = "the archive could not run this query; check the supported fields and try again"
+	case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limit_exceeded":
+		message = "too many archive requests; try again later"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "engine_unavailable":
+		message = "archive analytics may be initializing; try again later, or request a rebuild with fresh=true or ask the archive owner to run msgvault build-cache if the cache is unavailable"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "cache_build_unavailable":
+		message = "the analytics cache build is unavailable; ask the archive owner to check or build the cache"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "analytical_cache_unavailable":
+		message = "the analytics cache may be initializing; try again later, or ask the archive owner to build the cache if it remains unavailable"
+	default:
+		return nil
+	}
+	data := struct {
+		Code              string  `json:"code"`
+		RetryAfterSeconds float64 `json:"retry_after_seconds,omitzero"`
+	}{Code: apiErr.Code, RetryAfterSeconds: apiErr.RetryAfter.Seconds()}
+	encoded, _ := json.Marshal(data)
+	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message, Data: encoded}
 }
 
 func mapInternalError(err error) error {

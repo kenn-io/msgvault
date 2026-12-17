@@ -75,7 +75,7 @@ type cacheStaleness struct {
 	// message Parquet shards. Unlike plain participant-link drift, this can
 	// only be repaired by a full rebuild, so it always sets FullRebuild.
 	HasAccountIdentityDrift bool
-	FullRebuild             bool // must rewrite all shards (not incremental)
+	FullRebuild             bool // verify the entire source population before publishing
 	Reason                  string
 }
 
@@ -176,6 +176,16 @@ func cacheStalenessFailure(ctx context.Context, reason string) cacheStaleness {
 		FullRebuild: true,
 		Reason:      reason,
 	}
+}
+
+// cacheNeedsBuildForStartup inspects the published cache without waiting for a builder.
+// A light inspection skips archive-wide hashes that the background refresher checks.
+func cacheNeedsBuildForStartup(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
+	result, err := inspectCacheForQuery(ctx, dbPath, analyticsDir, full, false)
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot inspect analytics cache")
+	}
+	return result
 }
 
 // cacheNeedsBuildForQuery inspects the committed publication without waiting

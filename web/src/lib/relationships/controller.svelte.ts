@@ -17,6 +17,8 @@ import {
 } from '../api/generated/exploration/exploration';
 import type { APIClient } from '../api/client';
 import { requireCompletedCLIRun } from '../api/cli-run';
+import { refreshPending, servedEngine } from '../explore/api';
+import { watchCacheRefresh } from '../explore/refresh-watch';
 import type {
   DomainSummary,
   ExploreCacheUnavailable,
@@ -161,6 +163,7 @@ export class RelationshipsController {
   private listAbort: AbortController | undefined;
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private detailAbort: AbortController | undefined;
+  private stopRefreshWatch: (() => void) | undefined;
   private detailCacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private listGeneration = 0;
   private detailGeneration = 0;
@@ -391,6 +394,7 @@ export class RelationshipsController {
   ): void {
     if (signal.aborted || generation !== this.listGeneration) return;
     const { data, error, response: res } = response;
+    this.watchCacheRefresh(res);
     if (data) {
       const rows = (data.rows ?? []) as ListRow[];
       this.listRows = (append ? mergeListRows(this.listRows as ListRow[], rows) : rows) as ListRows;
@@ -516,6 +520,7 @@ export class RelationshipsController {
           : undefined,
       ]);
       if (signal.aborted || generation !== this.detailGeneration) return null;
+      this.watchCacheRefresh(personResponse.response);
       const base = personResponse.data;
       this.personActivityCount = base?.activity_count ?? null;
       if (base) { this.firstContactAt = base.first_at ?? ''; this.lastContactAt = base.last_at ?? ''; }
@@ -555,6 +560,7 @@ export class RelationshipsController {
           : undefined,
       ]);
       if (signal.aborted || generation !== this.detailGeneration) return;
+      this.watchCacheRefresh(detailResponse.response);
       const base = detailResponse.data;
       if (base) { this.firstContactAt = base.first_at; this.lastContactAt = base.last_at; }
       const summary = summaryResponse?.data?.summary ??
@@ -765,6 +771,7 @@ export class RelationshipsController {
     return { ok: false, code: isErrorCode(error, 'identity_cache_unsupported') ? 'cache_unsupported' : isErrorCode(error, 'identity_cache_build_required') ? 'cache_build_required' : 'error', message };
   }
   destroy(): void {
+    this.stopRefreshWatch?.();
     this.clearCacheBuildRetry();
     this.clearDetailCacheBuildRetry();
     this.listAbort?.abort();
@@ -783,6 +790,16 @@ export class RelationshipsController {
     this.relationshipCalendarCacheRevision = null;
     this.relationshipCalendarIdentityRevision = null;
     this.relationshipCalendarRestarted = restarted;
+  }
+  /** While the daemon still prepares its cache, the list and the open target
+   * may be replaced by the cache that finishes. Reload both once the refresh
+   * ends or the engine serving them changes. */
+  private watchCacheRefresh(response: Response): void {
+    if (this.stopRefreshWatch || response.status === 503 || !refreshPending(response)) return;
+    this.stopRefreshWatch = watchCacheRefresh(this.client, servedEngine(response), async () => {
+      this.stopRefreshWatch = undefined;
+      await this.reconcilePersonMerge(this.personMergeContextSnapshot());
+    });
   }
   private clearCacheBuildRetry(): void {
     if (this.cacheBuildRetry === undefined) return;

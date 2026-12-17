@@ -11,6 +11,7 @@ import (
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/loops"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -62,7 +63,7 @@ func validLoopID(id int64) bool { return id > 0 && id <= 1<<53-1 }
 func (b *daemonMCPOperations) loopDeadline(value string) (time.Time, error) {
 	until, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
-		until, err = time.ParseInLocation(time.DateOnly, value, time.Local)
+		until, err = loops.ParseSnoozeDate(value, time.Local)
 	}
 	if err != nil || !until.After(b.now()) {
 		return time.Time{}, errors.New("invalid snooze deadline")

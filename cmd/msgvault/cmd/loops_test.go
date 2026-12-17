@@ -98,6 +98,9 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 }
 
 func TestLoopsDoneAndSnooze(t *testing.T) {
+	local := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = local })
 	assert := assert.New(t)
 	require := require.New(t)
 	ctx, anchor, _ := loopsDaemon(t)
@@ -105,6 +108,14 @@ func TestLoopsDoneAndSnooze(t *testing.T) {
 	output, err := runLoops(ctx, t, "snooze", strconv.FormatInt(anchor, 10), "--until", "48h")
 	require.NoError(err)
 	assert.Regexp(fmt.Sprintf(`^Snoozed %d until \w{3} \w{3} \d{1,2} \d{1,2}:\d{2} [AP]M \S+\.\n$`, anchor), output)
+
+	ctx, anchor, _ = loopsDaemon(t)
+	date := time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+	start, err := time.Parse(time.DateOnly, date)
+	require.NoError(err)
+	output, err = runLoops(ctx, t, "snooze", strconv.FormatInt(anchor, 10), "--until", date)
+	require.NoError(err)
+	assert.Equal(fmt.Sprintf("Snoozed %d until %s.\n", anchor, start.Format("Mon Jan 2 3:04 PM MST")), output)
 
 	missing := anchor + 10000
 	_, err = runLoops(ctx, t, "done", strconv.FormatInt(missing, 10))

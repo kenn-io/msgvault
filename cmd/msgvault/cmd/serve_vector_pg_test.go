@@ -29,7 +29,7 @@ import (
 
 func TestGraniteMigrationPostgres(t *testing.T) {
 	_, dsn := openServePGSchema(t)
-	f := newLocalActivationFixture(t, setupOllamaTextModel)
+	f := newLocalActivationFixture(t, setupNomicTextModel)
 	require.NoError(t, f.server.Shutdown(context.WithoutCancel(t.Context())))
 	require.NoError(t, f.store.Close())
 	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
@@ -37,8 +37,8 @@ func TestGraniteMigrationPostgres(t *testing.T) {
 	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
 		{Path: []string{"data"}, Values: map[string]any{"database_url": dsn}},
 		{Path: []string{"vector", "embeddings"}, Values: map[string]any{
-			"local_only": true, "endpoint": "", "document_prefix": setupOllamaDocPrefix,
-			"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+			"local_only": true, "endpoint": "", "document_prefix": setupNomicDocPrefix,
+			"query_prefix": setupNomicQueryPrefix, "max_input_chars": setupNomicMaxInput,
 		}},
 	})
 	require.NoError(t, err)

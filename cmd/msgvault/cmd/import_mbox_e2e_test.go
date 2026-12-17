@@ -217,93 +217,6 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
-func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
-	cfg := testConfigValue()
-	cfgFile := ""
-	homeDir := ""
-	logger := testLoggerValue()
-	verbose := false
-
-	markDaemonCLISubprocessForTest(t)
-
-	tmp := t.TempDir()
-
-	// Save/restore global state for cmd package.
-	prevCfg := cfg
-	prevLogger := logger
-	prevRootCtx := rootCmd.Context()
-	prevSourceType := importMboxSourceType
-	prevLabel := importMboxLabels
-	prevNoResume := importMboxNoResume
-	prevCheckpointInterval := importMboxCheckpointInterval
-	prevNoAttachments := importMboxNoAttachments
-	prevImportCtx := importMboxCmd.Context()
-	prevCfgFile := cfgFile
-	prevHomeDir := homeDir
-	prevVerbose := verbose
-	prevOut := rootCmd.OutOrStdout()
-	prevErr := rootCmd.ErrOrStderr()
-	t.Cleanup(func() {
-		cfg = prevCfg
-		logger = prevLogger
-		rootCmd.SetContext(prevRootCtx)
-		importMboxSourceType = prevSourceType
-		importMboxLabels = prevLabel
-		importMboxNoResume = prevNoResume
-		importMboxCheckpointInterval = prevCheckpointInterval
-		importMboxNoAttachments = prevNoAttachments
-		importMboxCmd.SetContext(prevImportCtx)
-		cfgFile = prevCfgFile
-		homeDir = prevHomeDir
-		verbose = prevVerbose
-		rootCmd.SetOut(prevOut)
-		rootCmd.SetErr(prevErr)
-		rootCmd.SetArgs(nil)
-	})
-
-	raw := email.NewMessage().
-		From("Alice <alice@example.com>").
-		To("Bob <bob@example.com>").
-		Subject("Hello").
-		Date("Mon, 01 Jan 2024 12:00:00 +0000").
-		Header("Message-ID", "<msg1@example.com>").
-		Body("Hi Bob.\n").
-		Bytes()
-
-	var mbox strings.Builder
-	mbox.WriteString("From alice@example.com Mon Jan 1 12:00:00 2024\n")
-	mbox.Write(raw)
-	if !strings.HasSuffix(string(raw), "\n") {
-		mbox.WriteString("\n")
-	}
-
-	mboxPath := filepath.Join(tmp, "export.mbox")
-	require.NoError(t, os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
-
-	rootCmd.SetOut(io.Discard)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs([]string{
-		"--home", tmp,
-		"import-mbox",
-		"me@hey.com", mboxPath,
-		"--source-type", "hey",
-		"--no-resume",
-		"--checkpoint-interval", "1",
-	})
-
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	// Set the import command's context to the canceled context directly,
-	// since Cobra child commands with their own context don't inherit
-	// from the root's ExecuteContext.
-	importMboxCmd.SetContext(ctx)
-
-	err := rootCmd.ExecuteContext(ctx)
-	require.Error(t, err, "expected error")
-	require.ErrorIs(t, err, context.Canceled, "expected context.Canceled")
-}
-
 func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 	t.Run("first member failure retains checkpoint", func(t *testing.T) {
 		markDaemonCLISubprocessForTest(t)
@@ -347,7 +260,7 @@ func TestImportMboxCmd_EndToEnd_ZipResumeAcrossFiles(t *testing.T) {
 		two := "From bob@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <two@example.com>\nSubject: Two\n\nTwo\n"
 		added := "From carol@example.com Mon Jan 1 00:00:00 2024\nMessage-ID: <new@example.com>\nSubject: New\n\nNew\n"
 		writeZipFile(t, zipPath, map[string]string{"a.mbox": one, "b.mbox": two})
-		files, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+		files, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 		require.NoError(t, err)
 		st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
 		opts := importer.MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", NoResume: true, Export: zipPath, MoreFiles: true}

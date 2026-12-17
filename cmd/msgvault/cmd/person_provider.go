@@ -69,6 +69,7 @@ type personProviderCommandDeps struct {
 	bind                       func(personProviderCommandDeps, context.Context) personProviderCommandDeps
 	config                     func() peoplesweep.Config
 	vectorConfig               func() vector.Config
+	savedVectorConfig          func() (vector.Config, error)
 	openStore                  func() (personProviderStore, func(), error)
 	openReadStore              func() (personProviderStore, func(), error)
 	newChecker                 func(peoplesweep.Config, personProviderStore, personProviderSetupDeps) (personProviderChecker, error)
@@ -209,6 +210,20 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 					return vector.Config{}
 				}
 				return currentCfg.Vector
+			}
+			deps.savedVectorConfig = func() (vector.Config, error) {
+				if currentCfg == nil {
+					return vector.Config{}, errors.New("configuration is unavailable")
+				}
+				snapshot, err := config.ReadConfigFile(currentCfg.ConfigFilePath())
+				if err != nil {
+					return vector.Config{}, err
+				}
+				loaded, err := currentCfg.ReloadConfigFile(snapshot)
+				if err != nil {
+					return vector.Config{}, err
+				}
+				return loaded.Vector, nil
 			}
 			deps.openReadStore = func() (personProviderStore, func(), error) {
 				if currentCfg == nil {
@@ -1147,11 +1162,15 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 	var confirmed bool
 	var jsonOutput bool
 	var semanticEmbeddings bool
+	var granite bool
 	command := &cobra.Command{
 		Use:   "consent [name]",
 		Short: "Consent to the exact people inference policy",
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if granite && !semanticEmbeddings {
+				return errors.New("--granite requires --semantic-embeddings")
+			}
 			deps := personProviderDepsForContext(command.Context(), deps)
 			if !deps.isDaemonSubprocess() {
 				return deps.proxy(command, args, nil)
@@ -1167,20 +1186,53 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 					return err
 				}
 			}
-			return runPersonProviderConsent(command, runDeps, confirmed, jsonOutput, semanticEmbeddings)
+			if granite {
+				saved, err := runDeps.savedVectorConfig()
+				if err != nil {
+					return err
+				}
+				if !stockBuiltinNomic(saved.Embeddings) {
+					return errors.New("--granite requires the standard built-in Nomic recipe")
+				}
+				runDeps, err = personProviderGraniteDeps(runDeps)
+				if err != nil {
+					return err
+				}
+			}
+			err := runPersonProviderConsent(command, runDeps, confirmed, jsonOutput, semanticEmbeddings)
+			if err == nil && granite && !jsonOutput {
+				_, _ = fmt.Fprintln(command.OutOrStdout(), "Granite migration starts at the next msgvault start.")
+			}
+			return err
 		},
 	}
 	command.Flags().BoolVar(&confirmed, "yes", false, "Confirm the disclosed provider policy")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
+	command.Flags().BoolVar(&granite, "granite", false, "Consent to the built-in Granite migration")
 	return command
+}
+
+func personProviderGraniteDeps(deps personProviderCommandDeps) (personProviderCommandDeps, error) {
+	if deps.vectorConfig == nil {
+		return deps, errors.New("semantic person embedding configuration is unavailable")
+	}
+	cfg := deps.vectorConfig()
+	var err error
+	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+	if err != nil {
+		return deps, err
+	}
+	deps.vectorConfig = func() vector.Config { return cfg }
+	return deps, nil
 }
 
 func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Command {
 	var all bool
 	var jsonOutput bool
 	var semanticEmbeddings bool
+	var granite bool
 	var ifFingerprint string
 	var fingerprint string
 	command := &cobra.Command{
@@ -1188,6 +1240,9 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 		Short: "Revoke consent for the exact people inference policy",
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if granite && !semanticEmbeddings {
+				return errors.New("--granite requires --semantic-embeddings")
+			}
 			deps := personProviderDepsForContext(command.Context(), deps)
 			if fingerprint != "" {
 				if err := validatePersonProviderFingerprint(fingerprint); err != nil {
@@ -1236,6 +1291,13 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 			if fingerprint != "" {
 				return errors.New("--fingerprint requires one named people provider revoke")
 			}
+			if granite {
+				var err error
+				runDeps, err = personProviderGraniteDeps(runDeps)
+				if err != nil {
+					return err
+				}
+			}
 			return runPersonProviderRevoke(command, runDeps, all, jsonOutput, semanticEmbeddings, ifFingerprint != "")
 		},
 	}
@@ -1243,6 +1305,7 @@ func newPersonProviderRevokeCommand(deps personProviderCommandDeps) *cobra.Comma
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
+	command.Flags().BoolVar(&granite, "granite", false, "Revoke consent to the built-in Granite migration")
 	command.Flags().StringVar(&ifFingerprint, personProviderIfFingerprintFlag, "",
 		"Require an exact provider fingerprint")
 	_ = command.Flags().MarkHidden(personProviderIfFingerprintFlag)

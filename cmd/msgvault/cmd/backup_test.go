@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"io"
 	"net"
@@ -71,17 +72,26 @@ func TestBackupRestoreTargetCoordinatorMatchesConfiguredDatabasePath(t *testing.
 	require.NoError(err, "acquire configured database restore coordination")
 	t.Cleanup(func() { require.NoError(lease.Release(), "release restore coordination") })
 
-	writer, writeErr := tryAcquireWriteOwnerLock(lockDir)
-	if writer != nil {
-		require.NoError(writer.Close(), "release unexpected configured archive writer")
+	for _, dir := range []string{lockDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err, "probe daemon ownership")
+		assert.True(held, "daemon ownership must be held in %s", dir)
+		writer, writeErr := tryAcquireWriteOwnerLock(dir)
+		if writer != nil {
+			require.NoError(writer.Close(), "release unexpected writer")
+		}
+		var heldErr writeOwnerLockHeldError
+		require.ErrorAs(writeErr, &heldErr, "writer must be excluded in %s", dir)
 	}
-	assert.Nil(writer, "configured archive writer must remain excluded")
-	var heldErr writeOwnerLockHeldError
-	require.ErrorAs(writeErr, &heldErr, "configured data-directory write lock is held")
-	assert.NoFileExists(daemonOwnerLockPath(target),
-		"separate database target must not receive the data-directory lock artifacts")
-	assert.NoFileExists(writeOwnerLockPath(target),
-		"separate database target must not receive the write lock artifact")
+	require.NoError(lease.Release(), "release restore coordination")
+	for _, dir := range []string{lockDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err)
+		assert.False(held, "daemon ownership must be released in %s", dir)
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "writer ownership must be released in %s", dir)
+		require.NoError(writer.Close())
+	}
 }
 
 func TestBackupRestoreTargetCoordinatorRejectsPrimaryDatabaseAsVectorBackend(t *testing.T) {
@@ -150,6 +160,134 @@ func TestBackupRestoreTargetCoordinatorDefersMissingCaseVariantMatch(t *testing.
 	assert.Nil(t, writer, "case-variant writer must remain excluded")
 	var heldErr writeOwnerLockHeldError
 	require.ErrorAs(writeErr, &heldErr, "case-variant data-directory write lock is held")
+}
+
+func TestRestoreUnrelatedTargetLockArtifacts(t *testing.T) {
+	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
+		for _, kind := range []string{"nonempty", "symlink", "directory", "empty"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				target := t.TempDir()
+				path := filepath.Join(target, name)
+				switch kind {
+				case "nonempty":
+					require.NoError(t, os.WriteFile(path, []byte("user data"), 0o600))
+				case "symlink":
+					require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), path))
+				case "directory":
+					require.NoError(t, os.Mkdir(path, 0o700))
+				case "empty":
+					require.NoError(t, os.WriteFile(path, nil, 0o600))
+				}
+				cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+				coordinator, _, err := backupRestoreTargetCoordinator(target, false, cfg)
+				require.NoError(t, err)
+				root, err := os.OpenRoot(target)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, root.Close()) })
+				lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+				if kind == "empty" {
+					require.NoError(t, err)
+					require.NoError(t, lease.Release())
+					return
+				}
+				require.ErrorContains(t, err, "not empty")
+				require.Nil(t, lease)
+				entries, err := os.ReadDir(target)
+				require.NoError(t, err)
+				require.Len(t, entries, 1, "rejection must precede lock creation")
+				if kind == "nonempty" {
+					content, err := os.ReadFile(path)
+					require.NoError(t, err)
+					assert.Equal(t, "user data", string(content))
+				}
+			})
+		}
+	}
+}
+
+func TestRefuseRestoreIntoLiveDaemonHomeBlocksConfiguredExternalDatabase(t *testing.T) {
+	dataDir := t.TempDir()
+	target := t.TempDir()
+	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	cfg := &config.Config{Data: config.DataConfig{
+		DataDir: dataDir, DatabaseURL: "file:" + filepath.Join(target, "msgvault.db"),
+	}}
+	require.ErrorContains(t, refuseRestoreIntoLiveDaemonHome(target, cfg), "running daemon")
+}
+
+func TestRestoreUnrelatedCaseSensitiveSibling(t *testing.T) {
+	require := require.New(t)
+	parent := t.TempDir()
+	configured := filepath.Join(parent, "Home")
+	target := filepath.Join(parent, "home")
+	require.NoError(os.Mkdir(configured, 0o700))
+	if _, err := os.Stat(target); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	} else {
+		require.ErrorIs(err, os.ErrNotExist)
+	}
+
+	source := t.TempDir()
+	dbPath := filepath.Join(source, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	require.NoError(st.Close())
+	attachments := filepath.Join(source, "attachments")
+	require.NoError(os.Mkdir(attachments, 0o700))
+	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(err)
+	_, err = backup.Create(t.Context(), repo, backupapp.New("test"), backup.CreateOptions{
+		DBPath: dbPath, ContentDir: attachments, DataDir: source,
+	})
+	require.NoError(err)
+
+	cfg := &config.Config{Data: config.DataConfig{DataDir: configured}}
+	coordinator, coordinated, err := backupRestoreTargetCoordinator(target, false, cfg)
+	require.NoError(err)
+	require.True(coordinated)
+	require.NotNil(coordinator)
+	require.NoError(os.Mkdir(target, 0o700))
+	content := filepath.Join(target, "existing")
+	require.NoError(os.WriteFile(content, []byte("keep"), 0o600))
+	root, err := os.OpenRoot(target)
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(root.Close()) })
+	_, err = coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.ErrorContains(err, "not empty")
+	require.NoFileExists(daemonOwnerLockPath(target))
+	require.NoFileExists(writeOwnerLockPath(target))
+	require.NoError(os.Remove(content))
+
+	// A failed attempt may leave lock files; the next attempt must accept them.
+	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.NoError(err)
+	require.NoError(lease.Release())
+	checked := false
+	_, err = backup.Restore(t.Context(), repo, backupapp.New("test"), backup.RestoreOptions{
+		TargetDir: target, Overwrite: true, TargetCoordinator: coordinator,
+		Progress: func(event backup.ProgressEvent) {
+			if checked || event.Stage != backup.ProgressStageAttachments {
+				return
+			}
+			checked = true
+			owner, ownerErr := tryAcquireDaemonOwnerLock(target)
+			if owner != nil {
+				require.NoError(owner.Close())
+			}
+			var held daemonOwnerLockHeldError
+			require.ErrorAs(ownerErr, &held)
+			writer, writerErr := tryAcquireWriteOwnerLock(target)
+			if writer != nil {
+				require.NoError(writer.Close())
+			}
+			var writeHeld writeOwnerLockHeldError
+			require.ErrorAs(writerErr, &writeHeld)
+		},
+	})
+	require.NoError(err)
+	require.True(checked)
+	require.FileExists(filepath.Join(target, "msgvault.db"))
 }
 
 func TestRunBackupRestorePackedDefaultAndExplicitLooseCleanup(t *testing.T) {
@@ -254,6 +392,107 @@ func TestRunBackupRestorePackedDefaultAndExplicitLooseCleanup(t *testing.T) {
 	assert.Contains(looseOutput.String(), "SQLite integrity_check ok")
 	assertRestoredCLIBlob(t, backupRestoreTarget, hash, content, false)
 	assert.NoFileExists(staleVectorPath, "overwrite restore removes the excluded derived vector backend")
+}
+
+func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+
+	seedMessage := func(st *store.Store, subject string) {
+		source, err := st.GetOrCreateSource("gmail", "restore-guard@example.test")
+		require.NoError(err)
+		conversationID, err := st.EnsureConversation(ctx, source.ID, subject+" thread", subject)
+		require.NoError(err)
+		messageID, err := st.UpsertMessage(&store.Message{
+			ConversationID:  conversationID,
+			SourceID:        source.ID,
+			SourceMessageID: subject,
+			MessageType:     "email",
+			Subject:         sql.NullString{String: subject, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(messageID,
+			sql.NullString{String: "Notebook", Valid: true}, sql.NullString{}))
+	}
+
+	dbA := filepath.Join(homeA, "msgvault.db")
+	storeA := testutil.NewSQLiteTestStoreAt(t, dbA)
+	seedMessage(storeA, "Daylily 0")
+	require.NoError(storeA.Close(), "close source archive")
+	attachmentsA := filepath.Join(homeA, "attachments")
+	require.NoError(os.MkdirAll(attachmentsA, 0o700))
+
+	repoPath := filepath.Join(t.TempDir(), "repo")
+	repo, err := backup.Init(repoPath)
+	require.NoError(err)
+	_, err = backup.Create(ctx, repo, backupapp.New("test"), backup.CreateOptions{
+		DBPath: dbA, ContentDir: attachmentsA, DataDir: homeA,
+	})
+	require.NoError(err, "create source snapshot")
+
+	dbB := filepath.Join(homeB, "msgvault.db")
+	storeB := testutil.NewSQLiteTestStoreAt(t, dbB)
+	seedMessage(storeB, "Magnolia 0")
+	require.NoError(storeB.Close(), "close destination archive")
+	liveB, err := os.ReadFile(dbB)
+	require.NoError(err, "read destination archive")
+
+	owner, err := tryAcquireDaemonOwnerLock(homeB)
+	require.NoError(err, "claim destination daemon ownership")
+	t.Cleanup(func() {
+		if owner != nil {
+			require.NoError(owner.Close(), "release destination daemon ownership")
+		}
+	})
+
+	cfg := &config.Config{HomeDir: homeA, Data: config.DataConfig{DataDir: homeA}}
+	savedRepo := backupRestoreRepo
+	savedTarget := backupRestoreTarget
+	savedOverwrite := backupRestoreOverwrite
+	savedForceUnlock := backupRestoreForceUnlock
+	savedJobs := backupRestoreJobs
+	savedLoose := backupRestoreLooseAttachments
+	savedIntegrityCheck := backupRestoreIntegrityCheck
+	t.Cleanup(func() {
+		backupRestoreRepo = savedRepo
+		backupRestoreTarget = savedTarget
+		backupRestoreOverwrite = savedOverwrite
+		backupRestoreForceUnlock = savedForceUnlock
+		backupRestoreJobs = savedJobs
+		backupRestoreLooseAttachments = savedLoose
+		backupRestoreIntegrityCheck = savedIntegrityCheck
+	})
+	backupRestoreRepo = repoPath
+	backupRestoreTarget = homeB
+	backupRestoreOverwrite = true
+	backupRestoreForceUnlock = false
+	backupRestoreJobs = 1
+	backupRestoreLooseAttachments = false
+	backupRestoreIntegrityCheck = false
+	cmd := &cobra.Command{Use: "restore"}
+	cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+	cmd.SetOut(io.Discard)
+
+	err = runBackupRestore(cmd, nil)
+	require.ErrorContains(err, "live archive home of a running daemon",
+		"a restore from home A must refuse a live destination home B")
+	got, err := os.ReadFile(dbB)
+	require.NoError(err, "read destination after refused restore")
+	require.Equal(liveB, got, "refused restore must preserve destination database")
+
+	require.NoError(owner.Close(), "stop destination daemon")
+	owner = nil
+	require.NoError(runBackupRestore(cmd, nil), "retry after stopping destination daemon")
+	restored, err := sql.Open("sqlite3", "file:"+dbB+"?mode=ro")
+	require.NoError(err, "open restored destination archive")
+	t.Cleanup(func() { require.NoError(restored.Close()) })
+	var count int
+	var subject string
+	require.NoError(restored.QueryRowContext(ctx, "SELECT COUNT(*), MIN(subject) FROM messages").Scan(&count, &subject))
+	require.Equal(1, count)
+	require.Equal("Daylily 0", subject, "retry must publish the source archive into destination home")
 }
 
 func TestRunBackupRestoreIntoNonexistentConfiguredDataDir(t *testing.T) {
@@ -364,7 +603,10 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	liveDatabase := []byte("live database must remain untouched")
 	require.NoError(os.WriteFile(filepath.Join(target, "msgvault.db"), liveDatabase, 0o600),
 		"seed live target database")
-	cfg = &config.Config{Data: config.DataConfig{DataDir: target}}
+	configuredDir := t.TempDir()
+	cfg = &config.Config{Data: config.DataConfig{
+		DataDir: configuredDir, DatabaseURL: "file:" + filepath.Join(target, "msgvault.db"),
+	}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 	backupRestoreRepo = repoPath
@@ -394,6 +636,29 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	got, readErr := os.ReadFile(filepath.Join(target, "msgvault.db"))
 	require.NoError(readErr, "read target database after rejected restore")
 	assert.Equal(liveDatabase, got, "rejected restore preserves the live target database")
+	for _, dir := range []string{configuredDir, target} {
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "failed restore releases writer ownership in %s", dir)
+		require.NoError(writer.Close())
+	}
+	held, err := daemonOwnerLockHeld(configuredDir)
+	require.NoError(err)
+	assert.False(held, "failed restore releases configured daemon ownership")
+	require.NoError(owner.Close(), "release raced daemon ownership")
+	owner = nil
+	backupRestoreAfterDaemonPreflight = nil
+	require.NoError(runBackupRestore(cmd, nil), "retry after daemon releases ownership")
+	got, err = os.ReadFile(filepath.Join(target, "msgvault.db"))
+	require.NoError(err)
+	assert.NotEqual(liveDatabase, got, "successful retry replaces target database")
+	for _, dir := range []string{configuredDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err)
+		assert.False(held, "successful restore releases daemon ownership in %s", dir)
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "successful restore releases writer ownership in %s", dir)
+		require.NoError(writer.Close())
+	}
 }
 
 func TestDaemonRestoreTargetCoordinatorHoldsDaemonAndWriteLeasesThroughoutRestore(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+var errAnchorFormat = fmt.Errorf("%w: use a date like 2026-12-15 (YYYY-MM-DD), an RFC3339 timestamp, or msg:123, conv:123, or evt:123[@occurrence]", ErrInvalidRequest)
+
 type personRef struct {
 	kind  string // "person" | "participant" | "email" | "name"
 	value string
@@ -42,10 +44,9 @@ func parsePersonRef(raw string) (personRef, error) {
 	if strings.Contains(trimmed, "@") {
 		lower := strings.ToLower(trimmed)
 		addr, err := mail.ParseAddress(lower)
-		if err != nil || addr.Address != lower || addr.Name != "" {
-			return personRef{}, fmt.Errorf("%w: invalid email reference", ErrInvalidRequest)
+		if err == nil && addr.Address == lower && addr.Name == "" {
+			return personRef{kind: "email", value: lower}, nil
 		}
-		return personRef{kind: "email", value: lower}, nil
 	}
 	return personRef{kind: "name", value: trimmed}, nil
 }
@@ -53,7 +54,7 @@ func parsePersonRef(raw string) (personRef, error) {
 func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return anchorRef{}, fmt.Errorf("%w: empty --around reference", ErrInvalidRequest)
+		return anchorRef{}, errAnchorFormat
 	}
 	if store.IsValidLocalDate(trimmed) {
 		t, _, err := calrecur.CivilDateBoundary(trimmed, loc)
@@ -70,22 +71,22 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	}
 	prefix, rest, ok := strings.Cut(trimmed, ":")
 	if !ok {
-		return anchorRef{}, fmt.Errorf("%w: unsupported --around reference %q", ErrInvalidRequest, trimmed)
+		return anchorRef{}, errAnchorFormat
 	}
 	switch strings.ToLower(prefix) {
 	case "msg", "conv":
 		id, err := strconv.ParseInt(rest, 10, 64)
 		if err != nil || id <= 0 {
-			return anchorRef{}, fmt.Errorf("%w: invalid %s reference", ErrInvalidRequest, prefix)
+			return anchorRef{}, errAnchorFormat
 		}
 		return anchorRef{kind: strings.ToLower(prefix), id: id, raw: strings.ToLower(prefix) + ":" + strconv.FormatInt(id, 10)}, nil
 	case "evt":
 		parsed, err := store.ParseMeetingLinkRef(trimmed)
 		if err != nil || parsed.Kind != "evt" {
-			return anchorRef{}, fmt.Errorf("%w: invalid event reference", ErrInvalidRequest)
+			return anchorRef{}, errAnchorFormat
 		}
 		return anchorRef{kind: "evt", id: parsed.MessageID, raw: trimmed}, nil
 	default:
-		return anchorRef{}, fmt.Errorf("%w: unsupported --around prefix %q", ErrInvalidRequest, prefix)
+		return anchorRef{}, errAnchorFormat
 	}
 }

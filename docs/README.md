@@ -125,11 +125,9 @@ the documentation index is `/docs/index.md`. HTML pages link to their Markdown
 companions with `rel="alternate"`. Keep `website/llms.txt` linked to every public
 Markdown page. `make docs-check` verifies this coverage against the built site.
 
-Deploy with `make docs-deploy-staging` for a Vercel preview or
-`make docs-deploy` for production. Both targets pull the matching Vercel
-environment, build locally with access to `docs/` and `website/`, and upload
-the built site. Running `vercel` directly from `docs/` uploads only that
-directory, so the remote build cannot find the sibling `website/` sources.
+Production deploys run through the external publishing pipeline from the
+assembled static output in `docs/site/` paired with the runtime routing
+configuration in `docs/vercel.json`.
 
 Check a representative rendered page after changing structure, navigation,
 tables, diagrams, or HTML. Inspect links, headings, and mobile line wrapping.

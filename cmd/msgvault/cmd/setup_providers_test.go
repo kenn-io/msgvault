@@ -942,7 +942,7 @@ server = "http://localhost:11435"
 [vector.embeddings]
 api_key_env = "STALE_PROVIDER_KEY"
 `)
-	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"nomic-embed-text:latest", "gpt-oss-128k:latest"}}
+	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"granite-embedding:30m", "gpt-oss-128k:latest"}}
 
 	output, err := fixture.run(t, "providers", "--allow-sensitive")
 	require.NoError(err, output)
@@ -951,10 +951,10 @@ api_key_env = "STALE_PROVIDER_KEY"
 	assert.True(loaded.Vector.Enabled)
 	assert.Equal("http://localhost:11435/v1", loaded.Vector.Embeddings.Endpoint)
 	assert.Equal(setupOllamaTextModel, loaded.Vector.Embeddings.Model)
-	assert.Equal(setupOllamaTextDim, loaded.Vector.Embeddings.Dimension)
-	assert.Equal(setupOllamaDocPrefix, loaded.Vector.Embeddings.DocumentPrefix)
-	assert.Equal(setupOllamaQueryPrefix, loaded.Vector.Embeddings.QueryPrefix)
-	assert.Equal(setupOllamaMaxInput, loaded.Vector.Embeddings.MaxInputChars)
+	assert.Equal(384, loaded.Vector.Embeddings.Dimension)
+	assert.Empty(loaded.Vector.Embeddings.DocumentPrefix)
+	assert.Empty(loaded.Vector.Embeddings.QueryPrefix)
+	assert.Equal(510, loaded.Vector.Embeddings.MaxInputChars)
 	assert.Empty(loaded.Vector.Embeddings.APIKeyEnv)
 
 	sweep := loaded.People.Sweep
@@ -973,11 +973,59 @@ api_key_env = "STALE_PROVIDER_KEY"
 	assert.Equal(laneStateOn, findLane(t, report, laneTextSearch).State)
 }
 
+func TestSetupProvidersOllamaOtherModelsUseBuiltin(t *testing.T) {
+	for _, model := range []string{"nomic-embed-text:latest", "granite-embedding:278m", "granite-embedding:latest"} {
+		t.Run(model, func(t *testing.T) {
+			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+			fixture.tty = true
+			fixture.confirm = true
+			fixture.input = strings.NewReader("yes\n")
+			fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{model}}
+			output, err := fixture.run(t, "providers")
+			require.NoError(t, err, output)
+			loaded := fixture.load(t)
+			assert.True(t, loaded.Vector.Embeddings.LocalOnly)
+			assert.Empty(t, loaded.Vector.Embeddings.Endpoint)
+			assert.Equal(t, embedlocal.Granite30MModel, loaded.Vector.Embeddings.Model)
+		})
+	}
+}
+
+func TestSetupProvidersOllamaGraniteTags(t *testing.T) {
+	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"granite-embedding:latest", "granite-embedding:30m"}}
+	output, err := fixture.run(t, "providers", "--allow-sensitive")
+	require.NoError(t, err, output)
+	loaded := fixture.load(t)
+	assert.Equal(t, "granite-embedding:30m", loaded.Vector.Embeddings.Model)
+	assert.Equal(t, "http://localhost:11434/v1", loaded.Vector.Embeddings.Endpoint)
+	assert.False(t, loaded.Vector.Embeddings.LocalOnly)
+}
+
+func TestSetupProvidersKeepsSavedOllamaNomic(t *testing.T) {
+	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+`
+[vector]
+enabled = true
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+document_prefix = "search_document: "
+query_prefix = "search_query: "
+max_input_chars = 2000
+`)
+	before := fixture.load(t).Vector.Embeddings
+	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"granite-embedding:30m"}}
+	output, err := fixture.run(t, "providers")
+	require.NoError(t, err, output)
+	assert.Equal(t, before, fixture.load(t).Vector.Embeddings)
+}
+
 func TestSetupProvidersOllamaWithoutChatModelSkipsInference(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
-	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"nomic-embed-text:latest"}}
+	fixture.ollama = ollamaProbeResult{Reachable: true, Models: []string{"granite-embedding:30m"}}
 
 	output, err := fixture.run(t, "providers")
 	require.NoError(err, output)
@@ -1648,7 +1696,7 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 			wantText: planActionEnable, wantVisual: planActionEnable, doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
 		{name: "text-only model leaves photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText}, model: "nomic-embed-text", dimensions: 768,
-			wantText: planActionEnable, wantVisual: planActionKeep, reason: "does not embed images", doc: setupOllamaDocPrefix, query: setupOllamaQueryPrefix},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "does not embed images", doc: setupNomicDocPrefix, query: setupNomicQueryPrefix},
 		{name: "3072 dimensions leave photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			manifest: []string{voyage.CapabilityQueryText}, model: "gemini-embedding-2", dimensions: 3072,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "1024", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
@@ -1658,6 +1706,8 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
+			wantText: planActionEnable, wantVisual: planActionSkip, doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
 			wantText: planActionEnable, wantVisual: planActionSkip},
 		{name: "Voyage contextual text stays", config: `[vector]
@@ -1719,6 +1769,23 @@ api_key_env = "SERVER_KEY"
 	lane = planServerText(f.load(t), options)
 	assert.Empty(t, lane.edits[0].Values["api_key_env"])
 	assert.Contains(t, lane.Reason, "api_key_env SERVER_KEY is cleared")
+}
+
+func TestEmbeddingServerModelPrefixes(t *testing.T) {
+	cases := []struct{ model, doc, query string }{
+		{embedlocal.Granite30MModel, "", ""},
+		{embedlocal.Nemotron35Embed8BModel, "passage: ", "query: "},
+		{"nomic-ai/nomic-embed-text-v1.5-GGUF:F16", "search_document: ", "search_query: "},
+		{"gemini-embedding-2", "title: none | text: ", "task: search result | query: "},
+		{"unknown", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			doc, query := serverTextPrefixes(tc.model)
+			assert.Equal(t, tc.doc, doc)
+			assert.Equal(t, tc.query, query)
+		})
+	}
 }
 
 func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
@@ -2048,8 +2115,8 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 	cfg := config.NewDefaultConfig()
 	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings = vector.EmbeddingsConfig{
-		APIFormat: vector.APIFormatOpenAI, LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim,
-		DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput,
+		APIFormat: vector.APIFormatOpenAI, LocalOnly: true, Model: setupNomicTextModel, Dimension: setupNomicTextDim,
+		DocumentPrefix: setupNomicDocPrefix, QueryPrefix: setupNomicQueryPrefix, MaxInputChars: setupNomicMaxInput,
 	}
 	if mutate != nil {
 		mutate(&cfg.Vector.Embeddings)

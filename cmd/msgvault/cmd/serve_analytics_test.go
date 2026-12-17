@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -602,7 +603,7 @@ func TestOpenDaemonAnalyticsEngineFullRebuildHook(t *testing.T) {
 						return build(ctx, true)
 					})
 				}
-				engine, _, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, intent, func() { fired = true })
+				engine, _, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, intent, func() { fired = true }, nil)
 				require.NoError(err)
 				assert.Equal(t, 1, calls)
 				require.NoError(engine.Close())
@@ -667,4 +668,115 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	var page api.ExploreHTTPResponse
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
 	assert.Len(t, page.Rows, 51)
+}
+
+// offlineChangeArchive builds a cache over two conversations, then changes the
+// archive the way an edit made while MsgVault was stopped would: a renamed
+// conversation and a new participant on it.
+func offlineChangeArchive(t *testing.T, c *config.Config, st *store.Store) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
+INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'one','email_thread','One'),(2,1,'two','email_thread','Two');
+INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at) VALUES (1,1,1,'first','email','2024-01-15 10:00:00'),(2,2,1,'second','email','2024-01-16 10:00:00');
+INSERT INTO participants (id,email_address,display_name) VALUES (1,'person@example.test','Person');
+INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (1,1);`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='Two renamed' WHERE id=2;
+INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (2,1);`)
+	require.NoError(t, err)
+}
+
+func postExplore(t *testing.T, srv *api.Server, body string) (int, api.ExploreHTTPResponse) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, req)
+	var page api.ExploreHTTPResponse
+	if response.Code == http.StatusOK {
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+	}
+	return response.Code, page
+}
+
+func rowTitles(page api.ExploreHTTPResponse) []string {
+	titles := make([]string, 0, len(page.Rows))
+	for _, row := range page.Rows {
+		titles = append(titles, row.Title)
+	}
+	return titles
+}
+
+func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderRuns(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	c.Analytics.AutoBuildCache = true
+	offlineChangeArchive(t, c, st)
+	// Another builder holds the builder lock; inspecting the cache must not wait for it.
+	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
+	require.NoError(err)
+	released := make(chan struct{})
+	building := make(chan struct{})
+	stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
+		close(building)
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+		return err
+	})
+	// Hold the full freshness check so the provisional cache is the only one installed.
+	installed := make(chan struct{})
+	proceed := make(chan struct{})
+	var calls atomic.Int32
+	old := inspectStartupCacheForRun
+	inspectStartupCacheForRun = func(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
+		if calls.Add(1) == 2 {
+			close(installed)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+		}
+		return old(ctx, dbPath, analyticsDir, full)
+	}
+	t.Cleanup(func() { inspectStartupCacheForRun = old })
+	initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
+	require.NoError(err)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
+	h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil, true)
+	select {
+	case <-installed:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("provisional cache was not installed")
+	}
+	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	close(proceed)
+	select {
+	case <-building:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("build did not start")
+	}
+	// Live results carry the offline change while the other builder runs.
+	assert.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
+	assert.True(srv.AnalyticsInitializationActive())
+	code, page := postExplore(t, srv, `{"limit":10}`)
+	assert.Equal(http.StatusOK, code)
+	assert.Contains(rowTitles(page), "Two renamed")
+	require.NoError(lock.Unlock())
+	close(released)
+	require.True(h.WaitContext(t.Context()))
+	require.NoError(h.Err())
+	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	code, page = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(http.StatusOK, code)
+	assert.Len(page.Rows, 2)
+	assert.False(cacheNeedsBuildForScheduledRefresh(t.Context(), c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }

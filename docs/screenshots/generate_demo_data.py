@@ -7,15 +7,15 @@
 """Generate a synthetic msgvault SQLite database for TUI demos.
 
 The Parquet analytics cache is built separately by running
-`msgvault build-cache --full-rebuild` against this database.
+`msgvault cache build --full-rebuild` against this database.
 """
 
 import datetime
 import hashlib
 import os
 import random
+import shutil
 import sqlite3
-import sys
 from pathlib import Path
 
 from faker import Faker
@@ -80,8 +80,8 @@ TARGET_MESSAGES = 10000
 
 
 def load_schema(conn: sqlite3.Connection) -> None:
-    """Load schema from msgvault source repo if available, otherwise use embedded schema."""
-    # Prefer the integrated repo layout; MSGVAULT_REPO lets callers override it.
+    """Load the authoritative schema from internal/store/schema.sql."""
+    # Prefer MSGVAULT_REPO when set; otherwise resolve relative to the checkout.
     schema_paths = []
     if msgvault_repo := os.environ.get("MSGVAULT_REPO"):
         schema_paths.append(Path(msgvault_repo) / "internal/store/schema.sql")
@@ -90,233 +90,13 @@ def load_schema(conn: sqlite3.Connection) -> None:
         resolved = p.resolve()
         if resolved.exists():
             print(f"  Using schema from {resolved}")
-            conn.executescript(resolved.read_text())
-            # Add tables that may not be in older schema versions
-            conn.executescript("""
-                CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                    subject,
-                    body_text,
-                    content='',
-                    content_rowid='id'
-                );
-
-                CREATE TABLE IF NOT EXISTS participant_identifiers (
-                    id INTEGER PRIMARY KEY,
-                    participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-                    identifier_type TEXT NOT NULL,
-                    identifier_value TEXT NOT NULL,
-                    display_value TEXT,
-                    is_primary BOOLEAN DEFAULT FALSE,
-                    UNIQUE(participant_id, identifier_type, identifier_value)
-                );
-
-                CREATE TABLE IF NOT EXISTS conversation_participants (
-                    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                    participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-                    role TEXT NOT NULL DEFAULT 'member',
-                    PRIMARY KEY (conversation_id, participant_id)
-                );
-            """)
+            conn.executescript(resolved.read_text(encoding="utf-8"))
             return
 
-    print("  Warning: msgvault schema.sql not found, using embedded schema", file=sys.stderr)
-    _create_embedded_schema(conn)
-
-
-def _create_embedded_schema(conn: sqlite3.Connection) -> None:
-    """Fallback embedded schema matching msgvault's current schema."""
-    conn.executescript("""
-        CREATE TABLE IF NOT EXISTS sources (
-            id INTEGER PRIMARY KEY,
-            source_type TEXT NOT NULL,
-            identifier TEXT NOT NULL,
-            display_name TEXT,
-            google_user_id TEXT UNIQUE,
-            last_sync_at DATETIME,
-            sync_cursor TEXT,
-            sync_config JSON,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(source_type, identifier)
-        );
-
-        CREATE TABLE IF NOT EXISTS participants (
-            id INTEGER PRIMARY KEY,
-            email_address TEXT,
-            phone_number TEXT,
-            display_name TEXT,
-            domain TEXT,
-            canonical_id TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_email ON participants(email_address)
-            WHERE email_address IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS conversations (
-            id INTEGER PRIMARY KEY,
-            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-            source_conversation_id TEXT,
-            conversation_type TEXT NOT NULL,
-            title TEXT,
-            participant_count INTEGER DEFAULT 0,
-            message_count INTEGER DEFAULT 0,
-            unread_count INTEGER DEFAULT 0,
-            last_message_at DATETIME,
-            last_message_preview TEXT,
-            metadata JSON,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(source_id, source_conversation_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS messages (
-            id INTEGER PRIMARY KEY,
-            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-            source_message_id TEXT,
-            message_type TEXT NOT NULL,
-            sent_at DATETIME,
-            received_at DATETIME,
-            read_at DATETIME,
-            delivered_at DATETIME,
-            internal_date DATETIME,
-            sender_id INTEGER REFERENCES participants(id),
-            is_from_me BOOLEAN DEFAULT FALSE,
-            subject TEXT,
-            snippet TEXT,
-            reply_to_message_id INTEGER REFERENCES messages(id),
-            thread_position INTEGER,
-            is_read BOOLEAN DEFAULT TRUE,
-            is_delivered BOOLEAN,
-            is_sent BOOLEAN DEFAULT TRUE,
-            is_edited BOOLEAN DEFAULT FALSE,
-            is_forwarded BOOLEAN DEFAULT FALSE,
-            size_estimate INTEGER,
-            has_attachments BOOLEAN DEFAULT FALSE,
-            attachment_count INTEGER DEFAULT 0,
-            deleted_at DATETIME,
-            deleted_from_source_at DATETIME,
-            delete_batch_id TEXT,
-            archived_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            indexing_version INTEGER DEFAULT 1,
-            metadata JSON,
-            UNIQUE(source_id, source_message_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS message_bodies (
-            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-            body_text TEXT,
-            body_html TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS participant_identifiers (
-            id INTEGER PRIMARY KEY,
-            participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-            identifier_type TEXT NOT NULL,
-            identifier_value TEXT NOT NULL,
-            display_value TEXT,
-            is_primary BOOLEAN DEFAULT FALSE,
-            UNIQUE(participant_id, identifier_type, identifier_value)
-        );
-
-        CREATE TABLE IF NOT EXISTS conversation_participants (
-            conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-            participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-            role TEXT NOT NULL DEFAULT 'member',
-            PRIMARY KEY (conversation_id, participant_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS message_recipients (
-            id INTEGER PRIMARY KEY,
-            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-            participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-            recipient_type TEXT NOT NULL,
-            display_name TEXT,
-            UNIQUE(message_id, participant_id, recipient_type)
-        );
-
-        CREATE TABLE IF NOT EXISTS labels (
-            id INTEGER PRIMARY KEY,
-            source_id INTEGER REFERENCES sources(id) ON DELETE CASCADE,
-            source_label_id TEXT,
-            name TEXT NOT NULL,
-            label_type TEXT,
-            color TEXT,
-            UNIQUE(source_id, name)
-        );
-
-        CREATE TABLE IF NOT EXISTS message_labels (
-            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-            label_id INTEGER NOT NULL REFERENCES labels(id) ON DELETE CASCADE,
-            PRIMARY KEY (message_id, label_id)
-        );
-
-        CREATE TABLE IF NOT EXISTS attachments (
-            id INTEGER PRIMARY KEY,
-            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-            filename TEXT,
-            mime_type TEXT,
-            size INTEGER,
-            content_hash TEXT,
-            storage_path TEXT NOT NULL,
-            media_type TEXT,
-            width INTEGER,
-            height INTEGER,
-            duration_ms INTEGER,
-            thumbnail_hash TEXT,
-            thumbnail_path TEXT,
-            source_attachment_id TEXT,
-            attachment_metadata JSON,
-            encryption_version INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
-
-        CREATE TABLE IF NOT EXISTS message_raw (
-            message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-            raw_data BLOB NOT NULL,
-            raw_format TEXT NOT NULL,
-            compression TEXT DEFAULT 'zlib',
-            encryption_version INTEGER DEFAULT 0
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_runs (
-            id INTEGER PRIMARY KEY,
-            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-            started_at DATETIME NOT NULL,
-            completed_at DATETIME,
-            status TEXT DEFAULT 'running',
-            messages_processed INTEGER DEFAULT 0,
-            messages_added INTEGER DEFAULT 0,
-            messages_updated INTEGER DEFAULT 0,
-            errors_count INTEGER DEFAULT 0,
-            error_message TEXT,
-            cursor_before TEXT,
-            cursor_after TEXT
-        );
-
-        CREATE TABLE IF NOT EXISTS sync_checkpoints (
-            source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-            checkpoint_type TEXT NOT NULL,
-            checkpoint_value TEXT NOT NULL,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (source_id, checkpoint_type)
-        );
-
-        -- Indexes
-        CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, sent_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_messages_source ON messages(source_id);
-        CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id);
-        CREATE INDEX IF NOT EXISTS idx_messages_sent_at ON messages(sent_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_messages_deleted ON messages(source_id, deleted_from_source_at);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-            subject,
-            body_text,
-            content='',
-            content_rowid='id'
-        );
-    """)
+    checked = ", ".join(str(p.resolve()) for p in schema_paths)
+    raise FileNotFoundError(
+        f"msgvault schema.sql not found (checked: {checked}); set MSGVAULT_REPO to the msgvault checkout"
+    )
 
 
 def random_date() -> datetime.datetime:
@@ -749,28 +529,12 @@ def populate(conn: sqlite3.Connection) -> None:
         JOIN message_recipients mr ON m.id = mr.message_id
     """)
 
-    # Populate FTS from message_bodies
-    conn.execute("""
-        INSERT INTO messages_fts(rowid, subject, body_text)
-        SELECT m.id, m.subject, mb.body_text
-        FROM messages m
-        LEFT JOIN message_bodies mb ON m.id = mb.message_id
-    """)
-
 
 def main() -> None:
+    if OUTPUT_DIR.exists():
+        shutil.rmtree(OUTPUT_DIR)
+        print(f"Removed existing {OUTPUT_DIR}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    if DB_PATH.exists():
-        DB_PATH.unlink()
-        print(f"Removed existing {DB_PATH}")
-
-    # Clean any existing analytics cache
-    analytics_dir = OUTPUT_DIR / "analytics"
-    if analytics_dir.exists():
-        import shutil
-        shutil.rmtree(analytics_dir)
-        print(f"Removed existing {analytics_dir}")
 
     conn = sqlite3.connect(str(DB_PATH))
     conn.execute("PRAGMA journal_mode=WAL")
@@ -791,7 +555,7 @@ def main() -> None:
 
     conn.close()
     print(f"Done! Database: {DB_PATH}")
-    print("Run 'msgvault build-cache --full-rebuild' to generate the Parquet analytics cache.")
+    print("Run 'msgvault cache build --full-rebuild' to generate the Parquet analytics cache.")
 
 
 if __name__ == "__main__":

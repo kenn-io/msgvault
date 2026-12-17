@@ -75,6 +75,41 @@ func TestImportEMLDirMergesDuplicateMessageLabels(t *testing.T) {
 	assert.Equal("mime", rawFormat)
 }
 
+func TestDirectoryImportRepairsInterruptedSave(t *testing.T) {
+	for _, format := range []string{"eml", "maildir"} {
+		t.Run(format, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "Inbox.mailbox")
+			path := filepath.Join(root, "one.eml")
+			importDir := ImportEMLDir
+			if format == "maildir" {
+				importDir = ImportMaildir
+				email.Maildir(t, root)
+				path = filepath.Join(root, "cur", "one")
+			} else {
+				require.NoError(t, os.MkdirAll(root, 0o700))
+			}
+			raw := email.NewMessage().From("a@example.com").Subject("repair").Body("body").WithAttachment("a.txt", "text/plain", []byte("attachment")).Bytes()
+			require.NoError(t, os.WriteFile(path, raw, 0o600))
+			opts := EMLImportOptions{Identifier: "me@example.com", NoResume: true, AttachmentsDir: filepath.Join(tmp, "attachments")}
+			crash := opts
+			crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, raw []byte, date time.Time, log *slog.Logger) error {
+				err := strictRawMessageIngester(nil, nil)(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, raw, date, log)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments`)
+				require.NoError(t, err)
+				panic("interrupted")
+			}
+			require.Panics(t, func() { _, _ = importDir(t.Context(), st, root, crash) })
+			_, err := importDir(t.Context(), st, root, opts)
+			require.NoError(t, err)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM attachments`).Scan(&count))
+			require.Equal(t, 1, count)
+		})
+	}
+}
+
 func TestImportEMLDirRequiresIdentifier(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

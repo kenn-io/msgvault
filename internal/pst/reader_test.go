@@ -1,8 +1,11 @@
 package pst_test
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
@@ -71,9 +74,12 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 		}
 		for iter.Next() {
 			msg := iter.Value()
-			if e := pstreader.ExtractMessage(msg, entry.Path); e != nil {
-				emails = append(emails, e)
+			e, err := pstreader.ExtractMessage(msg, entry.Path, 0)
+			if errors.Is(err, pstreader.ErrNotEmail) {
+				continue
 			}
+			require.NoError(err, "ExtractMessage")
+			emails = append(emails, e)
 		}
 		return iter.Err()
 	})
@@ -97,6 +103,52 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 	assert.NotEmpty(found.TransportHeaders, "expected TransportHeaders to be non-empty for an internet-delivered message")
 	assert.NotEmpty(found.MessageID, "expected MessageID to be non-empty")
 	assert.False(found.SentAt.IsZero(), "expected SentAt to be non-zero")
+
+	// 16 of 17 messages store their only body as binary PidTagHtml (0x1013);
+	// the remaining message ("test") stores plain text in PidTagBody (0x1000).
+	var htmlBodies, textBodies int
+	for _, e := range emails {
+		assert.NotEmpty(e.BodyText+e.BodyHTML, "body of message %s", e.EntryID)
+		if e.BodyHTML != "" {
+			htmlBodies++
+			assert.True(utf8.ValidString(e.BodyHTML), "HTML body of message %s", e.EntryID)
+			assert.Contains(strings.ToLower(e.BodyHTML), "</html>", "HTML body of message %s", e.EntryID)
+		}
+		if e.BodyText != "" {
+			textBodies++
+		}
+	}
+	assert.Equal(16, htmlBodies)
+	assert.Equal(1, textBodies)
+}
+
+func TestExtractMessage_MaxBodyBytes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f, err := pstreader.Open(supportPST(t))
+	require.NoError(err, "Open")
+	defer func() { _ = f.Close() }()
+
+	var tooLarge int
+	err = f.WalkFolders(func(entry pstreader.FolderEntry, folder *pstlib.Folder) error {
+		iter, err := folder.GetMessageIterator()
+		if err != nil {
+			return nil //nolint:nilerr // empty folder is expected
+		}
+		for iter.Next() {
+			e, err := pstreader.ExtractMessage(iter.Value(), entry.Path, 512)
+			if err != nil {
+				require.ErrorIs(err, pstreader.ErrBodyTooLarge)
+				require.NotNil(e, "metadata entry must be populated on body error")
+				assert.NotEmpty(e.EntryID)
+				tooLarge++
+			}
+		}
+		return iter.Err()
+	})
+	require.NoError(err)
+	// All 16 binary HTML messages exceed 512 bytes; the 6-byte plain-text "test" message fits.
+	assert.Equal(16, tooLarge)
 }
 
 // TestExtractMessages_NonEmailsSkipped verifies that non-email items (contacts,
@@ -115,9 +167,12 @@ func TestExtractMessages_NonEmailsSkipped(t *testing.T) {
 		for iter.Next() {
 			total++
 			msg := iter.Value()
-			if pstreader.ExtractMessage(msg, "") != nil {
-				emails++
+			_, err := pstreader.ExtractMessage(msg, "", 0)
+			if errors.Is(err, pstreader.ErrNotEmail) {
+				continue
 			}
+			require.NoError(t, err, "ExtractMessage")
+			emails++
 		}
 		return nil
 	})
@@ -140,8 +195,12 @@ func TestReadAttachments_SupportPST(t *testing.T) {
 		}
 		for iter.Next() {
 			msg := iter.Value()
-			e := pstreader.ExtractMessage(msg, entry.Path)
-			if e == nil || e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
+			e, err := pstreader.ExtractMessage(msg, entry.Path, 0)
+			if errors.Is(err, pstreader.ErrNotEmail) {
+				continue
+			}
+			require.NoError(t, err, "ExtractMessage")
+			if e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
 				continue
 			}
 			found = true
@@ -180,10 +239,11 @@ func TestBuildRFC5322_RoundTrip(t *testing.T) {
 		}
 		for iter.Next() {
 			msg := iter.Value()
-			e := pstreader.ExtractMessage(msg, entry.Path)
-			if e == nil {
+			e, err := pstreader.ExtractMessage(msg, entry.Path, 0)
+			if errors.Is(err, pstreader.ErrNotEmail) {
 				continue
 			}
+			require.NoError(err, "ExtractMessage")
 			atts, _ := pstreader.ReadAttachments(msg, 0)
 			raw, err := pstreader.BuildRFC5322(e, atts)
 			if !assert.NoError(err, "BuildRFC5322") {
@@ -218,8 +278,12 @@ func TestBuildRFC5322_WithAttachments_RoundTrip(t *testing.T) {
 		}
 		for iter.Next() {
 			msg := iter.Value()
-			e := pstreader.ExtractMessage(msg, entry.Path)
-			if e == nil || e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
+			e, err := pstreader.ExtractMessage(msg, entry.Path, 0)
+			if errors.Is(err, pstreader.ErrNotEmail) {
+				continue
+			}
+			require.NoError(t, err, "ExtractMessage")
+			if e.Subject != "IMPORTANT: Support portal downtime for maintenance" {
 				continue
 			}
 			atts, err := pstreader.ReadAttachments(msg, 0)

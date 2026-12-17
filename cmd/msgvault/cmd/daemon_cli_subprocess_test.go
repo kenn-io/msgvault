@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -27,6 +28,13 @@ func TestHelperProcess(t *testing.T) {
 		return
 	}
 	switch os.Getenv("GO_HELPER_MODE") {
+	case "mail-checkpoint":
+		_, _ = fmt.Fprintln(os.Stdout, "ready")
+		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+			os.Exit(1)
+		}
+		_, _ = fmt.Fprintln(os.Stdout, "checkpoint saved")
+		os.Exit(130)
 	case "paused":
 		os.Exit(ExitCodeSyncPaused)
 	case "interrupted":
@@ -56,10 +64,39 @@ func TestHelperProcess(t *testing.T) {
 	}
 }
 
+func TestDaemonCLIImportCancellation(t *testing.T) {
+	previous := daemonCLIExecutableResolver
+	daemonCLIExecutableResolver = os.Executable
+	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var stdout strings.Builder
+	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
+		if stream == "stdout" {
+			stdout.WriteString(data)
+			if strings.Contains(stdout.String(), "ready") {
+				cancel()
+			}
+		}
+		return nil
+	})
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	require.Contains(t, stdout.String(), "checkpoint saved")
+}
+
 func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestHelperProcess") //nolint:gosec // os.Args[0] is the test binary; args are fixed test flags.
 	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "GO_HELPER_MODE="+mode)
 	return cmd
+}
+
+func TestDaemonImportCancellationRequiresRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waitForDaemonImportCancellation(strings.NewReader(""), cancel)
+	require.NoError(t, ctx.Err(), "a closed pipe must not look like a requested stop")
+	waitForDaemonImportCancellation(strings.NewReader("\n"), cancel)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
 
 func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
@@ -72,6 +109,8 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
 		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
+		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
+		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
 	} {

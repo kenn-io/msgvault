@@ -475,13 +475,24 @@ aggregate views never trigger a build mid-session. With
 `auto_build_cache = true` (the default), a stale or missing cache is built in
 the background after HTTP is ready. In `engine = "auto"`, aggregate views use
 live SQL while that work runs and switch to DuckDB after the cache is ready and
-opens successfully; a failed build or open keeps live SQL. In
+opens successfully; a failed build or open keeps live SQL. After a restart with
+a usable cache, the daemon opens it first, then checks for changes made while it
+was stopped; if it finds any, live SQL serves until the rebuild finishes, and open
+Web UI lists reload when the cache changes. In
 `engine = "duckdb"`, analytics remain unavailable until the required cache is
 ready, with no SQL fallback. In auto mode, Messages serves live archive rows during a full rebuild and switches to the published cache when it opens. If no usable cache is produced, the live rows stay available with recovery steps. Other cache-dependent Web UI views report that preparation is in progress and retry
 until the cache becomes ready; terminal unavailable states retain the explicit
 rebuild action. Set `auto_build_cache = false` to skip automatic startup
 maintenance and its live Messages path; scheduled syncs, ingest commands, and
 `msgvault build-cache` can refresh or build the cache explicitly.
+
+An edit or deletion can require checking the entire SQLite archive. When a
+compatible cache is available, the refresh compares the exported rows with
+the previous cache and hard-links unchanged datasets and yearly partitions
+into staging. A change can still rewrite a whole year or dataset. Relationship
+scores are recalculated for the new refresh time. If reuse fails, the builder
+can retry from the archive. An explicit `--full-rebuild` always writes fresh
+files.
 
 Each build writes and verifies a same-filesystem staging tree before publishing
 under the exclusive cache lock. `_last_sync.json` is the commit marker: it is

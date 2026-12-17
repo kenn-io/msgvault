@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
@@ -115,6 +117,7 @@ func runWhatsAppIdentityCommandContext(
 
 	oldCfg := cfg
 	oldNoDefaultIdentity := noDefaultIdentityImportWhatsApp
+	oldAfter, oldBefore := importWhatsAppAfter, importWhatsAppBefore
 	oldImportPhone := importPhone
 	oldImportMediaDir := importMediaDir
 	oldImportContacts := importContacts
@@ -123,6 +126,7 @@ func runWhatsAppIdentityCommandContext(
 	t.Cleanup(func() {
 		cfg = oldCfg
 		noDefaultIdentityImportWhatsApp = oldNoDefaultIdentity
+		importWhatsAppAfter, importWhatsAppBefore = oldAfter, oldBefore
 		importPhone = oldImportPhone
 		importMediaDir = oldImportMediaDir
 		importContacts = oldImportContacts
@@ -171,7 +175,7 @@ func runWhatsAppIdentityCommandContext(
 	return output.String() + printed.String(), runErr
 }
 
-func createWhatsAppIdentityFixture(t *testing.T, recoverable, hardError bool) string {
+func createWhatsAppIdentityFixture(t *testing.T, recoverable, hardError bool, times ...time.Time) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
 	db, err := sql.Open("sqlite3", path)
@@ -223,6 +227,14 @@ func createWhatsAppIdentityFixture(t *testing.T, recoverable, hardError bool) st
 					(3, 1, NULL, 'duplicate-message', 0, 700000002, 'duplicate two', 0,
 					 '15555550101@s.whatsapp.net');
 			`)
+			require.NoError(t, err)
+		}
+	}
+	if len(times) > 0 {
+		_, err = db.ExecContext(t.Context(), `DELETE FROM ZWAMESSAGE`)
+		require.NoError(t, err)
+		for i, at := range times {
+			_, err = db.ExecContext(t.Context(), `INSERT INTO ZWAMESSAGE VALUES (?, 1, NULL, ?, 0, ?, 'synthetic message', 0, '15555550101@s.whatsapp.net')`, i+1, fmt.Sprintf("message-%d", i), at.Unix()-978307200)
 			require.NoError(t, err)
 		}
 	}

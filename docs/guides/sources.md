@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-11"
+last_edited: "2026-12-16"
 title: Choose a source
 description: Find the right sync or import path for mail, chat, meetings, calendars, and contacts.
 ---
@@ -45,14 +45,14 @@ is also a separate opt-in, because downloading an image can trigger email tracki
 | Beeper Desktop | [Beeper sync](../usage/beeper.md) | History and media exposed by the running local Beeper API |
 | Inline | [Inline sync](../usage/inline.md) | All accessible chats, including hidden, archived, and child threads; optional exact chat filter; requires a complete catalog from the connected backend |
 | Matrix | [Matrix sync](../usage/matrix.md) | Joined-room history on any homeserver, with encrypted messages recovered from the account's key backup |
-| Reddit account export | [Reddit import](../usage/text-messages.md#import-reddit) | Chat, legacy PMs, own posts/comments from extracted CSVs; links only; unreleased |
-| Telegram (unreleased on `main`) | [Telegram sync](../usage/telegram.md) | Text messages from your own account through a separate session that msgvault uses only to read; you choose the chats |
-| WhatsApp, Signal (unreleased on `main`), Signal readable exports (unreleased on `main`), iMessage, iMazing CSV, Google Voice, Google Chat Takeout (unreleased on `main`), Messenger, Instagram (unreleased on `main`), Telegram, LINE (unreleased on `main`), X DMs, IRC logs (unreleased on `main`) | [Text message imports](../usage/text-messages.md) | Supported backups or exports, with your identity supplied where required |
+| Reddit account export | [Reddit import](../usage/text-messages.md#import-reddit) | Chat, legacy PMs, own posts/comments from extracted CSVs; links only |
+| Telegram | [Telegram sync](../usage/telegram.md) | Text messages from your own account through a separate session that msgvault uses only to read; you choose the chats |
+| WhatsApp, Signal, Signal readable exports, iMessage, iMazing CSV, Google Voice, Google Chat Takeout, Messenger, Instagram, Telegram, LINE, X DMs, IRC logs | [Text message imports](../usage/text-messages.md) | Supported backups or exports, with your identity supplied where required |
 | TikTok data export | [TikTok export import](../usage/tiktok-export.md) | Local ZIP or extracted folder; DMs, your own comments, and profile identity |
 | LinkedIn member export | [LinkedIn import](../usage/linkedin.md) | Local ZIP or extracted folder; DMs, your own posts and comments, and optional connection identities |
 | SMS Backup & Restore | [Android SMS and call logs](../usage/text-messages.md) | Local XML/ZIP or scheduled imports from a configured Drive folder |
-| Parcel deliveries (unreleased on `main`) | [Parcel deliveries](../usage/parcel.md) | Delivery status, carrier scans, and dispatch email links |
-| GitHub activity (unreleased on `main`) | [GitHub activity](../usage/github.md) | Issues, pull requests, and discussions your account writes in |
+| Parcel deliveries | [Parcel deliveries](../usage/parcel.md) | Delivery status, carrier scans, and dispatch email links |
+| GitHub activity | [GitHub activity](../usage/github.md) | Issues, pull requests, and discussions your account writes in |
 | RSS, Atom, or JSON feeds | [Feeds](../usage/feeds.md) | Followed feeds fetched on a schedule; each item archived once |
 | Another source, such as tool notifications | [Messages from any source](../usage/message-import.md) | Provider-neutral ingestion via HTTP API or `import-messages` JSONL files, keyed by source and external message ID |
 
@@ -68,11 +68,11 @@ files.
 
 | Your source | Start here | What it adds |
 |---|---|---|
-| Omi, Granola, Plaud, Pocket, Circleback, Notion AI Meeting Notes, Hex (unreleased on `main`), Muesli, Teams meeting calls, Twilio or Bland calls, or Twenty call recordings | [Meeting notes and transcripts](../usage/meetings.md) | Searchable notes, context exports, recorded actions, and meeting-time coverage |
+| Omi, Granola, Plaud, Pocket, Circleback, Notion AI Meeting Notes, Hex, Muesli, Teams meeting calls, Twilio or Bland calls, or Twenty call recordings | [Meeting notes and transcripts](../usage/meetings.md) | Searchable notes, context exports, recorded actions, and meeting-time coverage |
 | Another meeting capture tool | [Meeting import workflow](../usage/meetings.md#import-from-any-meeting-source) | Provider-neutral ingestion keyed by source and external meeting ID |
 | Google Calendar | [Calendar sync](../usage/calendar.md) | Events, organizers, attendees, recurrence, and cancellation state |
-| Microsoft 365 or Outlook.com calendar (unreleased) | [Microsoft calendars](../usage/calendar.md#microsoft-365-and-outlookcom-unreleased) | Events, organizers, attendees, recurrence, and deleted-in-Outlook state |
-| CalDAV calendar, such as Fastmail or Nextcloud (unreleased) | [CalDAV calendars](../usage/calendar.md#caldav-calendars-unreleased) | Events, organizers, attendees, recurrence, and deleted-on-server state |
+| Microsoft 365 or Outlook.com calendar | [Microsoft calendars](../usage/calendar.md#microsoft-365-and-outlookcom) | Events, organizers, attendees, recurrence, and deleted-in-Outlook state |
+| CalDAV calendar, such as Fastmail or Nextcloud | [CalDAV calendars](../usage/calendar.md#caldav-calendars) | Events, organizers, attendees, recurrence, and deleted-on-server state |
 | Calendar `.ics` file | [Calendar import](../cli-reference.md#import-ics) | Events, organizers, attendees, recurrence, and cancellation state |
 | CardDAV or Microsoft address book | [CardDAV and Microsoft contacts](../usage/people-carddav.md) | Imported contacts and explicit publication of curated profiles |
 

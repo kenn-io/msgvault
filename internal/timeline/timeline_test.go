@@ -125,6 +125,64 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
 }
 
+func TestTimelinePartialPersonHandle(t *testing.T) {
+	f := storetest.New(t)
+	id := f.EnsureParticipant("alice@example.test", "@alice", "example.test")
+	src := timeline.Sources{Store: f.Store}
+	result, err := timeline.Build(t.Context(), src, timeline.Request{With: "@ali", Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	require.NotNil(t, result.Person)
+	assert.Equal(t, id, result.Person.ParticipantID)
+}
+
+func TestTimelinePartialPersonName(t *testing.T) {
+	f := storetest.New(t)
+	alice := f.EnsureParticipant("alice@example.test", "Alice", "example.test")
+	alicePerson, _, err := f.Store.CreatePersonFromParticipant(alice)
+	require.NoError(t, err)
+	alicia := f.EnsureParticipant("alicia@example.test", "Alicia", "example.test")
+	src := timeline.Sources{Store: f.Store}
+	request := timeline.Request{With: "Ali", Scope: timeline.Scope{Owner: true}}
+	_, err = timeline.Build(t.Context(), src, request)
+	var ambiguous *timeline.ErrAmbiguousReference
+	require.ErrorAs(t, err, &ambiguous)
+	require.Len(t, ambiguous.Candidates, 2)
+	assert.Equal(t, alicePerson.ID, ambiguous.Candidates[0].PersonID)
+	assert.Equal(t, alicia, ambiguous.Candidates[1].ParticipantID)
+
+	f.EnsureParticipant("alice.smith@example.test", "Alice Smith", "example.test")
+	for _, ref := range []string{fmt.Sprintf("person:%d", alicePerson.ID), fmt.Sprintf("participant:%d", alicia), "Alice"} {
+		request.With = ref
+		result, err := timeline.Build(t.Context(), src, request)
+		require.NoError(t, err, ref)
+		require.NotNil(t, result.Person)
+		if ref == fmt.Sprintf("participant:%d", alicia) {
+			assert.Equal(t, alicia, result.Person.ParticipantID)
+		} else {
+			assert.Equal(t, alicePerson.ID, result.Person.PersonID)
+		}
+	}
+
+	request.With = "ali%"
+	_, err = timeline.Build(t.Context(), src, request)
+	assert.ErrorIs(t, err, timeline.ErrUnknownReference)
+}
+
+func TestTimelinePartialUnicodePersonName(t *testing.T) {
+	f := storetest.New(t)
+	elodie := f.EnsureParticipant("elodie@example.test", "Élodie", "example.test")
+	elodiePerson, _, err := f.Store.CreatePersonFromParticipant(elodie)
+	require.NoError(t, err)
+	elona := f.EnsureParticipant("elona@example.test", "Élona", "example.test")
+
+	_, err = timeline.Build(t.Context(), timeline.Sources{Store: f.Store}, timeline.Request{With: "élo", Scope: timeline.Scope{Owner: true}})
+	var ambiguous *timeline.ErrAmbiguousReference
+	require.ErrorAs(t, err, &ambiguous)
+	require.Len(t, ambiguous.Candidates, 2)
+	assert.Equal(t, elodiePerson.ID, ambiguous.Candidates[0].PersonID)
+	assert.Equal(t, elona, ambiguous.Candidates[1].ParticipantID)
+}
+
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	f, src, alicePersonID, msg1, msg2, evtRef := seedTimelineArchive(t)
 
@@ -914,6 +972,18 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		} {
 			_, err := timeline.Build(t.Context(), src, req)
 			require.ErrorIs(err, timeline.ErrInvalidRequest)
+		}
+	})
+
+	t.Run("anchor mode explains the accepted formats for unsupported input", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		for _, around := range []string{"Dec 15", "Dec 15, 10:30", "   ", "msg:abc", "conv:0", "evt:bad"} {
+			_, err := timeline.Build(t.Context(), src, timeline.Request{Around: around, Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
+			require.ErrorIs(err, timeline.ErrInvalidRequest, around)
+			for _, format := range []string{"YYYY-MM-DD", "RFC3339", "msg:", "conv:", "evt:"} {
+				assert.Contains(err.Error(), format, around)
+			}
+			assert.NotContains(err.Error(), "--around", around)
 		}
 	})
 

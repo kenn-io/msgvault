@@ -341,6 +341,30 @@ func TestExploreCoverageStreamsExactLiveMessagesInOneScan(t *testing.T) {
 	}
 }
 
+func TestExploreCoverageStopsVisitingAfterCancellationBetweenBatches(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("selected@example.com")
+	for range 5 {
+		b.AddMessage(MessageOpt{SourceID: source, MessageType: "email"})
+	}
+	engine := b.BuildEngine()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	visitCalls := 0
+	_, err := engine.ExploreCoverage(ctx, ExploreCoverageRequest{BatchSize: 2},
+		func([]int64) error {
+			visitCalls++
+			cancel()
+			return nil
+		})
+	require.ErrorIs(err, context.Canceled)
+	assert.Equal(1, visitCalls)
+}
+
 func TestExploreCoverageStopsOnVisitError(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

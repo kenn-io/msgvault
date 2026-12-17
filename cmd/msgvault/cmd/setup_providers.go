@@ -567,9 +567,9 @@ func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 	current.ApplyDefaults()
 	e = current.Embeddings
 	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
-		e.Model == setupOllamaTextModel && e.Dimension == setupOllamaTextDim &&
-		e.DocumentPrefix == setupOllamaDocPrefix && e.QueryPrefix == setupOllamaQueryPrefix &&
-		e.MaxInputChars == setupOllamaMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
+		e.Model == setupNomicTextModel && e.Dimension == setupNomicTextDim &&
+		e.DocumentPrefix == setupNomicDocPrefix && e.QueryPrefix == setupNomicQueryPrefix &&
+		e.MaxInputChars == setupNomicMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
 		e.BatchSize == defaults.Embeddings.BatchSize && e.Timeout == defaults.Embeddings.Timeout &&
 		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
@@ -651,14 +651,15 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		if localOnly {
 			endpoint = ""
 		}
-		model, dimension, docPrefix, queryPrefix, maxInput := setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput
+		info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+		// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
+		model, dimension, docPrefix, queryPrefix, maxInput := info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
+		if !localOnly {
+			model = setupOllamaTextModel
+		}
 		if embeddings.LocalCompatible() {
 			// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.
 			model, dimension, docPrefix, queryPrefix, maxInput = embeddings.Model, embeddings.Dimension, embeddings.DocumentPrefix, embeddings.QueryPrefix, embeddings.MaxInputChars
-		} else if localOnly {
-			info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-			// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
-			model, dimension, docPrefix, queryPrefix, maxInput = info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
 		}
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "local", model
 		lane.Reason = "local embeddings; message text stays on this machine"
@@ -978,7 +979,7 @@ func newSetupProvidersCommand(deps setupProvidersDeps) *cobra.Command {
                    manifest exists
   ` + setupOpenAIKeyEnv + `   search by meaning on the OpenAI-compatible path when no Voyage key
                    is present
-  (no keys)        Ollama with nomic-embed-text, or the shared local embedding server
+  (no keys)        Ollama with granite-embedding:30m, or the shared local embedding server
 
 Choose a hosted people inference provider with --provider openai, openrouter,
 or venice. Supply --model, a credential source, retention and training
@@ -1569,8 +1570,11 @@ func serverTextPrefixes(model string) (doc, query string) {
 	switch {
 	case strings.HasPrefix(model, setupGeminiModel):
 		return setupGeminiDocPrefix, setupGeminiQueryPrefix
-	case strings.HasPrefix(model, setupOllamaTextModel):
-		return setupOllamaDocPrefix, setupOllamaQueryPrefix
+	case strings.HasPrefix(model, setupNomicTextModel):
+		return setupNomicDocPrefix, setupNomicQueryPrefix
+	}
+	if info, ok := embedlocal.TextInfoFor(model); ok {
+		return info.DocumentPrefix, info.QueryPrefix
 	}
 	return "", ""
 }

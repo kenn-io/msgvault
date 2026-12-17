@@ -1259,6 +1259,25 @@ take effect after you restart the daemon, and the UI shows a restart banner
 when the running daemon still holds an old value. Changing `server.api_key`
 also requires a restart and invalidates existing browser sessions.
 
+### `[search]`
+
+Set defaults for the `msgvault search` command. The web UI, TUI, and MCP
+tools keep their own deletion controls and ignore this section.
+
+| Key | Default | Description |
+|---|---|---|
+| `default_deletion_scope` | `active` | Source-deletion scope for full-text search when `--deletion-scope` is not passed: `active`, `deleted`, or `any` |
+
+```toml
+[search]
+default_deletion_scope = "any"
+```
+
+An explicit `--deletion-scope` flag always wins. Vector and hybrid search
+ignore this default and stay active-only because their index covers active
+messages only. See
+[Source-deleted messages](usage/searching.md#source-deleted-messages).
+
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
@@ -1736,7 +1755,7 @@ each account first with `msgvault add-calendar`, then add one entry per OAuth
 account. `msgvault serve` runs each entry on its cron schedule. The first run
 performs a full sync and registers calendars, and later runs are incremental.
 
-An entry whose `email` was added with `add-calendar --microsoft` also syncs that mailbox's registered Microsoft calendars on the same schedule (unreleased). The other keys, such as `calendars` and `oauth_app`, apply only to Google calendars. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased).
+An entry whose `email` was added with `add-calendar --microsoft` also syncs that mailbox's registered Microsoft calendars on the same schedule. The other keys, such as `calendars` and `oauth_app`, apply only to Google calendars. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom).
 
 ```toml
 [[gcal]]
@@ -1810,7 +1829,7 @@ whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 
 ### `[telegram]`
 
-Not in the latest release yet. Choose the chats that
+Choose the chats that
 [`sync-telegram`](/docs/usage/telegram/) downloads and when the daemon syncs
 them. This block applies to every account added with `msgvault add-telegram`;
 never put credentials in `config.toml`.
@@ -2566,7 +2585,7 @@ recreating it automatically.
 
 Add top-level `[[caldav]]` entries on the daemon host to archive CalDAV
 calendars read-only. Register each account with `msgvault source caldav add
-<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars-unreleased).
+<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars).
 
 ```toml
 [[caldav]]

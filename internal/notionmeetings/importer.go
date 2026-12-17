@@ -100,6 +100,7 @@ type syncState struct {
 	Pending              []pendingTranscript     `json:"pending,omitempty"`
 	TranscriptRetryUntil map[string]string       `json:"transcript_retry_until,omitempty"`
 	Coverage             Coverage                `json:"coverage"`
+	Rescan               bool                    `json:"rescan,omitempty"`
 }
 
 func (s syncState) marshal() (string, error) {
@@ -112,8 +113,7 @@ func (s syncState) marshal() (string, error) {
 }
 
 func (s syncState) validate() error {
-	// Remove version 1 cursor support after v0.26.0 ships.
-	if s.Version != 1 && s.Version != syncStateVersion {
+	if s.Version != syncStateVersion {
 		return fmt.Errorf("unsupported Notion sync cursor version %d", s.Version)
 	}
 	seen := make(map[string]struct{}, len(s.Pending))
@@ -165,12 +165,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 
 	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
+	rescan := false
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
 		if err := json.Unmarshal([]byte(previous.CursorAfter.String), &state); err != nil {
 			return sum, fmt.Errorf("decode previous Notion sync cursor: %w", err)
 		}
-		if err := state.validate(); err != nil {
+		if state.Version == 1 {
+			state.Pending = nil
+			state.TranscriptRetryUntil = nil
+			rescan = true
+		} else if err := state.validate(); err != nil {
 			return sum, fmt.Errorf("validate previous Notion sync cursor: %w", err)
 		}
 	} else if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
@@ -183,9 +188,13 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if state.TranscriptRetryUntil == nil {
 		state.TranscriptRetryUntil = map[string]string{}
 	}
-	checkpointPage, err := imp.loadPendingState(ctx, source.ID, &state)
+	checkpointPage, checkpointRescan, err := imp.loadPendingState(ctx, source.ID, &state)
 	if err != nil {
 		return sum, err
+	}
+	rescan = rescan || checkpointRescan
+	if rescan {
+		opts = rescanOptions(opts)
 	}
 
 	syncID, err := imp.store.StartSync(source.ID, SourceType)
@@ -557,6 +566,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		}
 	}
 	if len(hardErrors) > 0 {
+		state.Rescan = rescan
 		state.Pending = next.Pending
 		state.TranscriptRetryUntil = next.TranscriptRetryUntil
 		checkpointPage, err = state.marshal()
@@ -581,7 +591,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, err
 	}
 	checkpointPage = cursor
-	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(cursor)); err != nil {
+	if err := scopedStore.UpdateSyncCheckpoint(syncID, sum.checkpoint(checkpointPage)); err != nil {
 		return sum, err
 	}
 	if err := scopedStore.CompleteSync(syncID, cursor); err != nil {
@@ -608,31 +618,52 @@ func cannotPreserveIncomplete(archived archivedMeetingState, hydrated *HydratedM
 		(slices.Contains(hydrated.Incomplete, "summary") || slices.Contains(hydrated.Incomplete, "notes"))
 }
 
+// rescanOptions widens opts to the full visible window and reports through
+// opts.Progress each filter it overrides.
+func rescanOptions(opts ImportOptions) ImportOptions {
+	notice := func(flag string) {
+		if opts.Progress != nil {
+			opts.Progress("Notion rescan is incomplete; ignoring " + flag + " to cover every visible meeting")
+		}
+	}
+	if opts.Limit > 0 {
+		notice("--limit")
+	}
+	if !opts.CreatedAfter.IsZero() {
+		notice("--after")
+	}
+	opts.Full = true
+	opts.Limit = 0
+	opts.CreatedAfter = time.Time{}
+	return opts
+}
+
 // loadPendingState restores retry state from the latest checkpointed sync and
 // returns that checkpoint's cursor so a failed run can carry it forward.
-func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState) (string, error) {
+func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state *syncState) (string, bool, error) {
 	previous, err := imp.store.GetLatestCheckpointedSyncByType(ctx, sourceID, SourceType)
 	if errors.Is(err, store.ErrSyncRunNotFound) {
-		return "", nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	page := previous.CursorBefore.String
 	var pending syncState
 	if err := json.Unmarshal([]byte(page), &pending); err != nil {
-		return "", fmt.Errorf("decode pending Notion sync state: %w", err)
+		return "", false, fmt.Errorf("decode pending Notion sync state: %w", err)
+	}
+	if pending.Version == 1 {
+		state.Pending = nil
+		state.TranscriptRetryUntil = nil
+		return page, true, nil
 	}
 	if err := pending.validate(); err != nil {
-		return "", fmt.Errorf("validate pending Notion sync state: %w", err)
+		return "", false, fmt.Errorf("validate pending Notion sync state: %w", err)
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil
-	if pending.Version == 1 {
-		pending.Version = syncStateVersion
-		return pending.marshal()
-	}
-	return page, nil
+	return page, pending.Rescan, nil
 }
 
 func (imp *Importer) retrieveMeeting(ctx context.Context, id string) (MeetingNote, error) {

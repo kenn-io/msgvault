@@ -12,7 +12,7 @@ import { collectJobs, jobsHealth, type JobsHealth } from './jobs';
  * the popover opens.
  */
 export class JobsStore {
-  items = $derived.by(() => collectJobs(this.#sources ?? [], this.#kinds, mailFileImport.state === 'running' ? mailFileImport.fileName : undefined));
+  items = $derived.by(() => collectJobs(this.#sources ?? [], this.#kinds, (mailFileImport.state === 'running' || mailFileImport.state === 'stopping') ? mailFileImport.fileName : undefined));
   /** Both source and operation status have answered. */
   loaded = $derived.by(() => this.#sourceError !== undefined && (this.#operations.snapshot.statusReadable || Boolean(this.#operations.snapshot.statusError)));
   error = $derived.by(() => this.loaded && (this.#sourceError || this.#operations.snapshot.statusError ||

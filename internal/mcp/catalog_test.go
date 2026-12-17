@@ -139,15 +139,12 @@ func confirmedCallTool(t *testing.T, opts ServeOptions, name string, arguments m
 		})
 		require.NoError(t, err)
 	}
-	wire := map[string]any{"isError": result.IsError}
-	if structured, ok := result.StructuredContent.(map[string]any); ok {
-		wire["structuredContent"] = structured
-	}
-	if len(result.Content) > 0 {
-		if textContent, ok := result.Content[0].(*sdkmcp.TextContent); ok {
-			wire["content"] = []any{map[string]any{"text": textContent.Text}}
-		}
-	}
+	// Return a raw JSON view, as rawCallTool does, rather than SDK-decoded Go values.
+	encoded, err := json.Marshal(result)
+	require.NoError(t, err)
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal(encoded, &wire))
+	wire["isError"] = result.IsError
 	return wire
 }
 
@@ -1073,12 +1070,14 @@ func TestOfficialSDKInMemoryRoundTrip(t *testing.T) {
 	must.True(ok, "structured content: %#v", result.StructuredContent)
 	statsResult, ok := structured["stats"].(map[string]any)
 	must.True(ok)
-	checks.InDelta(3, statsResult["MessageCount"], 0)
+	checks.Equal(json.Number("3"), statsResult["MessageCount"])
 	must.NotEmpty(result.Content)
 	textContent, ok := result.Content[0].(*sdkmcp.TextContent)
 	must.True(ok, "content: %#v", result.Content)
 	var fallback map[string]any
-	must.NoError(json.Unmarshal([]byte(textContent.Text), &fallback))
+	decoder := json.NewDecoder(strings.NewReader(textContent.Text))
+	decoder.UseNumber()
+	must.NoError(decoder.Decode(&fallback))
 	checks.Equal(structured, fallback)
 }
 

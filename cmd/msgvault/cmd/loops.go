@@ -126,7 +126,7 @@ currently open questions. Use the current message ID from loops list.`,
   msgvault loops snooze 4521 --until 2026-10-25`,
 		Args: cobra.ExactArgs(1),
 	}
-	command.Flags().StringVar(&until, "until", "", "A duration such as 48h, a date such as 2026-10-25 (local midnight), or an RFC3339 time")
+	command.Flags().StringVar(&until, "until", "", "A duration such as 48h, a date such as 2026-10-25 (start of the local date), or an RFC3339 time")
 	_ = command.MarkFlagRequired("until")
 	var questions []int64
 	addLoopQuestionsFlag(command, &questions)

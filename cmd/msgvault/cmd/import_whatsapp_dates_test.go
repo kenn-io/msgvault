@@ -24,6 +24,7 @@ func TestParseWhatsAppDateWindow(t *testing.T) {
 
 	_, _, err = parseWhatsAppDateWindow("01/02/2026", "")
 	require.ErrorContains(err, "invalid --after date")
+	require.ErrorContains(err, "use YYYY-MM-DD format")
 	_, _, err = parseWhatsAppDateWindow("", "tomorrow")
 	require.ErrorContains(err, "invalid --before date")
 	_, _, err = parseWhatsAppDateWindow("2026-02-03", "2026-02-03")

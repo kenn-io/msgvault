@@ -53,7 +53,8 @@
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { sourceDisplayName } from '../../sources/labels';
-  import { ExploreAPIError } from '../../explore/api';
+  import { ExploreAPIError, refreshPending, servedEngine } from '../../explore/api';
+  import { watchCacheRefresh } from '../../explore/refresh-watch';
   import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { analyticalAuthority } from '../../explore/authority';
   import { FILE_FAMILY_LABELS, fileTypeLabel } from '../../explore/labels';
@@ -213,6 +214,7 @@
   let previousRestorationEpoch = untrack(() => restorationEpoch);
   let controller: AbortController | undefined;
   let cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
+  let stopRefreshWatch: (() => void) | undefined;
   let generation = 0;
   let cacheRevision = '';
   let pageAuthority = '';
@@ -591,6 +593,13 @@
       return false;
     }
     nextCursor = followingCursor;
+    if (!cursor && refreshPending(response)) {
+      clearCacheBuildRetry();
+      stopRefreshWatch = watchCacheRefresh(client, servedEngine(response), () => {
+        stopRefreshWatch = undefined;
+        if (currentGeneration === generation && !signal.aborted) { submitted = searchSubmitted; reloadListing(); }
+      });
+    }
     if (!activeKey && rows[0]) {
       activeKey = rows[0].key;
       onActiveKey?.(activeKey);
@@ -598,6 +607,8 @@
     return true;
   }
   function clearCacheBuildRetry(): void {
+    stopRefreshWatch?.();
+    stopRefreshWatch = undefined;
     if (cacheBuildRetry === undefined) return;
     clearTimeout(cacheBuildRetry);
     cacheBuildRetry = undefined;

@@ -206,6 +206,7 @@ export interface ExploreURLState {
   selectedRow: string | null;
   inspectorPinned: boolean;
   conversationAnchor: string | null;
+  conversationTitleAnchor: string | null;
   scrollAnchor: ExploreScrollAnchor | null;
   selection?: never;
   [futureField: string]: unknown;
@@ -303,11 +304,12 @@ export interface ExploreFilesResult {
   nextCursor?: string;
 }
 
+/** `refreshPending` marks a result the daemon served while it still prepares its analytical cache. */
 export type ExploreLoadResult =
-  { status: 'ready'; result: ExploreResult } | { status: 'unavailable'; unavailable: ExploreCacheUnavailable };
+  { status: 'ready'; result: ExploreResult; refreshPending?: boolean; servedEngine?: string } | { status: 'unavailable'; unavailable: ExploreCacheUnavailable };
 
 export type ExploreGroupLoadResult =
-  { status: 'ready'; result: ExploreGroupResult } | { status: 'unavailable'; unavailable: ExploreCacheUnavailable };
+  { status: 'ready'; result: ExploreGroupResult; refreshPending?: boolean; servedEngine?: string } | { status: 'unavailable'; unavailable: ExploreCacheUnavailable };
 
 export type ExploreFilesLoadResult =
   { status: 'ready'; result: ExploreFilesResult } | { status: 'unavailable'; unavailable: ExploreCacheUnavailable };

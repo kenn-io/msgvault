@@ -14,8 +14,10 @@ import type {
 } from './models';
 import { createExploreAPI, ExploreAPIError, type ExploreAPI, type TimelineScope } from './api';
 import { parseAttachmentSelection } from './attachment-authority';
+import { watchCacheRefresh } from './refresh-watch';
 import { parseArchiveMeetingSelection } from '../meetings/archive-selection';
 import { parseRecordingSelection } from '../archive/recording-selection';
+import { parseArchiveSelection } from '../archive/selection';
 import { parseGroupSelection } from './group-context';
 import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { canonicalFingerprint, predicateFingerprint } from './selection';
@@ -106,6 +108,7 @@ export class ExploreLoader {
 
   private readonly state: ExploreState;
   private readonly api: ExploreAPI;
+  private readonly client: APIClient;
   private readonly callbacks: ExploreLoaderCallbacks;
   submitted = $state(false);
   private requestGeneration = 0;
@@ -122,10 +125,12 @@ export class ExploreLoader {
   private restorationCycleCompleted = false;
   private selectionFingerprint = '';
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
+  private stopRefreshWatch: (() => void) | undefined;
   #retryRevision = $state(0);
 
   constructor(client: APIClient, state: ExploreState, callbacks: ExploreLoaderCallbacks, scope?: TimelineScope) {
     this.state = state;
+    this.client = client;
     this.api = createExploreAPI(client, scope);
     this.callbacks = callbacks;
 
@@ -266,6 +271,7 @@ export class ExploreLoader {
           this.pageAuthority = groupResult;
         }
         this.nextCursor = loaded.result.nextCursor;
+        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
       })
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
@@ -283,6 +289,23 @@ export class ExploreLoader {
           void this.restoreDeepState(generation, restoreEpoch, restoreTargets);
         }
       });
+  }
+
+  /** While the daemon still prepares its analytical cache, the cache can
+   * replace what this view shows. Once the refresh ends or the engine serving
+   * requests changes, reload if the cache revision changed. */
+  private watchCacheRefresh(generation: number, controller: AbortController, servedBy: string | undefined): void {
+    this.clearCacheBuildRetry();
+    this.stopRefreshWatch = watchCacheRefresh(this.client, servedBy, async () => {
+      if (generation !== this.requestGeneration || controller.signal.aborted) return;
+      const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+      if (generation !== this.requestGeneration || controller.signal.aborted) return;
+      if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
+        this.#retryRevision += 1;
+      } else if (probe.refreshPending) {
+        this.watchCacheRefresh(generation, controller, probe.servedEngine);
+      }
+    });
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its
@@ -419,7 +442,7 @@ export class ExploreLoader {
   private restorationKeys(): string[] {
     const current = this.state.current;
     const selectedAttachmentID = parseAttachmentSelection(current.selectedRow);
-    const selected = selectedAttachmentID === undefined && parseArchiveMeetingSelection(current.selectedRow) === undefined && !parseRecordingSelection(current.selectedRow) ? current.selectedRow : null;
+    const selected = selectedAttachmentID === undefined && parseArchiveMeetingSelection(current.selectedRow) === undefined && !parseRecordingSelection(current.selectedRow) && parseArchiveSelection(current.selectedRow, 'conversation:') === undefined ? current.selectedRow : null;
     return [...new Set([
       current.activeRow,
       current.scrollAnchor?.key,
@@ -494,6 +517,8 @@ export class ExploreLoader {
   };
 
   private clearCacheBuildRetry(): void {
+    this.stopRefreshWatch?.();
+    this.stopRefreshWatch = undefined;
     if (this.cacheBuildRetry === undefined) return;
     clearTimeout(this.cacheBuildRetry);
     this.cacheBuildRetry = undefined;

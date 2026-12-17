@@ -214,6 +214,7 @@ export const defaultExploreURLState: ExploreURLState = {
   selectedRow: null,
   inspectorPinned: true,
   conversationAnchor: null,
+  conversationTitleAnchor: null,
   scrollAnchor: null
 };
 
@@ -566,6 +567,7 @@ function normalize(value: unknown): ExploreURLState {
       typeof value.conversationAnchor === 'string' || value.conversationAnchor === null
         ? value.conversationAnchor
         : null,
+    conversationTitleAnchor: typeof value.conversationTitleAnchor === 'string' ? value.conversationTitleAnchor : null,
     scrollAnchor: scrollAnchor(value.scrollAnchor)
   } as ExploreURLState;
 }
@@ -1001,10 +1003,13 @@ export class ExploreState {
   ): void {
     if (this.holdNavigation(patch, () => this.navigate(patch, mode))) return;
     let effectivePatch = patch;
+    if ('selectedRow' in patch && patch.selectedRow !== this.current.selectedRow && !('conversationTitleAnchor' in patch)) {
+      effectivePatch = { ...effectivePatch, conversationTitleAnchor: null };
+    }
     // Files owns the 'files' presentation, so leaving it must not carry it into Everything.
     if (this.current.workspace === 'files' && patch.workspace !== undefined &&
       patch.workspace !== 'files' && !('presentation' in patch)) {
-      effectivePatch = { ...patch, presentation: defaultExploreURLState.presentation };
+      effectivePatch = { ...effectivePatch, presentation: defaultExploreURLState.presentation };
     }
     if (!('operationRunID' in patch) && OPERATION_FILTER_FIELDS.some((key) =>
       key in patch && normalize({ ...this.current, ...patch })[key] !== this.current[key])) {
