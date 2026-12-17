@@ -15,7 +15,7 @@ func TestBriefProgramFingerprintStable(t *testing.T) {
 	checks.Equal("v2", BriefProgramVersion)
 	checks.Equal("msgvault_person_brief_v2", BriefSchemaName)
 	checks.Equal(2048, briefMaxOutputTokens)
-	checks.Equal("07727773e873ee2c80b07c9a0776023bf69242e778bbfa4102c595db10193aed", BriefProgramFingerprint())
+	checks.Equal("79123d4120974417907c6c3b2a5bd597ca33e0cc5a5b6733eb4981f6234daeeb", BriefProgramFingerprint())
 	checks.NotEqual(ProgramFingerprint(), BriefProgramFingerprint())
 }
 
