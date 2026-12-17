@@ -2017,8 +2017,7 @@ func TestLocalPersonConsentCarryAndRevoke(t *testing.T) {
 	require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
 	cfg.Embeddings.Model = "granite"
 	require.NoError(t, gate.Check(t.Context()))
-	cfg.Embeddings.LocalOnly = false
-	cfg.Embeddings.Endpoint = "http://localhost:11434/v1"
+	cfg.Embeddings.Model = "another-builtin"
 	second, err := cfg.ExactSemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), second)
@@ -2042,7 +2041,7 @@ func TestLocalPersonConsentCarryAndRevoke(t *testing.T) {
 func TestLocalPersonRevokeBeforeCarry(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	cfg := semanticPersonProviderTestConfig()
-	cfg.Embeddings = vector.EmbeddingsConfig{Endpoint: "http://localhost:11434/v1", Model: "old"}
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "old"}
 	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
 	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), exact)
@@ -2061,4 +2060,69 @@ func TestLocalPersonRevokeBeforeCarry(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, active)
 	}
+}
+
+type revokeFailingPersonProviderStore struct {
+	personProviderStore
+	calls int
+	fail  bool
+}
+
+func (s *revokeFailingPersonProviderStore) RevokePersonSemanticEmbeddingConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
+	s.calls++
+	if s.fail && s.calls == 2 {
+		return false, errors.New("revoke failed")
+	}
+	return s.personProviderStore.RevokePersonSemanticEmbeddingConsent(ctx, fingerprint, actor)
+}
+
+func TestLocalPersonRevokeRetryAfterLegacyFailure(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := semanticPersonProviderTestConfig()
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "first"}
+	first, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	cfg.Embeddings.Model = "second"
+	second, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	current, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	for _, profile := range []vector.SemanticPersonEmbeddingProfile{first, second, current} {
+		_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), profile)
+		require.NoError(t, err)
+		_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint, "test")
+		require.NoError(t, err)
+	}
+	externalCfg := cfg
+	externalCfg.Embeddings.LocalOnly = false
+	externalCfg.Embeddings.Endpoint = "http://localhost:11434/v1"
+	external, err := externalCfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), external)
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), external.Fingerprint, "test")
+	require.NoError(t, err)
+	wrapped := &revokeFailingPersonProviderStore{personProviderStore: st, fail: true}
+	deps := localPersonProviderDeps(personProviderTestConfig(), wrapped, nil)
+	deps.vectorConfig = func() vector.Config { return cfg }
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings")
+	require.ErrorContains(t, err, "revoke failed")
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), current.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+	wrapped.fail = false
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings")
+	require.NoError(t, err)
+	for _, model := range []string{"first", "second"} {
+		cfg.Embeddings.Model = model
+		require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
+	}
+	for _, profile := range []vector.SemanticPersonEmbeddingProfile{first, second, current} {
+		active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
+		require.NoError(t, err)
+		assert.False(t, active)
+	}
+	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), external.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
 }

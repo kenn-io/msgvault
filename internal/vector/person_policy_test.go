@@ -182,15 +182,18 @@ func TestSemanticPersonLocalConsentIdentity(t *testing.T) {
 	base.Embeddings.Model = "nomic"
 	local, err := base.SemanticPersonEmbeddingProfile()
 	require.NoError(t, err)
+	other := base
+	other.Embeddings.Model = "another-model"
+	got, err := other.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	assert.Equal(t, local.Fingerprint, got.Fingerprint)
 	for _, endpoint := range []string{"http://localhost:11434/v1", "http://127.0.0.1:4321/v1", "http://[::1]:1234/v1"} {
 		cfg := base
 		cfg.Embeddings.LocalOnly = false
 		cfg.Embeddings.Endpoint = endpoint
-		cfg.Embeddings.Model = "another-model"
-		cfg.Embeddings.APIFormat = APIFormatKit
 		got, err := cfg.SemanticPersonEmbeddingProfile()
 		require.NoError(t, err)
-		assert.Equal(t, local.Fingerprint, got.Fingerprint)
+		assert.NotEqual(t, local.Fingerprint, got.Fingerprint)
 	}
 	for _, mutate := range []func(*Config){
 		func(c *Config) { c.Embeddings.LocalOnly = false; c.Embeddings.Endpoint = "https://remote.example/v1" },

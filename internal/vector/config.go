@@ -19,7 +19,6 @@ import (
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/envutil"
-	"go.kenn.io/msgvault/internal/netguard"
 )
 
 // EmbeddingAPIFormat selects the request and response contract used by the
@@ -223,15 +222,6 @@ func (e EmbeddingsConfig) LocalCompatible() bool {
 	}
 	info, ok := embedlocal.TextInfoFor(e.Model)
 	return ok && info.Dimensions == e.Dimension
-}
-
-// OnThisComputer reports whether the embedding server is local.
-func (e EmbeddingsConfig) OnThisComputer() bool {
-	if e.LocalOnly {
-		return true
-	}
-	u, err := url.Parse(e.Endpoint)
-	return err == nil && netguard.IsLoopbackHost(u.Hostname())
 }
 
 // IdentityDestination names the provider independently of a local server's port.

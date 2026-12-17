@@ -32,7 +32,7 @@ func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, erro
 }
 
 func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg vector.Config) error {
-	if !cfg.Embeddings.OnThisComputer() {
+	if !cfg.Embeddings.LocalOnly {
 		return nil
 	}
 	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()

@@ -66,7 +66,6 @@ type setupProvidersOptions struct {
 	trainingPosture        string
 	personRetentionPosture string
 	personTrainingPosture  string
-	localPeopleSwitch      bool
 	missingPeoplePostures  bool
 	providerID             string
 	model                  string
@@ -686,7 +685,7 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options setupProvidersOptions) setupLanePlan {
 	lane := setupLanePlan{Lane: lanePersonSearch, Label: "Semantic people search"}
 	switch {
-	case loaded.Vector.Enabled && loaded.Vector.People.Enabled && textLaneGate(plan) == gateServer && !options.localPeopleSwitch:
+	case loaded.Vector.Enabled && loaded.Vector.People.Enabled && textLaneGate(plan) == gateServer:
 		lane.Action, lane.Gate = planActionEnable, gateServer
 		lane.Reason = "people search sends one attribute document per person; "
 		if options.missingPeoplePostures {
@@ -1063,10 +1062,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	options.localPeopleSwitch = options.embeddingServer != "" && loaded.Vector.Embeddings.OnThisComputer() &&
-		(vector.EmbeddingsConfig{Endpoint: options.embeddingServer}).OnThisComputer() &&
-		!command.Flags().Changed("retention-posture") && !command.Flags().Changed("training-posture")
-	options.missingPeoplePostures = !options.localPeopleSwitch && options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
 	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
@@ -1609,7 +1605,7 @@ func sameProviderOrigin(a, b string) bool {
 // The moved lanes list what is left until every step succeeds.
 func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *setupProvidersPlan, loaded *config.Config) error {
 	var moved []*setupLanePlan
-	textMoved, visualMoved, peopleMoved := false, false, false
+	textMoved, visualMoved := false, false
 	for i := range plan.Lanes {
 		lane := &plan.Lanes[i]
 		if lane.Gate != gateServer || lane.Action != planActionEnable {
@@ -1618,7 +1614,6 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		moved = append(moved, lane)
 		textMoved = textMoved || lane.Lane == laneTextSearch
 		visualMoved = visualMoved || lane.Lane == laneVisualSearch
-		peopleMoved = peopleMoved || lane.Lane == lanePersonSearch
 	}
 	// Progress goes to stderr so --json stdout stays one document.
 	progress := &cobra.Command{Use: command.Use}
@@ -1645,7 +1640,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		plan.restarted = true
 		return nil
 	}}}
-	if peopleMoved {
+	if textMoved && loaded.Vector.People.Enabled {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
 	if textMoved {

@@ -100,14 +100,14 @@ func (c *Config) SemanticPersonEmbeddingProfile() (SemanticPersonEmbeddingProfil
 	if err != nil {
 		return SemanticPersonEmbeddingProfile{}, err
 	}
-	if c.Embeddings.OnThisComputer() {
+	if c.Embeddings.LocalOnly {
 		if _, err := newSemanticPersonEmbeddingProfile(policy); err != nil {
 			return SemanticPersonEmbeddingProfile{}, err
 		}
 		policy.Destination = "http://local-embeddings.invalid/v1/embeddings"
 		policy.LocalOnly = true
 		policy.APIFormat = APIFormatOpenAI
-		policy.Model = "any model on this computer"
+		policy.Model = "any built-in model"
 		policy.APIKeyEnv = ""
 	}
 	return newSemanticPersonEmbeddingProfile(policy)
