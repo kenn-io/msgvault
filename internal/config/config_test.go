@@ -2765,6 +2765,7 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 		{"enabled again", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=true\n", "builtin", true, "", false},
 		{"images off", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_images=false\n", "voyage", false, "", false},
 		{"animated gifs", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_animated_gifs=true\n", "voyage", false, "", false},
+		{"video", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_video=true\n", "voyage", false, "", false},
 		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false, "", false},
 		{"endpoint", "[vector]\nenabled=true\n[vector.multimodal]\nendpoint='https://example.com/v1'\n", "voyage", false, "", false},
 		{"credential", "[vector]\nenabled=true\n[vector.multimodal]\napi_key_env='CUSTOM_KEY'\n", "voyage", false, "", false},

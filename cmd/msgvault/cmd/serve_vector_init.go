@@ -480,14 +480,8 @@ func registerVisualJob(sched *scheduler.Scheduler, vf *visualFeatures, cfg *conf
 		return runVisualPass(ctx, vf,
 			newOperationPassScope("scheduled:visual", operations.TriggerScheduled))
 	}
-	if cfg.Vector.Multimodal.Schedule.RunAfterSync || cfg.Vector.Multimodal.Provider == "builtin" {
+	if cfg.Vector.Multimodal.Schedule.RunAfterSync {
 		sched.SetVisualPostSyncJob(runScheduled)
-	}
-	if cfg.Vector.Multimodal.Provider == "builtin" {
-		sched.StartVisualPostSync()
-		if !cfg.Vector.Multimodal.Schedule.RunAfterSync {
-			sched.SetVisualPostSyncJob(nil)
-		}
 	}
 	schedule := cfg.Vector.Multimodal.Schedule.Cron
 	if schedule == "" {

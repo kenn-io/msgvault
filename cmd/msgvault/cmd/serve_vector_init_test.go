@@ -1037,19 +1037,3 @@ message_types = ["email"]
 		})
 	}
 }
-
-func TestBuiltinVisualJobStartsWithoutPostSync(t *testing.T) {
-	c := config.NewDefaultConfig()
-	c.Vector.Multimodal.Provider = "builtin"
-	c.Vector.Multimodal.Schedule.RunAfterSync = false
-	c.Vector.Multimodal.Schedule.Cron = ""
-	st := testutil.NewSQLiteTestStore(t)
-	generation, err := st.EnsureVisualGeneration(t.Context(), store.VisualGenerationSpec{Fingerprint: "builtin-startup", Model: vector.BuiltinVisualModel, Dimension: 1024})
-	require.NoError(t, err)
-	called := make(chan struct{})
-	provider := visual.NewBuiltinProvider(func(context.Context) (string, error) { close(called); return "", errors.New("test connection failure") }, nil, "builtin-startup")
-	sched := scheduler.New(nil)
-	t.Cleanup(func() { <-sched.Stop().Done() })
-	require.NoError(t, registerVisualJob(sched, &visualFeatures{Archive: st, Generation: generation, Provider: provider}, c))
-	<-called
-}

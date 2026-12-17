@@ -1707,9 +1707,9 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
 		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
-			wantText: planActionEnable, wantVisual: planActionSkip, doc: "passage: ", query: "query: "},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin", doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
-			wantText: planActionEnable, wantVisual: planActionSkip},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin"},
 		{name: "Voyage contextual text stays", config: `[vector]
 enabled = true
 [vector.embeddings]
@@ -1717,7 +1717,7 @@ api_format = "voyage-contextual"
 endpoint = "https://api.voyageai.com/v1"
 model = "voyage-context-4"
 dimension = 1024
-`, model: "gemini-embedding-2", dimensions: 1024, wantText: planActionKeep, wantVisual: planActionSkip, reason: "contextual"},
+`, model: "gemini-embedding-2", dimensions: 1024, wantText: planActionKeep, wantVisual: planActionEnable, reason: "contextual"},
 		{name: "disabled vector search stays disabled", config: "[vector]\nenabled = false\n", model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionSkip, wantVisual: planActionSkip},
 	} {

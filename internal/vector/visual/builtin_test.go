@@ -51,22 +51,17 @@ func TestBuiltinProvider(t *testing.T) {
 	query, _, err := p.EmbedQuery(t.Context(), QueryInput{Text: "a beach"})
 	require.NoError(t, err)
 	require.Len(t, query, 1024)
-	query, _, err = p.EmbedQuery(t.Context(), QueryInput{Image: media})
-	require.NoError(t, err)
-	require.Len(t, query, 1024)
-	require.Len(t, requests, 3)
+	require.Len(t, requests, 2)
 	assert.Equal(t, "search_query: a beach", requests[1].Inputs[0].Text)
-	for _, i := range []int{0, 2} {
-		input := requests[i].Inputs[0]
-		assert.Equal(t, "document", input.Role)
-		assert.Equal(t, "image/jpeg", input.MediaType)
-		raw, err := base64.StdEncoding.DecodeString(input.Data)
-		require.NoError(t, err)
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
-		require.NoError(t, err)
-		assert.Equal(t, "jpeg", format)
-		assert.LessOrEqual(t, max(cfg.Width, cfg.Height), 1024)
-	}
+	input := requests[0].Inputs[0]
+	assert.Equal(t, "document", input.Role)
+	assert.Equal(t, "image/jpeg", input.MediaType)
+	raw, err := base64.StdEncoding.DecodeString(input.Data)
+	require.NoError(t, err)
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	require.NoError(t, err)
+	assert.Equal(t, "jpeg", format)
+	assert.LessOrEqual(t, max(cfg.Width, cfg.Height), 1024)
 }
 
 func TestBuiltinProviderReconnects(t *testing.T) {
@@ -81,10 +76,6 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 		}},
 		{"text query", func(ctx context.Context, p *BuiltinProvider) error {
 			_, _, err := p.EmbedQuery(ctx, QueryInput{Text: "beach"})
-			return err
-		}},
-		{"image query", func(ctx context.Context, p *BuiltinProvider) error {
-			_, _, err := p.EmbedQuery(ctx, QueryInput{Image: media})
 			return err
 		}},
 	} {

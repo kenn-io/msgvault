@@ -1304,7 +1304,8 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		!metadata.IsDefined("vector", "multimodal", "endpoint") &&
 		!metadata.IsDefined("vector", "multimodal", "api_key_env") &&
 		!metadata.IsDefined("vector", "multimodal", "model") &&
-		cfg.Vector.Multimodal.ConfiguredImages() && !cfg.Vector.Multimodal.ConfiguredAnimatedGIFs() {
+		cfg.Vector.Multimodal.ConfiguredImages() && !cfg.Vector.Multimodal.ConfiguredAnimatedGIFs() &&
+		(cfg.Vector.Multimodal.IncludeVideo == nil || !*cfg.Vector.Multimodal.IncludeVideo) {
 		cfg.Vector.Multimodal.Provider = "builtin"
 		if !metadata.IsDefined("vector", "multimodal", "enabled") {
 			cfg.Vector.Multimodal.Enabled = true

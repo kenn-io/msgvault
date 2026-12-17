@@ -124,18 +124,6 @@ func (p *BuiltinProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]f
 	if err != nil {
 		return nil, Usage{}, err
 	}
-	if query.Image != nil {
-		media, err := builtinJPEG(query.Image)
-		if err != nil {
-			return nil, Usage{}, err
-		}
-		result, err := provider.EmbedDocuments(ctx, []DocumentInput{{Parts: []InputPart{{Media: media}}}})
-		if err != nil {
-			p.invalidateOnConnectionError(ctx, provider, err)
-			return nil, Usage{}, err
-		}
-		return append(result[0].Vector, make([]float32, 256)...), Usage{}, nil
-	}
 	query.Text = "search_query: " + query.Text
 	result, usage, err := provider.EmbedQuery(ctx, query)
 	if err != nil {

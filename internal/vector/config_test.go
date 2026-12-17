@@ -641,6 +641,13 @@ allow_image_queries = false
 	assert.Equal(4000, cfg.Multimodal.MaxContextChars)
 }
 
+func TestBuiltinImageQueriesDisabled(t *testing.T) {
+	for _, allow := range []*bool{nil, new(true), new(false)} {
+		cfg := MultimodalConfig{Enabled: true, Provider: "builtin", AllowImageQueries: allow}
+		assert.False(t, cfg.ImageQueriesEnabled())
+	}
+}
+
 func TestMultimodalValidation(t *testing.T) {
 	tests := []struct {
 		name    string

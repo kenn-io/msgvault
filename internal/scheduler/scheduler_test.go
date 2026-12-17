@@ -2597,7 +2597,7 @@ func TestVisualPostSyncYieldsToQueuedSync(t *testing.T) {
 			yielded <- context.Cause(ctx)
 			return nil
 		})
-		s.StartVisualPostSync()
+		s.startVisualPostSync()
 		<-started
 		s.SetVisualPostSyncJob(nil)
 		require.NoError(t, s.TriggerSync("test@example.com", false))
@@ -3888,7 +3888,7 @@ func TestVisualPostSyncResumesAfterPreemption(t *testing.T) {
 			yielded <- context.Cause(ctx)
 			return nil
 		})
-		s.StartVisualPostSync()
+		s.startVisualPostSync()
 		<-started
 
 		require.NoError(t, s.TriggerSync("test@example.com", false))

@@ -671,7 +671,7 @@ func (s *Scheduler) runAccountPass(email string, registration *accountRegistrati
 			s.logger.Debug("post-sync job not started", "job", name, "error", startErr)
 		}
 	}
-	s.StartVisualPostSync()
+	s.startVisualPostSync()
 }
 
 // logScheduledSyncError keeps transient network failures below the error
@@ -690,10 +690,10 @@ func logScheduledSyncError(logger *slog.Logger, email string, duration time.Dura
 		"error", err)
 }
 
-// StartVisualPostSync queues hosted multimodal work after the source sync has
+// startVisualPostSync queues hosted multimodal work after the source sync has
 // committed. It deliberately does not wait in the sync goroutine: provider
 // latency must never extend or fail an otherwise successful archive sync.
-func (s *Scheduler) StartVisualPostSync() {
+func (s *Scheduler) startVisualPostSync() {
 	s.mu.Lock()
 	if s.visualPostSync == nil || s.stopped {
 		s.mu.Unlock()
@@ -721,7 +721,7 @@ func (s *Scheduler) StartVisualPostSync() {
 			s.visualPostPending = false
 			s.mu.Unlock()
 			if rerun {
-				s.StartVisualPostSync()
+				s.startVisualPostSync()
 			}
 		}()
 		done, ok := s.beginWork("post-sync multimodal indexing", true)

@@ -163,7 +163,7 @@ func (m MultimodalConfig) configuredVideo() bool {
 }
 
 func (m MultimodalConfig) configuredImageQueries() bool {
-	return configuredBool(m.AllowImageQueries, true)
+	return m.Provider != "builtin" && configuredBool(m.AllowImageQueries, true)
 }
 
 // ImagesEnabled reports effective runtime consent for still-image documents.
