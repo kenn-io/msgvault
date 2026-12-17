@@ -1769,6 +1769,48 @@ api_key_env = "SERVER_KEY"
 	assert.Contains(t, lane.Reason, "api_key_env SERVER_KEY is cleared")
 }
 
+func TestEmbeddingServerModelPrefixes(t *testing.T) {
+	cases := []struct{ model, doc, query string }{
+		{embedlocal.Granite30MModel, "", ""},
+		{embedlocal.EmbeddingGemma300MModel, "title: none | text: ", "task: search result | query: "},
+		{embedlocal.Nemotron35Embed1BModel, "passage: ", "query: "},
+		{embedlocal.Nemotron35Embed8BModel, "passage: ", "query: "},
+		{embedlocal.TextModel, "search_document: ", "search_query: "},
+		{"gemini-embedding-2", setupGeminiDocPrefix, setupGeminiQueryPrefix},
+		{"nomic-embed-text:latest", setupNomicDocPrefix, setupNomicQueryPrefix},
+		{"unknown", "", ""},
+		{"", "", ""},
+		{" ", "", ""},
+	}
+	for _, model := range embedlocal.TextModels() {
+		info, ok := embedlocal.TextInfoFor(model.Name)
+		require.True(t, ok)
+		cases = append(cases, struct{ model, doc, query string }{model.Name, info.DocumentPrefix, info.QueryPrefix})
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			doc, query := serverTextPrefixes(tc.model)
+			assert.Equal(t, tc.doc, doc)
+			assert.Equal(t, tc.query, query)
+			f := newSetupProvidersFixture(t, serverSetupOllamaText)
+			loaded := f.load(t)
+			options := serverSetupOptions(tc.model, 768)
+			lane := planServerText(loaded, options)
+			require.Len(t, lane.edits, 1)
+			assert.Equal(t, tc.doc, lane.edits[0].Values["document_prefix"])
+			assert.Equal(t, tc.query, lane.edits[0].Values["query_prefix"])
+			loaded.Vector.Embeddings.APIFormat = vector.APIFormatKit
+			loaded.Vector.Embeddings.Endpoint = options.embeddingServer
+			loaded.Vector.Embeddings.Model = tc.model
+			loaded.Vector.Embeddings.Dimension = 768
+			loaded.Vector.Embeddings.LocalOnly = false
+			loaded.Vector.Embeddings.DocumentPrefix = tc.doc
+			loaded.Vector.Embeddings.QueryPrefix = tc.query
+			assert.Empty(t, planServerText(loaded, options).edits)
+		})
+	}
+}
+
 func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 	for _, tc := range []struct {
 		args    []string
