@@ -974,7 +974,7 @@ api_key_env = "STALE_PROVIDER_KEY"
 }
 
 func TestSetupProvidersOllamaOtherModelsUseBuiltin(t *testing.T) {
-	for _, model := range []string{"nomic-embed-text:latest", "granite-embedding:278m"} {
+	for _, model := range []string{"nomic-embed-text:latest", "granite-embedding:278m", "granite-embedding:latest"} {
 		t.Run(model, func(t *testing.T) {
 			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
 			fixture.tty = true
@@ -997,7 +997,6 @@ func TestSetupProvidersOllamaGraniteTags(t *testing.T) {
 		models []string
 		want   string
 	}{
-		{"latest", []string{"granite-embedding:latest"}, "granite-embedding:latest"},
 		{"both", []string{"granite-embedding:latest", "granite-embedding:30m"}, "granite-embedding:30m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

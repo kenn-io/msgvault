@@ -596,27 +596,39 @@ func TestLocalEmbeddingsActivationAppliesSavedTextSettings(t *testing.T) {
 func TestLocalEmbeddingsOllamaGranitePreference(t *testing.T) {
 	for _, tc := range []struct{ name, catalog, provider, model string }{
 		{"30m", `{"models":[{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
-		{"latest", `{"models":[{"name":"granite-embedding:latest"}]}`, "ollama", "granite-embedding:latest"},
+		{"latest", `{"models":[{"name":"granite-embedding:latest"}]}`, "", embedlocal.Granite30MModel},
 		{"both", `{"models":[{"name":"granite-embedding:latest"},{"name":"granite-embedding:30m"}]}`, "ollama", "granite-embedding:30m"},
-		{"nomic", `{"models":[{"name":"nomic-embed-text:latest"}]}`, "", ""},
-		{"278m", `{"models":[{"name":"granite-embedding:278m"}]}`, "", ""},
+		{"nomic", `{"models":[{"name":"nomic-embed-text:latest"}]}`, "", embedlocal.Granite30MModel},
+		{"278m", `{"models":[{"name":"granite-embedding:278m"}]}`, "", embedlocal.Granite30MModel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
 			f.ollamaTags = true
 			f.ollamaCatalog = tc.catalog
+			if tc.provider == "" {
+				localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+					if !opts.SkipOllama {
+						return "", embedlocal.ErrNotFound
+					}
+					return f.endpoint.URL + "/v1", nil
+				}
+			}
 			f.start(t)
 			status, err := f.controller.Inspect(f.ctx)
 			require.NoError(t, err)
 			assert.Equal(t, tc.provider, status.Provider)
+			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			saved, err := f.cfg.ReloadConfigFile(snapshot)
+			require.NoError(t, err)
+			assert.Equal(t, tc.model, saved.Vector.Embeddings.Model)
 			if tc.provider == "ollama" {
-				require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				saved, err := f.cfg.ReloadConfigFile(snapshot)
-				require.NoError(t, err)
-				assert.Equal(t, tc.model, saved.Vector.Embeddings.Model)
 				assert.Equal(t, f.cfg.Chat.Server+"/v1", saved.Vector.Embeddings.Endpoint)
+				assert.False(t, saved.Vector.Embeddings.LocalOnly)
+			} else {
+				assert.Empty(t, saved.Vector.Embeddings.Endpoint)
+				assert.True(t, saved.Vector.Embeddings.LocalOnly)
 			}
 		})
 	}
