@@ -1147,11 +1147,15 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 	var confirmed bool
 	var jsonOutput bool
 	var semanticEmbeddings bool
+	var granite bool
 	command := &cobra.Command{
 		Use:   "consent [name]",
 		Short: "Consent to the exact people inference policy",
 		Args:  optionalPersonProviderNameArgs,
 		RunE: func(command *cobra.Command, args []string) error {
+			if granite && !semanticEmbeddings {
+				return errors.New("--granite requires --semantic-embeddings")
+			}
 			deps := personProviderDepsForContext(command.Context(), deps)
 			if !deps.isDaemonSubprocess() {
 				return deps.proxy(command, args, nil)
@@ -1167,13 +1171,36 @@ func newPersonProviderConsentCommand(deps personProviderCommandDeps) *cobra.Comm
 					return err
 				}
 			}
-			return runPersonProviderConsent(command, runDeps, confirmed, jsonOutput, semanticEmbeddings)
+			if granite {
+				if runDeps.vectorConfig == nil {
+					return errors.New("semantic person embedding configuration is unavailable")
+				}
+				cfg := runDeps.vectorConfig()
+				if !cfg.Enabled || !cfg.People.Enabled {
+					return vector.ErrSemanticPersonEmbeddingsDisabled
+				}
+				if !stockBuiltinNomic(cfg.Embeddings) {
+					return errors.New("--granite requires the standard built-in Nomic recipe")
+				}
+				var err error
+				cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+				if err != nil {
+					return err
+				}
+				runDeps.vectorConfig = func() vector.Config { return cfg }
+			}
+			err := runPersonProviderConsent(command, runDeps, confirmed, jsonOutput, semanticEmbeddings)
+			if err == nil && granite && !jsonOutput {
+				_, _ = fmt.Fprintln(command.OutOrStdout(), "Granite migration starts at the next msgvault start.")
+			}
+			return err
 		},
 	}
 	command.Flags().BoolVar(&confirmed, "yes", false, "Confirm the disclosed provider policy")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
 	command.Flags().BoolVar(&semanticEmbeddings, "semantic-embeddings", false,
 		"Select the curated-person semantic embedding policy")
+	command.Flags().BoolVar(&granite, "granite", false, "Consent to the built-in Granite migration")
 	return command
 }
 

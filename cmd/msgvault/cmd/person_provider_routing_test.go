@@ -62,6 +62,8 @@ func TestPersonProviderFrontendRoutesExactCommandsAndCredential(t *testing.T) {
 			wantArgs: []string{"person", "provider", "history", "--json", "default"}},
 		{name: "semantic consent", args: []string{"consent", "--semantic-embeddings", "--yes"},
 			wantArgs: []string{"person", "provider", "consent", "--semantic-embeddings", "--yes"}},
+		{name: "Granite consent", args: []string{"consent", "--semantic-embeddings", "--granite", "--yes"},
+			wantArgs: []string{"person", "provider", "consent", "--granite", "--semantic-embeddings", "--yes"}},
 		{name: "check", args: []string{"check", "--json"},
 			wantArgs: []string{"person", "provider", "check", "--json"}},
 		{name: "reverify", args: []string{"reverify", "default", "--yes", "--json"},

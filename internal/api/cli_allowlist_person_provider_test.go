@@ -61,6 +61,7 @@ func TestCLIRunCommandAllowedPermitsExactPersonProviderCommands(t *testing.T) {
 			"person", "provider", "status", "--semantic-embeddings",
 			"--log-level=warn", "--log-sql", "--log-sql-slow-ms=250", "--verbose",
 		}, want: true},
+		{name: "Granite consent", args: []string{"person", "provider", "consent", "--semantic-embeddings", "--granite", "--yes"}, want: true},
 		{name: "consent with forwarded log level", args: []string{
 			"person", "provider", "consent", "--log-level=warn", "--semantic-embeddings", "--yes",
 		}, want: true},

@@ -18,6 +18,19 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, error) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+	if !ok {
+		return e, errors.New("built-in Granite model unavailable")
+	}
+	e.Model = info.Name
+	e.Dimension = info.Dimensions
+	e.DocumentPrefix = info.DocumentPrefix
+	e.QueryPrefix = info.QueryPrefix
+	e.MaxInputChars = info.MaxTokens - 2
+	return e, nil
+}
+
 func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
 	c.handle.mu.Lock()
 	live := c.handle.vf
@@ -25,11 +38,11 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if live == nil {
 		return nil
 	}
-	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-	if !ok {
-		return errors.New("built-in Granite model unavailable")
+	e, err := graniteEmbeddings(loaded.Vector.Embeddings)
+	if err != nil {
+		return err
 	}
-	edits := []config.TableEdit{builtinRecipeEdit(info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2)}
+	edits := []config.TableEdit{builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
 	if err != nil {
 		return err
@@ -57,7 +70,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return fmt.Errorf("read active index: %w", err)
 	}
 	alreadyActive := err == nil && active.Fingerprint == fingerprint
-	endpoint, err := c.graniteEndpoint(ctx, report, info.Name, alreadyActive)
+	endpoint, err := c.graniteEndpoint(ctx, report, e.Model, alreadyActive)
 	if err != nil {
 		return err
 	}

@@ -1277,6 +1277,100 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
+	participantID, err := f.store.EnsureParticipantByIdentifier("email", "orchard@example.test", "Orchard Person")
+	require.NoError(t, err)
+	person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participantID)
+	require.NoError(t, err)
+	f.handle.CloseFeatures(f.state.logger)
+	f.cfg = configured
+	f.state.cfg = configured
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	_, err = f.handle.vf.Runner.RunOnce(f.ctx, active.ID, testCLIEmbeddingPassScope())
+	require.NoError(t, err)
+	results, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, person.ID, results[0].Person.ID)
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	candidate := configured.Vector
+	candidate.Embeddings, err = graniteEmbeddings(candidate.Embeddings)
+	require.NoError(t, err)
+	graniteProfile, err := candidate.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, graniteProfile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, graniteProfile.Fingerprint, "test")
+	require.NoError(t, err)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+		before := api.BeforeActivation(ctx)
+		return runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
+			close(started)
+			select {
+			case <-release:
+				return before(ctx)
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}), req, emit)
+	})
+	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	})
+	select {
+	case <-started:
+	case err := <-done:
+		done <- err
+		require.FailNow(t, "migration returned before activation", "%v", err)
+	}
+	results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, person.ID, results[0].Person.ID)
+	close(release)
+	err = <-done
+	done <- err
+	require.NoError(t, err)
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "orchard", 5, 0)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, person.ID, results[0].Person.ID)
+}
+
+func TestGraniteMigrationAfterPersonConsentRevocation(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+	}}})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	configured, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	profile, err := configured.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
 	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	assert.Equal(t, setupNomicTextModel, f.handle.vf.Cfg.Embeddings.Model)
