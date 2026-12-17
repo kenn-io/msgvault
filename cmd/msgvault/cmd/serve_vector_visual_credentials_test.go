@@ -237,6 +237,81 @@ func (o kitTestOpener) OpenStream(_ context.Context, hash string) (io.ReadCloser
 	return io.NopCloser(bytes.NewReader(data)), int64(len(data)), nil
 }
 
+type builtinMissingOpener kitTestOpener
+
+func (o builtinMissingOpener) OpenStream(ctx context.Context, hash string) (io.ReadCloser, int64, error) {
+	if _, ok := o[hash]; !ok {
+		return nil, 0, visual.ErrContentUnavailable
+	}
+	return kitTestOpener(o).OpenStream(ctx, hash)
+}
+
+func TestBuiltinVisualRetrySkipsMissingFilesAndActivatesSearch(t *testing.T) {
+	var outage atomic.Bool
+	outage.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if outage.Load() {
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+			return
+		}
+		vec := make([]float32, 768)
+		vec[0] = 1
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": vec}}}))
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, mainPath)
+	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 1024})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	source, err := st.GetOrCreateSource("gmail", "visual@example.test")
+	require.NoError(t, err)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	opener := builtinMissingOpener{}
+	var healthy []int64
+	for i := range 8 {
+		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
+		require.NoError(t, err)
+		hash := fmt.Sprintf("%064x", i+1)
+		data := mediatest.JPEG(4, 4, color.White)
+		opener[hash] = data
+		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(data)), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+		if i >= 4 {
+			healthy = append(healthy, id)
+		}
+	}
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Multimodal.Enabled = true
+	cfg.Vector.Multimodal.Provider = "builtin"
+	cfg.Vector.ApplyDefaults()
+	runtime, err := newVisualRuntime(t.Context(), cfg.Vector, st, backend, opener, visualRuntimeCredential{HTTPClient: server.Client(), ConnectBuiltin: func(context.Context) (string, error) { return server.URL + "/v1", nil }})
+	require.NoError(t, err)
+	builtin, ok := runtime.Provider.(*visual.BuiltinProvider)
+	require.True(t, ok)
+	fingerprint := runtime.Generation.Fingerprint
+	runtime.Reconciler, err = visual.NewReconciler(st, opener, visual.ReconcileConfig{GenerationID: runtime.Generation.ID, ConsumerKey: "visual/" + fingerprint, PageSize: 2, MaxScanPagesPerPass: 1, LeaseOwner: "visual/" + fingerprint, LeaseDuration: 6 * time.Minute, MediaPolicy: builtin.VisualPolicy(), ContextPolicy: visual.ContextPolicy{ExcludeContext: true, InputVersion: fingerprint, EligibilityVersion: fingerprint}})
+	require.NoError(t, err)
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	for i := 1; i <= 4; i++ {
+		delete(opener, fmt.Sprintf("%064x", i))
+	}
+	outage.Store(false)
+	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	_, err = st.ActiveVisualGeneration(t.Context())
+	require.NoError(t, err)
+	search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
+	require.NoError(t, err)
+	response, err := search.Search(t.Context(), visual.SearchQuery{Text: "photo", Limit: 10})
+	require.NoError(t, err)
+	var found []int64
+	for _, result := range response.Results {
+		found = append(found, result.MessageID)
+	}
+	assert.ElementsMatch(t, healthy, found)
+}
+
 func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

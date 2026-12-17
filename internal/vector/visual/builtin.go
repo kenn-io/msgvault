@@ -114,7 +114,7 @@ func builtinJPEG(input *MediaInput) (*MediaInput, error) {
 func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInput) ([]EmbeddingResult, error) {
 	provider, err := p.getProvider(ctx)
 	if err != nil {
-		return nil, err
+		return nil, providerError(ErrProviderConfiguration, 0, err)
 	}
 	copies := make([]DocumentInput, len(docs))
 	for i, doc := range docs {

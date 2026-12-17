@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -386,7 +387,7 @@ func (r *Reconciler) repairSourceFence(ctx context.Context) error {
 // attachment lifecycle — so context staleness is swept here, one bounded page
 // per replay, after the journal is drained.
 func (r *Reconciler) sweepStalePublications(ctx context.Context, result *ReconcileResult) error {
-	messageIDs, err := r.archive.ListStaleVisualMessageIDs(ctx, r.config.GenerationID, r.config.PageSize)
+	messageIDs, err := r.archive.ListStaleVisualMessageIDs(ctx, r.config.GenerationID, 1000)
 	if err != nil {
 		return err
 	}
@@ -405,6 +406,13 @@ func (r *Reconciler) sweepStalePublications(ctx context.Context, result *Reconci
 	if err != nil {
 		return err
 	}
+	order := make(map[int64]int, len(messageIDs))
+	for i, id := range messageIDs {
+		order[id] = i
+	}
+	sort.SliceStable(candidates.Candidates, func(i, j int) bool {
+		return order[candidates.Candidates[i].Owner.MessageID] < order[candidates.Candidates[j].Owner.MessageID]
+	})
 	// The sweep is the retry path: retryable outcomes are re-claimed here,
 	// after the baseline completed, one bounded page per replay.
 	if err := r.reconcileCandidates(ctx, candidates.Candidates, sourceFence, result, false); err != nil {

@@ -102,6 +102,17 @@ func TestBuiltinProviderReconnects(t *testing.T) {
 	}
 }
 
+func TestBuiltinDocumentConnectPreservesCancellation(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			p := NewBuiltinProvider(func(context.Context) (string, error) { return "", cause }, nil, "test")
+			_, err := p.EmbedDocuments(t.Context(), nil)
+			require.ErrorIs(t, err, cause)
+			require.ErrorIs(t, err, ErrProviderConfiguration)
+		})
+	}
+}
+
 func TestBuiltinJPEGOrientationAndTransparency(t *testing.T) {
 	jpeg := mediatest.JPEG(4, 2, color.White)
 	// EXIF orientation 6 rotates the stored landscape image 90 degrees clockwise.
