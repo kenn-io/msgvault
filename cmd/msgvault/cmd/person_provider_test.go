@@ -2062,6 +2062,35 @@ func TestLocalPersonRevokeBeforeCarry(t *testing.T) {
 	}
 }
 
+func TestLocalPersonRevokePreservesOtherPosture(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := semanticPersonProviderTestConfig()
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic"}
+	current, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	otherCfg := cfg
+	otherCfg.People.RetentionPosture = "other retention"
+	otherCfg.People.TrainingPosture = "other training"
+	other, err := otherCfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	for _, profile := range []vector.SemanticPersonEmbeddingProfile{current, other} {
+		_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), profile)
+		require.NoError(t, err)
+		_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint, "test")
+		require.NoError(t, err)
+	}
+	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps.vectorConfig = func() vector.Config { return cfg }
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings")
+	require.NoError(t, err)
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), current.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), other.Fingerprint)
+	require.NoError(t, err)
+	assert.True(t, active)
+}
+
 type revokeFailingPersonProviderStore struct {
 	personProviderStore
 	calls int

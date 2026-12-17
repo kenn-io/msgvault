@@ -1718,7 +1718,7 @@ func runPersonSemanticProviderRevoke(
 			return err
 		}
 		for _, old := range profiles {
-			if old.LocalOnly && old.Fingerprint != profile.Fingerprint {
+			if old.LocalOnly && old.Fingerprint != profile.Fingerprint && old.RetentionPosture == profile.RetentionPosture && old.TrainingPosture == profile.TrainingPosture {
 				if _, err := st.RevokePersonSemanticEmbeddingConsent(command.Context(), old.Fingerprint, personProviderConsentActor); err != nil {
 					return err
 				}

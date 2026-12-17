@@ -104,9 +104,6 @@ func (c *Config) SemanticPersonEmbeddingProfile() (SemanticPersonEmbeddingProfil
 		if _, err := newSemanticPersonEmbeddingProfile(policy); err != nil {
 			return SemanticPersonEmbeddingProfile{}, err
 		}
-		policy.Destination = "http://local-embeddings.invalid/v1/embeddings"
-		policy.LocalOnly = true
-		policy.APIFormat = APIFormatOpenAI
 		policy.Model = "any built-in model"
 		policy.APIKeyEnv = ""
 	}

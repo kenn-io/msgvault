@@ -1,3 +1,3 @@
 ### Improvements
 
-- People search keeps your consent when msgvault moves to another built-in model.
+- Nomic setups with people search now move to Granite on upgrade and keep your consent across built-in models.
