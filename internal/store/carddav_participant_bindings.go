@@ -391,8 +391,8 @@ func confirmCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, pers
 		return nil
 	}
 	args = append([]any{personID}, args...)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members
-		WHERE person_id = ? AND participant_id IN (`+placeholders+`)`, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE person_participants SET auto_link_person_id = NULL
+		WHERE auto_link_person_id = ? AND participant_id IN (`+placeholders+`)`, args...); err != nil {
 		return err
 	}
 	return clearCardDAVBindingOwnershipTx(ctx, tx, placeholders, args)

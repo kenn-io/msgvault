@@ -255,14 +255,10 @@ func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, endpoint in
 	// Retained members no longer inherit CardDAV ownership through the
 	// batch. Leave independent bindings and reassigned participants alone.
 	if err := execInChunksContext(ctx, tx, ids, nil, `UPDATE person_participants SET carddav_owned = FALSE
-		WHERE participant_id IN (%s) AND carddav_owned = TRUE AND EXISTS (
-			SELECT 1 FROM beeper_ghost_link_members m
-			WHERE m.participant_id = person_participants.participant_id
-			  AND m.person_id = person_participants.person_id
-		)`); err != nil {
+		WHERE participant_id IN (%s) AND carddav_owned = TRUE AND auto_link_person_id = person_id`); err != nil {
 		return err
 	}
-	return execInChunksContext(ctx, tx, ids, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)")
+	return execInChunksContext(ctx, tx, ids, nil, "UPDATE person_participants SET auto_link_person_id = NULL WHERE participant_id IN (%s)")
 }
 
 // A reviewed rejection that actually splits a link keeps the assignments, as a
@@ -305,12 +301,11 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	groups := map[int64][]int64{}
 	dependents := map[int64]cardDAVParticipantBinding{}
 	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(affected)), []any{result.BatchID},
-		`SELECT member.id,COALESCE(p.person_id,0),m.participant_id IS NOT NULL,COALESCE(p.carddav_owned,FALSE),
+		`SELECT member.id,COALESCE(p.person_id,0),COALESCE(p.auto_link_person_id=p.person_id,FALSE),COALESCE(p.carddav_owned,FALSE),
 			EXISTS (SELECT 1 FROM participant_links l JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
 				WHERE l.participant_a=member.id AND e.batch_id<>?)
 			FROM participants member
 			LEFT JOIN person_participants p ON p.participant_id=member.id
-			LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id
 			WHERE member.id IN (%s) ORDER BY member.id`, func(rows *loggedRows) error {
 			var binding cardDAVParticipantBinding
 			var live bool
@@ -384,7 +379,7 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 		root := ghostComponent(remaining, id)
 		// An anchor or exact card may support just one peer after a later split.
 		if binding.dependent && !pending[root] && (anchored[root] || supported[id]) {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE participant_id=?", id); err != nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET auto_link_person_id=NULL WHERE participant_id=?", id); err != nil {
 				return err
 			}
 		}

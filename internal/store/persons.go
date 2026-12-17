@@ -246,22 +246,21 @@ func automaticBindingOwnershipTx(ctx context.Context, tx *loggedTx, personID int
 // membership receives the supplied policy.
 func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bindingOwnership) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
-		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
+		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned, auto_link_person_id) VALUES (?, ?, ?, ?)`,
 	)
+	var autoLinkPersonID *int64
+	if owned.dependent {
+		autoLinkPersonID = &personID
+	}
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned.cardDAV)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned.cardDAV, autoLinkPersonID)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
 		changed, err := result.RowsAffected()
 		if err != nil {
 			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
-		}
-		if changed > 0 && owned.dependent {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(participant_id,person_id) VALUES(?,?)`, memberID, personID); err != nil {
-				return false, err
-			}
 		}
 		bindingsChanged = bindingsChanged || changed > 0
 	}
@@ -1037,10 +1036,9 @@ func (s *Store) mergePersonBindingsTx(
 	if owned.dependent {
 		// Either endpoint can independently support the survivor. An existing
 		// independent survivor was untouched by the insert above.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE participant_id=?
+		if _, err := tx.ExecContext(ctx, `UPDATE person_participants SET auto_link_person_id=NULL WHERE participant_id=?
 			AND EXISTS (SELECT 1 FROM person_participants p WHERE p.participant_id=?
-				AND NOT EXISTS (SELECT 1 FROM beeper_ghost_link_members m
-					WHERE m.participant_id=p.participant_id AND m.person_id=p.person_id))`, survivor, absorbed); err != nil {
+				AND NOT COALESCE(p.auto_link_person_id=p.person_id, FALSE))`, survivor, absorbed); err != nil {
 			return false, err
 		}
 	}

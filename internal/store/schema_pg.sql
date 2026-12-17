@@ -383,6 +383,10 @@ CREATE TABLE IF NOT EXISTS person_participants (
     person_id      BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
     participant_id BIGINT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
     carddav_owned BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Person a reviewed Beeper link batch first bound this participant to.
+    -- The binding depends on the batch while this still equals person_id; a
+    -- person merge leaves it behind, so undo never follows a merged person.
+    auto_link_person_id BIGINT,
     PRIMARY KEY (person_id, participant_id),
     UNIQUE(participant_id)
 );
@@ -3290,11 +3294,6 @@ CREATE TABLE IF NOT EXISTS beeper_ghost_link_edges (
     PRIMARY KEY (candidate_id, batch_id)
 );
 CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_edges_batch ON beeper_ghost_link_edges(batch_id);
-CREATE TABLE IF NOT EXISTS beeper_ghost_link_members (
-    participant_id BIGINT PRIMARY KEY REFERENCES person_participants(participant_id) ON DELETE CASCADE,
-    -- Snapshot of the original binding. Never redirect undo to a merged person.
-    person_id BIGINT NOT NULL
-);
 
 -- Scoring stores only a fingerprint and redacted outcome. The work row is a
 -- mutable lease/retry slot; the journal itself is append-only.

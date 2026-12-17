@@ -390,9 +390,10 @@ func TestBeeperGhostLinksAtomic(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{ReviewToken: ghostPreview(t, s).ReviewToken})
 	require.Error(t, err)
-	for _, table := range []string{"beeper_ghost_link_batches", "beeper_ghost_link_edges", "beeper_ghost_link_members", "identity_match_candidates", "participant_links"} {
+	for _, table := range []string{"beeper_ghost_link_batches", "beeper_ghost_link_edges", "identity_match_candidates", "participant_links"} {
 		assert.Zero(t, tableRowCount(t, s, table), table)
 	}
+	assert.Zero(t, autoLinkedBindingCount(t, s))
 	assert.Equal(t, 1, tableRowCount(t, s, "person_participants"))
 	_, err = s.DB().ExecContext(ctx, "DROP INDEX one_edge_per_batch")
 	require.NoError(t, err)
@@ -407,18 +408,32 @@ func TestBeeperGhostLinksAtomic(t *testing.T) {
 func TestBeeperGhostLinksUpgrade(t *testing.T) {
 	s := testutil.NewTestStore(t)
 	ctx := t.Context()
-	for _, table := range []string{"beeper_ghost_link_members", "beeper_ghost_link_edges", "beeper_ghost_link_batches"} {
+	for _, table := range []string{"beeper_ghost_link_edges", "beeper_ghost_link_batches"} {
 		_, err := s.DB().ExecContext(ctx, "DROP TABLE "+table)
 		require.NoError(t, err)
 	}
-	_, err := s.DB().ExecContext(ctx, "UPDATE archive_metadata SET value='71' WHERE key='schema_version'")
+	_, err := s.DB().ExecContext(ctx, "ALTER TABLE person_participants DROP COLUMN auto_link_person_id")
+	require.NoError(t, err)
+	_, err = s.DB().ExecContext(ctx, "UPDATE archive_metadata SET value='71' WHERE key='schema_version'")
 	require.NoError(t, err)
 	require.NoError(t, s.InitSchemaUnlessCurrentContext(ctx))
 	require.NoError(t, s.ValidateSchemaContext(ctx))
 	assert.Empty(t, ghostPreview(t, s).Clusters)
-	for _, table := range []string{"beeper_ghost_link_members", "beeper_ghost_link_edges", "beeper_ghost_link_batches"} {
+	for _, table := range []string{"beeper_ghost_link_edges", "beeper_ghost_link_batches"} {
 		assert.Zero(t, tableRowCount(t, s, table))
 	}
+	assert.Zero(t, autoLinkedBindingCount(t, s))
+}
+
+// autoLinkedBindingCount counts bindings that still carry a link batch's
+// snapshot person, including ones a person merge has since moved.
+func autoLinkedBindingCount(t *testing.T, st *store.Store) int {
+	t.Helper()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		"SELECT COUNT(*) FROM person_participants WHERE auto_link_person_id IS NOT NULL",
+	).Scan(&count))
+	return count
 }
 
 func TestBeeperGhostLinksBoundLastAndSourceMerge(t *testing.T) {
@@ -544,7 +559,7 @@ func TestBeeperGhostLinksCollapsedBatches(t *testing.T) {
 				assert.Equal(t, i == 0, linkedPair(t, s, a.id, c.id))
 				assert.Equal(t, 2-i, tableRowCount(t, s, "person_participants"))
 			}
-			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			assert.Zero(t, autoLinkedBindingCount(t, s))
 		})
 	}
 }
@@ -1023,7 +1038,7 @@ func TestBeeperGhostLinksPartialCardDAVGroup(t *testing.T) {
 			assert.ElementsMatch(t, []int64{peer, c}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
 			assert.True(t, linkedPair(t, s, c, peer))
 			assert.False(t, bindingOwned(t, s, peer))
-			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			assert.Zero(t, autoLinkedBindingCount(t, s))
 		})
 	}
 }
@@ -1087,7 +1102,7 @@ func TestBeeperGhostLinksDependentBatches(t *testing.T) {
 			got, err := s.GetPersonContext(t.Context(), person.ID)
 			require.NoError(t, err)
 			assert.Equal(t, []int64{b.id}, got.ParticipantIDs)
-			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			assert.Zero(t, autoLinkedBindingCount(t, s))
 		})
 	}
 }
@@ -1102,7 +1117,7 @@ func TestBeeperGhostLinksUndoAfterManualUnlink(t *testing.T) {
 	_, err = s.UnlinkParticipants(a.id, b.id)
 	require.NoError(t, err)
 	assert.Zero(t, ghostUndo(t, s, first).Memberships)
-	assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+	assert.Zero(t, autoLinkedBindingCount(t, s))
 
 	// A no longer participates in the proposal. B's retained assignment
 	// supports C, and withdrawing B-C must only release C.
@@ -1187,10 +1202,10 @@ func TestBeeperGhostLinksUndoUnreadableCardWithCompetingClaim(t *testing.T) {
 			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:old\r\nFN:Old\r\nEMAIL:old@example.test\r\nEMAIL;CHARSET=NO-SUCH-CHARSET:new@example.test\r\nEND:VCARD\r\n")
 			applyParticipantBindingCards(t, s, account, book, card)
 			require.Equal(t, tc.owned, bindingOwned(t, s, b.id))
-			require.Equal(t, 1, tableRowCount(t, s, "beeper_ghost_link_members"))
+			require.Equal(t, 1, autoLinkedBindingCount(t, s))
 
 			undo := ghostUndo(t, s, batch)
-			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			assert.Zero(t, autoLinkedBindingCount(t, s))
 			got, err := s.PersonForParticipantsContext(t.Context(), []int64{b.id})
 			require.NoError(t, err)
 			if tc.owned {
@@ -1261,7 +1276,7 @@ func TestBeeperGhostLinksUndoMovedCard(t *testing.T) {
 				assert.True(t, bindingOwned(t, s, b.id))
 			}
 			assert.Equal(t, []int64{b.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
-			assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+			assert.Zero(t, autoLinkedBindingCount(t, s))
 			result, err := s.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{DryRun: true})
 			require.NoError(t, err)
 			assert.Zero(t, result.ParticipantsBound)
@@ -1309,7 +1324,7 @@ func TestBeeperGhostLinksDependentCardDAV(t *testing.T) {
 	assert.ElementsMatch(t, []int64{a.id, b.id}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
 	assert.True(t, bindingOwned(t, s, a.id))
 	assert.False(t, bindingOwned(t, s, b.id))
-	assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_members"))
+	assert.Zero(t, autoLinkedBindingCount(t, s))
 }
 
 func TestBeeperGhostLinksDisconnectedChain(t *testing.T) {
