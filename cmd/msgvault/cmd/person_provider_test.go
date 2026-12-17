@@ -28,7 +28,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
-	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
@@ -793,78 +792,6 @@ func TestPersonProviderSemanticSelectorDisclosesGlobalCorpusAndPersistsOnlyExact
 	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
 	must.NoError(err)
 	check.False(active)
-}
-
-func TestPersonProviderGraniteConsent(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
-	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
-	cfg := semanticPersonProviderTestConfig()
-	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: setupNomicTextModel, Dimension: setupNomicTextDim, DocumentPrefix: setupNomicDocPrefix, QueryPrefix: setupNomicQueryPrefix, MaxInputChars: setupNomicMaxInput}
-	cfg.ApplyDefaults()
-	saved := cfg
-	nomicSaved := saved
-	cfg.Embeddings.Endpoint = "http://127.0.0.1:43111/v1"
-	deps.vectorConfig = func() vector.Config { return cfg }
-	deps.savedVectorConfig = func() (vector.Config, error) { return saved, nil }
-	nomic, err := cfg.SemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), nomic)
-	require.NoError(t, err)
-	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), nomic.Fingerprint, "test")
-	require.NoError(t, err)
-	candidate := saved
-	candidate.Embeddings, err = graniteEmbeddings(saved.Embeddings)
-	require.NoError(t, err)
-	granite, err := candidate.SemanticPersonEmbeddingProfile()
-	require.NoError(t, err)
-	out, err := executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
-	require.ErrorContains(t, err, "--yes")
-	assert.Contains(t, out, embedlocal.Granite30MModel)
-	status, err := st.GetPersonSemanticEmbeddingConsentStatus(t.Context(), granite.Fingerprint)
-	require.NoError(t, err)
-	assert.False(t, status.ProfileExists)
-	out, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
-	require.NoError(t, err)
-	assert.Contains(t, out, "Consent: active ("+granite.Fingerprint+")")
-	assert.Contains(t, out, "next msgvault start")
-	for _, profile := range []vector.SemanticPersonEmbeddingProfile{nomic, granite} {
-		active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
-		require.NoError(t, err)
-		assert.True(t, active)
-	}
-	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
-	require.NoError(t, err)
-	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
-	require.NoError(t, err)
-	assert.False(t, active)
-	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), nomic.Fingerprint)
-	require.NoError(t, err)
-	assert.True(t, active)
-	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
-	require.NoError(t, err)
-	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
-	require.NoError(t, err)
-	require.True(t, active)
-	saved = candidate
-	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
-	require.NoError(t, err)
-	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
-	require.ErrorContains(t, err, "requires the standard built-in Nomic recipe")
-	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
-	require.NoError(t, err)
-	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
-	require.NoError(t, err)
-	assert.False(t, active)
-	saved = nomicSaved
-	_, err = executePersonProviderCommand(t, deps, "revoke", "--granite")
-	require.ErrorContains(t, err, "requires --semantic-embeddings")
-	_, err = executePersonProviderCommand(t, deps, "revoke", "alpha", "--semantic-embeddings", "--granite")
-	require.ErrorContains(t, err, "named people provider cannot be combined")
-	_, err = executePersonProviderCommand(t, deps, "consent", "--granite")
-	require.ErrorContains(t, err, "requires --semantic-embeddings")
-	cfg.People.Enabled = false
-	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite")
-	require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingsDisabled)
 }
 
 // TestSemanticPersonProviderStatusAllPreservesHistoricalQueryDisclosure
@@ -2070,3 +1997,68 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 }
 
 var _ personProviderStore = (*store.Store)(nil)
+
+func TestLocalPersonConsentCarryAndRevoke(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := semanticPersonProviderTestConfig()
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic"}
+	cfg.Enabled, cfg.People.Enabled = true, true
+	first, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	local, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	gate := vector.NewExactSemanticPersonEmbeddingGate(func() (vector.Config, error) { return cfg, nil }, st)
+	require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
+	require.ErrorIs(t, gate.Check(t.Context()), vector.ErrSemanticPersonEmbeddingConsentRequired)
+	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), first)
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), first.Fingerprint, "test")
+	require.NoError(t, err)
+	require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
+	cfg.Embeddings.Model = "granite"
+	require.NoError(t, gate.Check(t.Context()))
+	cfg.Embeddings.LocalOnly = false
+	cfg.Embeddings.Endpoint = "http://localhost:11434/v1"
+	second, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), second)
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), second.Fingerprint, "test")
+	require.NoError(t, err)
+	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps.vectorConfig = func() vector.Config { return cfg }
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings")
+	require.NoError(t, err)
+	for _, p := range []vector.SemanticPersonEmbeddingProfile{first, second, local} {
+		active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), p.Fingerprint)
+		require.NoError(t, err)
+		assert.False(t, active)
+	}
+	cfg.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic"}
+	require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
+	require.ErrorIs(t, gate.Check(t.Context()), vector.ErrSemanticPersonEmbeddingConsentRequired)
+}
+
+func TestLocalPersonRevokeBeforeCarry(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	cfg := semanticPersonProviderTestConfig()
+	cfg.Embeddings = vector.EmbeddingsConfig{Endpoint: "http://localhost:11434/v1", Model: "old"}
+	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonSemanticEmbeddingProfile(t.Context(), exact)
+	require.NoError(t, err)
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(t.Context(), exact.Fingerprint, "test")
+	require.NoError(t, err)
+	deps := localPersonProviderDeps(personProviderTestConfig(), st, nil)
+	deps.vectorConfig = func() vector.Config { return cfg }
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings")
+	require.NoError(t, err)
+	require.NoError(t, carryLocalPersonConsent(t.Context(), st, cfg))
+	local, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	for _, profile := range []vector.SemanticPersonEmbeddingProfile{exact, local} {
+		active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), profile.Fingerprint)
+		require.NoError(t, err)
+		assert.False(t, active)
+	}
+}

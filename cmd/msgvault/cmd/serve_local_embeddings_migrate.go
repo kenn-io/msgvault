@@ -31,35 +31,27 @@ func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, erro
 	return e, nil
 }
 
-func (c *localEmbeddingsController) granitePeopleConsentAllowsMigration(ctx context.Context, cfg vector.Config) (bool, error) {
-	if !cfg.People.Enabled {
-		return true, nil
+func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg vector.Config) error {
+	if !cfg.Embeddings.OnThisComputer() {
+		return nil
 	}
-	// An invalid policy cannot have matching consent.
-	profile, err := cfg.SemanticPersonEmbeddingProfile()
+	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
 	if err != nil {
-		return true, nil //nolint:nilerr // Invalid policy has no consent to preserve.
+		return nil // An invalid policy cannot have an active grant.
 	}
-	active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+	local, err := cfg.SemanticPersonEmbeddingProfile()
 	if err != nil {
-		return false, fmt.Errorf("check people search consent: %w", err)
+		return nil
 	}
-	if !active {
-		return true, nil
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, exact.Fingerprint)
+	if err != nil || !active {
+		return err
 	}
-	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
-	if err != nil {
-		return false, err
+	if _, err := st.EnsurePersonSemanticEmbeddingProfile(ctx, local); err != nil {
+		return err
 	}
-	graniteProfile, err := cfg.SemanticPersonEmbeddingProfile()
-	if err != nil {
-		return false, err
-	}
-	consented, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, graniteProfile.Fingerprint)
-	if err != nil {
-		return false, fmt.Errorf("check Granite people search consent: %w", err)
-	}
-	return consented, nil
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(ctx, local.Fingerprint, personProviderConsentActor)
+	return err
 }
 
 func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
@@ -127,23 +119,6 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	}
 	edited, committed := false, config.ConfigFile{}
 	edit := func(ctx context.Context) error {
-		if !recovery {
-			file, err := config.ReadConfigFile(loaded.ConfigFilePath())
-			if err != nil {
-				return err
-			}
-			current, err := loaded.ReloadConfigFile(file)
-			if err != nil {
-				return err
-			}
-			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, current.Vector)
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				return errors.New("people search consent for Granite is no longer active")
-			}
-		}
 		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}

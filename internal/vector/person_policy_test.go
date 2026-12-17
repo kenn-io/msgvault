@@ -175,3 +175,32 @@ func TestSemanticPersonEmbeddingKitDestination(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, openAI.Fingerprint, kit.Fingerprint)
 }
+
+func TestSemanticPersonLocalConsentIdentity(t *testing.T) {
+	base := semanticPersonPolicyTestConfig()
+	base.Embeddings.LocalOnly = true
+	base.Embeddings.Model = "nomic"
+	local, err := base.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	for _, endpoint := range []string{"http://localhost:11434/v1", "http://127.0.0.1:4321/v1", "http://[::1]:1234/v1"} {
+		cfg := base
+		cfg.Embeddings.LocalOnly = false
+		cfg.Embeddings.Endpoint = endpoint
+		cfg.Embeddings.Model = "another-model"
+		cfg.Embeddings.APIFormat = APIFormatKit
+		got, err := cfg.SemanticPersonEmbeddingProfile()
+		require.NoError(t, err)
+		assert.Equal(t, local.Fingerprint, got.Fingerprint)
+	}
+	for _, mutate := range []func(*Config){
+		func(c *Config) { c.Embeddings.LocalOnly = false; c.Embeddings.Endpoint = "https://remote.example/v1" },
+		func(c *Config) { c.People.RetentionPosture = "different" },
+		func(c *Config) { c.People.TrainingPosture = "different" },
+	} {
+		cfg := base
+		mutate(&cfg)
+		got, err := cfg.SemanticPersonEmbeddingProfile()
+		require.NoError(t, err)
+		assert.NotEqual(t, local.Fingerprint, got.Fingerprint)
+	}
+}

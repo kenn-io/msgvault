@@ -71,7 +71,7 @@ MsgVault rebuilds the message index at its next start.
 
 The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
 
-An active people-search consent for Nomic keeps that model in place until you review `msgvault person provider consent --semantic-embeddings --granite` and grant consent with `msgvault person provider consent --semantic-embeddings --granite --yes`. Restart msgvault to begin the migration; people search stays available while Granite builds. Consent for Nomic does not transfer to Granite.
+One people-search consent covers every model on this computer. Revoking it covers them all. A server on another machine requires its own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
@@ -156,10 +156,9 @@ If Ollama is running and you want to switch to the shared local server, run
 `msgvault setup providers --local-embeddings`. Switching an Ollama-built Nomic
 message index that uses the same recipe keeps its generation, and the next
 build embeds only new messages. Switching from another model requires
-`msgvault embeddings build --full-rebuild --yes`. This CLI switch changes
-semantic-person consent identities once, so renew those consents afterward.
-Later port changes on the local server preserve the local generation and
-consent identities. Configured providers remain tied to their endpoints.
+`msgvault embeddings build --full-rebuild --yes`. People-search consent covers both servers on this computer. Later port changes
+on the local server preserve the local generation and consent. Servers on
+another machine need separate people-search consent.
 
 To configure vector search by hand, add a `[vector]` block to
 `~/.msgvault/config.toml`.
