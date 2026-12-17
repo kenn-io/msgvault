@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -315,7 +316,7 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	runID, err := st.StartSync(summary.SourceID, "import-mbox")
 	require.NoError(t, err)
-	require.NoError(t, saveMboxCheckpoint(st, runID, path, path, &store.Checkpoint{MessagesProcessed: 1}))
+	require.NoError(t, saveMboxCheckpoint(st, runID, path, path, &store.Checkpoint{MessagesProcessed: 1}, false))
 	require.NoError(t, st.FailSync(runID, "interrupted"))
 
 	opts.NoResume = true
@@ -797,6 +798,81 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 		var c int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE subject = ?`, subj).Scan(&c), "count subject %q", subj)
 		assert.Equal(t, 1, c, "subject %q count", subj)
+	}
+}
+
+func TestImportMboxThenImportAnotherFile(t *testing.T) {
+	for _, scenario := range []string{"abandoned", "canceled", "failure after cancel", "failure then cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+			st, dir := openTestStore(t)
+			first, second := filepath.Join(dir, "first.mbox"), filepath.Join(dir, "second.mbox")
+			message := func(subject string) string {
+				return fmt.Sprintf("From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nTo: owner@example.com\nSubject: %s\n\nBody\n\n", subject)
+			}
+			require.NoError(t, os.WriteFile(first, []byte(message("first")+message("remaining")), 0o600))
+			require.NoError(t, os.WriteFile(second, []byte(message("second")), 0o600))
+			opts := MboxImportOptions{Identifier: "owner@example.com", CheckpointInterval: 1}
+			if scenario == "abandoned" {
+				src, err := st.GetOrCreateSource("mbox", opts.Identifier)
+				require.NoError(t, err)
+				execution, err := st.AcquireSyncExecutionContext(t.Context(), src.ID)
+				require.NoError(t, err)
+				id, err := execution.StartSyncContext(t.Context(), "import-mbox", "")
+				require.NoError(t, err)
+				require.NoError(t, saveMboxCheckpoint(st, id, first, first, &store.Checkpoint{MessagesAdded: 42}, false))
+				require.NoError(t, execution.Release())
+				_, err = st.RecoverSyncRunsContext(t.Context(), time.Now())
+				require.NoError(t, err)
+			} else {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+					calls++
+					if scenario == "failure then cancel" && calls == 1 {
+						return errors.New("disk full")
+					}
+					if scenario != "canceled" || calls == 2 {
+						cancel()
+						return context.Canceled
+					}
+					return ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
+				}
+				summary, err := ImportMbox(ctx, st, first, opts)
+				require.NoError(t, err)
+				require.ErrorIs(t, ctx.Err(), context.Canceled)
+				if scenario == "canceled" {
+					require.False(t, summary.HardErrors)
+				}
+				if scenario == "failure after cancel" {
+					opts.IngestFunc = func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+						return errors.New("disk full")
+					}
+					summary, err = ImportMbox(t.Context(), st, first, opts)
+					require.NoError(t, err)
+					require.True(t, summary.HardErrors)
+				}
+			}
+			opts.IngestFunc = nil
+			summary, err := ImportMbox(t.Context(), st, second, opts)
+			if scenario == "failure after cancel" {
+				require.ErrorContains(t, err, "different file")
+				return
+			}
+			require.NoError(t, err)
+			if scenario == "abandoned" {
+				require.False(t, summary.WasResumed)
+				require.EqualValues(t, 1, summary.MessagesAdded)
+			}
+			if scenario == "canceled" {
+				_, err = ImportMbox(t.Context(), st, first, opts)
+				require.NoError(t, err)
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+				require.Equal(t, 3, count)
+			}
+		})
 	}
 }
 

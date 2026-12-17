@@ -2,9 +2,11 @@ import { waitFor } from '@testing-library/svelte';
 import { expect } from 'vitest';
 import { mailFileImport } from './mail-file-import.svelte';
 
+const pending = new Set<(event: string) => void>();
+
 export async function resetMailFileImport() {
-  mailFileImport.cancel();
-  await waitFor(() => expect(mailFileImport.state).not.toBe('running'));
+  for (const finish of pending) finish('{"type":"error","error":"test cleanup"}');
+  await waitFor(() => expect(['running', 'stopping']).not.toContain(mailFileImport.state));
   mailFileImport.dismiss();
   mailFileImport.path = '';
   mailFileImport.email = '';
@@ -16,7 +18,8 @@ export function openImportStream(request: Request) {
   let finish!: (event: string) => void;
   const response = new Response(new ReadableStream({
     start(controller) {
-      finish = event => { controller.enqueue(new TextEncoder().encode(`${event}\n`)); controller.close(); };
+      finish = event => { pending.delete(finish); controller.enqueue(new TextEncoder().encode(`${event}\n`)); controller.close(); };
+      pending.add(finish);
       request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError')));
     },
   }));

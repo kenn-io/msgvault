@@ -110,6 +110,7 @@ type pstCheckpoint struct {
 	FolderIndex int    `json:"folder_index"`
 	FolderPath  string `json:"folder_path"`
 	MsgIndex    int64  `json:"msg_index"`
+	Cancelled   bool   `json:"cancelled,omitempty"`
 }
 
 const defaultMaxPstMessageBytes int64 = 128 << 20 // 128 MiB
@@ -254,15 +255,22 @@ func importPstWithBatchSize(
 						)
 						summary.WasResumed = false
 					} else if sameFile {
+						saved.Cancelled = false
 						resume = saved
-						// Saving progress keeps this cursor until the run moves past it.
-						cp.PageToken = active.CursorBefore.String
+						// Keep the position, but don't carry a prior stop into this run.
+						cursor, err := json.Marshal(saved, json.Deterministic(true))
+						if err != nil {
+							return nil, fmt.Errorf("marshal resumed pst checkpoint: %w", err)
+						}
+						cp.PageToken = string(cursor)
 						summary.WasResumed = true
 						log.Info("resuming pst import",
 							"file", absPath,
 							"folder_index", resume.FolderIndex,
 							"msg_index", resume.MsgIndex,
 						)
+					} else if saved.Cancelled || active.WasAbandoned() {
+						cp = store.Checkpoint{}
 					} else if saved.File != "" {
 						return nil, fmt.Errorf("active pst import is for %q, not %q; rerun with --no-resume", saved.File, absPath)
 					}
@@ -313,6 +321,25 @@ func importPstWithBatchSize(
 		incompleteRead bool
 	)
 	reported, resolved := make(map[string]bool), make(map[string]bool)
+	defer func() {
+		if ctx.Err() == nil {
+			return
+		}
+		var saved pstCheckpoint
+		if json.Unmarshal([]byte(cp.PageToken), &saved) != nil || saved.File == "" {
+			return
+		}
+		saved.Cancelled = true
+		b, err := json.Marshal(saved, json.Deterministic(true))
+		if err == nil {
+			cp.PageToken = string(b)
+			err = st.UpdateSyncCheckpoint(syncID, &cp)
+		}
+		if err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
+			log.Warn("failed to save cancelled checkpoint", "error", err)
+			retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
+		}
+	}()
 	// A retry saves archived messages again, which can move a reply out of a
 	// conversation an earlier import joined, so an interrupted retry still
 	// threads what it saved.
@@ -463,6 +490,17 @@ func importPstWithBatchSize(
 		if len(pending) == 0 {
 			return false
 		}
+		stopAt := func(i int) {
+			if i > 0 {
+				lastProcessed := pending[i-1]
+				saveCp(lastProcessed.FolderIndex, lastProcessed.FolderPath, lastProcessed.MsgIndex)
+			}
+			summary.Duration = time.Since(start)
+		}
+		if ctx.Err() != nil {
+			stopAt(0)
+			return true
+		}
 
 		ids := make([]string, len(pending))
 		for i, p := range pending {
@@ -470,26 +508,29 @@ func importPstWithBatchSize(
 		}
 
 		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
-		if errWithRaw != nil {
+		if errWithRaw != nil && (ctx.Err() == nil || !errors.Is(errWithRaw, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check failed", "error", errWithRaw)
 		}
+		if ctx.Err() != nil {
+			stopAt(0)
+			return true
+		}
 
 		existingAny, errAny := st.MessageExistsBatchContext(ctx, src.ID, ids)
-		if errAny != nil {
+		if errAny != nil && (ctx.Err() == nil || !errors.Is(errAny, ctx.Err())) {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("existence check (any) failed", "error", errAny)
 		}
-
+		if ctx.Err() != nil {
+			stopAt(0)
+			return true
+		}
 		for i, p := range pending {
 			if ctx.Err() != nil {
-				if i > 0 {
-					lastProcessed := pending[i-1]
-					saveCp(lastProcessed.FolderIndex, lastProcessed.FolderPath, lastProcessed.MsgIndex)
-				}
-				summary.Duration = time.Since(start)
+				stopAt(i)
 				return true
 			}
 
@@ -512,6 +553,10 @@ func importPstWithBatchSize(
 					incompleteRead = true
 				}
 				if err := recordPstMessageHeadersByID(ctx, st, src.ID, existingID, p.Raw); err != nil {
+					if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+						stopAt(i)
+						return true
+					}
 					cp.ErrorsCount++
 					summary.Errors++
 					checkpointBlocked = true
@@ -602,6 +647,10 @@ func importPstWithBatchSize(
 				settleSaving()
 			}
 			if err != nil {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
+					stopAt(i)
+					return true
+				}
 				log.Warn("failed to ingest message", "source_msg_id", p.SourceMsgID, "error", err)
 				if exists && !earlierOmission(p.SourceMsgID) {
 					// The archived copy was complete and stays, but this read

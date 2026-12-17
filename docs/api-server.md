@@ -243,6 +243,8 @@ Schema 5.86.0 adds `POST /api/v1/carddav/google/sign-in`, which streams a Google
 
 Schema 5.85.0 adds draft lint warnings, `--strict`, and `--validate-only` previews to the draft commands that `POST /api/v1/cli/run` accepts.
 
+Schema 5.111.0 adds optional `run_id` to CLI runs and `DELETE /api/v1/cli/runs/{id}` to request cancellation. Run IDs cannot be `.` or `..`. A stopped mail import emits an `outcome` event with `data` set to `interrupted` before its terminal error; an independent failure has no such outcome.
+
 Schema 5.79.0 adds `sender_class_ceiling` and `sender_class_ceiling_basis` to
 person profile reads and `GET /api/v1/participants/{id}` (including its context
 summary); see [people and profiles](usage/people.md#read-sender-relationship-ceilings).

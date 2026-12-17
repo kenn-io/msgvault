@@ -23,6 +23,7 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 		From("Sender Example <sender@example.test>").
 		To("owner@example.test").
 		Subject("Cancel after commit").
+		Header("In-Reply-To", "<parent@example.test>").
 		Body("postcommitimportneedle body.").
 		WithAttachment("report.bin", "application/octet-stream", []byte("attachment bytes")).
 		Bytes()
@@ -43,7 +44,7 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 		nil, "source-msg-cancel", "fakehash",
 		raw, time.Time{}, slog.New(slog.DiscardHandler),
 		nil)
-	require.ErrorIs(err, context.Canceled, "reply-header write still observes the cancellation")
+	require.ErrorIs(err, context.Canceled, "ingest reports cancellation after finishing committed-message work")
 	require.True(canceled(), "cancellation landed after the message commit")
 
 	var messageID int64
@@ -55,6 +56,9 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 	).Scan(&messageID, &hasAttachments, &attachmentCount))
 	assert.True(hasAttachments, "has_attachments")
 	assert.Equal(1, attachmentCount, "attachment_count")
+	var metadata string
+	require.NoError(db.QueryRowContext(t.Context(), `SELECT metadata FROM messages WHERE id = ?`, messageID).Scan(&metadata))
+	assert.Contains(metadata, "parent@example.test", "reply header survives cancellation")
 
 	var storedAttachments int
 	require.NoError(db.QueryRowContext(t.Context(),

@@ -183,6 +183,10 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 		contentType, body, fetchErr := f.Fetch(fetchCtx, target)
 		fetchCancel()
 		if fetchErr != nil {
+			if err := ctx.Err(); err != nil {
+				result.Errors = append(result.Errors, err)
+				break
+			}
 			result.Errors = append(result.Errors, fetchErr)
 			continue
 		}

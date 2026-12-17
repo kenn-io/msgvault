@@ -767,6 +767,10 @@ type RunCLIResponse = []byte
 
 type RunCLIErrorResponse = ErrorResponse
 
+type CancelCLIRunResponse = CliRunStopResponse
+
+type CancelCLIRunErrorResponse = ErrorResponse
+
 type SearchCLIResponse = CliSearchResponse
 
 type SearchCLIErrorResponse = ErrorResponse
@@ -5458,6 +5462,14 @@ type RunCLIResp struct {
 	Body         []byte
 	StatusCode   int
 	JSONDefault  *RunCLIErrorResponse
+}
+
+type CancelCLIRunResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON202      *CancelCLIRunResponse
+	JSONDefault  *CancelCLIRunErrorResponse
 }
 
 type SearchCLIResp struct {

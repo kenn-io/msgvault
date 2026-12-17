@@ -57,6 +57,24 @@ type attachmentCompletionError struct{ error }
 
 type remoteImageCompletionError struct{ error }
 
+func (e *remoteImageCompletionError) Unwrap() error { return e.error }
+
+// OnlyErrorsOf reports whether every leaf in err matches target.
+func OnlyErrorsOf(err, target error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if !OnlyErrorsOf(child, target) {
+				return false
+			}
+		}
+		return len(joined.Unwrap()) > 0
+	}
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		return OnlyErrorsOf(wrapped, target)
+	}
+	return errors.Is(err, target)
+}
+
 // failureKind returns kind, extended with the content an earlier failure
 // of the same item left missing, so the item keeps needing that content
 // through later failures of other kinds. For example, an image failure
@@ -351,7 +369,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		}
 	}
 
-	if err := st.RecordEmailHeadersContext(ctx, sourceID, messageID, "", parsed.InReplyTo); err != nil {
+	if err := st.RecordEmailHeadersContext(postCommit, sourceID, messageID, "", parsed.InReplyTo); err != nil {
 		// Keep the content failures, so a cancelled import still records them.
 		return errors.Join(fmt.Errorf("record email reply header: %w", err), completionErr)
 	}
@@ -359,7 +377,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if strict {
 		return errors.Join(emlxRetryable(completionErr), ctx.Err())
 	}
-	return nil
+	return ctx.Err()
 }
 
 func normalizeMessageID(id string) string {

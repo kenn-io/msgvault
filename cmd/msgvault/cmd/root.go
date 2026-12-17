@@ -385,6 +385,12 @@ func sanitizeArgs(args []string) []string {
 // Installs a panic recovery and closes the log file handler on
 // return so every run ends cleanly in the log.
 func ExecuteContext(ctx context.Context) error {
+	if isDaemonCLISubprocess() && os.Getenv(daemonCLIImportCancelEnv) == "1" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go waitForDaemonImportCancellation(os.Stdin, cancel)
+	}
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
 	inv := invocationFromContext(ctx)
@@ -480,7 +486,8 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 			exitLogged = true
 		} else {
 			diagnostic := classifyCLIError(command, err)
-			if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled {
+			_, mailInterrupted := errors.AsType[*mailImportInterruptedError](err)
+			if errors.Is(err, context.Canceled) && (mailInterrupted || (ctx.Err() == context.Canceled && !isMailImportCommand([]string{command.Name()}))) {
 				diagnostic.Kind, diagnostic.Code, diagnostic.ExitCode = "interrupted", "interrupted", ExitCodeInterrupted
 			}
 			jsonMode := cliJSONRequested(command, inv.rawArgs)

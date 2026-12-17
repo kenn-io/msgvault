@@ -140,7 +140,7 @@ func TestResolveMboxExport_ZipExtractsAndCaches(t *testing.T) {
 		"sent.mbx":   "From a@b Sat Jan 1 00:00:01 2024\nSubject: y\n\nBody2\n",
 	})
 
-	files1, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	files1, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 	require.NoError(err, "resolveMboxExport")
 	require.Len(files1, 2)
 	require.NotEqual(files1[0], files1[1], "expected distinct extracted files, got %q", files1[0])
@@ -154,7 +154,7 @@ func TestResolveMboxExport_ZipExtractsAndCaches(t *testing.T) {
 	}
 
 	// Second run should reuse the extracted files (sentinel-based caching).
-	files2, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	files2, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 	require.NoError(err, "resolveMboxExport (2nd)")
 	require.Equal(strings.Join(files1, "|"), strings.Join(files2, "|"),
 		"cached files mismatch:\n1=%v\n2=%v", files1, files2)
@@ -169,7 +169,7 @@ func TestResolveMboxExport_ZipTouchDoesNotInvalidateCache(t *testing.T) {
 		"inbox.mbox": "From a@b Sat Jan 1 00:00:00 2024\nSubject: x\n\nBody\n",
 	})
 
-	files1, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	files1, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 	require.NoError(err, "resolveMboxExport")
 	require.Len(files1, 1)
 
@@ -177,7 +177,7 @@ func TestResolveMboxExport_ZipTouchDoesNotInvalidateCache(t *testing.T) {
 	touch := time.Now().Add(10 * time.Second)
 	require.NoError(os.Chtimes(zipPath, touch, touch), "chtimes zip")
 
-	files2, err := mboxzip.ResolveMboxExport(zipPath, tmp, nil)
+	files2, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, tmp, nil)
 	require.NoError(err, "resolveMboxExport (2nd)")
 	require.Equal(strings.Join(files1, "|"), strings.Join(files2, "|"),
 		"cached files mismatch:\n1=%v\n2=%v", files1, files2)
@@ -201,7 +201,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsUnknownUncompressedSizeCRCMism
 	wantPath := filepath.Join(destDir, "inbox.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("cached"), 0600), "write cached file")
 
-	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ValidateExtractedMboxCache(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: mboxzip.DefaultMaxZipEntryBytes,
 		MaxTotalBytes: mboxzip.DefaultMaxZipTotalBytes,
 	})
@@ -224,7 +224,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsEmptyEntrySizeMismatch(t *test
 	wantPath := filepath.Join(destDir, "empty.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("cached"), 0600), "write cached file")
 
-	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ValidateExtractedMboxCache(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: mboxzip.DefaultMaxZipEntryBytes,
 		MaxTotalBytes: mboxzip.DefaultMaxZipTotalBytes,
 	})
@@ -249,7 +249,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsSameSizeCRCMismatch(t *testing
 	wantPath := filepath.Join(destDir, "inbox.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("jello"), 0600), "write cached file") // same size as "hello"
 
-	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ValidateExtractedMboxCache(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: mboxzip.DefaultMaxZipEntryBytes,
 		MaxTotalBytes: mboxzip.DefaultMaxZipTotalBytes,
 	})
@@ -274,7 +274,7 @@ func TestExtractMboxFromZip_CacheValidationSkipsCRCByDefaultWhenSizeKnown(t *tes
 	wantPath := filepath.Join(destDir, "inbox.mbox")
 	require.NoError(os.WriteFile(wantPath, []byte("jello"), 0600), "write cached file") // same size as "hello"
 
-	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ValidateExtractedMboxCache(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: mboxzip.DefaultMaxZipEntryBytes,
 		MaxTotalBytes: mboxzip.DefaultMaxZipTotalBytes,
 	})
@@ -298,7 +298,7 @@ func TestExtractMboxFromZip_CacheValidationRejectsExtraFiles(t *testing.T) {
 	require.NoError(os.WriteFile(wantPath, []byte(inbox), 0600), "write cached file")
 	require.NoError(os.WriteFile(filepath.Join(destDir, "extra.txt"), []byte("x"), 0600), "write extra file")
 
-	_, err := mboxzip.ValidateExtractedMboxCache(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ValidateExtractedMboxCache(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: mboxzip.DefaultMaxZipEntryBytes,
 		MaxTotalBytes: mboxzip.DefaultMaxZipTotalBytes,
 	})
@@ -317,7 +317,7 @@ func TestExtractMboxFromZip_RejectsZipChecksumError(t *testing.T) {
 	corruptZipFileBytes(t, zipPath, content)
 
 	destDir := filepath.Join(tmp, "extract")
-	_, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	_, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.Error(t, err)
 	require.ErrorIs(t, err, zip.ErrChecksum)
 }
@@ -340,7 +340,7 @@ func TestCopyWithLimit_NoProgressAfterLimit_ReturnsErrNoProgress(t *testing.T) {
 	var dst bytes.Buffer
 	src := &noProgressReader{b: []byte("abc")}
 
-	n, err := mboxzip.CopyWithLimit(&dst, src, 3)
+	n, err := mboxzip.CopyWithLimit(t.Context(), &dst, src, 3)
 	require.Equal(t, int64(3), n)
 	require.ErrorIs(t, err, io.ErrNoProgress)
 }
@@ -355,7 +355,7 @@ func TestExtractMboxFromZip_DisambiguatesCollidingBaseNames(t *testing.T) {
 	})
 
 	destDir := filepath.Join(tmp, "extract")
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(t, err, "extractMboxFromZip")
 	require.Len(t, files, 2)
 
@@ -395,7 +395,7 @@ func TestExtractMboxFromZip_DoesNotOverwriteOnCraftedNameCollision(t *testing.T)
 	require.NoError(f.Close(), "close file")
 
 	destDir := filepath.Join(tmp, "extract")
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(err, "extractMboxFromZip")
 	require.Len(files, 3)
 
@@ -422,7 +422,7 @@ func TestExtractMboxFromZip_FlattensTraversalNamesSafely(t *testing.T) {
 	})
 
 	destDir := filepath.Join(tmp, "extract")
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(err, "extractMboxFromZip")
 	require.Len(files, 1)
 	assert.Equal(destDir, filepath.Dir(files[0]), "expected extracted file under destDir")
@@ -438,7 +438,7 @@ func TestExtractMboxFromZip_SanitizesWindowsInvalidFilenames(t *testing.T) {
 	})
 
 	destDir := filepath.Join(tmp, "extract")
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(t, err, "extractMboxFromZip")
 	require.Len(t, files, 1)
 	assert.Equal(t, "Inbox_2024.mbox", filepath.Base(files[0]))
@@ -453,7 +453,7 @@ func TestExtractMboxFromZip_EnforcesEntrySizeLimit(t *testing.T) {
 	})
 
 	destDir := filepath.Join(tmp, "extract")
-	_, err := mboxzip.ExtractMboxFromZipWithLimits(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ExtractMboxFromZipWithLimits(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: 10,
 		MaxTotalBytes: 0,
 	}, nil)
@@ -471,7 +471,7 @@ func TestExtractMboxFromZip_EnforcesTotalSizeLimit(t *testing.T) {
 	})
 
 	destDir := filepath.Join(tmp, "extract")
-	_, err := mboxzip.ExtractMboxFromZipWithLimits(zipPath, destDir, mboxzip.ExtractLimits{
+	_, err := mboxzip.ExtractMboxFromZipWithLimits(t.Context(), zipPath, destDir, mboxzip.ExtractLimits{
 		MaxEntryBytes: 100,
 		MaxTotalBytes: 10,
 	}, nil)
@@ -494,7 +494,7 @@ func TestResolveMboxExport_Zip_ReturnsAbsolutePathsWhenImportsDirRelative(t *tes
 	if err != nil {
 		t.Skipf("cannot make relative path (cross-drive on Windows): %v", err)
 	}
-	files, err := mboxzip.ResolveMboxExport(zipPath, importsRel, nil)
+	files, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, importsRel, nil)
 	require.NoError(err, "resolveMboxExport")
 	require.Len(files, 1)
 	assert.True(t, filepath.IsAbs(files[0]), "expected absolute extracted path, got %q", files[0])
@@ -519,7 +519,7 @@ func TestResolveMboxExport_Zip_RejectsSymlinkedImportsDir(t *testing.T) {
 		t.Skipf("symlink not available: %v", err)
 	}
 
-	_, err := mboxzip.ResolveMboxExport(zipPath, linkImports, nil)
+	_, err := mboxzip.ResolveMboxExport(t.Context(), zipPath, linkImports, nil)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "symlink")
 }
@@ -531,7 +531,7 @@ func TestResolveMboxExport_RejectsNonRegularFile(t *testing.T) {
 	exportPath := filepath.Join(tmp, "export.zip")
 	require.NoError(t, os.MkdirAll(exportPath, 0700), "mkdir")
 
-	_, err := mboxzip.ResolveMboxExport(exportPath, tmp, nil)
+	_, err := mboxzip.ResolveMboxExport(t.Context(), exportPath, tmp, nil)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "not a regular file")
 }
@@ -555,7 +555,7 @@ func TestExtractMboxFromZip_RejectsSymlinkExtractDir(t *testing.T) {
 		t.Skipf("symlink not available: %v", err)
 	}
 
-	_, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	_, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.Error(t, err)
 }
 
@@ -583,7 +583,7 @@ func TestExtractMboxFromZip_DoesNotWriteThroughPreExistingSymlink(t *testing.T) 
 		t.Skipf("symlink not available: %v", err)
 	}
 
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(err, "extractMboxFromZip")
 	require.Len(files, 1)
 
@@ -625,7 +625,7 @@ func TestExtractMboxFromZip_CachedExtractionRejectsSymlinkedFiles(t *testing.T) 
 		t.Skipf("symlink not available: %v", err)
 	}
 
-	files, err := mboxzip.ExtractMboxFromZip(zipPath, destDir, nil)
+	files, err := mboxzip.ExtractMboxFromZip(t.Context(), zipPath, destDir, nil)
 	require.NoError(err, "extractMboxFromZip")
 	require.Len(files, 1)
 
