@@ -1573,11 +1573,8 @@ func serverTextPrefixes(model string) (doc, query string) {
 	case strings.HasPrefix(model, setupNomicTextModel):
 		return setupNomicDocPrefix, setupNomicQueryPrefix
 	}
-	// TextInfoFor treats a blank name as the default Nomic model.
-	if strings.TrimSpace(model) != "" {
-		if info, ok := embedlocal.TextInfoFor(model); ok {
-			return info.DocumentPrefix, info.QueryPrefix
-		}
+	if info, ok := embedlocal.TextInfoFor(model); ok {
+		return info.DocumentPrefix, info.QueryPrefix
 	}
 	return "", ""
 }

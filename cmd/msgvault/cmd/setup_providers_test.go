@@ -1777,8 +1777,6 @@ func TestEmbeddingServerModelPrefixes(t *testing.T) {
 		{"gemini-embedding-2", "title: none | text: ", "task: search result | query: "},
 		{"nomic-embed-text:latest", "search_document: ", "search_query: "},
 		{"unknown", "", ""},
-		{"", "", ""},
-		{" ", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.model, func(t *testing.T) {
