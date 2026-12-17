@@ -4157,7 +4157,6 @@ CREATE TABLE IF NOT EXISTS triage_feedback (
     outcome TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL,
     removed_at TIMESTAMPTZ,
-    rolled_back_at TIMESTAMPTZ,
     rolled_back_by BIGINT REFERENCES triage_feedback(id),
     reconfirms_id BIGINT REFERENCES triage_feedback(id)
 );

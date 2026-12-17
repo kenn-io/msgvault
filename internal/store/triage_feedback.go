@@ -403,9 +403,9 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 			return err
 		}
 		// Roll back deleted profiles too, but only report IDs the owner can still list.
-		rows, err := tx.QueryContext(ctx, `UPDATE triage_feedback SET outcome='rolled_back',rolled_back_at=?,rolled_back_by=?
+		rows, err := tx.QueryContext(ctx, `UPDATE triage_feedback SET outcome='rolled_back',rolled_back_by=?
 			WHERE outcome='excluded' AND removed_at IS NULL AND `+triageWindow+` RETURNING id, `+triagePersonVisible,
-			f.CreatedAt, f.ID, f.Category, f.CreatedAt.Add(-TriageSweepWindow), f.CreatedAt)
+			f.ID, f.Category, f.CreatedAt.Add(-TriageSweepWindow), f.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -491,7 +491,9 @@ func (s *Store) TriageExclusionsContext(ctx context.Context, filter TriageFilter
 	result := &TriageExclusions{Exclusions: []TriageFeedback{}}
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		query := `SELECT id, identifier_type, identifier_value, COALESCE(person_uid,''), category,
-			source, conversation_id, batch, instructed, outcome, created_at, rolled_back_at, rolled_back_by, reconfirms_id
+			source, conversation_id, batch, instructed, outcome, created_at,
+			(SELECT s.created_at FROM triage_feedback s WHERE s.id = triage_feedback.rolled_back_by),
+			rolled_back_by, reconfirms_id
 			FROM triage_feedback WHERE removed_at IS NULL AND ` + triagePersonVisible + ` AND `
 		if filter.IncludeRolledBack {
 			query += `outcome IN ('excluded','rolled_back','sweep')`
