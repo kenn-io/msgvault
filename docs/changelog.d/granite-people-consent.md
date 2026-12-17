@@ -1,3 +1,3 @@
 ### Improvements
 
-- Move built-in people search from Nomic to Granite with one model-specific consent, while people search remains available during indexing.
+- Nomic setups with people search now move to Granite on upgrade and keep your consent across built-in models.
