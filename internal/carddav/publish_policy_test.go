@@ -86,6 +86,17 @@ func TestPublishPolicyUnpublishSurvivesSync(t *testing.T) {
 	assert.Contains(t, remote.cards, book.CanonicalURL+person.VCardUID)
 }
 
+func TestUnpublishUnpublishedRequiresApprovedTarget(t *testing.T) {
+	svc, _, book := newPolicyService(t)
+	person := policyPerson(t, svc.store, "Synthetic Person")
+	setPublishPolicy(t, svc, book.ID, "all")
+	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID+1), store.ErrCardDAVPublicationChanged)
+	require.NoError(t, svc.store.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+	require.ErrorIs(t, svc.UnpublishPersonFromBook(t.Context(), person.ID, book.ID), store.ErrCardDAVPublicationChanged)
+	require.NoError(t, svc.UnpublishPerson(t.Context(), person.ID))
+	require.ErrorIs(t, svc.UnpublishPerson(t.Context(), person.ID+100000), store.ErrPersonNotFound)
+}
+
 func TestPublishPolicyAcceptRemoteDeletion(t *testing.T) {
 	t.Run("published without local edits", func(t *testing.T) {
 		ctx := t.Context()

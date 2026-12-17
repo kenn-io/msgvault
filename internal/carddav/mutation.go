@@ -195,7 +195,9 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if err := s.checkRetry(operationCtx); err != nil {
 		return err
 	}
-	if expected := mutation.ExpectedAddressBookID; expected != 0 && (publicationErr != nil || existing.AddressBookID != expected) {
+	if expected := mutation.ExpectedAddressBookID; expected != 0 &&
+		!(!mutation.Desired && errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound)) &&
+		(publicationErr != nil || existing.AddressBookID != expected) {
 		if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
 			return publicationErr
 		}
@@ -228,7 +230,13 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 			return err
 		}
 		if book, ok := writeTarget(books); ok {
+			if mutation.ExpectedAddressBookID != 0 && book.ID != mutation.ExpectedAddressBookID {
+				return store.ErrCardDAVPublicationChanged
+			}
 			return s.store.OptOutUnpublishedCardDAVPersonContext(operationCtx, book.ID, mutation.PersonID)
+		}
+		if mutation.ExpectedAddressBookID != 0 {
+			return store.ErrCardDAVPublicationChanged
 		}
 		_, err = s.store.GetPersonContext(operationCtx, mutation.PersonID)
 		return err

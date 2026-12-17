@@ -23,6 +23,29 @@ func reviewedCurrentPlan(t *testing.T, st *store.Store, personID int64) store.Ca
 	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence)}
 }
 
+func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
+	for _, change := range []string{"publication", "target"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			st, _, book := newCardDAVResourceStore(t)
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, PublishPolicy: "all"}, nil))
+			personID := inferenceReviewPerson(t, st)
+			if change == "publication" {
+				plan := reviewedCurrentPlan(t, st, personID).Publication
+				_, err := st.PrepareCardDAVPublicationContext(ctx, plan)
+				require.NoError(t, err)
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVPublicationChanged)
+			} else {
+				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVNoWriteTarget)
+			}
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT count(*) FROM carddav_publication_optouts WHERE address_book_id = ? AND person_id = ?`), book.ID, personID).Scan(&count))
+			assert.Zero(t, count)
+		})
+	}
+}
+
 func TestReviewedPublicationStoreRejectsChangedArtifactFences(t *testing.T) {
 	for _, field := range []string{"body", "person", "inference", "generation", "book_revision", "write_target", "href", "token", "mapping", "mutation", "conflict", "etag"} {
 		t.Run(field, func(t *testing.T) {
