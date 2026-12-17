@@ -196,7 +196,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		return err
 	}
 	if expected := mutation.ExpectedAddressBookID; expected != 0 &&
-		!(!mutation.Desired && errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound)) &&
+		(mutation.Desired || !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound)) &&
 		(publicationErr != nil || existing.AddressBookID != expected) {
 		if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
 			return publicationErr
