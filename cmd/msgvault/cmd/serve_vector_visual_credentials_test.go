@@ -318,19 +318,24 @@ func TestKitVisualRuntimeConsentWithoutManifest(t *testing.T) {
 					break
 				}
 			}
+			generation, err := st.GetVisualGeneration(t.Context(), runtime.Generation.ID)
+			require.NoError(t, err)
+			if tc.retryable {
+				assert.Equal(t, store.VisualGenerationBuilding, generation.State)
+				status, err := runtime.Reconciler.Status(t.Context(), visual.ProviderUsage{}, false, false)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, status.Retryable)
+				assert.GreaterOrEqual(t, documentRequests, 2)
+				return
+			}
 			_, err = st.ActiveVisualGeneration(t.Context())
 			require.NoError(t, err)
 			search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
 			require.NoError(t, err)
 			response, err := search.Search(t.Context(), visual.SearchQuery{Text: "beach at sunset", Limit: 5})
 			require.NoError(t, err)
-			if tc.retryable {
-				require.Len(t, response.Results, 1)
-				assert.GreaterOrEqual(t, documentRequests, 2)
-			} else {
-				require.Len(t, response.Results, 2)
-				assert.Equal(t, 2, documentRequests)
-			}
+			require.Len(t, response.Results, 2)
+			assert.Equal(t, 2, documentRequests)
 			assert.Equal(t, messages[0], response.Results[0].MessageID)
 		})
 	}
@@ -417,10 +422,26 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 			Inputs []struct {
 				Role string `json:"role"`
 				Text string `json:"text"`
+				Data string `json:"data"`
 			} `json:"inputs"`
 		}
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) || !assert.Len(t, payload.Inputs, 1) {
 			return
+		}
+		if payload.Inputs[0].Data != "" {
+			data, err := base64.StdEncoding.DecodeString(payload.Inputs[0].Data)
+			if !assert.NoError(t, err) {
+				return
+			}
+			img, _, err := image.Decode(bytes.NewReader(data))
+			if !assert.NoError(t, err) {
+				return
+			}
+			r, _, _, _ := img.At(0, 0).RGBA()
+			if r < 0x8000 {
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+				return
+			}
 		}
 		vec := make([]float32, 768)
 		vec[0] = 1
@@ -439,18 +460,21 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 	require.NoError(t, err)
 	opener := kitTestOpener{}
 	var ids []int64
-	for i := range 2 {
+	for i := range 3 {
 		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
 		require.NoError(t, err)
 		hash := fmt.Sprintf("%064x", i+1)
 		opener[hash] = mediatest.JPEG(64, 64, color.White)
-		if i == 0 {
+		switch i {
+		case 0:
 			opener[hash] = opener[hash][:len(opener[hash])-2]
 			_, _, err := image.DecodeConfig(bytes.NewReader(opener[hash]))
 			require.NoError(t, err)
 			_, _, err = image.Decode(bytes.NewReader(opener[hash]))
 			require.Error(t, err)
-		} else {
+		case 1:
+			opener[hash] = mediatest.JPEG(64, 64, color.Black)
+		case 2:
 			ids = append(ids, id)
 		}
 		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
@@ -470,10 +494,16 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 		MediaPolicy: builtin.VisualPolicy(), ContextPolicy: visual.ContextPolicy{ExcludeContext: true, InputVersion: fingerprint, EligibilityVersion: fingerprint},
 	})
 	require.NoError(t, err)
-	require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+	for range 10 {
+		require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
+		if _, err := st.ActiveVisualGeneration(t.Context()); err == nil {
+			break
+		}
+	}
 	status, err := runtime.Reconciler.Status(t.Context(), visual.ProviderUsage{}, false, false)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, status.Terminal)
+	assert.EqualValues(t, 1, status.Retryable)
 	_, err = st.ActiveVisualGeneration(t.Context())
 	require.NoError(t, err)
 	search, err := visual.NewSearchService(st, runtime.Provider, runtime.Backend, true)
@@ -486,13 +516,13 @@ func TestBuiltinVisualRuntimeIndexesAndSearches(t *testing.T) {
 		found = append(found, result.MessageID)
 	}
 	assert.ElementsMatch(t, ids, found)
-	for i := 2; i < 4; i++ {
+	for i := 3; i < 5; i++ {
 		id, err := st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID, SourceMessageID: fmt.Sprintf("photo-%d", i), MessageType: "email"})
 		require.NoError(t, err)
 		hash := fmt.Sprintf("%064x", i+1)
-		opener[hash] = opener[fmt.Sprintf("%064x", 2)]
+		opener[hash] = opener[fmt.Sprintf("%064x", 3)]
 		require.NoError(t, st.UpsertAttachmentRecord(t.Context(), id, store.AttachmentWrite{Filename: "photo.jpg", MIMEType: "image/jpeg", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: int64(len(opener[hash])), Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
-		if i == 2 {
+		if i == 3 {
 			require.NoError(t, runBuiltinVisualJob(t.Context(), runtime, builtin))
 			response, err := search.Search(t.Context(), visual.SearchQuery{Text: "dog on the beach", Limit: 10})
 			require.NoError(t, err)

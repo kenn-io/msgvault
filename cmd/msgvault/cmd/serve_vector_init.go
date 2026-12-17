@@ -361,8 +361,9 @@ func executeVisualPass(ctx context.Context, vf *visualFeatures) (visual.WorkerRe
 	if err != nil {
 		return visual.WorkerResult{}, err
 	}
+	_, builtin := vf.Provider.(*visual.BuiltinProvider)
 	if status.ReconciliationComplete && status.JournalLag == 0 && status.ActiveLeases == 0 &&
-		status.Stale == 0 {
+		status.Stale == 0 && (builtin || (status.Retryable == 0 && status.Converged == status.ConvergenceTotal)) {
 		if _, err := vf.Reconciler.Activate(ctx); err != nil {
 			return visual.WorkerResult{}, err
 		}
