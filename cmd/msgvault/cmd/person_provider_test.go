@@ -832,9 +832,6 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, active)
 	}
-	saved = candidate
-	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
-	require.NoError(t, err)
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
 	require.NoError(t, err)
 	active, err := st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
@@ -844,7 +841,20 @@ func TestPersonProviderGraniteConsent(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, active)
 	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
+	require.NoError(t, err)
+	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
+	require.NoError(t, err)
+	require.True(t, active)
+	saved = candidate
+	cfg.Embeddings, err = graniteEmbeddings(cfg.Embeddings)
+	require.NoError(t, err)
+	_, err = executePersonProviderCommand(t, deps, "consent", "--semantic-embeddings", "--granite", "--yes")
 	require.ErrorContains(t, err, "requires the standard built-in Nomic recipe")
+	_, err = executePersonProviderCommand(t, deps, "revoke", "--semantic-embeddings", "--granite")
+	require.NoError(t, err)
+	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), granite.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
 	saved = nomicSaved
 	_, err = executePersonProviderCommand(t, deps, "revoke", "--granite")
 	require.ErrorContains(t, err, "requires --semantic-embeddings")
