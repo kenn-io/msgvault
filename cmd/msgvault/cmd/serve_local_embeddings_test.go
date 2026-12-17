@@ -1202,6 +1202,28 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
+	require.NoError(t, carryLocalPersonConsent(f.ctx, f.store, configured.Vector))
+	f.handle.CloseFeatures(f.state.logger)
+	f.cfg = configured
+	f.state.cfg = configured
+	f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
+	require.True(t, f.handle.WaitContext(t.Context()))
+	f.controller.handle = f.handle
+	participantID, err := f.store.EnsureParticipantByIdentifier("email", "person@example.test", "Synthetic Person")
+	require.NoError(t, err)
+	person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participantID)
+	require.NoError(t, err)
+	generation, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	_, err = f.handle.vf.Runner.RunOnce(f.ctx, generation.ID, testCLIEmbeddingPassScope())
+	require.NoError(t, err)
+	assertPersonSearch := func() {
+		t.Helper()
+		people, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+		require.NoError(t, err)
+		require.Len(t, people, 1)
+		assert.Equal(t, person.ID, people[0].Person.ID)
+	}
 	dir, err := localEmbeddingsDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -1266,6 +1288,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
+	assertPersonSearch()
 	release <- struct{}{}
 	<-done
 	require.NoError(t, startErr)
@@ -1277,6 +1300,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	results, _, err = f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
+	assertPersonSearch()
 }
 
 type migrationRunnerFunc func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error
