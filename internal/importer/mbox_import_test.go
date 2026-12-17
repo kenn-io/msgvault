@@ -1360,6 +1360,70 @@ func TestImportMbox_InterruptedZipRepairAfterFailure(t *testing.T) {
 	assert.Zero(t, unresolved.Messages)
 }
 
+func TestImportMbox_InterruptedRepairAppliesLabelsBeforeResolving(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger")
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: Label repair\n\nBody\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
+	crash := opts
+	crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+		panic("interrupted")
+	}
+	require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+	var sourceID, messageID int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, id FROM messages`).Scan(&sourceID, &messageID))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_repair_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(FAIL, 'label failed'); END`)
+	require.NoError(t, err)
+	opts.Labels = []string{"New label"}
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	require.Positive(t, summary.Errors)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, unresolved.Messages)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_repair_labels`)
+	require.NoError(t, err)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	label, err := st.EnsureLabel(t.Context(), sourceID, "New label", "New label", "user")
+	require.NoError(t, err)
+	labels, err := st.MessageLabelIDsContext(t.Context(), messageID)
+	require.NoError(t, err)
+	assert.Contains(t, labels, label)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Zero(t, unresolved.Messages)
+}
+
+func TestImportMbox_InterruptedRepairPreservesMissingDates(t *testing.T) {
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "export.mbox")
+	_, hasDate := mbox.ParseFromSeparatorDateStrict("From a@example.com Mon Jan 1 00:00:00 XYZ 2024")
+	require.False(t, hasDate)
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 XYZ 2024\nFrom: a@example.com\nDate: invalid\nSubject: Undated\n\nBody\n"), 0o600))
+	opts := MboxImportOptions{Identifier: "me@example.com", NoResume: true}
+	crash := opts
+	crash.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labels []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
+		require.NoError(t, ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labels, sourceMsgID, rawHash, msg, log))
+		panic("interrupted")
+	}
+	require.Panics(t, func() { _, _ = ImportMbox(t.Context(), st, path, crash) })
+	var sourceID int64
+	var sentBefore, internalBefore sql.NullTime
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id, sent_at, internal_date FROM messages`).Scan(&sourceID, &sentBefore, &internalBefore))
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	var sentAfter, internalAfter sql.NullTime
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sent_at, internal_date FROM messages`).Scan(&sentAfter, &internalAfter))
+	assert.Equal(t, sentBefore, sentAfter)
+	assert.Equal(t, internalBefore, internalAfter)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), sourceID)
+	require.NoError(t, err)
+	assert.Zero(t, unresolved.Messages)
+}
+
 func TestImportMbox_InterruptedImagesStayPending(t *testing.T) {
 	st, dir := testutil.NewTestStore(t), t.TempDir()
 	path := filepath.Join(dir, "images.mbox")

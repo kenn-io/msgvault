@@ -588,12 +588,15 @@ func ImportMbox(
 			if err == nil {
 				if exists && needsRepair {
 					err = repairSavedMessage(ctx, st, src.ID, opts.AttachmentsDir, existingWithRaw[p.SourceMsg], p.Msg.Raw, log, opts.RemoteImages)
+					if err == nil {
+						err = st.AddMessageLabels(ctx, existingWithRaw[p.SourceMsg], messageLabelIDs)
+					}
 				} else {
 					err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
 				}
 			}
 			_, missingImages := errors.AsType[*remoteImageCompletionError](err)
-			if markSaving && (err == nil || OnlyErrorsOf(err, context.Canceled) && !missingImages) && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
+			if markSaving && (err == nil || !needsRepair && OnlyErrorsOf(err, context.Canceled) && !missingImages) && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
 				if recordErr := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); recordErr != nil {
 					runErr = fmt.Errorf("resolve mbox saving item: %w", recordErr)
 					failSync(runErr.Error())
