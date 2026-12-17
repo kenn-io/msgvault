@@ -144,30 +144,34 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	}
 
 	for _, updates := range []string{"all", "externalOnly"} {
-		t.Run("source off "+updates, func(t *testing.T) {
-			const account, calendar = "person@example.com", "team@example.com"
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSourceContext(t.Context(), sourceTypeCalendar, account+"/"+calendar)
-			require.NoError(t, err)
-			require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID,
-				`{"account_email":"person@example.com","calendar_id":"team@example.com"}`))
-			_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
-				SourceID: source.ID, Policy: store.DeliveryOff, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+		for _, savedConfig := range []bool{true, false} {
+			t.Run(fmt.Sprintf("source off %s saved config %t", updates, savedConfig), func(t *testing.T) {
+				const account, calendar = "person@example.com", "team@example.com"
+				st := testutil.NewTestStore(t)
+				source, err := st.GetOrCreateSourceContext(t.Context(), sourceTypeCalendar, account+"/"+calendar)
+				require.NoError(t, err)
+				if savedConfig {
+					require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID,
+						`{"account_email":"person@example.com","calendar_id":"team@example.com"}`))
+				}
+				_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+					SourceID: source.ID, Policy: store.DeliveryOff, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+				})
+				require.NoError(t, err)
+				_, _, owner := newDaemon(t, st, calendar)
+				before := creates.Load()
+				cmd := newCalendarControlCmd(owner.ControlCalendar)
+				cmd.SetArgs([]string{"create", calendar, "--account", account, "--summary", "Planning",
+					"--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T10:00:00Z",
+					"--attendees", "guest@example.test", "--send-updates", updates})
+				var denied *daemonclient.APIError
+				if assert.ErrorAs(t, cmd.ExecuteContext(t.Context()), &denied) {
+					assert.Equal(t, "calendar_denied", denied.Code)
+					assert.Contains(t, denied.Message, "sending is off")
+				}
+				assert.Equal(t, before, creates.Load(), "source off must prevent provider writes")
 			})
-			require.NoError(t, err)
-			_, _, owner := newDaemon(t, st, calendar)
-			before := creates.Load()
-			cmd := newCalendarControlCmd(owner.ControlCalendar)
-			cmd.SetArgs([]string{"create", calendar, "--account", account, "--summary", "Planning",
-				"--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T10:00:00Z",
-				"--attendees", "guest@example.test", "--send-updates", updates})
-			var denied *daemonclient.APIError
-			if assert.ErrorAs(t, cmd.ExecuteContext(t.Context()), &denied) {
-				assert.Equal(t, "calendar_denied", denied.Code)
-				assert.Contains(t, denied.Message, "sending is off")
-			}
-			assert.Equal(t, before, creates.Load(), "source off must prevent provider writes")
-		})
+		}
 	}
 
 	st := testutil.NewTestStore(t)
