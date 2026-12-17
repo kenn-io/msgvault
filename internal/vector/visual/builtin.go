@@ -3,6 +3,7 @@ package visual
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/draw"
@@ -32,21 +33,36 @@ func NewBuiltinProvider(connect func(context.Context) (string, error), client *h
 	return &BuiltinProvider{connect: connect, client: client, fingerprint: fingerprint}
 }
 func (p *BuiltinProvider) Connect(ctx context.Context) error {
+	_, err := p.getProvider(ctx)
+	return err
+}
+func (p *BuiltinProvider) getProvider(ctx context.Context) (*KitProvider, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.provider != nil {
-		return nil
+		return p.provider, nil
 	}
 	endpoint, err := p.connect(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	provider, err := newKitProvider("kit", endpoint, vector.BuiltinVisualModel, 768, "", p.client, p.fingerprint, 5*time.Minute)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p.provider = provider
-	return nil
+	return provider, nil
+}
+func (p *BuiltinProvider) invalidateOnConnectionError(ctx context.Context, provider *KitProvider, err error) {
+	var providerErr *ProviderError
+	if ctx.Err() != nil || !errors.As(err, &providerErr) || !errors.Is(providerErr.Kind, ErrProviderRetryable) || providerErr.StatusCode != 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.provider == provider {
+		p.provider = nil
+	}
 }
 func (p *BuiltinProvider) PolicyFingerprint() string { return p.fingerprint }
 func (p *BuiltinProvider) AuthorizedCapabilities() []string {
@@ -79,7 +95,8 @@ func builtinJPEG(input *MediaInput) (*MediaInput, error) {
 	return &out, nil
 }
 func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInput) ([]EmbeddingResult, error) {
-	if err := p.Connect(ctx); err != nil {
+	provider, err := p.getProvider(ctx)
+	if err != nil {
 		return nil, err
 	}
 	copies := make([]DocumentInput, len(docs))
@@ -92,8 +109,9 @@ func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInp
 		}
 		copies[i].Parts[0].Media = media
 	}
-	result, err := p.provider.EmbedDocuments(ctx, copies)
+	result, err := provider.EmbedDocuments(ctx, copies)
 	if err != nil {
+		p.invalidateOnConnectionError(ctx, provider, err)
 		return nil, err
 	}
 	for i := range result {
@@ -102,7 +120,8 @@ func (p *BuiltinProvider) EmbedDocuments(ctx context.Context, docs []DocumentInp
 	return result, nil
 }
 func (p *BuiltinProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]float32, Usage, error) {
-	if err := p.Connect(ctx); err != nil {
+	provider, err := p.getProvider(ctx)
+	if err != nil {
 		return nil, Usage{}, err
 	}
 	if query.Image != nil {
@@ -110,15 +129,17 @@ func (p *BuiltinProvider) EmbedQuery(ctx context.Context, query QueryInput) ([]f
 		if err != nil {
 			return nil, Usage{}, err
 		}
-		result, err := p.provider.EmbedDocuments(ctx, []DocumentInput{{Parts: []InputPart{{Media: media}}}})
+		result, err := provider.EmbedDocuments(ctx, []DocumentInput{{Parts: []InputPart{{Media: media}}}})
 		if err != nil {
+			p.invalidateOnConnectionError(ctx, provider, err)
 			return nil, Usage{}, err
 		}
 		return append(result[0].Vector, make([]float32, 256)...), Usage{}, nil
 	}
 	query.Text = "search_query: " + query.Text
-	result, usage, err := p.provider.EmbedQuery(ctx, query)
+	result, usage, err := provider.EmbedQuery(ctx, query)
 	if err != nil {
+		p.invalidateOnConnectionError(ctx, provider, err)
 		return nil, usage, err
 	}
 	return append(result, make([]float32, 256)...), usage, nil

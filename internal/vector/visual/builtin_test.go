@@ -69,6 +69,47 @@ func TestBuiltinProvider(t *testing.T) {
 	}
 }
 
+func TestBuiltinProviderReconnects(t *testing.T) {
+	media := &MediaInput{Bytes: mediatest.PNG(2, 2, color.White), MIMEType: "image/png"}
+	for _, tc := range []struct {
+		name  string
+		embed func(context.Context, *BuiltinProvider) error
+	}{
+		{"documents", func(ctx context.Context, p *BuiltinProvider) error {
+			_, err := p.EmbedDocuments(ctx, []DocumentInput{{Parts: []InputPart{{Media: media}}}})
+			return err
+		}},
+		{"text query", func(ctx context.Context, p *BuiltinProvider) error {
+			_, _, err := p.EmbedQuery(ctx, QueryInput{Text: "beach"})
+			return err
+		}},
+		{"image query", func(ctx context.Context, p *BuiltinProvider) error {
+			_, _, err := p.EmbedQuery(ctx, QueryInput{Image: media})
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				values := make([]float32, 768)
+				values[0] = 1
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{map[string]any{"index": 0, "embedding": values}}}))
+			})
+			first := httptest.NewServer(handler)
+			t.Cleanup(first.Close)
+			endpoint := first.URL + "/v1"
+			p := NewBuiltinProvider(func(context.Context) (string, error) { return endpoint, nil }, first.Client(), "test")
+			require.NoError(t, tc.embed(t.Context(), p))
+			first.Close()
+			second := httptest.NewServer(handler)
+			t.Cleanup(second.Close)
+			require.NotEqual(t, first.URL, second.URL)
+			endpoint = second.URL + "/v1"
+			require.ErrorIs(t, tc.embed(t.Context(), p), ErrProviderRetryable)
+			require.NoError(t, tc.embed(t.Context(), p))
+		})
+	}
+}
+
 func TestBuiltinJPEGOrientationAndTransparency(t *testing.T) {
 	jpeg := mediatest.JPEG(4, 2, color.White)
 	// EXIF orientation 6 rotates the stored landscape image 90 degrees clockwise.
