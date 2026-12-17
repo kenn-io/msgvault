@@ -1706,6 +1706,8 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
+		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
+			wantText: planActionEnable, wantVisual: planActionSkip, doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
 			wantText: planActionEnable, wantVisual: planActionSkip},
 		{name: "Voyage contextual text stays", config: `[vector]
@@ -1767,6 +1769,23 @@ api_key_env = "SERVER_KEY"
 	lane = planServerText(f.load(t), options)
 	assert.Empty(t, lane.edits[0].Values["api_key_env"])
 	assert.Contains(t, lane.Reason, "api_key_env SERVER_KEY is cleared")
+}
+
+func TestEmbeddingServerModelPrefixes(t *testing.T) {
+	cases := []struct{ model, doc, query string }{
+		{embedlocal.Granite30MModel, "", ""},
+		{embedlocal.Nemotron35Embed8BModel, "passage: ", "query: "},
+		{"nomic-ai/nomic-embed-text-v1.5-GGUF:F16", "search_document: ", "search_query: "},
+		{"gemini-embedding-2", "title: none | text: ", "task: search result | query: "},
+		{"unknown", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			doc, query := serverTextPrefixes(tc.model)
+			assert.Equal(t, tc.doc, doc)
+			assert.Equal(t, tc.query, query)
+		})
+	}
 }
 
 func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
