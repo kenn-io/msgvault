@@ -2799,7 +2799,7 @@ schedule = "*/30 * * * *"
 | `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory |
 | `enabled` | `false` | Enables scheduled scans |
 | `schedule` | Empty | Five-field cron; daemon schedule or recorder-side `sync-hex --watch` |
-| `recordings` | `false` | Retain system and microphone WAV tracks separately |
+| `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
 | `recording_max_bytes` | `4294967296` | Per-track recorder cap; `0` uses 4 GiB |
 
 The default folder is `~/Library/Application Support/hex/meetings` on macOS,
@@ -2812,6 +2812,18 @@ capture, keep the daemon running. For remote capture, keep
 daemon cannot read its folders. Hex defaults to 24-hour retention, so being
 offline longer can lose meetings before they are archived. See [Hex meetings](usage/meetings.md#hex) for retention and
 partial-evidence behavior.
+
+When you omit `recordings`, each scan checks `settings.json` in Hex's support
+folder on the computer reading the meetings. Only an explicit **Keep audio**
+period (`day`, `week`, `month` or `forever`) enables audio. If the setting is
+missing or unreadable, or audio follows **Keep meetings**, sync skips audio.
+
+For an alternate Hex installation, set `HEX_APPLICATION_SUPPORT_DIR` to the
+same support folder for Hex and the process reading the meetings (the
+local daemon or the remote recorder client). A `meetings_dir` alias can
+follow that installation's setting. Avoid `..` after a symlink. If resolving
+the link first changes which folder the path selects, sync skips automatic
+audio capture. For a separate store, set `recordings = true` to include audio.
 
 ### Bland sources
 

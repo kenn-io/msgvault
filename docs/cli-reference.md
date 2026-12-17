@@ -1856,8 +1856,8 @@ msgvault sync-hex [identifier] --watch
 With no identifier, sync all configured sources. `--watch` requires an enabled
 source with a schedule and cannot combine with `--limit`, `--after`, `--full`
 or `--build-cache`. Edits update archived meetings; source expiry never deletes
-the archive. See [Hex meetings](usage/meetings.md#hex) for the 24-hour retention
-window, source paths, incomplete transcripts and audio opt-in.
+the archive. See [Hex meetings](usage/meetings.md#hex) for retention, source
+paths, incomplete transcripts and how **Keep audio** affects sync.
 
 ## add-muesli
 
