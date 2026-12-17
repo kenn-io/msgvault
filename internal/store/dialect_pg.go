@@ -2332,7 +2332,7 @@ var exclusiveLockTables = []string{
 	// mutation, and the counts row cascades with its source.
 	"source_message_counts", "source_message_count_deltas",
 	"collections", "collection_sources", "account_identities", "applied_migrations",
-	"source_merges", "source_settings", "source_merge_preserved_labels",
+	"source_merges", "source_settings", "delivery_source_policies", "source_merge_preserved_labels",
 	// Source merge takes the identity row before any archive writes, matching
 	// BeginExclusive. Subset copies write these markers only to new SQLite DBs.
 	"source_merge_messages", "source_merge_archive_only_messages", "source_merge_conversations",

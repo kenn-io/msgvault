@@ -33,6 +33,13 @@ func ReplyToComment(ctx context.Context, st *store.Store, client *Client, target
 		return "", err
 	}
 	defer func() { retErr = errors.Join(retErr, execution.Release()) }()
+	policy, err := st.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{SourceID: target.SourceID})
+	if err != nil {
+		return "", err
+	}
+	if policy.Reason == "source_off" {
+		return "", errors.New("account sending is off")
+	}
 	prior, err := st.LatestMetaCommentReplyContext(ctx, target.SourceID, target.CommentID, body)
 	switch {
 	case err == nil && prior.State == store.MetaCommentReplySent:

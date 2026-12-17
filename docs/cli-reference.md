@@ -636,19 +636,19 @@ these checks, in order, and the first failure stops it:
 3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
    otherwise `draft_lint_failed`. Warnings appear in the result.
 4. No sync or draft write holds the source; otherwise `sync_active`.
-5. The contact delivery policy admits the chat. The chat must be
-   an archive-verified direct route to exactly one person, and that person's
-   person-wide policy must be `send_allowed`. Group chats, chats with unbound
-   members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted.
+5. The archive verifies a direct route to exactly one person. The
+   [delivery policy](#person-delivery-policies) must allow that person or,
+   if they have no rule, the account. Account `off` always blocks sending.
+   A failed route or policy check returns `draft_required` before contacting Beeper.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
 
-Chats have no per-address policy. Approve a person for every route with
-`msgvault person set-delivery-policy <person-uid> send_allowed
---person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
-the `reason` and, when one person matched, the `person_uid`.
+When the archive verifies a recipient, both acceptance and refusal report
+`person_uid` and the deciding `policy_scope` (`person_default`, `source` or
+`system_default`). A refusal also reports the `reason`. If account sending is
+`off`, even an unverified or group chat reports `source_off` and scope
+`source`, with no person UID.
 
 | Flag | Contract |
 |---|---|
@@ -2207,8 +2207,10 @@ Choose exactly one of `--hide`, `--unhide`, or `--delete`. See
 
 Post a public reply to an archived Facebook Page or Instagram comment, then
 archive the reply. The comment's profile must list `"reply"` in
-[`actions`](configuration.md#facebook-comments). msgvault refuses to send the
-same text to the same comment twice.
+[`actions`](configuration.md#facebook-comments). An account
+[delivery policy](#person-delivery-policies) of `off` blocks replies even
+with that permission. msgvault refuses to send the same text to the same
+comment twice.
 
 ```bash
 msgvault comment reply <message-id> --body <text> [--dry-run | --clear-unknown]
@@ -5201,6 +5203,51 @@ for the workflow and lifecycle boundaries.
 Setting or clearing a value closes the current history row instead of deleting
 it. See [People, Profiles, and Source Identities](/docs/usage/people/) for the
 shipped definitions and full workflow.
+
+---
+
+## person delivery policies
+
+Only the owner can manage delivery policies. Choose one target for
+`read-delivery-policy`, `set-delivery-policy` or `clear-delivery-policy`.
+Read the target first and use the returned revision in place of the example
+number. A stale revision fails with `revision_conflict`. Person and address
+reads and receipts show only that person's rules and the system default.
+Read the domain or account separately to inspect its rule.
+
+```bash
+msgvault person read-delivery-policy --source-id 42
+msgvault person set-delivery-policy --source-id 42 off --expected-revision 1 --reason 'Drafts only on this account'
+msgvault person read-delivery-policy --domain example.com
+msgvault person set-delivery-policy --domain example.com send_allowed --expected-revision 1 --reason 'Company contacts'
+msgvault person clear-delivery-policy --domain example.com --expected-revision 2 --reason 'Review individually'
+```
+
+Each target accepts `send_allowed` or `draft_only`. Only an account accepts
+`off`, which blocks every send through that account, including
+[comment replies](#comment-reply) and [calendar guest notifications](usage/calendar.md#control-events).
+Drafting stays available.
+
+When the account is not `off`, msgvault checks these rules in order and
+uses the first one that applies to the recipient.
+
+1. A saved email address, selected by `<person-uid> --endpoint <email>`.
+2. A person, selected by `<person-uid>`. Approving all routes requires
+   `--person-all-routes`. Addresses added later need fresh approval.
+3. An exact lowercase ASCII email domain, selected by `--domain`. Use the
+   IDNA ASCII spelling (`xn--`) for international names. List subdomains separately,
+   including `www`.
+4. One source account, selected by `--source-id`. The default is `draft_only`.
+
+When checking a send, msgvault can allow an email address through a domain
+or account rule only if it is saved and declared for exactly one person.
+A non-ASCII host needs address or person approval. So does an address with another
+IDNA spelling in saved contacts or that person's address rules. An address rule
+covers only its own spelling. Stale approvals still block sending. msgvault has
+no email sender.
+
+[Direct Beeper chats](#message-send) use only the person and account rules
+and still require the provider grant. Clearing a rule restores inheritance.
 
 ---
 

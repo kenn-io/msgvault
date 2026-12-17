@@ -11,11 +11,12 @@ import (
 	"unicode"
 )
 
-// DeliveryPolicy gates explicit outbound sending for a person or saved email
-// address. It is separate from drafting, provider credentials, and confirmation.
+// DeliveryPolicy gates explicit outbound sending independently of drafting,
+// provider credentials and confirmation.
 type DeliveryPolicy string
 
 const (
+	DeliveryOff         DeliveryPolicy = "off"
 	DeliveryDraftOnly   DeliveryPolicy = "draft_only"
 	DeliverySendAllowed DeliveryPolicy = "send_allowed"
 
@@ -29,16 +30,20 @@ var (
 	ErrDeliveryPersonUnknown          = errors.New("unknown or retired canonical person UID")
 )
 
-// DeliveryPolicyQuery identifies a person, or one saved email address of that
-// person. An empty Endpoint addresses the person-wide default.
+// DeliveryPolicyQuery identifies one person (optionally a saved address),
+// source account or exact email domain.
 type DeliveryPolicyQuery struct {
-	PersonUID string `json:"person_uid"`
+	SourceID  int64  `json:"source_id,omitempty,omitzero"`
+	Domain    string `json:"domain,omitempty"`
+	PersonUID string `json:"person_uid,omitempty"`
 	Endpoint  string `json:"endpoint,omitempty"`
 }
 
 // DeliveryPolicyState describes the stored and effective delivery policy.
 type DeliveryPolicyState struct {
-	PersonUID         string          `json:"person_uid"`
+	SourceID          int64           `json:"source_id,omitempty,omitzero"`
+	Domain            string          `json:"domain,omitempty"`
+	PersonUID         string          `json:"person_uid,omitempty"`
 	PersonID          int64           `json:"-"`
 	Revision          int64           `json:"revision"`
 	StoredPolicy      *DeliveryPolicy `json:"stored_policy,omitempty"`
@@ -53,7 +58,9 @@ type DeliveryPolicyState struct {
 
 // DeliveryPolicyWrite sets or clears a delivery policy with optimistic locking.
 type DeliveryPolicyWrite struct {
-	PersonUID            string         `json:"person_uid"`
+	SourceID             int64          `json:"source_id,omitempty,omitzero"`
+	Domain               string         `json:"domain,omitempty"`
+	PersonUID            string         `json:"person_uid,omitempty"`
 	Endpoint             string         `json:"endpoint,omitempty"`
 	ExpectedRevision     int64          `json:"expected_revision"`
 	Policy               DeliveryPolicy `json:"policy,omitempty"`
@@ -96,6 +103,7 @@ func (e *DeliveryAdmissionError) Unwrap() error { return e.cause }
 // DeliveryReceipt is returned by ExecuteDeliveryContext. Blocked sends return
 // Content untouched so callers can preserve the draft.
 type DeliveryReceipt struct {
+	Policies          []DeliveryPolicyState
 	Code              string
 	Content           []byte
 	ProviderAttempted bool
@@ -133,7 +141,17 @@ func deliveryMailbox(endpoint string) string {
 	return key
 }
 
+// Validate rejects a malformed target with ErrDeliveryPolicyInvalid, so callers
+// can refuse it before prompting for confirmation.
+func (q DeliveryPolicyQuery) Validate() error {
+	_, err := resolveDeliveryQuery(q)
+	return err
+}
+
 func resolveDeliveryQuery(q DeliveryPolicyQuery) (DeliveryPolicyQuery, error) {
+	if q.SourceID != 0 || q.Domain != "" {
+		return q, q.validateScope()
+	}
 	if !deliveryStringValid(q.PersonUID) {
 		return q, ErrDeliveryPolicyInvalid
 	}
@@ -147,9 +165,14 @@ func resolveDeliveryQuery(q DeliveryPolicyQuery) (DeliveryPolicyQuery, error) {
 
 // DeliveryErrorCode maps store delivery policy and admission errors to stable wire codes.
 func DeliveryErrorCode(err error) string {
+	if admission, ok := errors.AsType[*DeliveryAdmissionError](err); ok {
+		return admission.Code
+	}
 	switch {
 	case errors.Is(err, ErrDeliveryPolicyRevisionConflict):
 		return "revision_conflict"
+	case errors.Is(err, ErrSourceNotFound):
+		return "unknown_source"
 	case errors.Is(err, ErrDeliveryPersonUnknown):
 		return "unknown_person"
 	case errors.Is(err, ErrDeliveryPolicyInvalid):
@@ -158,9 +181,6 @@ func DeliveryErrorCode(err error) string {
 		}
 		return "invalid_policy"
 	default:
-		if admission, ok := errors.AsType[*DeliveryAdmissionError](err); ok {
-			return admission.Code
-		}
 		return "delivery_policy_unavailable"
 	}
 }
@@ -174,13 +194,17 @@ func (s *Store) GetDeliveryPolicyContext(ctx context.Context, q DeliveryPolicyQu
 	var state *DeliveryPolicyState
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		state, _, err = s.deliveryStateTx(ctx, tx, q, false, false, nil)
+		if q.PersonUID == "" {
+			state, err = deliveryScopeStateTx(ctx, tx, q)
+		} else {
+			state, _, err = s.deliveryStateTx(ctx, tx, q, false, false, nil)
+		}
 		return err
 	})
 	return state, err
 }
 
-// SetDeliveryPolicyContext sets an explicit person or address delivery policy.
+// SetDeliveryPolicyContext sets an explicit delivery policy.
 func (s *Store) SetDeliveryPolicyContext(ctx context.Context, w DeliveryPolicyWrite) (*DeliveryPolicyReceipt, error) {
 	return s.writeDeliveryPolicy(ctx, w, false)
 }
@@ -192,38 +216,31 @@ func (s *Store) ClearDeliveryPolicyContext(ctx context.Context, w DeliveryPolicy
 
 // WithDeliveryAdmissionContext checks every exact recipient in one fresh read
 // snapshot, then invokes attempt once with no lock held. Denial never calls attempt.
-func (s *Store) WithDeliveryAdmissionContext(ctx context.Context, recipients []DeliveryPolicyQuery, attempt func(context.Context) error) error {
+func (s *Store) WithDeliveryAdmissionContext(ctx context.Context, sourceID int64, recipients []DeliveryPolicyQuery, attempt func(context.Context) error) ([]DeliveryPolicyState, error) {
 	if len(recipients) == 0 {
-		return deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
+		return nil, deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
 	}
-	return s.admitDelivery(ctx, attempt, func(tx *loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
+	return s.admitDelivery(ctx, sourceID, attempt, func(tx *loggedTx, cache *deliveryHolderCache) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
 		states := make([]DeliveryPolicyState, 0, len(recipients))
 		var denied *DeliveryAdmissionError
-		holders := newDeliveryHolderCache()
 		for _, recipient := range recipients {
 			q, err := resolveDeliveryQuery(recipient)
-			if err != nil || recipient.Endpoint == "" {
-				if err == nil {
-					err = ErrDeliveryPolicyInvalid
-				}
-				if denied == nil {
-					denied = deliveryBlocked(ctx, "unresolved_recipient", err, nil)
-				}
-				continue
-			}
-			state, _, err := s.deliveryStateTx(ctx, tx, q, false, false, holders)
-			if err != nil {
-				if !errors.Is(err, ErrDeliveryPersonUnknown) && !errors.Is(err, ErrDeliveryPolicyInvalid) {
+			var state *DeliveryPolicyState
+			if err == nil && q.Endpoint != "" {
+				state, _, err = s.deliveryStateTx(ctx, tx, q, false, false, cache)
+				if err != nil && !errors.Is(err, ErrDeliveryPersonUnknown) && !errors.Is(err, ErrDeliveryPolicyInvalid) {
 					return nil, nil, err
 				}
-				if denied == nil {
-					denied = deliveryBlocked(ctx, "unresolved_recipient", err, nil)
-				}
-				continue
+			} else {
+				// Malformed recipients are still subject to the account veto.
+				state = cache.sourceVeto(recipient)
+			}
+			if state == nil {
+				state = &DeliveryPolicyState{PersonUID: recipient.PersonUID, Endpoint: recipient.Endpoint, EffectivePolicy: DeliveryDraftOnly, Reason: "unresolved_recipient"}
 			}
 			states = append(states, *state)
 			if state.EffectivePolicy != DeliverySendAllowed && denied == nil {
-				denied = deliveryBlocked(ctx, state.Reason, nil, nil)
+				denied = deliveryBlocked(ctx, state.Reason, err, nil)
 			}
 		}
 		return states, denied, nil
@@ -242,43 +259,56 @@ func deliveryBlocked(ctx context.Context, reason string, cause error, states []D
 
 // admitDelivery runs check in one fresh read snapshot and invokes attempt
 // once, with no lock held, only when check admits every recipient.
-func (s *Store) admitDelivery(ctx context.Context, attempt func(context.Context) error, check func(*loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error)) error {
+func (s *Store) admitDelivery(ctx context.Context, sourceID int64, attempt func(context.Context) error, check func(*loggedTx, *deliveryHolderCache) ([]DeliveryPolicyState, *DeliveryAdmissionError, error)) ([]DeliveryPolicyState, error) {
 	if attempt == nil {
-		return deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
+		return nil, deliveryBlocked(ctx, "exact_recipients_required", ErrDeliveryPolicyInvalid, nil)
 	}
 	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
-		return deliveryBlocked(ctx, "admission_snapshot_inherited", ErrDeliveryPolicyInvalid, nil)
+		return nil, deliveryBlocked(ctx, "admission_snapshot_inherited", ErrDeliveryPolicyInvalid, nil)
 	}
 	var states []DeliveryPolicyState
 	var denied *DeliveryAdmissionError
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		var err error
-		states, denied, err = check(tx)
+		var source *DeliveryPolicyState
+		err := ErrSourceNotFound
+		if sourceID > 0 {
+			source, err = deliveryScopeTx(ctx, tx, DeliveryPolicyQuery{SourceID: sourceID})
+		}
+		if errors.Is(err, ErrSourceNotFound) {
+			source = &DeliveryPolicyState{SourceID: sourceID, Reason: "unknown_source", EffectivePolicy: DeliveryDraftOnly}
+		} else if err != nil {
+			return err
+		}
+		cache := newDeliveryHolderCache()
+		cache.source = source
+		states, denied, err = check(tx, cache)
 		return err
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			return &DeliveryAdmissionError{Code: "admission_unavailable", Reason: "admission_unavailable", cause: err}
+			return nil, &DeliveryAdmissionError{Code: "admission_unavailable", Reason: "admission_unavailable", cause: err}
 		}
-		return deliveryBlocked(ctx, "admission_cancelled", err, nil)
+		return nil, deliveryBlocked(ctx, "admission_cancelled", err, nil)
 	}
 	if denied != nil {
 		denied.Policies = states
-		return denied
+		return states, denied
 	}
 	if err = ctx.Err(); err != nil {
-		return deliveryBlocked(ctx, "admission_cancelled", err, states)
+		return states, deliveryBlocked(ctx, "admission_cancelled", err, states)
 	}
 	if err = attempt(ctx); err != nil {
-		return &DeliveryAdmissionError{Code: "delivery_uncertain", Reason: "provider_attempt_failed", ProviderAttempted: true, Policies: states, cause: err}
+		return states, &DeliveryAdmissionError{Code: "delivery_uncertain", Reason: "provider_attempt_failed", ProviderAttempted: true, Policies: states, cause: err}
 	}
-	return nil
+	return states, nil
 }
 
 // ExecuteDeliveryContext runs admission across all recipients before invoking send.
-func (s *Store) ExecuteDeliveryContext(ctx context.Context, recipients []DeliveryPolicyQuery, content []byte, send func(context.Context) error) (*DeliveryReceipt, error) {
+func (s *Store) ExecuteDeliveryContext(ctx context.Context, sourceID int64, recipients []DeliveryPolicyQuery, content []byte, send func(context.Context) error) (*DeliveryReceipt, error) {
 	receipt := &DeliveryReceipt{Content: append([]byte(nil), content...)}
-	if err := s.WithDeliveryAdmissionContext(ctx, recipients, send); err != nil {
+	var err error
+	receipt.Policies, err = s.WithDeliveryAdmissionContext(ctx, sourceID, recipients, send)
+	if err != nil {
 		receipt.Code = DeliveryErrorCode(err)
 		if admission, ok := errors.AsType[*DeliveryAdmissionError](err); ok {
 			receipt.ProviderAttempted = admission.ProviderAttempted
@@ -303,20 +333,39 @@ type deliveryHolder struct {
 }
 
 type deliveryHolderCache struct {
+	source  *DeliveryPolicyState
+	domains map[string]*DeliveryPolicyState
 	plain   map[string][]deliveryHolder
 	spelled map[string]map[string][]deliveryHolder
 }
 
 func newDeliveryHolderCache() *deliveryHolderCache {
 	return &deliveryHolderCache{
+		domains: map[string]*DeliveryPolicyState{},
 		plain:   map[string][]deliveryHolder{},
 		spelled: map[string]map[string][]deliveryHolder{},
 	}
 }
 
+func (cache *deliveryHolderCache) sourceVeto(q DeliveryPolicyQuery) *DeliveryPolicyState {
+	if source := cache.source; source != nil {
+		switch source.Reason {
+		case "source_off", "source_retired", "unknown_source":
+			return &DeliveryPolicyState{
+				SourceID: source.SourceID, PersonUID: q.PersonUID, Endpoint: q.Endpoint,
+				EffectivePolicy: DeliveryDraftOnly, InheritanceSource: DeliveryScopeSource, Reason: source.Reason,
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQuery, lock, approving bool, cache *deliveryHolderCache) (*DeliveryPolicyState, string, error) {
 	if cache == nil {
 		cache = newDeliveryHolderCache()
+	}
+	if veto := cache.sourceVeto(q); veto != nil {
+		return veto, "", nil
 	}
 	state := &DeliveryPolicyState{
 		PersonUID: q.PersonUID, Endpoint: q.Endpoint,
@@ -367,10 +416,20 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 	case q.Endpoint != "" && hasDefault:
 		state.EffectivePolicy, state.InheritanceSource = stored, "person_default"
 	}
-	if q.Endpoint == "" {
-		if state.EffectivePolicy == DeliverySendAllowed {
+	// Only absent rules inherit. A stale approval must fail its binding
+	// check below, even if a broader rule would allow the address.
+	if !hasOverride && !hasDefault {
+		if err := cache.inheritPolicyTx(ctx, tx, state); err != nil {
+			return nil, "", err
+		}
+	} else if state.EffectivePolicy == DeliverySendAllowed {
+		if hasOverride {
+			state.Reason = "explicit_approval"
+		} else {
 			state.Reason = "explicit_person_default"
 		}
+	}
+	if q.Endpoint == "" {
 		return state, "", nil
 	}
 	if !approving && state.EffectivePolicy == DeliveryDraftOnly {
@@ -401,14 +460,18 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 		switch {
 		case unavailable != "":
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, unavailable
+		case !hasOverride && !hasDefault:
+			alias, err := cache.hasAliasTx(ctx, tx, state)
+			if err != nil {
+				return nil, "", err
+			}
+			if alias {
+				state.EffectivePolicy, state.InheritanceSource, state.Reason = DeliveryDraftOnly, "system_default", "alias_spelling"
+			}
 		case bindingChanged:
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, "binding_changed"
 		case state.InheritanceSource == "person_default" && !covered:
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, "approval_predates_address"
-		case state.InheritanceSource == "person_default":
-			state.Reason = "explicit_person_default"
-		default:
-			state.Reason = "explicit_approval"
 		}
 	}
 	return state, unavailable, nil
@@ -526,21 +589,26 @@ func (s *Store) deliveryHoldersTx(ctx context.Context, tx *loggedTx, query strin
 }
 
 func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, reset bool) (*DeliveryPolicyReceipt, error) {
-	q, err := resolveDeliveryQuery(DeliveryPolicyQuery{PersonUID: w.PersonUID, Endpoint: w.Endpoint})
+	q, err := resolveDeliveryQuery(DeliveryPolicyQuery{PersonUID: w.PersonUID, Endpoint: w.Endpoint, SourceID: w.SourceID, Domain: w.Domain})
 	if err != nil {
 		return nil, err
 	}
-	if (!reset && w.Policy != DeliveryDraftOnly && w.Policy != DeliverySendAllowed) ||
+	if (q.PersonUID == "" && w.ScopeAcknowledgement != "") ||
+		(!reset && !q.acceptsPolicy(w.Policy)) ||
 		(reset && w.Policy != "") ||
 		w.ExpectedRevision < 1 || !deliveryStringValid(w.Actor) || !deliveryStringValid(w.Reason) {
 		return nil, ErrDeliveryPolicyInvalid
 	}
-	if !reset && w.Policy == DeliverySendAllowed && w.Endpoint == "" && w.ScopeAcknowledgement != DeliveryPersonAllRoutes {
+	if q.PersonUID != "" && !reset && w.Policy == DeliverySendAllowed && w.Endpoint == "" && w.ScopeAcknowledgement != DeliveryPersonAllRoutes {
 		return nil, deliveryInvalid("scope_acknowledgement_missing")
 	}
 	var receipt *DeliveryPolicyReceipt
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		if q.PersonUID == "" {
+			receipt, err = writeDeliveryScopeTx(ctx, tx, q, w, reset)
 			return err
 		}
 		holders := newDeliveryHolderCache()
@@ -635,8 +703,12 @@ func (s *Store) applyDeliveryPolicyTx(ctx context.Context, tx *loggedTx, w Deliv
 	if err != nil {
 		return nil, err
 	}
+	return deliveryReceiptTx(ctx, tx, w, scope, before, after, point)
+}
+
+func deliveryReceiptTx(ctx context.Context, tx *loggedTx, w DeliveryPolicyWrite, scope string, before, after *DeliveryPolicyState, point sql.NullInt64) (*DeliveryPolicyReceipt, error) {
 	now := time.Now().UTC()
-	if err = insertDeliveryAuditTx(ctx, tx, deliveryAuditRow{
+	if err := insertDeliveryAuditTx(ctx, tx, deliveryAuditRow{
 		PersonUID: w.PersonUID, Revision: after.Revision, Scope: scope, Before: before.StoredPolicy,
 		After: after.StoredPolicy, Actor: w.Actor, Reason: w.Reason, At: now, Point: point,
 	}); err != nil {
@@ -662,33 +734,36 @@ func insertDeliveryAuditTx(ctx context.Context, tx *loggedTx, r deliveryAuditRow
 	return err
 }
 
-func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, absorbed *Person, actor string) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only'`, absorbed.ID)
+// deliveryDraftOnlyMailboxesTx lists a person's explicit draft_only scopes; the
+// empty mailbox is the person-wide restriction.
+func deliveryDraftOnlyMailboxesTx(ctx context.Context, tx *loggedTx, personID int64) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only' ORDER BY mailbox`, personID)
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]struct{})
-	var restricted []string
-	var wideDraftOnly bool
+	var mailboxes []string
 	for rows.Next() {
 		var mailbox string
 		if err := rows.Scan(&mailbox); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
-		if mailbox == "" {
-			wideDraftOnly = true
-			continue
-		}
-		if _, ok := seen[mailbox]; !ok {
-			seen[mailbox] = struct{}{}
-			restricted = append(restricted, mailbox)
-		}
+		mailboxes = append(mailboxes, mailbox)
 	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+	return mailboxes, errors.Join(rows.Err(), rows.Close())
+}
+
+func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, absorbed *Person, actor string) ([]string, error) {
+	restricted, err := deliveryDraftOnlyMailboxesTx(ctx, tx, absorbed.ID)
+	if err != nil {
 		return nil, err
 	}
-	if wideDraftOnly {
+	seen := make(map[string]struct{}, len(restricted))
+	for _, mailbox := range restricted {
+		seen[mailbox] = struct{}{}
+	}
+	// Keep the empty mailbox for the survivor's person-wide restriction.
+	if _, wideDraftOnly := seen[""]; wideDraftOnly {
 		// Materialize an explicit person-wide draft_only restriction onto each
 		// active saved email address of the absorbed person so merging cannot
 		// reactivate a survivor's earlier approval for an overlapping address.
@@ -719,8 +794,25 @@ func (s *Store) mergeSurvivorDeliveryPoliciesTx(ctx context.Context, tx *loggedT
 	if err := s.endDeliveryPoliciesTx(ctx, tx, survivor, revision, actor, "person_merged", true); err != nil {
 		return err
 	}
-	for _, mailbox := range restrictedMailboxes {
-		before, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: survivor.VCardUID, Endpoint: mailbox}, false, false, nil)
+	return s.restrictDeliveryMailboxesTx(ctx, tx, survivor.VCardUID, actor, "person_merged", restrictedMailboxes)
+}
+
+// splitDeliveryRestrictionsTx carries the source person's draft_only scopes
+// (person-wide and per-address, never an allow) to the person a split creates,
+// because a split cannot tell which side a restriction protected.
+func (s *Store) splitDeliveryRestrictionsTx(ctx context.Context, tx *loggedTx, sourceID int64, newUID, actor string) error {
+	mailboxes, err := deliveryDraftOnlyMailboxesTx(ctx, tx, sourceID)
+	if err != nil {
+		return err
+	}
+	return s.restrictDeliveryMailboxesTx(ctx, tx, newUID, actor, "person_split", mailboxes)
+}
+
+// restrictDeliveryMailboxesTx stores an audited draft_only policy for each
+// mailbox ("" is person-wide) that is not already draft_only.
+func (s *Store) restrictDeliveryMailboxesTx(ctx context.Context, tx *loggedTx, personUID, actor, reason string, mailboxes []string) error {
+	for _, mailbox := range mailboxes {
+		before, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: personUID, Endpoint: mailbox}, false, false, nil)
 		if err != nil {
 			return err
 		}
@@ -728,7 +820,7 @@ func (s *Store) mergeSurvivorDeliveryPoliciesTx(ctx context.Context, tx *loggedT
 			continue
 		}
 		if _, err := s.applyDeliveryPolicyTx(ctx, tx, DeliveryPolicyWrite{
-			PersonUID: survivor.VCardUID, Policy: DeliveryDraftOnly, Actor: actor, Reason: "person_merged",
+			PersonUID: personUID, Policy: DeliveryDraftOnly, Actor: actor, Reason: reason,
 		}, false, before, sql.NullInt64{}, nil); err != nil {
 			return err
 		}

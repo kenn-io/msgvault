@@ -547,10 +547,15 @@ func (s *Syncer) getOrCreateCalendarSource(
 	return source, nil
 }
 
+// ErrSourceSendingOff means a calendar's archive source has delivery policy
+// off, which forbids notifying guests through it.
+var ErrSourceSendingOff = errors.New("calendar source sending is off")
+
 // ValidateWritableCalendars refuses archive writes to calendars whose only
-// matching source has been retired. It performs no source migration or other
+// matching source has been retired. With notify set it also refuses calendars
+// whose live source has sending off. It performs no source migration or other
 // archive mutation, so callers can run it before changing the provider.
-func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string) error {
+func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string, notify bool) error {
 	sources, err := s.store.GetSourcesByTypeAndAccountContext(ctx, gcal.SourceType, s.opts.AccountEmail)
 	if err != nil {
 		return fmt.Errorf("find existing calendar sources: %w", err)
@@ -559,22 +564,61 @@ func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []st
 		if calendarID == "" {
 			continue
 		}
-		retiredMatch := false
-		liveMatch := false
-		for _, src := range sources {
-			if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
-				continue
-			}
-			if src.MergedIntoSourceID != 0 {
-				retiredMatch = true
-				continue
-			}
-			liveMatch = true
-			break
-		}
-		if !liveMatch && retiredMatch {
+		live, retiredMatch := calendarSourceMatches(sources, calendarID)
+		if len(live) == 0 && retiredMatch {
 			identifier := s.opts.AccountEmail + "/" + calendarID
 			return fmt.Errorf("calendar source %q is retired: %w", identifier, store.ErrSourceRetired)
+		}
+		if notify {
+			identifier := s.sourceIdentifier(gcal.Calendar{ID: calendarID})
+			source, err := s.store.GetSourceByTypeAndIdentifier(ctx, gcal.SourceType, identifier)
+			if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
+				return fmt.Errorf("find calendar source by identifier: %w", err)
+			}
+			if err == nil && source.MergedIntoSourceID == 0 {
+				found := false
+				for _, src := range live {
+					if src.ID == source.ID {
+						found = true
+						break
+					}
+				}
+				if !found {
+					live = append(live, source)
+				}
+			}
+			if err := s.validateSourcesMaySend(ctx, live); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// calendarSourceMatches returns the live sources for calendarID and whether a
+// retired source also matches it.
+func calendarSourceMatches(sources []*store.Source, calendarID string) (live []*store.Source, retired bool) {
+	for _, src := range sources {
+		if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
+			continue
+		}
+		if src.MergedIntoSourceID != 0 {
+			retired = true
+			continue
+		}
+		live = append(live, src)
+	}
+	return live, retired
+}
+
+func (s *Syncer) validateSourcesMaySend(ctx context.Context, sources []*store.Source) error {
+	for _, src := range sources {
+		policy, err := s.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{SourceID: src.ID})
+		if err != nil {
+			return fmt.Errorf("read calendar delivery policy: %w", err)
+		}
+		if policy.Reason == "source_off" {
+			return ErrSourceSendingOff
 		}
 	}
 	return nil

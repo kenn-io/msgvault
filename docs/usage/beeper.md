@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-15"
 title: Beeper
 description: Archive every chat network connected to Beeper Desktop through its local API.
 ---
@@ -19,8 +19,10 @@ typed between the check and the write can still be lost.
 
 To send right away instead, the owner can run
 [`msgvault message send`](../cli-reference.md#message-send). It sends only to a
-direct chat with one person whose delivery policy is `send_allowed`, and refuses
-every other chat before contacting Beeper.
+verified direct chat with one person and still requires the source's
+`[[beeper.drafts]]` grant. The person's [delivery policy](../cli-reference.md#person-delivery-policies)
+must be `send_allowed`, or the account must allow sending if the person has
+no rule. Set the account to `off` to block all sending while keeping drafts available.
 
 You can also archive or unarchive an entire Beeper chat from msgvault using
 `msgvault archive --message <id> --whole-chat` and

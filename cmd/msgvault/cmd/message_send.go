@@ -9,10 +9,10 @@ func newMessageSendCommand() *cobra.Command {
 		Long: `Send text, one local file, or both to an archived Beeper direct chat.
 
 The source needs an enabled [[beeper.drafts]] grant, and the chat must be an
-archive-verified direct route to one person whose person-wide delivery policy
-is send_allowed ('msgvault person set-delivery-policy <person-uid> send_allowed
---person-all-routes'). Every other chat is refused with draft_required before
-Beeper is contacted. Text with draft lint errors is refused.
+archive-verified direct route to one person. An account policy of off blocks
+sending. Otherwise the person's policy must be send_allowed, or the account's
+policy must be send_allowed if the person has no rule. Use 'msgvault person
+read-delivery-policy' to inspect either rule. Text with draft lint errors is refused.
 
 Each send is posted once and never retried. On remote_unknown, read the chat
 before sending again. --file reads a file on the daemon host and needs the local

@@ -14,32 +14,30 @@ import (
 
 func setPersonDeliveryDefault(t *testing.T, st *store.Store, p *store.Person, policy store.DeliveryPolicy) {
 	t.Helper()
-	state, err := st.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: p.VCardUID})
-	require.NoError(t, err)
-	write := store.DeliveryPolicyWrite{
-		PersonUID: p.VCardUID, ExpectedRevision: state.Revision, Policy: policy, Actor: "owner", Reason: "test",
-	}
-	if policy == store.DeliverySendAllowed {
-		write.ScopeAcknowledgement = store.DeliveryPersonAllRoutes
-	}
-	_, err = st.SetDeliveryPolicyContext(t.Context(), write)
-	require.NoError(t, err)
+	setDeliveryRule(t, st, store.DeliveryPolicyQuery{PersonUID: p.VCardUID}, policy)
 }
 
 func TestChatDeliveryAdmission(t *testing.T) {
 	const chat = "!chat:example.test"
 	for _, tc := range []struct {
-		name   string
-		policy store.DeliveryPolicy
-		kind   string
-		chat   string
-		setup  func(t *testing.T, st *store.Store, conversationID, peer int64)
-		reason string
+		name            string
+		policy, account store.DeliveryPolicy
+		kind            string
+		chat            string
+		setup           func(t *testing.T, st *store.Store, conversationID, peer int64)
+		reason          string
+		wantPerson      bool
+		wantScope       string
 	}{
-		{name: "send allowed", policy: store.DeliverySendAllowed},
-		{name: "system default", reason: "draft_required"},
-		{name: "explicit draft only", policy: store.DeliveryDraftOnly, reason: "draft_required"},
-		{name: "group chat", policy: store.DeliverySendAllowed, kind: "group_chat", reason: "chat_route_unverified"},
+		{name: "account allow", account: store.DeliverySendAllowed, wantPerson: true, wantScope: "source"},
+		{name: "account off", account: store.DeliveryOff, policy: store.DeliverySendAllowed, reason: "source_off", wantPerson: true, wantScope: "source"},
+		{name: "off for group", account: store.DeliveryOff, kind: "group_chat", reason: "source_off", wantScope: "source"},
+		{name: "off for missing chat", account: store.DeliveryOff, chat: "!other:example.test", reason: "source_off", wantScope: "source"},
+		{name: "person veto", account: store.DeliverySendAllowed, policy: store.DeliveryDraftOnly, reason: "draft_required", wantPerson: true, wantScope: "person_default"},
+		{name: "send allowed", policy: store.DeliverySendAllowed, wantPerson: true, wantScope: "person_default"},
+		{name: "system default", reason: "draft_required", wantPerson: true, wantScope: "system_default"},
+		{name: "explicit draft only", policy: store.DeliveryDraftOnly, reason: "draft_required", wantPerson: true, wantScope: "person_default"},
+		{name: "group chat", account: store.DeliverySendAllowed, policy: store.DeliverySendAllowed, kind: "group_chat", reason: "chat_route_unverified"},
 		{name: "chat not archived", policy: store.DeliverySendAllowed, chat: "!other:example.test", reason: "chat_not_archived"},
 		{name: "unbound member", policy: store.DeliverySendAllowed, reason: "chat_route_unverified",
 			setup: func(t *testing.T, st *store.Store, conversationID, peer int64) {
@@ -76,15 +74,32 @@ func TestChatDeliveryAdmission(t *testing.T) {
 			if tc.policy != "" {
 				setPersonDeliveryDefault(t, f.Store, person, tc.policy)
 			}
+			if tc.account != "" {
+				setDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, tc.account)
+			}
 			target := chat
 			if tc.chat != "" {
 				target = tc.chat
 			}
 			calls := 0
-			err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, target, func(context.Context) error {
+			states, err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, target, func(context.Context) error {
 				calls++
 				return nil
 			})
+			if tc.wantScope == "" {
+				assert.Empty(states)
+			} else {
+				require.Len(states, 1)
+				assert.Equal(tc.wantScope, states[0].InheritanceSource)
+				if tc.wantPerson {
+					assert.Equal(person.VCardUID, states[0].PersonUID)
+				} else {
+					assert.Empty(states[0].PersonUID)
+				}
+				if tc.reason != "" {
+					assert.Equal(tc.reason, states[0].Reason)
+				}
+			}
 			if tc.reason == "" {
 				require.NoError(err)
 				assert.Equal(1, calls)
@@ -107,7 +122,7 @@ func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
 	sourceID, _ := messagingConversation(t, f.Store, "account", "!chat:example.test", "direct_chat", peer)
 	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
 	cause := errors.New("connection lost")
-	err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, "!chat:example.test", func(context.Context) error { return cause })
+	_, err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, "!chat:example.test", func(context.Context) error { return cause })
 	require.ErrorIs(err, cause)
 	admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
 	require.True(ok)
