@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/kit/humaschema"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/store"
@@ -1752,37 +1753,40 @@ func replaceStrictResponseAdditionalProperties(doc *huma.OpenAPI, replacement an
 		return
 	}
 	reg := doc.Components.Schemas
-	requestStrict := requestReachableSchemas(documentOperations(doc), reg)
-	seen := map[*huma.Schema]struct{}{}
-	for _, op := range documentOperations(doc) {
+	ops := documentOperations(doc)
+	requestStrict := requestReachableSchemas(ops, reg)
+	var roots []*huma.Schema
+	for _, op := range ops {
 		for _, resp := range op.Responses {
 			for _, media := range resp.Content {
-				walkSchemaTree(media.Schema, reg, seen, func(schema *huma.Schema) {
-					if _, ok := requestStrict[schema]; ok {
-						return
-					}
-					if additionalProperties, ok := schema.AdditionalProperties.(bool); ok && !additionalProperties {
-						schema.AdditionalProperties = replacement
-					}
-				})
+				roots = append(roots, media.Schema)
 			}
 		}
 	}
+	humaschema.Walk(reg, roots, func(schema *huma.Schema) {
+		if _, ok := requestStrict[schema]; ok {
+			return
+		}
+		if additionalProperties, ok := schema.AdditionalProperties.(bool); ok && !additionalProperties {
+			schema.AdditionalProperties = replacement
+		}
+	})
 }
 
 func requestReachableSchemas(ops []*huma.Operation, reg huma.Registry) map[*huma.Schema]struct{} {
-	strict := map[*huma.Schema]struct{}{}
-	seen := map[*huma.Schema]struct{}{}
+	var roots []*huma.Schema
 	for _, op := range ops {
 		if op.RequestBody == nil {
 			continue
 		}
 		for _, media := range op.RequestBody.Content {
-			walkSchemaTree(media.Schema, reg, seen, func(schema *huma.Schema) {
-				strict[schema] = struct{}{}
-			})
+			roots = append(roots, media.Schema)
 		}
 	}
+	strict := map[*huma.Schema]struct{}{}
+	humaschema.Walk(reg, roots, func(schema *huma.Schema) {
+		strict[schema] = struct{}{}
+	})
 	return strict
 }
 
@@ -1805,44 +1809,6 @@ func documentOperations(doc *huma.OpenAPI) []*huma.Operation {
 		}
 	}
 	return ops
-}
-
-func walkSchemaTree(
-	schema *huma.Schema,
-	reg huma.Registry,
-	seen map[*huma.Schema]struct{},
-	visit func(*huma.Schema),
-) {
-	if schema == nil {
-		return
-	}
-	if schema.Ref != "" {
-		walkSchemaTree(reg.SchemaFromRef(schema.Ref), reg, seen, visit)
-		return
-	}
-	if _, ok := seen[schema]; ok {
-		return
-	}
-	seen[schema] = struct{}{}
-	visit(schema)
-	for _, child := range schemaChildren(schema) {
-		walkSchemaTree(child, reg, seen, visit)
-	}
-}
-
-func schemaChildren(schema *huma.Schema) []*huma.Schema {
-	children := make([]*huma.Schema, 0, len(schema.Properties)+len(schema.OneOf)+len(schema.AnyOf)+len(schema.AllOf)+3)
-	for _, prop := range schema.Properties {
-		children = append(children, prop)
-	}
-	children = append(children, schema.Items, schema.Not)
-	if additionalProperties, ok := schema.AdditionalProperties.(*huma.Schema); ok {
-		children = append(children, additionalProperties)
-	}
-	children = append(children, schema.OneOf...)
-	children = append(children, schema.AnyOf...)
-	children = append(children, schema.AllOf...)
-	return children
 }
 
 // nullableSchemaProperty keeps an always-present nullable property present in
