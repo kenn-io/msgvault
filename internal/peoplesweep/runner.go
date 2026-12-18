@@ -252,9 +252,9 @@ func (r *Runner) BeginStructuredExecution(
 	if err != nil {
 		return nil, err
 	}
-	credential, err := r.resolver.Resolve(profileName, cloneProviderProfile(profile))
+	credential, err := r.resolveCredential(ctx, profileName, profile)
 	if err != nil {
-		return nil, fmt.Errorf("resolve people provider credential: %w", err)
+		return nil, err
 	}
 	provider.AllowedSources = slices.Clone(provider.AllowedSources)
 	return &runnerExecutionSession{runner: r, profile: cloneProviderProfile(profile), provider: provider,
@@ -593,6 +593,23 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 	return nil
 }
 
+// resolveCredential checks the supplier's offer first, so a withdrawn offer
+// revokes approval even when its credential is already gone.
+func (r *Runner) resolveCredential(
+	ctx context.Context,
+	profileName string,
+	profile ProviderProfile,
+) (Credential, error) {
+	if err := r.requireSharedOffer(ctx, profile); err != nil {
+		return Credential{}, err
+	}
+	credential, err := r.resolver.Resolve(profileName, cloneProviderProfile(profile))
+	if err != nil {
+		return Credential{}, fmt.Errorf("resolve people provider credential: %w", err)
+	}
+	return credential, nil
+}
+
 func (r *Runner) generateAndValidate(
 	ctx context.Context,
 	profile ProviderProfile,
@@ -602,9 +619,9 @@ func (r *Runner) generateAndValidate(
 	if err != nil {
 		return StructuredResponse{}, err
 	}
-	credential, err := r.resolver.Resolve(profileName, cloneProviderProfile(profile))
+	credential, err := r.resolveCredential(ctx, profileName, profile)
 	if err != nil {
-		return StructuredResponse{}, fmt.Errorf("resolve people provider credential: %w", err)
+		return StructuredResponse{}, err
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, provider.RequestTimeout)
 	defer cancel()

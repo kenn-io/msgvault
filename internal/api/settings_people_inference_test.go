@@ -833,6 +833,7 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.Contains(t, check.Body.String(), "provider_check_failed")
 	assert.EqualValues(t, 1, calls.Load())
 	require.NoError(t, os.WriteFile(file.Name(), []byte("valid-key"), 0o600))
+	require.NoError(t, fileutil.SecureChmod(file.Name(), 0o600))
 	contents, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(string(contents), "label = 'Local app'", "label = ''", 1)), 0o600))
