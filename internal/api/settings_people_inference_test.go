@@ -841,3 +841,13 @@ func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
 }
+
+func TestPeopleInferenceExistingProviderMissingEnvironmentCheck(t *testing.T) {
+	t.Setenv("TEST_KEY_ENV_NAME", "")
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/primary/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusBadGateway, check.Code, check.Body.String())
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
+}

@@ -720,9 +720,6 @@ func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusServiceUnavailable, "codex_unavailable", "Codex inference is unavailable until an inference build is approved")
 		return
 	}
-	if profile.PresetID != "shared" && !requirePeopleCredentialSource(w, profile) {
-		return
-	}
 	st, ok := s.store.(peopleInferenceCheckStore)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "people_inference_unavailable", "People inference store is unavailable")
