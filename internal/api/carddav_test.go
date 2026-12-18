@@ -1774,3 +1774,43 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }
+
+func TestCardDAVBookPublishPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		target   bool
+		policy   string
+		expected bool
+		status   int
+	}{
+		{name: "all", target: true, policy: "all", status: http.StatusOK},
+		{name: "expected all on manual target", target: true, policy: "all", expected: true, status: http.StatusConflict},
+		{name: "invalid policy", target: true, policy: "", status: http.StatusBadRequest},
+		{name: "non-target", target: false, policy: "all", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, st, _ := savedCardDAVFixture(t)
+			controller := &CardDAVController{store: st, cfg: cfg}
+			svc := controller.globalOperations()
+			books, err := svc.ListBooks(t.Context())
+			require.NoError(t, err)
+			require.Len(t, books, 1)
+			path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+			field := fmt.Sprintf(`"publish_policy":%q`, tc.policy)
+			if tc.expected {
+				field = fmt.Sprintf(`"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":%q}`, books[0].ID, tc.policy)
+			}
+			body := fmt.Sprintf(`{"write_target":%t,"subscribed":true,"lookup_source":true,%s}`, tc.target, field)
+			resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, body)
+			require.Equal(t, tc.status, resp.Code, resp.Body.String())
+			switch tc.status {
+			case http.StatusOK:
+				assert.Contains(t, resp.Body.String(), `"publish_policy":"all"`)
+			case http.StatusConflict:
+				assert.Contains(t, resp.Body.String(), "carddav_roles_changed")
+			case http.StatusBadRequest:
+				assert.Contains(t, resp.Body.String(), "bad_request")
+			}
+		})
+	}
+}

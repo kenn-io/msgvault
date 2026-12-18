@@ -1672,19 +1672,35 @@ func (c CardDAVBinding) Validate() error {
 }
 
 type CardDAVBookResponse struct {
-	AccountID          *int64  `json:"account_id,omitempty"`
-	Connection         *string `json:"connection,omitzero"`
-	ID                 int64   `json:"id"`
-	LookupSource       bool    `json:"lookup_source"`
-	Name               string  `json:"name" validate:"required"`
-	NeedsFullReconcile bool    `json:"needs_full_reconcile"`
-	Subscribed         bool    `json:"subscribed"`
-	URL                string  `json:"url" validate:"required"`
-	WriteTarget        bool    `json:"write_target"`
+	AccountID          *int64                           `json:"account_id,omitempty"`
+	Connection         *string                          `json:"connection,omitzero"`
+	ID                 int64                            `json:"id"`
+	LookupSource       bool                             `json:"lookup_source"`
+	Name               string                           `json:"name" validate:"required"`
+	NeedsFullReconcile bool                             `json:"needs_full_reconcile"`
+	PublishPolicy      CardDAVBookResponsePublishPolicy `json:"publish_policy" validate:"required"`
+	Subscribed         bool                             `json:"subscribed"`
+	URL                string                           `json:"url" validate:"required"`
+	WriteTarget        bool                             `json:"write_target"`
 }
 
 func (c CardDAVBookResponse) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Name, "required"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if v, ok := any(c.PublishPolicy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PublishPolicy", err)
+		}
+	}
+	if err := typesValidator.Var(c.URL, "required"); err != nil {
+		errors = errors.Append("URL", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CardDAVBookRolesExpectation struct {
@@ -1693,17 +1709,37 @@ type CardDAVBookRolesExpectation struct {
 
 	// WriteTargetBookID Current write-target book ID, or 0 when there is none
 	WriteTargetBookID int64 `json:"write_target_book_id" validate:"gte=0"`
+
+	// WriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+	WriteTargetPublishPolicy *CardDAVBookRolesExpectationWriteTargetPublishPolicy `json:"write_target_publish_policy,omitempty"`
 }
 
 func (c CardDAVBookRolesExpectation) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.WriteTargetBookID, "gte=0"); err != nil {
+		errors = errors.Append("WriteTargetBookID", err)
+	}
+	if c.WriteTargetPublishPolicy != nil {
+		if v, ok := any(c.WriteTargetPublishPolicy).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("WriteTargetPublishPolicy", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CardDAVBookRolesRequest struct {
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`
-	Subscribed   bool                         `json:"subscribed"`
-	WriteTarget  bool                         `json:"write_target"`
+
+	// PublishPolicy Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+	PublishPolicy *CardDAVBookRolesRequestPublishPolicy `json:"publish_policy,omitempty"`
+	Subscribed    bool                                  `json:"subscribed"`
+	WriteTarget   bool                                  `json:"write_target"`
 }
 
 func (c CardDAVBookRolesRequest) Validate() error {
@@ -1712,6 +1748,13 @@ func (c CardDAVBookRolesRequest) Validate() error {
 		if v, ok := any(c.Expected).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Expected", err)
+			}
+		}
+	}
+	if c.PublishPolicy != nil {
+		if v, ok := any(c.PublishPolicy).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PublishPolicy", err)
 			}
 		}
 	}
@@ -18142,14 +18185,20 @@ func (s Summary) Validate() error {
 }
 
 type SyncResult struct {
+	// AutoPublished People newly published or adopted under the all policy.
+	AutoPublished *int64 `json:"auto_published,omitempty"`
+
 	// BindingConflicts CardDAV binding conflicts archive-wide at this run.
 	BindingConflicts *int64                  `json:"binding_conflicts,omitempty"`
 	Books            int64                   `json:"books"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
 	Created          int64                   `json:"created"`
-	Removed          int64                   `json:"removed"`
-	Status           *SyncResultStatus       `json:"status,omitempty"`
-	Updated          int64                   `json:"updated"`
+
+	// PublicationHeld People skipped for review, conflicts, groups or ambiguous mappings.
+	PublicationHeld *int64            `json:"publication_held,omitempty"`
+	Removed         int64             `json:"removed"`
+	Status          *SyncResultStatus `json:"status,omitempty"`
+	Updated         int64             `json:"updated"`
 }
 
 func (s SyncResult) Validate() error {

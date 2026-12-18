@@ -1352,6 +1352,10 @@ func TestPullTombstoneCompletesTimedOutUnpublishAndRetainsPerson(t *testing.T) {
 	require.NoError(err)
 	require.Len(books, 1)
 	assert.Equal("token-after-unpublish", books[0].SyncToken)
+	setPublishPolicy(t, service, book.ID, "all")
+	ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(t.Context(), book.AccountID)
+	require.NoError(err)
+	assert.NotContains(ids, personID)
 }
 
 func TestPullRefreshSupersedesTimedOutTombstoneIntentBeforeFreshDelete(t *testing.T) {

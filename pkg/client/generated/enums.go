@@ -193,6 +193,59 @@ func (c CardDAVAccountRequestProvider) Validate() error {
 	}
 }
 
+type CardDAVBookResponsePublishPolicy string
+
+const (
+	CardDAVBookResponsePublishPolicyAll    CardDAVBookResponsePublishPolicy = "all"
+	CardDAVBookResponsePublishPolicyManual CardDAVBookResponsePublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookResponsePublishPolicy value is valid
+func (c CardDAVBookResponsePublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookResponsePublishPolicyAll, CardDAVBookResponsePublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookResponsePublishPolicy value, got: %v", c))
+	}
+}
+
+// CardDAVBookRolesExpectationWriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+type CardDAVBookRolesExpectationWriteTargetPublishPolicy string
+
+const (
+	CardDAVBookRolesExpectationWriteTargetPublishPolicyAll    CardDAVBookRolesExpectationWriteTargetPublishPolicy = "all"
+	CardDAVBookRolesExpectationWriteTargetPublishPolicyManual CardDAVBookRolesExpectationWriteTargetPublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookRolesExpectationWriteTargetPublishPolicy value is valid
+func (c CardDAVBookRolesExpectationWriteTargetPublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookRolesExpectationWriteTargetPublishPolicyAll, CardDAVBookRolesExpectationWriteTargetPublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookRolesExpectationWriteTargetPublishPolicy value, got: %v", c))
+	}
+}
+
+// CardDAVBookRolesRequestPublishPolicy Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+type CardDAVBookRolesRequestPublishPolicy string
+
+const (
+	CardDAVBookRolesRequestPublishPolicyAll    CardDAVBookRolesRequestPublishPolicy = "all"
+	CardDAVBookRolesRequestPublishPolicyManual CardDAVBookRolesRequestPublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookRolesRequestPublishPolicy value is valid
+func (c CardDAVBookRolesRequestPublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookRolesRequestPublishPolicyAll, CardDAVBookRolesRequestPublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookRolesRequestPublishPolicy value, got: %v", c))
+	}
+}
+
 type CardDAVConflictDetailResponseResolution string
 
 const (

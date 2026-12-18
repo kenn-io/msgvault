@@ -8,9 +8,10 @@ import (
 )
 
 type BookRoles struct {
-	WriteTarget  bool
-	Subscribed   bool
-	LookupSource bool
+	WriteTarget   bool
+	Subscribed    bool
+	LookupSource  bool
+	PublishPolicy *string
 	// Expected, when set, is the state the change was approved against.
 	Expected *store.CardDAVBookRoleExpectation
 }
@@ -48,7 +49,20 @@ func (s *Service) SetBookRoles(ctx context.Context, bookID int64, roles BookRole
 	if err := s.requireOwnBook(ctx, bookID); err != nil {
 		return err
 	}
-	return s.store.SetCardDAVBookRolesContext(ctx, bookID, store.CardDAVBookRoles{
+	return roles.Apply(ctx, s.store, bookID)
+}
+
+// Apply is shared by connection-scoped and directory-wide role changes.
+func (roles BookRoles) Apply(ctx context.Context, st *store.Store, bookID int64) error {
+	var policy string
+	if roles.PublishPolicy != nil {
+		policy = *roles.PublishPolicy
+		if policy == "" {
+			return store.ErrCardDAVInvalidPublishPolicy
+		}
+	}
+	return st.SetCardDAVBookRolesContext(ctx, bookID, store.CardDAVBookRoles{
+		PublishPolicy:  policy,
 		IsWriteTarget:  roles.WriteTarget,
 		IsSubscribed:   roles.Subscribed,
 		IsLookupSource: roles.LookupSource,

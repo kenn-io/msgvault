@@ -712,6 +712,9 @@ func (s *Store) completeCardDAVConflictLocalTombstoneTx(
 		return nil, ErrCardDAVConflictStale
 	}
 	if retainPerson {
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, conflict.AddressBookID, *mapping.PersonID); err != nil {
+			return nil, err
+		}
 		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, *mapping.PersonID); err != nil {
 			return nil, err
 		}
@@ -1357,6 +1360,9 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 				return ErrCardDAVConflictStale
 			}
 			if publicationPersonID != nil {
+				if err := recordCardDAVPublishOptOutTx(ctx, tx, conflict.AddressBookID, *publicationPersonID); err != nil {
+					return err
+				}
 				if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications WHERE person_id = ? AND address_book_id=? AND href=?`,
 					*publicationPersonID, conflict.AddressBookID, conflict.Href); err != nil {
 					return fmt.Errorf("cancel retained CardDAV remote tombstone publication: %w", err)

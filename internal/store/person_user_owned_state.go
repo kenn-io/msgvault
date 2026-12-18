@@ -17,8 +17,9 @@ func (s *Store) personHasUserOwnedStateTx(
 	return s.personHasUserOwnedStateScopeTx(ctx, tx, personID, baselineRevision, true)
 }
 
-// personHasUserEditedStateTx is personHasUserOwnedStateTx without delivery
-// policies, which gate sending without freezing source-owned contact fields.
+// A delivery policy, opt-out or settled publication under "all" protects
+// the person from deletion without freezing source-owned contact fields.
+// Keep the existing protection for manual publications and pending writes.
 func (s *Store) personHasUserEditedStateTx(
 	ctx context.Context, tx *loggedTx, personID, baselineRevision int64,
 ) (bool, error) {
@@ -26,11 +27,13 @@ func (s *Store) personHasUserEditedStateTx(
 }
 
 func (s *Store) personHasUserOwnedStateScopeTx(
-	ctx context.Context, tx *loggedTx, personID, baselineRevision int64, countDeliveryPolicy bool,
+	ctx context.Context, tx *loggedTx, personID, baselineRevision int64, countPolicies bool,
 ) (bool, error) {
-	deliveryPolicyClause := ""
-	if countDeliveryPolicy {
-		deliveryPolicyClause = `
+	policyClause := ""
+	if countPolicies {
+		policyClause = `
+			OR EXISTS (SELECT 1 FROM carddav_publication_optouts
+				WHERE person_id = persons.id)
 			OR EXISTS (SELECT 1 FROM delivery_policies
 				WHERE person_id = persons.id)`
 	}
@@ -52,8 +55,10 @@ func (s *Store) personHasUserOwnedStateScopeTx(
 		WHERE id = ? AND (
 			EXISTS (SELECT 1 FROM person_tracking
 				WHERE person_id = persons.id)
-			OR EXISTS (SELECT 1 FROM carddav_publications
-				WHERE person_id = persons.id)
+			OR EXISTS (SELECT 1 FROM carddav_publications pub
+				WHERE pub.person_id = persons.id AND (? OR pub.pending_operation IS NOT NULL
+					OR NOT EXISTS (SELECT 1 FROM carddav_address_books b
+						WHERE b.id = pub.address_book_id AND b.publish_policy = 'all')))
 			OR EXISTS (SELECT 1 FROM person_participants
 				WHERE person_id = persons.id AND carddav_owned = FALSE)
 			OR EXISTS (SELECT 1 FROM person_names
@@ -79,7 +84,7 @@ func (s *Store) personHasUserOwnedStateScopeTx(
 			OR EXISTS (SELECT 1 FROM person_attribute_values
 				WHERE source = 'user' AND person_id = persons.id)
 			OR EXISTS (SELECT 1 FROM daily_note_entry_persons
-				WHERE person_id = persons.id)`+deliveryPolicyClause+`
+				WHERE person_id = persons.id)`+policyClause+`
 			OR EXISTS (
 				SELECT 1 FROM identity_match_candidates candidate
 				WHERE (
@@ -104,7 +109,7 @@ func (s *Store) personHasUserOwnedStateScopeTx(
 				)
 			)
 		)
-	)`, personID).Scan(&hasUserOwnedState)
+	)`, personID, countPolicies).Scan(&hasUserOwnedState)
 	if err != nil {
 		return false, fmt.Errorf("check person %d user-owned state: %w", personID, err)
 	}

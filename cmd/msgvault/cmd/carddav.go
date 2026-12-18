@@ -207,6 +207,16 @@ func newSyncCardDAVCmd() *cobra.Command {
 			return err
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync: %d books, %d created, %d updated, %d removed\n", resp.JSON200.Books, resp.JSON200.Created, resp.JSON200.Updated, resp.JSON200.Removed)
+		if r := resp.JSON200; r.AutoPublished != nil || r.PublicationHeld != nil {
+			var published, held int64
+			if r.AutoPublished != nil {
+				published = *r.AutoPublished
+			}
+			if r.PublicationHeld != nil {
+				held = *r.PublicationHeld
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Automatic publication: %d published, %d held\n", published, held)
+		}
 		if resp.JSON200.BindingConflicts != nil && *resp.JSON200.BindingConflicts > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", *resp.JSON200.BindingConflicts)
 		}
@@ -234,18 +244,23 @@ func newCardDAVCmd() *cobra.Command {
 	books := &cobra.Command{Use: "books", Short: "List discovered CardDAV address books", Args: cobra.NoArgs, RunE: runCardDAVBooks}
 	books.Flags().String("connection", "", "List books for one saved connection")
 	var writeTarget, subscribed, lookup bool
+	var publishPolicy string
 	setRole := &cobra.Command{Use: "set-role <book-id>", Short: "Set all roles for a CardDAV address book", Args: cobra.ExactArgs(1)}
 	setRole.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := cardDAVCLIPositiveID(cmd, args[0])
 		if err != nil {
 			return err
 		}
+		body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
+		if cmd.Flags().Changed("publish-policy") {
+			policy := generated.CardDAVBookRolesRequestPublishPolicy(publishPolicy)
+			body.PublishPolicy = &policy
+		}
 		client, _, err := OpenHTTPStore(cmd.Context())
 		if err != nil {
 			return err
 		}
 		defer func() { _ = client.Close() }()
-		body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
 		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UpdateCardDAVBookRolesResp, error) {
 			return api.UpdateCardDAVBookRolesWithResponse(cmd.Context(), &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: id}, Body: &body})
 		})
@@ -257,6 +272,7 @@ func newCardDAVCmd() *cobra.Command {
 	setRole.Flags().BoolVar(&writeTarget, "write-target", false, "make this the subscribed publication target")
 	setRole.Flags().BoolVar(&subscribed, "subscribed", false, "import unbound cards and synchronize changes")
 	setRole.Flags().BoolVar(&lookup, "lookup-source", false, "retain cards for identity lookup")
+	setRole.Flags().StringVar(&publishPolicy, "publish-policy", "", "manual or all (publish every eligible person on sync, including Private Notes and people removed before this feature)")
 	books.AddCommand(setRole)
 	conflicts := &cobra.Command{Use: "conflicts", Short: "Inspect and resolve CardDAV conflicts"}
 	conflicts.AddCommand(&cobra.Command{Use: cmdUseList, Short: "List unresolved CardDAV conflicts", Args: cobra.NoArgs, RunE: runCardDAVConflicts})
@@ -288,11 +304,11 @@ func runCardDAVBooks(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE")
+	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE\tPOLICY")
 	for _, b := range resp.JSON200.Books {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\n", b.ID, cardDAVCLIOptionalString(b.Connection),
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\t%s\n", b.ID, cardDAVCLIOptionalString(b.Connection),
 			textutil.SanitizeTerminal(b.Name), b.WriteTarget, b.Subscribed,
-			b.LookupSource, b.NeedsFullReconcile)
+			b.LookupSource, b.NeedsFullReconcile, textutil.SanitizeTerminal(string(b.PublishPolicy)))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("flush CardDAV address books: %w", err)

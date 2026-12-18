@@ -426,6 +426,7 @@ function booksFor(phase: 'original' | 'refreshed' | 'committed'): Book[] {
       subscribed: true,
       lookup_source: true,
       write_target: !secondIsTarget,
+      publish_policy: 'manual',
       needs_full_reconcile: phase === 'refreshed',
     },
     {
@@ -435,6 +436,7 @@ function booksFor(phase: 'original' | 'refreshed' | 'committed'): Book[] {
       subscribed: secondIsTarget,
       lookup_source: false,
       write_target: secondIsTarget,
+      publish_policy: 'manual',
       needs_full_reconcile: false,
     },
   ];

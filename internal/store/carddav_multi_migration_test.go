@@ -330,3 +330,39 @@ func recreateLegacyCardDAVAccount(t *testing.T, st *store.Store) {
 	}
 	require.NoError(t, tx.Commit())
 }
+
+func TestCardDAVPublishPolicyUpgrade(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			st := cardDAVMultiBackendStore(t, backend)
+			_, before, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+			require.NoError(t, err)
+			// Before policies, unpublishing left just the local person.
+			person := mustPromotedPerson(ctx, t, st, "removed@example.test", "Removed")
+			// Preserve the completed multi-account migration in the ledger.
+			for _, stmt := range []string{
+				`DROP TABLE carddav_publication_optouts`,
+				`ALTER TABLE carddav_address_books DROP COLUMN publish_policy`,
+				`UPDATE archive_metadata SET value = '71' WHERE key = 'schema_version'`,
+			} {
+				_, err := st.DB().ExecContext(ctx, stmt)
+				require.NoError(t, err)
+			}
+			require.NoError(t, st.InitSchemaContext(ctx))
+			books, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+			require.NoError(t, err)
+			require.Equal(t, before, books)
+			assert.Equal(t, "manual", books[0].PublishPolicy)
+			ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			require.NoError(t, err)
+			assert.Empty(t, ids)
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all",
+			}, nil))
+			ids, _, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{person.ID}, ids)
+		})
+	}
+}

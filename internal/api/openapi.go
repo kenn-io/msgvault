@@ -503,7 +503,8 @@ import (
 // 5.108.0 adds imported transactional records and related message links.
 // 5.111.0 adds run IDs and cancellation for CLI runs and reports interrupted mail imports.
 // 5.112.0 adds the built-in visual search provider to settings.
-const APISchemaVersion = "5.112.0"
+// 5.129.0 adds CardDAV book publication policies and automatic publication counts.
+const APISchemaVersion = "5.129.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1636,6 +1637,15 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				"CreateCommunicationServiceRequestScopePolicyOptional",
 				"CreateCommunicationServiceRequestScopePolicyRequired",
 			},
+		},
+		"CardDAVBookResponse": {
+			"publish_policy": {"CardDAVBookResponsePublishPolicyManual", "CardDAVBookResponsePublishPolicyAll"},
+		},
+		"CardDAVBookRolesExpectation": {
+			"write_target_publish_policy": {"CardDAVBookRolesExpectationWriteTargetPublishPolicyManual", "CardDAVBookRolesExpectationWriteTargetPublishPolicyAll"},
+		},
+		"CardDAVBookRolesRequest": {
+			"publish_policy": {"CardDAVBookRolesRequestPublishPolicyManual", "CardDAVBookRolesRequestPublishPolicyAll"},
 		},
 		"CardDAVConflictDetailResponse": {
 			"resolution": {"CardDAVConflictDetailResponseResolutionKeepLocal", "CardDAVConflictDetailResponseResolutionKeepRemote"},

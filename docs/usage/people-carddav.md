@@ -1,12 +1,12 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-15"
 title: CardDAV Contacts
-description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
+description: Bring address-book contacts into msgvault, publish profiles, and resolve competing edits.
 ---
 
 Connect msgvault profiles to an external address book with CardDAV.
 You can import contacts, keep subscribed books in sync, and publish selected
-saved people so their contact details appear in your usual contacts app.
+people or [everyone on sync](#publish-everyone-on-sync) to your usual contacts app.
 
 msgvault acts as a CardDAV **client**. Each connection uses one account and can
 hold several address books, and you can configure multiple independent
@@ -288,7 +288,7 @@ Review these roles before your first sync:
 
 | Role | Effect |
 |---|---|
-| **Write target** / “Publish here” | The one book that receives explicitly published profiles. It must also be subscribed. |
+| **Write target** / “Publish here” | The one book that receives published profiles. It must also be subscribed. |
 | **Subscribed** / “Sync contacts” | Import unbound cards as profiles and synchronize later contact changes. |
 | **Lookup source** | Retain cards for identity lookup without importing every unbound card as a profile. |
 
@@ -307,9 +307,42 @@ rejects incompatible role changes until you resolve those dependencies.
 An API client can send `expected` with
 `PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
-is none). If any of them changed since the client read them, the daemon makes
-no change and returns `409 carddav_roles_changed`. This needs API schema
-5.59.0 or newer.
+is none). From API schema 5.129.0, include the current target's
+`write_target_publish_policy` too. Omitting it assumes `manual`. If the
+roles, target or policy changed, the daemon returns `409 carddav_roles_changed`
+without applying the request.
+
+### Publish everyone on sync
+
+Books start with the `manual` policy. To publish every saved person to the
+write target, repeat its current roles and add `--publish-policy all`, for example
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all
+```
+
+**Review what you are sharing first.** The next sync can send hundreds of
+profiles, including fields kept only in the archive and Private Notes. Cards
+already in this book are adopted without rewriting unchanged ones, so a later
+unpublish can delete them. People imported from another book can appear twice.
+
+After a successful pull of the target, each sync publishes eligible people,
+including anyone created or promoted since the last run. If the sync window
+runs short, the run reports `partial` with `safety_limit` and the next sync
+continues. Sync holds people waiting for inferred-fact review or a conflict in
+any book, people who might match the same card, groups, and ambiguous
+mappings. `msgvault sync-carddav` prints how many it published or adopted and
+how many it held. Run history keeps only the status and error code.
+
+Unpublishing someone, or accepting a remote deletion in a conflict, keeps them
+off that book until you publish them again, even under `manual`. Removals made
+before this version left no record, so `all` can bring those people back. A
+remote deletion without a conflict is recreated on sync.
+
+Returning to `manual` stops new publications. Existing ones keep syncing until
+you run `msgvault person unpublish <person-id>`. Moving the target resets the
+old book to `manual`. Web settings show only the three roles. Use
+`msgvault carddav books` to see the policy.
 
 ## Connect cards to archived identities
 
@@ -461,7 +494,7 @@ This command saves the person locally first, then follows the same publication
 path as `person publish`. If publication fails, the local person stays saved
 and the command reports their ID. Retry with
 `msgvault person publish <person-id>`, or use the preview and approval steps
-below when review is required. Omitting `--publish` keeps creation local. See
+below when review is required. Omitting `--publish` skips immediate publication. The `all` policy still applies on sync. See
 [Create a person](people.md#create-a-person) for contact types, duplicate
 refusal, and the API and MCP contracts.
 
@@ -643,5 +676,9 @@ follows:
 Typed local profile names remain protected.
 
 You cannot merge a saved person who has an active CardDAV publication with
-another profile. Remove the publication and settle pending work first, then
-follow the [profile merge workflow](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+another profile. Unpublish both people and settle pending work before the
+[merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
+The survivor inherits both people's opt-outs. Even under `all`, the survivor
+of a merge of previously published people stays opted out until you run
+`msgvault person publish <id>`. Splitting a merge keeps
+those opt-outs on both profiles. Publish each person you want back in the book.

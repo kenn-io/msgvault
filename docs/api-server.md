@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -233,7 +233,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.129.0**.
+
+Schema 5.129.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}`, adds
+`expected.write_target_publish_policy` to that request, and adds
+`auto_published` and `publication_held` to sync responses. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
