@@ -48,6 +48,40 @@ func TestProjectorRunOnceDrainsQueueAndBuildsContactState(t *testing.T) {
 	assert.False(state.Stale)
 }
 
+func TestProjectorCommitsStaleContactsBeforeYield(t *testing.T) {
+	ctx := t.Context()
+	f, _, first := projectorFixture(t, time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC), false)
+	participant := f.EnsureParticipant("second@example.com", "Second", "example.com")
+	second, _, err := f.Store.CreatePersonFromParticipant(participant)
+	require.NoError(t, err)
+	initial, err := NewProjector(f.Store, Options{})
+	require.NoError(t, err)
+	_, err = initial.RunOnce(ctx)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(ctx, f.Store.Rebind(`INSERT INTO person_contact_state(person_id) VALUES (?)`), second.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.MarkAllContactStateDirtyContext(ctx))
+	stale, err := f.Store.StaleContactStatePersonsContext(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, []int64{first, second.ID}, stale)
+
+	limited, err := NewProjector(f.Store, Options{MaxBatches: 1})
+	require.NoError(t, err)
+	ctx = jobctx.WithProgress(ctx)
+	result, err := limited.RunOnce(ctx)
+	require.ErrorIs(t, err, ErrWorkRemaining)
+	assert.True(t, jobctx.HasProgress(ctx))
+	assert.Equal(t, 1, result.PersonsRecomputed)
+	stale, err = f.Store.StaleContactStatePersonsContext(ctx, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{second.ID}, stale)
+	_, err = limited.RunOnce(ctx)
+	require.NoError(t, err)
+	stale, err = f.Store.StaleContactStatePersonsContext(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, stale)
+}
+
 func TestProjectorSkipsUnsentMessagesForContactState(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

@@ -1725,15 +1725,24 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 				return result, err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`UPDATE person_contact_state SET dirty_at=COALESCE(dirty_at,%s) WHERE dirty_at IS NULL`, s.dialect.Now())); err != nil {
+		// Only direct evidence in a changed room can change contact state.
+		// Follow the message's current room, as the Directory does, even if
+		// the activity projector has not caught up with a move. CROSS JOIN
+		// keeps SQLite looking up links by message instead of scanning them.
+		const affectedContacts = `person_id IN (
+			SELECT aep.person_id FROM messages m CROSS JOIN activity_event_persons aep
+			WHERE m.conversation_id IN (%s) AND aep.message_id=m.id AND aep.evidence='direct'
+		)`
+		rooms := result.ChangedConversationIDs
+		if err := execInChunksContext(ctx, tx, rooms, nil, `UPDATE person_contact_state
+			SET dirty_at=`+s.dialect.Now()+` WHERE dirty_at IS NULL AND `+affectedContacts); err != nil {
 			return result, err
 		}
-		// Rows that were already dirty are not rewritten, so their update
-		// trigger does not queue a Directory refresh. Queue it directly: the
-		// Directory's eligible-contact fallback must see every demotion.
+		// Already-dirty rows fire no update trigger. A second demotion still
+		// needs to refresh their Directory contact before the projector runs.
 		if s.withoutSyncScope().directoryProjectionReady {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO directory_projection_dirty(person_id)
-				SELECT person_id FROM person_contact_state WHERE dirty_at IS NOT NULL
+			if err := execInChunksContext(ctx, tx, rooms, nil, `INSERT INTO directory_projection_dirty(person_id)
+				SELECT person_id FROM person_contact_state WHERE `+affectedContacts+`
 				ON CONFLICT(person_id) DO NOTHING`); err != nil {
 				return result, err
 			}

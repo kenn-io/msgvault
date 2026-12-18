@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-11"
+last_edited: "2026-12-18"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -515,6 +515,12 @@ next step. The values it picks are listed in
 msgvault stores attachments in `{data_dir}/attachments/` and OAuth tokens in
 `{data_dir}/tokens/`. You cannot configure those two subdirectories
 independently.
+
+SQLite writers, including CLI sync subprocesses, normally wait up to 30 seconds
+for a busy database lock. To allow up to two minutes per lock attempt, use
+`database_url = "file:/path/to/msgvault.db?_busy_timeout=120000"` with the
+absolute path to your existing archive. The value is in milliseconds. A longer
+wait can delay a sync when another writer holds the lock.
 
 Setting `loose_attachments = true` stops msgvault from creating new pack files,
 but it does not convert existing packs. To turn existing packs into loose files,
