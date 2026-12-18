@@ -825,9 +825,10 @@ func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 		SourceUntil: p.SourceUntil, AllowSensitive: p.AllowSensitive,
 		ExecutionBoundary: p.ExecutionBoundary, RequestTimeout: time.Second,
 	}
-	if p.Credential == CredentialEnv {
+	switch p.Credential {
+	case CredentialEnv:
 		provider.CredentialEnv = p.CredentialRef
-	} else if p.Credential == CredentialFile {
+	case CredentialFile:
 		provider.CredentialFile = p.CredentialRef
 	}
 	return provider

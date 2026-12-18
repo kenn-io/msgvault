@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -749,10 +750,10 @@ func TestPeopleInferenceSharedProviderEnvironmentCredential(t *testing.T) {
 func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "key")
 	require.NoError(t, err)
-	require.NoError(t, file.Chmod(0o600))
 	_, err = file.WriteString("synthetic-token\n")
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
+	require.NoError(t, fileutil.SecureChmod(file.Name(), 0o600))
 	var calls atomic.Int32
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
