@@ -438,7 +438,7 @@ func (s *Server) handleCreatePeopleInferencePreset(w http.ResponseWriter, r *htt
 			writeError(w, http.StatusConflict, "shared_provider_changed", "Shared provider changed; reload settings")
 			return
 		}
-		provider, err = shared.ProviderConfig()
+		provider.PresetID = "shared"
 	} else {
 		provider, err = peoplesweep.PresetProviderConfig(request.PresetID, request.Model)
 	}
@@ -1082,7 +1082,7 @@ func peopleInferenceSettingsResponse(configured, running peoplesweep.Config) Peo
 	for _, name := range names {
 		provider := configured.Providers[name]
 		entry := PeopleInferenceProfileSetting{
-			Shared: configured.Shared.Available() && configured.Shared.Matches(provider),
+			Shared: provider.PresetID == "shared",
 			Name:   name, Selected: name == configured.Provider.Name,
 			PresetID: provider.PresetID,
 			Protocol: string(provider.Protocol),

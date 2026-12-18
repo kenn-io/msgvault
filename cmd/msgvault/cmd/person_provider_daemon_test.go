@@ -535,3 +535,71 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	require.Error(err)
 	assert.Equal(int64(1), calls.Load(), "removal must prevent further provider requests")
 }
+
+func TestSharedProviderRunningConsentTracksSupplier(t *testing.T) {
+	t.Setenv("SHARED_TEST_KEY", "synthetic")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	contents := fmt.Sprintf(`[people.sweep]
+enabled = true
+provider = "shared"
+[people.sweep.shared]
+version = 1
+label = "Local app"
+endpoint = %q
+model = "model"
+generation = "one"
+credential_env = "SHARED_TEST_KEY"
+[people.sweep.providers.shared]
+preset_id = "shared"
+retention_posture = "operator-confirmed"
+training_posture = "operator-confirmed"
+allowed_sources = ["conversation_text"]
+source_since = "2025-01-01"
+`, server.URL+"/v1")
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(contents), 0o600))
+	cfg, err := config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
+	require.NoError(t, err)
+	profile, err := cfg.People.Sweep.Profile()
+	require.NoError(t, err)
+	st := testutil.NewSQLiteTestStore(t)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model}))
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "test")
+	require.NoError(t, err)
+	runner, err := newProductionStructuredRunner(cfg, st)
+	require.NoError(t, err)
+	request := peoplesweep.StructuredRequest{ProgramID: "test", ProgramVersion: "1", InputText: "synthetic", SchemaName: "test", Sources: []peoplesweep.SourceDescriptor{{Class: peoplesweep.SourceConversationText, ObservedOn: "2025-06-01"}}, JSONSchema: []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`), MaxOutputTokens: 16}
+	_, err = runner.RunStructured(t.Context(), request)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, calls.Load())
+	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(strings.Replace(contents, `generation = "one"`, `generation = "two"`, 1)), 0o600))
+	_, err = runner.RunStructured(t.Context(), request)
+	require.ErrorContains(t, err, "provider configuration changed")
+	assert.EqualValues(t, 1, calls.Load())
+	current, err := config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
+	require.NoError(t, err)
+	restarted, err := newProductionStructuredRunner(current, st)
+	require.NoError(t, err)
+	_, err = restarted.RunStructured(t.Context(), request)
+	require.Error(t, err)
+	assert.EqualValues(t, 1, calls.Load())
+	newProfile, err := current.People.Sweep.Profile()
+	require.NoError(t, err)
+	_, err = st.EnsurePersonInferenceProfile(t.Context(), newProfile)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{ProfileFingerprint: newProfile.Fingerprint, CheckedAt: time.Now(), DriverVersion: newProfile.DriverVersion, OutputMode: newProfile.OutputMode, ModelVersion: newProfile.Model}))
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), newProfile.Fingerprint, "test")
+	require.NoError(t, err)
+	_, err = restarted.RunStructured(t.Context(), request)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, calls.Load())
+}

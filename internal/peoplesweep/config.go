@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 const (
@@ -99,13 +100,12 @@ func (s *ProviderSelection) MarshalTOML() ([]byte, error) {
 //
 //nolint:recvcheck // ApplyDefaults mutates while validation and profile construction do not.
 type Config struct {
-	Shared               *SharedProvider `toml:"shared"`
-	Enabled              bool            `toml:"enabled"`
-	Schedule             string          `toml:"schedule"`
-	WorkBatchSize        int             `toml:"work_batch_size"`
-	ChangeBatchSize      int             `toml:"change_batch_size"`
-	HistoricalMessageCap int             `toml:"historical_message_cap"`
-	ContextPerTarget     int             `toml:"context_per_target"`
+	Enabled              bool   `toml:"enabled"`
+	Schedule             string `toml:"schedule"`
+	WorkBatchSize        int    `toml:"work_batch_size"`
+	ChangeBatchSize      int    `toml:"change_batch_size"`
+	HistoricalMessageCap int    `toml:"historical_message_cap"`
+	ContextPerTarget     int    `toml:"context_per_target"`
 	// ExtractionMaxOutputTokens caps the output of one extraction request.
 	// Reasoning models spend part of it on thinking before they answer.
 	ExtractionMaxOutputTokens int                       `toml:"extraction_max_output_tokens"`
@@ -119,47 +119,44 @@ type Config struct {
 	Brief                     BriefConfig               `toml:"brief"`
 	Provider                  ProviderSelection         `toml:"provider"`
 	Providers                 map[string]ProviderConfig `toml:"providers"`
+	Shared                    *SharedProvider           `toml:"shared"`
 }
 
-// SharedProvider describes a local provider supplied by another application.
+// SharedProvider describes a provider supplied by another local app.
 type SharedProvider struct {
+	Version       int    `toml:"version"`
 	Label         string `toml:"label"`
 	Endpoint      string `toml:"endpoint"`
 	Model         string `toml:"model"`
+	Generation    string `toml:"generation"`
 	CredentialEnv string `toml:"credential_env"`
 }
 
-func (s *SharedProvider) ProviderConfig() (ProviderConfig, error) {
-	if s == nil || strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" || !environmentNamePattern.MatchString(s.CredentialEnv) {
-		return ProviderConfig{}, errors.New("invalid shared provider")
+func (s *SharedProvider) Validate() error {
+	if s.Version != 1 {
+		return errors.New("unsupported shared people provider version")
 	}
 	_, loopback, err := validateEndpoint(s.Endpoint)
-	if err != nil || !loopback {
-		return ProviderConfig{}, errors.New("shared provider endpoint must be loopback")
-	}
-	p, err := PresetProviderConfig("openai", s.Model)
 	if err != nil {
-		return ProviderConfig{}, err
+		return err
 	}
-	p.PresetID, p.Endpoint, p.Credential, p.CredentialEnv = "", s.Endpoint, CredentialEnv, s.CredentialEnv
-	return p, nil
+	if !loopback {
+		return errors.New("shared people provider endpoint must be loopback")
+	}
+	if strings.TrimSpace(s.Model) == "" || strings.TrimSpace(s.Generation) == "" || strings.TrimSpace(s.CredentialEnv) == "" {
+		return errors.New("shared people provider model, generation, and credential_env are required")
+	}
+	if !environmentNamePattern.MatchString(s.CredentialEnv) {
+		return errors.New("invalid shared people provider credential_env")
+	}
+	if strings.TrimSpace(s.Label) == "" || len(s.Label) > 100 || strings.IndexFunc(s.Label, unicode.IsControl) >= 0 {
+		return errors.New("shared people provider label must be short plain text")
+	}
+	return nil
 }
 
 func (s *SharedProvider) Available() bool {
-	_, err := s.ProviderConfig()
-	return err == nil && os.Getenv(s.CredentialEnv) != ""
-}
-
-func (s *SharedProvider) Matches(p ProviderConfig) bool {
-	if s == nil {
-		return false
-	}
-	a, _, err := validateEndpoint(s.Endpoint)
-	if err != nil {
-		return false
-	}
-	b, _, err := validateEndpoint(p.Endpoint)
-	return err == nil && canonicalEndpoint(a) == canonicalEndpoint(b) && strings.TrimSpace(s.Model) == strings.TrimSpace(p.Model) && s.CredentialEnv == p.CredentialEnv && p.Credential == CredentialEnv
+	return s != nil && s.Validate() == nil && os.Getenv(s.CredentialEnv) != ""
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the
@@ -215,6 +212,7 @@ type ProviderConfig struct {
 	ReasoningEffort     string           `toml:"reasoning_effort,omitempty"`
 	ReasoningMode       string           `toml:"reasoning_mode,omitempty"`
 	DriverVersion       string           `toml:"-"`
+	Generation          string           `toml:"-"`
 	RetentionPosture    string           `toml:"retention_posture"`
 	TrainingPosture     string           `toml:"training_posture"`
 	AllowedSources      []SourceClass    `toml:"allowed_sources"`
@@ -235,6 +233,12 @@ func ProviderTOMLValues(provider ProviderConfig) map[string]any {
 		field := typeOfProvider.Field(index)
 		tag := field.Tag.Get("toml")
 		name, options, _ := strings.Cut(tag, ",")
+		if provider.PresetID == "shared" {
+			switch name {
+			case "protocol", "endpoint", "model", "auth", "credential", "credential_env", "output_mode", "token_limit_parameter":
+				continue
+			}
+		}
 		if name == "" || name == "-" || (options == "omitempty" && value.Field(index).IsZero()) {
 			continue
 		}
@@ -259,6 +263,7 @@ func ProviderTOMLValues(provider ProviderConfig) map[string]any {
 type ProviderProfile struct {
 	Fingerprint           string           `json:"fingerprint"`
 	PresetID              string           `json:"preset_id,omitempty"`
+	ProviderGeneration    string           `json:"provider_generation,omitempty"`
 	Protocol              Protocol         `json:"protocol"`
 	Endpoint              string           `json:"endpoint"`
 	Model                 string           `json:"model"`
@@ -285,6 +290,12 @@ type ProviderProfile struct {
 
 // ApplyDefaults fills operational defaults without enabling inference.
 func (c *Config) ApplyDefaults() {
+	if c.Shared != nil {
+		if err := c.Shared.Validate(); err != nil {
+			slog.Warn("shared people provider unavailable", "error", err)
+			c.Shared = nil
+		}
+	}
 	setDefaultString(&c.Schedule, "15 2 * * *")
 	setDefaultInt(&c.WorkBatchSize, 25)
 	setDefaultInt(&c.ChangeBatchSize, 256)
@@ -323,6 +334,22 @@ func (c *Config) ApplyDefaults() {
 		c.Providers = map[string]ProviderConfig{"default": defaultProviderConfig()}
 	}
 	for name, provider := range c.Providers {
+		if provider.PresetID == "shared" {
+			if c.Shared != nil {
+				provider.Protocol = ProtocolOpenAIChat
+				provider.Endpoint = c.Shared.Endpoint
+				provider.Model = c.Shared.Model
+				provider.Generation = c.Shared.Generation
+				provider.Auth = AuthBearer
+				provider.Credential = CredentialEnv
+				provider.CredentialEnv = c.Shared.CredentialEnv
+				provider.OutputMode = OutputModeNativeJSONSchema
+				provider.TokenLimitParameter = "max_completion_tokens"
+			} else if c.Provider.Name == name && c.Enabled {
+				slog.Warn("people sweep disabled because the shared provider is unavailable", "provider", name)
+				c.Enabled = false
+			}
+		}
 		applyProviderDefaults(&provider)
 		hadSources := len(provider.AllowedSources) > 0
 		provider.AllowedSources = slices.DeleteFunc(slices.Clone(provider.AllowedSources), func(source SourceClass) bool {
@@ -385,6 +412,16 @@ func validateProviderPreset(provider ProviderConfig) error {
 	if provider.PresetID == "" {
 		return nil
 	}
+	if provider.PresetID == "shared" {
+		_, loopback, err := validateEndpoint(provider.Endpoint)
+		if err != nil {
+			return err
+		}
+		if !loopback || provider.Protocol != ProtocolOpenAIChat || provider.Auth != AuthBearer || provider.Credential != CredentialEnv || strings.TrimSpace(provider.Generation) == "" {
+			return errors.New("shared people provider requires a loopback endpoint and bearer environment credential")
+		}
+		return nil
+	}
 	endpoint, ok := presetEndpoint(provider.PresetID)
 	if !ok {
 		return fmt.Errorf("unsupported people provider preset %q", provider.PresetID)
@@ -443,6 +480,12 @@ func (c Config) ActiveProviderConfig() (string, ProviderConfig, error) {
 // selection is required only once the sweep is enabled, so profiles can be
 // published before one is chosen.
 func (c Config) Validate() error {
+	if c.Shared != nil {
+		if err := c.Shared.Validate(); err != nil {
+			return err
+		}
+	}
+
 	if c.Provider.Name != "" {
 		if err := ValidateProviderProfileName(c.Provider.Name); err != nil {
 			return err
@@ -462,6 +505,12 @@ func (c Config) Validate() error {
 	_, provider, err := c.ActiveProviderConfig()
 	if err != nil {
 		return err
+	}
+	if provider.PresetID == "shared" && c.Shared == nil {
+		if c.Enabled {
+			return errors.New("shared people provider is unavailable")
+		}
+		return nil
 	}
 	if provider.RequestTimeout <= 0 {
 		return fmt.Errorf("invalid [people.sweep.provider] request_timeout %s: must be positive", provider.RequestTimeout)
@@ -678,7 +727,7 @@ func (c Config) Profile() (ProviderProfile, error) {
 	sources := slices.Clone(provider.AllowedSources)
 	slices.Sort(sources)
 	profile := ProviderProfile{
-		PresetID: provider.PresetID,
+		PresetID: provider.PresetID, ProviderGeneration: provider.Generation,
 		Protocol: provider.Protocol, Model: strings.TrimSpace(provider.Model),
 		Auth: provider.Auth, Credential: provider.Credential, CredentialRef: credentialRef,
 		OutputMode: provider.OutputMode, TokenLimitParameter: provider.TokenLimitParameter,
@@ -796,13 +845,16 @@ func CanonicalProviderProfile(p ProviderProfile) (ProviderProfile, error) {
 		Enabled: true, Provider: ProviderSelection{Name: name},
 		Providers: map[string]ProviderConfig{name: provider},
 	}
+	if p.PresetID == "shared" {
+		config.Shared = &SharedProvider{Version: 1, Label: "shared", Endpoint: p.Endpoint, Model: p.Model, Generation: p.ProviderGeneration, CredentialEnv: p.CredentialRef}
+	}
 	config.ApplyDefaults()
 	return config.Profile()
 }
 
 func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 	provider := ProviderConfig{
-		PresetID: p.PresetID,
+		PresetID: p.PresetID, Generation: p.ProviderGeneration,
 		Protocol: p.Protocol, Endpoint: p.Endpoint, Model: p.Model, Auth: p.Auth,
 		Credential: p.Credential, OutputMode: p.OutputMode,
 		TokenLimitParameter: p.TokenLimitParameter, ReasoningEffort: p.ReasoningEffort,

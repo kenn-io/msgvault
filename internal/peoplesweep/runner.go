@@ -57,10 +57,16 @@ type CredentialLookup func(string) (string, bool)
 // Runner enforces request, exact-consent, source, credential, and output-schema
 // policy around one protocol-selected structured driver.
 type Runner struct {
-	config    Config
-	authority ProviderAuthority
-	driver    StructuredDriver
-	resolver  CredentialResolver
+	config         Config
+	authority      ProviderAuthority
+	driver         StructuredDriver
+	resolver       CredentialResolver
+	currentProfile func() (ProviderProfile, error)
+}
+
+// SetCurrentProfile checks a shared provider's current configuration before sending.
+func (r *Runner) SetCurrentProfile(current func() (ProviderProfile, error)) {
+	r.currentProfile = current
 }
 
 type runnerExecutionSession struct {
@@ -569,6 +575,12 @@ func (r *Runner) validatePrepared(
 }
 
 func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint string) error {
+	if r.currentProfile != nil {
+		current, err := r.currentProfile()
+		if err != nil || current.Fingerprint != fingerprint {
+			return errors.New("people inference provider configuration changed; restart and recheck consent")
+		}
+	}
 	verified, err := r.authority.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
 	if err != nil {
 		return fmt.Errorf("check exact people inference provider verification: %w", err)
