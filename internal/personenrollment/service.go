@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -115,19 +114,15 @@ func storedKeyFingerprints(ctx context.Context, st ProfileRevocationStore, name 
 	return fingerprints, nil
 }
 
-func withdrawnSharedFingerprints(ctx context.Context, st ProfileRevocationStore, provider peoplesweep.ProviderConfig) ([]string, error) {
+func withdrawnSharedFingerprints(ctx context.Context, st ProfileRevocationStore) ([]string, error) {
 	profiles, err := st.ListPersonInferenceProfiles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list people provider policies: %w", err)
 	}
-	sources := slices.Clone(provider.AllowedSources)
-	slices.Sort(sources)
+	// Stored policies have no profile owner, so old settings and siblings cannot be distinguished.
 	var fingerprints []string
 	for _, profile := range profiles {
-		if profile.PresetID == "shared" && slices.Equal(profile.AllowedSources, sources) &&
-			profile.SourceSince == provider.SourceSince && profile.SourceUntil == provider.SourceUntil &&
-			profile.RetentionPosture == strings.TrimSpace(provider.RetentionPosture) &&
-			profile.TrainingPosture == strings.TrimSpace(provider.TrainingPosture) && profile.AllowSensitive == provider.AllowSensitive {
+		if profile.PresetID == "shared" {
 			fingerprints = append(fingerprints, profile.Fingerprint)
 		}
 	}
@@ -353,7 +348,7 @@ func (s *Service) RemoveProfile(
 		if !ok {
 			return Selection{}, errors.New("people provider policy store is unavailable")
 		}
-		fingerprints, err = withdrawnSharedFingerprints(ctx, profiles, provider)
+		fingerprints, err = withdrawnSharedFingerprints(ctx, profiles)
 		if err != nil {
 			return Selection{}, err
 		}

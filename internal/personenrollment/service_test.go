@@ -252,12 +252,20 @@ func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
 	created, err := service.CreateProfile(supplied.ETag, "partner", shared)
 	require.NoError(err)
 	fingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "partner")
+	edited, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, []config.TableEdit{{
+		Path: []string{"people", "sweep", "providers", "partner"}, Values: map[string]any{"source_since": "2026-01-01"},
+	}})
+	require.NoError(err)
+	editedFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "partner")
 	other := shared
 	other.SourceSince = "2024-01-01"
-	sibling, err := service.CreateProfile(created.ETag, "other", other)
+	sibling, err := service.CreateProfile(edited.ETag, "other", other)
 	require.NoError(err)
 	otherFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "other")
-	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), sibling.ETag, []config.TableEdit{{
+	control, err := service.CreateProfile(sibling.ETag, "control", leftoverKeyTestProvider(t))
+	require.NoError(err)
+	controlFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "control")
+	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), control.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep", "shared"}, Remove: true,
 	}})
 	require.NoError(err)
@@ -273,9 +281,14 @@ func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
 	checked, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), fingerprint)
 	require.NoError(err)
 	require.False(checked)
-	active, err = st.HasActivePersonInferenceConsent(t.Context(), otherFingerprint)
-	require.NoError(err)
-	require.True(active)
+	for _, fingerprint := range []string{editedFingerprint, otherFingerprint, controlFingerprint} {
+		active, err = st.HasActivePersonInferenceConsent(t.Context(), fingerprint)
+		require.NoError(err)
+		require.Equal(fingerprint == controlFingerprint, active)
+		checked, err = st.HasSuccessfulPersonInferenceCheck(t.Context(), fingerprint)
+		require.NoError(err)
+		require.Equal(fingerprint == controlFingerprint, checked)
+	}
 	republished, err := config.EditConfigTables(configured.ConfigFilePath(), removed.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep", "shared"},
 		Values: map[string]any{
