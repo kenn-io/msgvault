@@ -179,18 +179,18 @@ describe('PeopleInferenceSettings', () => {
     await expect(writes[0]!.json()).resolves.toEqual({ ...preset, preset_id: 'shared', model: 'shared-model' });
   });
 
-  it('names the supplying app on the profile card and in the consent step', async () => {
-    const { client } = fixture({ ...status, shared_label: 'Partner', shared_model: 'model-one',
+  it('shows the saved destination when the shared offer has changed', async () => {
+    const { client } = fixture({ ...status, shared_label: 'New partner', shared_model: 'model-two',
       profiles: [{ ...profile, preset_id: 'shared', credential_source: 'none',
         endpoint: 'http://127.0.0.1:8080/v1' }] });
     const controller = new PeopleInferenceController(client);
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText('Provider set in Partner');
+    await screen.findByText('http://127.0.0.1:8080/v1');
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
-    await screen.findByText('Provider: the provider set in Partner');
-    expect(screen.queryByText(/127\.0\.0\.1/)).toBeNull();
+    await screen.findByText('Provider endpoint: http://127.0.0.1:8080/v1');
+    expect(screen.queryByText('Provider: the provider set in New partner')).toBeNull();
     await fireEvent.click(screen.getByLabelText('I confirm this exact disclosure'));
     await fireEvent.click(screen.getByRole('button', { name: 'Grant consent' }));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Select and enable' }) as HTMLButtonElement).disabled).toBe(false));
