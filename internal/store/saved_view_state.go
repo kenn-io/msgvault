@@ -123,8 +123,9 @@ func validateSavedViewState(state SavedViewStateEnvelope) error {
 		return fmt.Errorf("presentation %q is not supported", state.Presentation)
 	}
 	for i, sort := range state.Sort {
-		if sort.Field != explorecatalog.EntrySortField || sort.Direction != explorecatalog.EntrySortDirection {
-			return fmt.Errorf("sort[%d] must be %s %s", i, explorecatalog.EntrySortField, explorecatalog.EntrySortDirection)
+		if !explorecatalog.IsEntrySort(sort.Field, sort.Direction) {
+			return fmt.Errorf("sort[%d] must be %s %s", i, explorecatalog.EntrySortField,
+				strings.Join(explorecatalog.EntrySortDirections(), " or "))
 		}
 	}
 	for i, column := range state.Columns {

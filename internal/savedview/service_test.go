@@ -75,9 +75,9 @@ func TestExecutableStateRejectsWhatTheStoreWouldNotPersist(t *testing.T) {
 			// reach Explore, so the store's own validator runs on read too.
 			name: "definition outside the store vocabulary",
 			view: store.SavedView{ID: 3, SchemaVersion: 1, CanonicalState: json.RawMessage(
-				`{"sort":[{"field":"occurred_at","direction":"asc"}]}`)},
+				`{"sort":[{"field":"size","direction":"asc"}]}`)},
 			wantErr: store.ErrSavedViewInvalidState,
-			message: "saved view 3: invalid saved view canonical state: sort[0] must be occurred_at desc",
+			message: "saved view 3: invalid saved view canonical state: sort[0] must be occurred_at desc or asc",
 		},
 	}
 	for _, tc := range cases {

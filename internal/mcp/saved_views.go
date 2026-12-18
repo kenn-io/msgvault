@@ -377,7 +377,7 @@ func savedViewStateInputSchema() *jsonschema.Schema {
 		"presentation": stringSchema("Presentation", explorecatalog.Presentations()...),
 		"sort": arraySchema(closedObject(map[string]*jsonschema.Schema{
 			"field":     stringSchema("Sort field", explorecatalog.EntrySortField),
-			"direction": stringSchema("Sort direction", explorecatalog.EntrySortDirection),
+			"direction": stringSchema("Sort direction", explorecatalog.EntrySortDirections()...),
 		}, "field", "direction")),
 		"columns":          arraySchema(stringSchema("Visible column", store.SavedViewColumns...)),
 		"inspector_pinned": booleanSchema("Optional inspector pin metadata; the current Web UI keeps the inspector pinned and ignores this field"),

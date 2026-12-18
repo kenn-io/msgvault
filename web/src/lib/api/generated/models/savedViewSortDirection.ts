@@ -7,4 +7,5 @@ export type SavedViewSortDirection =
 
 export const SavedViewSortDirection = {
   desc: "desc",
+  asc: "asc",
 } as const;

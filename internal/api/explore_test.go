@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -69,6 +70,59 @@ func TestExploreCursorAcceptsCanonicalFilterValueOrdering(t *testing.T) {
 	requirements.Len(secondPage.Rows, 1)
 	assertions.Equal("Older", secondPage.Rows[0].Title)
 	assertions.Equal(page.CacheRevision, secondPage.CacheRevision)
+}
+
+func TestExploreOldestFirstPagesAndBindsCursorToDirection(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	readAll := func(sort string) []query.EntryRow {
+		var rows []query.EntryRow
+		cursor := ""
+		for {
+			response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1,"sort":`+sort+`,"cursor":"`+cursor+`"}`)
+			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+			var page ExploreHTTPResponse
+			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &page))
+			rows = append(rows, page.Rows...)
+			if page.NextCursor == "" {
+				return rows
+			}
+			cursor = page.NextCursor
+		}
+	}
+	newest := readAll(`[{"field":"occurred_at","direction":"desc"}]`)
+	oldest := readAll(`[{"field":"occurred_at","direction":"asc"}]`)
+	requirements.Greater(len(oldest), 1)
+	requirements.Len(oldest, len(newest))
+	assertions.True(slices.IsSortedFunc(oldest, func(a, b query.EntryRow) int {
+		return a.OccurredAt.Compare(b.OccurredAt)
+	}), "oldest-first pages walk forward in time")
+	assertions.Equal(newest[len(newest)-1].Key, oldest[0].Key)
+
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	requirements.Equal(http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	requirements.NoError(json.Unmarshal(first.Body.Bytes(), &page))
+	requirements.NotEmpty(page.NextCursor)
+	flipped := postExploreJSON(t, srv, "/api/v1/explore",
+		`{"limit":1,"sort":[{"field":"occurred_at","direction":"asc"}],"cursor":"`+page.NextCursor+`"}`)
+	assertions.Equal(http.StatusBadRequest, flipped.Code, flipped.Body.String())
+	assertions.Contains(flipped.Body.String(), "invalid_cursor", "a newest-first cursor cannot continue an oldest-first listing")
+}
+
+func TestExploreRejectsOldestFirstRelevanceSearch(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	for _, mode := range []string{"semantic", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			response := postExploreJSON(t, srv, "/api/v1/explore",
+				`{"query":"invoice","search_mode":"`+mode+`","sort":[{"field":"occurred_at","direction":"asc"}]}`)
+			assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), "invalid_sort")
+		})
+	}
 }
 
 func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {

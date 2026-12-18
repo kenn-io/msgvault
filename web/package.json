@@ -13,6 +13,7 @@
     "generate": "bun scripts/generate-api-client.mjs",
     "test": "vitest run",
     "test:browser": "playwright test --project=browser --project=virtualizer",
+    "bench:messages": "MSGVAULT_BENCH_MESSAGES=1 playwright test --project=virtualizer --no-deps --grep @messages-scale",
     "test:e2e": "playwright test --project=e2e"
   },
   "dependencies": {
