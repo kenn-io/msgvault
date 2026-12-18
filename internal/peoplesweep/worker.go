@@ -1480,7 +1480,7 @@ func classifyPersonSweepFailure(err error) (FailureClass, time.Duration) {
 	var provider *ProviderError
 	var invalid invalidOutputError
 	switch {
-	case errors.Is(err, ErrPersonSweepConsentRevoked):
+	case errors.Is(err, ErrPersonSweepConsentRevoked), errors.Is(err, ErrSharedOfferUnavailable):
 		return FailurePolicy, 0
 	case errors.Is(err, ErrBudgetExceeded), errors.Is(err, ErrBudgetOverflow):
 		return FailureBudget, 0

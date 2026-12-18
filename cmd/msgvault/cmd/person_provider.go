@@ -197,6 +197,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			deps.setup.codexAuthHome = ""
 			if currentCfg != nil {
 				deps.setup.codexAuthHome = filepath.Join(currentCfg.TokensDir(), "people-codex")
+				deps.setup.sharedOffer = config.SharedOfferReader(currentCfg.ConfigFilePath())
 			}
 			deps.config = func() peoplesweep.Config {
 				if currentCfg == nil {
@@ -294,6 +295,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 				st,
 				registry,
 				peoplesweep.NewCredentialResolver(credentialStore, os.LookupEnv),
+				peoplesweep.WithSharedOffer(setup.sharedOffer),
 			)
 		},
 		newCodexClient: func(config peoplesweep.Config, setup personProviderSetupDeps) (personProviderCodexClient, error) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -57,10 +58,11 @@ type CredentialLookup func(string) (string, bool)
 // Runner enforces request, exact-consent, source, credential, and output-schema
 // policy around one protocol-selected structured driver.
 type Runner struct {
-	config    Config
-	authority ProviderAuthority
-	driver    StructuredDriver
-	resolver  CredentialResolver
+	config      Config
+	authority   ProviderAuthority
+	driver      StructuredDriver
+	resolver    CredentialResolver
+	sharedOffer func() (*SharedProvider, error)
 }
 
 type runnerExecutionSession struct {
@@ -110,7 +112,7 @@ func NewRunner(
 	config Config,
 	authority ProviderAuthority,
 	registry *DriverRegistry,
-	resolver CredentialResolver,
+	resolver CredentialResolver, opts ...RunnerOption,
 ) (*Runner, error) {
 	if authority == nil {
 		return nil, errors.New("people inference runner requires provider authority")
@@ -135,9 +137,11 @@ func NewRunner(
 		providers[name] = provider
 	}
 	config.Providers = providers
-	return &Runner{
-		config: config, authority: authority, driver: driver, resolver: resolver,
-	}, nil
+	runner := &Runner{config: config, authority: authority, driver: driver, resolver: resolver}
+	for _, opt := range opts {
+		opt(runner)
+	}
+	return runner, nil
 }
 
 // RunStructured performs one normal text-only request. Normal requests must
@@ -611,6 +615,9 @@ func (r *Runner) generateAndValidateResolved(
 	credential Credential,
 	prepared PreparedStructuredRequest,
 ) (StructuredResponse, error) {
+	if err := r.requireSharedOffer(ctx, profile); err != nil {
+		return StructuredResponse{}, err
+	}
 	driverResponse, err := r.driver.GeneratePrepared(ctx, cloneProviderProfile(profile), credential,
 		clonePreparedStructuredRequest(prepared))
 	if err != nil {
@@ -827,3 +834,53 @@ func validateObservedOn(value string) error {
 }
 
 var _ StructuredRunner = (*Runner)(nil)
+
+// ErrSharedOfferUnavailable means the supplier's offer cannot be used.
+var ErrSharedOfferUnavailable = errors.New("the app no longer offers this provider")
+
+// RunnerOption configures a runner.
+type RunnerOption func(*Runner)
+
+// WithSharedOffer supplies the current offer before each request.
+func WithSharedOffer(read func() (*SharedProvider, error)) RunnerOption {
+	return func(r *Runner) { r.sharedOffer = read }
+}
+
+func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile) error {
+	if profile.PresetID != "shared" {
+		return nil
+	}
+	if r.sharedOffer == nil {
+		return ErrSharedOfferUnavailable
+	}
+	offer, err := r.sharedOffer()
+	if err != nil {
+		return ErrSharedOfferUnavailable
+	}
+	if offer.Available() {
+		config := r.config
+		config.Providers = maps.Clone(r.config.Providers)
+		provider := config.Providers[config.Provider.Name]
+		supplier := offer.ProviderConfig()
+		provider.SupplierLabel, provider.Endpoint, provider.Model = supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+		provider.Auth, provider.Credential = supplier.Auth, supplier.Credential
+		provider.CredentialEnv, provider.CredentialFile = supplier.CredentialEnv, supplier.CredentialFile
+		provider.AllowedSources = slices.Clone(provider.AllowedSources)
+		config.Providers[config.Provider.Name] = provider
+		candidate, err := config.Profile()
+		if err == nil && candidate.Fingerprint == profile.Fingerprint {
+			return nil
+		}
+	}
+	if authority, ok := r.authority.(interface {
+		RevokePersonInferenceConsent(context.Context, string, string) (bool, error)
+		InvalidatePersonInferenceCheck(context.Context, string) (bool, error)
+	}); ok {
+		cleanup, cancel := personSweepCleanupContext(ctx)
+		defer cancel()
+		_, revokeErr := authority.RevokePersonInferenceConsent(cleanup, profile.Fingerprint, "offer-withdrawn")
+		_, invalidateErr := authority.InvalidatePersonInferenceCheck(cleanup, profile.Fingerprint)
+		return errors.Join(ErrSharedOfferUnavailable, revokeErr, invalidateErr)
+	}
+	return ErrSharedOfferUnavailable
+}

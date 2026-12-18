@@ -123,5 +123,5 @@ func newProductionStructuredRunner(
 	credentials := peoplesweep.NewCredentialResolver(
 		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
 	)
-	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
+	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials, peoplesweep.WithSharedOffer(config.SharedOfferReader(cfg.ConfigFilePath())))
 }

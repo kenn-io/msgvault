@@ -741,7 +741,7 @@ func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *ht
 	}
 	credentials := peoplesweep.NewStoredCredentials(configured.TokensDir())
 	resolver := peoplesweep.NewCredentialResolver(credentials, os.LookupEnv)
-	runner, err := peoplesweep.NewRunner(selected, st, registry, resolver)
+	runner, err := peoplesweep.NewRunner(selected, st, registry, resolver, peoplesweep.WithSharedOffer(config.SharedOfferReader(s.cfg.ConfigFilePath())))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "provider_unavailable", "People inference provider is unavailable")
 		return
@@ -786,6 +786,10 @@ func (s *Server) runPeopleInferenceCheck(
 		}
 	}
 	response, err := check(r.Context())
+	if errors.Is(err, peoplesweep.ErrSharedOfferUnavailable) {
+		writeError(w, http.StatusConflict, "shared_provider_unavailable", "Shared provider is unavailable")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "provider_check_failed", "Synthetic provider check failed")
 		return
