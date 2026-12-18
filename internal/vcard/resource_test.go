@@ -957,6 +957,17 @@ func TestResourceMetadataUsesVersionedStableJSONAndRoundTrips(t *testing.T) {
 	assert.Equal(envelope.Residue, decoded.Residue)
 	assert.Equal(envelope.RenderMetadata, decoded.RenderMetadata)
 	assert.Equal(envelope.NextOccurrenceOrdinal, decoded.NextOccurrenceOrdinal)
+
+	// Older readers must refuse observed addresses instead of importing them
+	// as curated contacts when another property changes.
+	envelope.NativeMappings[0].Table = "participants"
+	envelope.NativeMappings[0].Field = "email_address"
+	data, err = MarshalResourceMetadata(envelope)
+	require.NoError(err)
+	assert.Contains(string(data), `"format_version":2`)
+	decoded, err = UnmarshalResourceMetadata(data)
+	require.NoError(err)
+	assert.Equal(envelope.NativeMappings, decoded.NativeMappings)
 }
 
 func TestResourceMetadataRejectsUnknownVersionAndStaleHighWater(t *testing.T) {
@@ -970,11 +981,11 @@ func TestResourceMetadataRejectsUnknownVersionAndStaleHighWater(t *testing.T) {
 
 	var document map[string]any
 	require.NoError(json.Unmarshal(data, &document))
-	document["format_version"] = 2
+	document["format_version"] = 3
 	unknownVersion, err := json.Marshal(document)
 	require.NoError(err)
 	_, err = UnmarshalResourceMetadata(unknownVersion)
-	require.ErrorContains(err, "unsupported vCard resource metadata format 2")
+	require.ErrorContains(err, "unsupported vCard resource metadata format 3")
 
 	envelope.NextOccurrenceOrdinal = 0
 	_, err = MarshalResourceMetadata(envelope)

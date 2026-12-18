@@ -1225,3 +1225,141 @@ func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite
 	assert.Equal(deletesBefore, fixture.deletes)
 	fixture.mu.Unlock()
 }
+
+func TestPublishPromotedPersonIncludesBoundContacts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+	email, err := st.EnsureParticipant("alex@example.com", "Alex Example", "example.com")
+	require.NoError(t, err)
+	phone, err := st.EnsurePhoneParticipantContext(ctx, "+12025550100", "Alex Example")
+	require.NoError(t, err)
+	_, err = st.LinkParticipants(email, phone)
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, email)
+	require.NoError(t, err)
+
+	initial, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(t, err)
+	preview, err := service.PreviewPublication(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Contains(t, preview.VCard, "EMAIL:alex@example.com\r\n")
+	assert.Contains(t, preview.VCard, "TEL:+12025550100\r\n")
+	require.NoError(t, service.PublishReviewedPerson(ctx, person.ID, preview.ApprovalToken))
+	assert.Equal(t, preview.VCard, string(fixture.body))
+	published, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, initial.Fingerprint, published.Fingerprint)
+	assert.Empty(t, published.Profile.ContactPoints)
+
+	// A later link cannot extend an already published card during reconciliation.
+	later, err := st.EnsureParticipant("later@example.com", "", "example.com")
+	require.NoError(t, err)
+	_, err = st.LinkParticipants(email, later)
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, later, nil)
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+	assert.NotContains(t, string(fixture.body), "later@example.com")
+
+	require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+	recreated := strings.ToLower(string(fixture.body))
+	assert.Equal(t, 1, strings.Count(recreated, "later@example.com"))
+	assert.Equal(t, 1, strings.Count(recreated, "+12025550100"))
+}
+
+func TestPublishedParticipantContactCanBeEditedRemotely(t *testing.T) {
+	const tel = "TEL:+12025550100\r\n"
+	for _, tc := range []struct {
+		name, replacement, savedValue string
+		conflict                      bool
+	}{
+		{name: "pull deletion"},
+		{name: "keep remote deletion", conflict: true},
+		{name: "reformatted phone", replacement: "TEL:+1 (202) 555-0100\r\n", savedValue: "+12025550100"},
+		{name: "unrelated edit", replacement: tel + "EMAIL:remote@example.com\r\n", savedValue: "remote@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+			id, err := st.EnsurePhoneParticipantContext(ctx, "+12025550100", "Alex Example")
+			require.NoError(t, err)
+			person, _, err := st.CreatePersonFromParticipantContext(ctx, id)
+			require.NoError(t, err)
+			require.NoError(t, service.PublishPerson(ctx, person.ID))
+			edited := bytes.Replace(fixture.body, []byte(tel), []byte(tc.replacement), 1)
+			require.NotEqual(t, fixture.body, edited)
+			fixture.setRemote(edited, `"remote-2"`)
+			if tc.conflict {
+				addProjectedEmail(t, st, person.ID)
+			}
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(t, err)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(t, err)
+			if tc.conflict {
+				require.Len(t, conflicts, 1)
+				require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+			} else {
+				require.Empty(t, conflicts)
+			}
+			preview, err := service.PreviewPublication(ctx, person.ID)
+			require.NoError(t, err)
+			if tc.replacement == "" {
+				assert.NotContains(t, preview.VCard, "TEL:")
+			} else {
+				assert.Equal(t, 1, strings.Count(preview.VCard, "TEL:"))
+				points, err := st.ListPersonContactPointsContext(ctx, person.ID, true)
+				require.NoError(t, err)
+				require.Len(t, points, 1)
+				assert.Equal(t, tc.savedValue, points[0].NormalizedValue)
+			}
+			saved, err := st.GetPersonContext(ctx, person.ID)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{id}, saved.ParticipantIDs)
+		})
+	}
+}
+
+func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		uri  *string
+		want string
+	}{
+		{name: "matching address", want: "EMAIL;TYPE=work:Alex@example.test"},
+		{name: "different exported address", uri: new("mailto:other@example.test"), want: "EMAIL;TYPE=work:mailto:other@example.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			fixture := &mutationFixture{reportCurrent: true}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+			id, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
+			require.NoError(t, err)
+			person, _, err := st.CreatePersonFromParticipantContext(ctx, id)
+			require.NoError(t, err)
+			require.NoError(t, service.PublishPerson(ctx, person.ID))
+			require.Contains(t, string(fixture.body), "EMAIL:alex@example.test")
+			_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.test", URI: tc.uri,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, service.ReconcilePublications(ctx))
+			body := string(fixture.body)
+			assert.Contains(t, body, tc.want)
+			assert.Equal(t, 1, strings.Count(strings.ToLower(body), "alex@example.test"))
+		})
+	}
+}
