@@ -1229,6 +1229,8 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	current = nil
 	_, err = runner.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	assert.EqualValues(t, 1, transport.calls.Load())
 	assert.EqualValues(t, 0, auth.revoked.Load())
 	assert.EqualValues(t, 0, auth.invalidated.Load())
@@ -1248,6 +1250,8 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 		current = &changed
 		_, err = runner.Check(t.Context())
 		require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+		_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+		require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 		assert.EqualValues(t, 1, transport.calls.Load())
 	}
 	assert.EqualValues(t, 0, auth.revoked.Load())
@@ -1261,7 +1265,25 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	_, err = failingReader.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	assert.NotContains(t, err.Error(), "secret path")
+	_, err = failingReader.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.EqualValues(t, 1, transport.calls.Load())
 	assert.EqualValues(t, 0, auth.revoked.Load())
+	assert.EqualValues(t, 0, auth.invalidated.Load())
+}
+
+func TestSharedOfferReaderIgnoredForNonSharedProfile(t *testing.T) {
+	var reads atomic.Int64
+	transport := &countingTransport{response: peoplesweep.DriverResponse{CandidateJSON: json.RawMessage(`{"ok":true}`)}}
+	runner, err := peoplesweep.NewRunner(runnerTestConfig(), &countingConsent{active: true}, testDriverRegistry(transport), lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) {
+		reads.Add(1)
+		return nil, errors.New("offer unavailable")
+	}))
+	require.NoError(t, err)
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.NoError(t, err)
+	assert.Zero(t, reads.Load())
+	assert.EqualValues(t, 1, transport.calls.Load())
 }
 
 func TestSharedOfferConcurrentChecksPreserveConfig(t *testing.T) {
