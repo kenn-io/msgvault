@@ -343,7 +343,7 @@ func (c *Config) ApplyDefaults() {
 				provider.Auth = AuthBearer
 				provider.Credential = CredentialEnv
 				provider.CredentialEnv = c.Shared.CredentialEnv
-				provider.OutputMode = OutputModeNativeJSONSchema
+				provider.OutputMode = OutputModeJSONObject
 				provider.TokenLimitParameter = "max_completion_tokens"
 			} else if c.Provider.Name == name && c.Enabled {
 				slog.Warn("people sweep disabled because the shared provider is unavailable", "provider", name)

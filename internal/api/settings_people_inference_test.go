@@ -658,6 +658,19 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 		calls.Add(1)
 		assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
 		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+		var request struct {
+			ResponseFormat struct {
+				Type string `json:"type"`
+			} `json:"response_format"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		if request.ResponseFormat.Type == "json_schema" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, err := io.WriteString(w, `{"error":{"type":"invalid_request_error","param":"response_format","code":"invalid_json_schema"}}`)
+			assert.NoError(t, err)
+			return
+		}
+		assert.Equal(t, "json_object", request.ResponseFormat.Type)
 		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(t, err)
 	}))
@@ -724,6 +737,7 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, body.Profiles[0].Fingerprint, profile.Fingerprint)
 	assert.Equal(t, "new-model", profile.Model)
+	assert.Equal(t, "json_object", string(profile.OutputMode))
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(updated, "version = 1", "version = 2", 1)), 0o600))
 	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
