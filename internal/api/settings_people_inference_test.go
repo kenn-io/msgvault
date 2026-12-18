@@ -368,7 +368,7 @@ func TestPeopleInferenceCheckRejectsKeyChangedDuringRequest(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
+		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -432,9 +432,9 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 		if !assert.NoError(err) {
 			return
 		}
-		assert.Contains(string(body), "Return an object with ok set to true")
+		assert.Contains(string(body), "Return an object with claims set to an empty array")
 		assert.NotContains(string(body), "archive-private-canary")
-		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -658,7 +658,7 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 		calls.Add(1)
 		assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
 		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
-		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(providerServer.Close)

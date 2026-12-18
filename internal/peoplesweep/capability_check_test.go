@@ -478,8 +478,8 @@ func TestCapabilityNegotiationRejectsAmbiguousSyntheticJSON(t *testing.T) {
 		`{"ok":true}`,
 	} {
 		t.Run(output, func(t *testing.T) {
-			got, err := validateCapabilityResponse(DriverResponse{
-				CandidateJSON: []byte(output), ModelVersion: "synthetic-model-version",
+			got, err := validateCapabilityResponse(StructuredResponse{
+				Output: []byte(output), ModelVersion: "synthetic-model-version",
 				ProviderVersion: defaultDriverVersion(ProtocolOpenAIChat),
 			})
 			require.Error(t, err)
@@ -490,8 +490,8 @@ func TestCapabilityNegotiationRejectsAmbiguousSyntheticJSON(t *testing.T) {
 }
 
 func TestCapabilityResponseAcceptsOnlyMinimalExtractionInstance(t *testing.T) {
-	got, err := validateCapabilityResponse(DriverResponse{
-		CandidateJSON: []byte(` {"claims":[]} `), ModelVersion: "synthetic-model-version",
+	got, err := validateCapabilityResponse(StructuredResponse{
+		Output: []byte(` {"claims":[]} `), ModelVersion: "synthetic-model-version",
 		ProviderVersion: defaultDriverVersion(ProtocolOpenAIChat),
 	})
 	require.NoError(t, err)

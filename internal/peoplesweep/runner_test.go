@@ -935,7 +935,7 @@ func TestRunnerCheckUsesOnlyFixedSyntheticInput(t *testing.T) {
 	assert := assert.New(t)
 	consent := &countingConsent{unverified: true}
 	transport := &countingTransport{response: peoplesweep.DriverResponse{
-		CandidateJSON: json.RawMessage(`{"ok":true}`),
+		CandidateJSON: json.RawMessage(`{"claims":[]}`),
 	}}
 	runner, err := peoplesweep.NewRunner(
 		runnerTestConfig(), consent, testDriverRegistry(transport),
@@ -945,18 +945,13 @@ func TestRunnerCheckUsesOnlyFixedSyntheticInput(t *testing.T) {
 
 	_, err = runner.Check(t.Context())
 	require.NoError(t, err)
+	assert.Equal(peoplesweep.ExtractionSchemaName, transport.request.SchemaName)
+	assert.JSONEq(string(peoplesweep.ExtractionJSONSchema()), string(transport.request.JSONSchema))
 	assert.Equal("provider-check", transport.request.ProgramID)
 	assert.Equal("1", transport.request.ProgramVersion)
 	assert.Empty(transport.request.Sources)
 	assert.False(transport.request.ContainsSensitive)
-	assert.Equal("Return an object with ok set to true.", transport.request.InputText)
-	assert.Equal("provider_check", transport.request.SchemaName)
-	assert.JSONEq(`{
-		"type":"object",
-		"properties":{"ok":{"type":"boolean","const":true}},
-		"required":["ok"],
-		"additionalProperties":false
-	}`, string(transport.request.JSONSchema))
+	assert.Equal("Return an object with claims set to an empty array.", transport.request.InputText)
 	assert.Zero(consent.verificationCalls.Load())
 	assert.Zero(consent.calls.Load())
 }

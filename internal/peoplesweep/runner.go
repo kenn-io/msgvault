@@ -37,13 +37,6 @@ var (
 	providerMetadataPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )
 
-var syntheticCheckSchema = jsontext.Value(`{
-	"type":"object",
-	"properties":{"ok":{"type":"boolean","const":true}},
-	"required":["ok"],
-	"additionalProperties":false
-}`)
-
 // ProviderAuthority is the runner's complete store dependency. It cannot read
 // messages, attachments, or any other archive content.
 type ProviderAuthority interface {
@@ -162,16 +155,15 @@ func (r *Runner) RunStructured(
 // Check exercises the real provider boundary with package-owned synthetic
 // input. It cannot accept archive text or source selectors.
 func (r *Runner) Check(ctx context.Context) (StructuredResponse, error) {
-	prepared, err := r.prepare(ctx, StructuredRequest{
-		ProgramID: "provider-check", ProgramVersion: "1",
-		InputText:  "Return an object with ok set to true.",
-		SchemaName: "provider_check", JSONSchema: slices.Clone(syntheticCheckSchema),
-		MaxOutputTokens: 16,
-	}, true)
+	prepared, err := r.prepare(ctx, capabilitySyntheticRequest(), true)
 	if err != nil {
 		return StructuredResponse{}, err
 	}
-	return r.runPrepared(ctx, prepared, true)
+	response, err := r.runPrepared(ctx, prepared, true)
+	if err != nil {
+		return response, err
+	}
+	return validateCapabilityResponse(response)
 }
 
 // PrepareStructured validates an ordinary request and deterministically creates
