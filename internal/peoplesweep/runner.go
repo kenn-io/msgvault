@@ -888,7 +888,9 @@ func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile
 	}); ok {
 		cleanup, cancel := personSweepCleanupContext(ctx)
 		defer cancel()
-		return errors.Join(ErrSharedOfferUnavailable, authority.WithdrawSharedPersonInferenceOffer(cleanup, profile.Fingerprint))
+		if err := authority.WithdrawSharedPersonInferenceOffer(cleanup, profile.Fingerprint); err != nil {
+			return fmt.Errorf("withdraw shared people provider consent: %w", err)
+		}
 	}
 
 	return ErrSharedOfferUnavailable

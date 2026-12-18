@@ -1320,3 +1320,17 @@ func TestMissingProviderCheckIsPolicyFailure(t *testing.T) {
 	assert.Equal(t, FailurePolicy, class)
 	assert.Zero(t, retry)
 }
+
+type failingWithdrawalAuthority struct{ missingCheckAuthority }
+
+func (failingWithdrawalAuthority) WithdrawSharedPersonInferenceOffer(context.Context, string) error {
+	return errors.New("database unavailable")
+}
+
+func TestFailedSharedOfferWithdrawalIsOperationalFailure(t *testing.T) {
+	runner := Runner{authority: failingWithdrawalAuthority{}, sharedOffer: func() (*SharedProvider, error) { return nil, nil }}
+	err := runner.requireSharedOffer(t.Context(), ProviderProfile{PresetID: PresetShared})
+	require.ErrorContains(t, err, "database unavailable")
+	class, _ := classifyPersonSweepFailure(err)
+	assert.Equal(t, FailureInternal, class)
+}
