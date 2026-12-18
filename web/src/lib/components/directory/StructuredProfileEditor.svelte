@@ -15,7 +15,9 @@
   } from '../../api/generated/models';
   import { isTextProfileDate, profileDateError } from '../../directory/dates';
   import type { PersonProfilePatchRequest } from '../../directory/models';
+  import { findSavedPostalDuplicate, isGeneratedPostalOriginal, postalAddressText } from '../../directory/postal-address';
   import type { DirectoryProfileController } from '../../directory/profile-controller.svelte';
+  import { sourceWho } from './history-format';
 
   export type StructuredProfileSectionName =
     | 'names'
@@ -103,6 +105,30 @@
   let submitting = $state(false);
   let validationError = $state<string | null>(null);
   let formElement = $state<HTMLFormElement>();
+  const duplicateOf = $derived.by(() => {
+    if (submitting) return undefined;
+    const built = patch().addresses?.add?.[0];
+    if (!built) return undefined;
+    // patch() overwrites original_value with the street. When the street is
+    // unchanged, compare with the saved original_value so a conflicting unit
+    // that lives only there still vetoes the match. A synthesized original
+    // (generated from the structured fields) goes stale when other fields
+    // such as the postal code are edited, so it is not preserved. The
+    // payload is unchanged.
+    const draft =
+      currentAddress &&
+      streetAddress.trim() === (currentAddress.street_address ?? '').trim() &&
+      currentAddress.original_value.trim() &&
+      !isGeneratedPostalOriginal(currentAddress)
+        ? { ...built, original_value: currentAddress.original_value }
+        : built;
+    return findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id);
+  });
+  const duplicateHint = $derived(
+    duplicateOf
+      ? `Possible duplicate of a saved address: ${postalAddressText(duplicateOf)} · ${sourceWho(duplicateOf.envelope.source)}`
+      : undefined,
+  );
 
   onMount(() => {
     void tick().then(() => formElement?.querySelector<HTMLElement>('input, select')?.focus());
@@ -437,6 +463,7 @@
           ariaLabel="Street address"
           block
           disabled={submitting}
+          ariaDescribedby={duplicateHint ? `${uid}-duplicate` : undefined}
         /></label
       >
       <label>Locality<TextInput bind:value={locality} ariaLabel="Locality" block disabled={submitting} /></label>
@@ -444,6 +471,7 @@
       <label>Postal code<TextInput bind:value={postalCode} ariaLabel="Postal code" block disabled={submitting} /></label
       >
       <label>Country<TextInput bind:value={countryName} ariaLabel="Country" block disabled={submitting} /></label>
+      <p id="{uid}-duplicate" class={['field-hint', 'duplicate-hint', !duplicateHint && 'kit-sr-only']} role="status">{duplicateHint ?? ''}</p>
     {:else if section === 'dates'}
       <label
         >Date kind
@@ -583,6 +611,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
+  }
+  .duplicate-hint {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
   }
   .editor-error {
     margin: 0;

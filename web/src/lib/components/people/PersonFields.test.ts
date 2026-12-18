@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
+import { postalAddress } from '../../directory/entity-fixtures.test-support';
 import { DirectoryProfileController } from '../../directory/profile-controller.svelte';
 import type { AttributeDefinition } from '../../api/generated/models';
 import type { DirectoryReadBundle } from '../../directory/models';
@@ -167,6 +168,23 @@ it('gates media actions on available data', () => {
     expect(screen.getByRole('button', { name: 'Edit Photo: Portrait' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Edit Logo: Stored logo' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Remove Logo: Stored logo' })).toHaveProperty('disabled', false);
+  } finally { view.unmount(); controller.destroy(); }
+});
+
+it('opens a new address from More fields and lets the owner cancel without writing', async () => {
+  const initial = profile();
+  initial.addresses = [postalAddress()];
+  const { view, controller, writes } = harness(initial);
+  try {
+    await fireEvent.click(screen.getByRole('button', { name: 'More fields' }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: 'Address' }));
+    const street = screen.getByLabelText('Street address');
+    expect(street).toHaveProperty('value', '');
+    await fireEvent.input(street, { target: { value: '12 Maple Ave' } });
+    expect(screen.getByText(/Possible duplicate of a saved address: 12 Maple Ave/)).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('Street address')).toBeNull();
+    expect(writes).toHaveLength(0);
   } finally { view.unmount(); controller.destroy(); }
 });
 
