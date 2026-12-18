@@ -857,7 +857,7 @@ func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile
 		var err error
 		offer, err = r.sharedOffer()
 		if err != nil {
-			offer = nil
+			return ErrSharedOfferUnavailable
 		}
 	}
 	if offer.Available() {

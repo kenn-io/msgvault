@@ -1018,7 +1018,7 @@ func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, confi
 			profile.CredentialConfigured = codexAuthFileConfigured(configured.TokensDir())
 			continue
 		}
-		if profile.CredentialSource == string(peoplesweep.CredentialNone) {
+		if profile.PresetID == peoplesweep.PresetShared && profile.CredentialSource == string(peoplesweep.CredentialNone) {
 			profile.CredentialConfigured = true
 			continue
 		}

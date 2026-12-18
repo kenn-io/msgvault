@@ -1486,7 +1486,9 @@ func runPersonProviderConsent(
 	if _, err := st.EnsurePersonInferenceProfile(command.Context(), profile); err != nil {
 		return err
 	}
-	if _, _, err := st.GrantPersonInferenceConsent(command.Context(), profile.Fingerprint, personProviderConsentActor); err != nil {
+	if _, _, err := st.GrantPersonInferenceConsent(
+		command.Context(), profile.Fingerprint, personProviderConsentActor,
+	); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -1782,7 +1784,9 @@ func runPersonProviderReverify(
 		return err
 	}
 	defer cleanup()
-	if _, _, err := st.GrantPersonInferenceConsent(command.Context(), profile.Fingerprint, personProviderConsentActor); err != nil {
+	if _, _, err := st.GrantPersonInferenceConsent(
+		command.Context(), profile.Fingerprint, personProviderConsentActor,
+	); err != nil {
 		return err
 	}
 	if jsonOutput {

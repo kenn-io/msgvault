@@ -652,6 +652,17 @@ request_timeout = "45s"
 	return strings.ReplaceAll(content, "MODEL", model)
 }
 
+func TestPeopleInferenceCredentialNoneForNonSharedProvider(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	provider := srv.cfg.People.Sweep.Providers["primary"]
+	provider.Credential = peoplesweep.CredentialNone
+	srv.cfg.People.Sweep.Providers["primary"] = provider
+	response, err := srv.buildPeopleInferenceSettingsResponse(t.Context(), srv.cfg)
+	require.NoError(t, err)
+	require.Len(t, response.Profiles, 1)
+	assert.False(t, response.Profiles[0].CredentialConfigured)
+}
+
 func TestPeopleInferenceSharedProvider(t *testing.T) {
 	var calls atomic.Int32
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

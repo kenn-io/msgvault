@@ -133,7 +133,11 @@ type SharedProvider struct {
 }
 
 func (s *SharedProvider) Available() bool {
-	if s == nil || (s.KeyEnv != "" && !environmentNamePattern.MatchString(s.KeyEnv)) || (s.KeyEnv != "" && s.KeyFile != "") || (s.KeyFile != "" && !filepath.IsAbs(s.KeyFile)) || strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" {
+	if s == nil ||
+		(s.KeyEnv != "" && !environmentNamePattern.MatchString(s.KeyEnv)) ||
+		(s.KeyEnv != "" && s.KeyFile != "") ||
+		(s.KeyFile != "" && !filepath.IsAbs(s.KeyFile)) ||
+		strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" {
 		return false
 	}
 	_, loopback, err := validateEndpoint(s.Endpoint)
@@ -383,7 +387,9 @@ func validateProviderPreset(provider ProviderConfig) error {
 	}
 	if provider.PresetID == PresetShared {
 		_, loopback, err := validateEndpoint(provider.Endpoint)
-		if strings.TrimSpace(provider.SupplierLabel) == "" || err != nil || !loopback || (provider.Auth != AuthNone || provider.Credential != CredentialNone) && (provider.Auth != AuthBearer || (provider.Credential != CredentialEnv && provider.Credential != CredentialFile)) {
+		if strings.TrimSpace(provider.SupplierLabel) == "" || err != nil || !loopback ||
+			(provider.Auth != AuthNone || provider.Credential != CredentialNone) &&
+				(provider.Auth != AuthBearer || (provider.Credential != CredentialEnv && provider.Credential != CredentialFile)) {
 			return errors.New("shared people provider must be loopback with no auth or a bearer credential")
 		}
 		return nil
