@@ -14,6 +14,9 @@ type UnreadableMessage struct {
 // messageRow holds a row from the iMessage chat.db message table
 // joined with chat and handle info.
 type messageRow struct {
+	AssocGUID       *string
+	AssocType       *int64
+	AssocEmoji      *string
 	ROWID           int64
 	GUID            string
 	Text            *string // nullable - some messages only have attributedBody
@@ -43,6 +46,8 @@ type ImportSummary struct {
 	// DatesCleared counts existing archived dates removed for invalid source timestamps.
 	DatesCleared int
 	Skipped      int
+	// TapbacksDropped counts skipped tapbacks without blocking cursor progress.
+	TapbacksDropped int
 	// AttachmentFailures counts imported messages whose attachment capture failed.
 	AttachmentFailures int
 	// AttachmentsUnavailable counts attachments whose file could not be read locally.

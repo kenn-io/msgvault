@@ -182,16 +182,21 @@ func (c *Client) readAttachments(ctx context.Context, rowID int64) ([]sourceAtta
 // importAttachments writes only the occurrences that changed, as gvoice does. Archived rows stay
 // when chat.db drops their join row, and an archived capture survives an unreadable source.
 func (c *Client) importAttachments(ctx context.Context, s *store.Store, messageID int64, msg *messageRow, summary *ImportSummary, existingMessage bool) (bool, error) {
-	previous, err := s.MessageIMessageAttachmentsContext(ctx, messageID)
-	if err != nil {
-		return false, err
-	}
+	var err error
 	var attachments []sourceAttachment
 	if c.attachmentQuery != "" {
 		attachments, err = c.readAttachments(ctx, msg.ROWID)
 		if err != nil {
 			return false, err
 		}
+	}
+	// A tapback without files says nothing about its target's attachment flag.
+	if len(attachments) == 0 && isTapback(msg.AssocType) {
+		return false, nil
+	}
+	previous, err := s.MessageIMessageAttachmentsContext(ctx, messageID)
+	if err != nil {
+		return false, err
 	}
 	if len(attachments) == 0 {
 		if len(previous) > 0 {

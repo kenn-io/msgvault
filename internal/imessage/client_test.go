@@ -854,6 +854,10 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			client, err := NewClient(t.Context(), path)
 			require.NoError(err)
 			t.Cleanup(func() { _ = client.Close() })
+			if tt.failOwner {
+				// Leave the default owner absent so the retry must create it.
+				client.ownerHandle = "first@example.test"
+			}
 			_, err = client.Import(t.Context(), st, src.ID)
 			require.NoError(err)
 			query := `SELECT p.email_address FROM message_recipients r JOIN participants p ON p.id = r.participant_id WHERE r.recipient_type = ?`
@@ -861,7 +865,8 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			require.NoError(st.DB().QueryRowContext(t.Context(), query, tt.recipientType).Scan(&recipient))
 			originalRecipient := "peer@example.test"
 			if tt.failOwner {
-				originalRecipient = "me@imessage.local"
+				originalRecipient = "first@example.test"
+				client.ownerHandle = ""
 			}
 			require.Equal(originalRecipient, recipient)
 			_, err = db.ExecContext(t.Context(), `UPDATE handle SET id = 'new-peer@example.test'`)
@@ -967,4 +972,65 @@ func TestImportChangedMessageRollsBackOnRawFailure(t *testing.T) {
 	labels, err := st.MessageLabelIDsContext(t.Context(), id)
 	require.NoError(err)
 	assert.Contains(labels, label)
+}
+
+func TestResolveParticipantExistingIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, address, kind, scenario string
+	}{
+		{"phone primary", "+12025550123", "phone", "primary"},
+		{"phone merged alias", "+12025550124", "phone", "merged"},
+		{"email merged alias", "alias@example.test", "email", "merged"},
+		{"phone ambiguous", "+12025550123", "phone", "ambiguous"},
+		{"email ambiguous", "shared@example.test", "email", "ambiguous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			ensure := func(address string) int64 {
+				var id int64
+				var err error
+				if tc.kind == "phone" {
+					id, err = st.EnsureParticipantByPhone(t.Context(), address, "", "other_service")
+				} else {
+					id, err = st.EnsureParticipant(address, "", "example.test")
+				}
+				require.NoError(t, err)
+				return id
+			}
+			primary := ensure(tc.address)
+			switch tc.scenario {
+			case "merged":
+				primaryAddress := "+12025550123"
+				if tc.kind == "email" {
+					primaryAddress = "peer@example.test"
+				}
+				alias := primary
+				primary = ensure(primaryAddress)
+				require.NoError(t, st.MergeParticipants(alias, primary))
+			case "ambiguous":
+				other, err := st.EnsureParticipant("other@example.test", "", "example.test")
+				require.NoError(t, err)
+				require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), other, "apple_id", tc.address))
+			}
+			client := &Client{}
+			summary := &ImportSummary{}
+			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, summary)
+			require.NoError(t, err)
+			assert.Equal(t, primary, resolved)
+			assert.Equal(t, 1, summary.ParticipantsResolved)
+			var count int
+			switch tc.scenario {
+			case "primary":
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM participant_identifiers WHERE participant_id = ? AND identifier_type = ? AND identifier_value = ?`), primary, "imessage", tc.address).Scan(&count))
+				assert.Equal(t, 1, count)
+			case "merged":
+				column := "phone_number"
+				if tc.kind == "email" {
+					column = "email_address"
+				}
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM participants WHERE `+column+` = ?`), tc.address).Scan(&count))
+				assert.Zero(t, count, "absorbed participant must not be recreated")
+			}
+		})
+	}
 }
