@@ -215,6 +215,30 @@ describe('PeopleInferenceSettings', () => {
     expect(screen.queryByText(/127\.0\.0\.1/)).toBeNull();
   });
 
+  it('tells the user to recheck a changed shared provider and offers no key form', async () => {
+    const { client } = fixture({ ...status, shared_label: 'Partner', shared_model: 'model-two',
+      profiles: [{ ...profile, shared: true, credential_source: 'env', credential_env: 'SHARED_KEY',
+        model: 'model-two', checked: false, consent_active: false }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText('The shared provider is new or changed. Check it again, then grant consent.');
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('explains an unavailable shared provider and blocks checking it', async () => {
+    const { client } = fixture({ ...status,
+      profiles: [{ ...profile, shared: true, credential_source: '', credential_configured: false, model: '' }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText('Shared provider unavailable');
+    await screen.findByText(/no longer offers this provider/);
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('clears the checked disclosure when a repeat check fails and shows the daemon error', async () => {
     let failCheck = false;
     const { client } = fixture(status, (request) => {

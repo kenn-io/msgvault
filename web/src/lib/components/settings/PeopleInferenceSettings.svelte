@@ -23,6 +23,7 @@
     { value: 'openai', label: 'OpenAI Platform' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'venice', label: 'Venice' },
     ...(sharedLabel ? [{ value: 'shared', label: `Provider set in ${sharedLabel}` }] : []),
   ]);
+  const sharedUnavailableNote = 'The other app no longer offers this provider. Reload once it does, then check it again.';
   let name = $state('');
   let model = $state('');
   let key = $state('');
@@ -148,21 +149,22 @@
           onchange={(value) => { removeConfirmationName = ''; replacementKey = ''; controller.choose(value); }} />
         {#if controller.selectedProfile}
           {@const profile = controller.selectedProfile}
+          {@const sharedGone = profile.shared && !sharedLabel}
           <dl>
             <div><dt>Provider</dt><dd>{profile.shared ? (sharedLabel ? `Provider set in ${sharedLabel}` : 'Shared provider unavailable') : profile.preset_id || profile.protocol}</dd></div>
             <div><dt>Model</dt><dd>{profile.model || 'Not configured'}</dd></div>
-            <div><dt>Credential</dt><dd>{credentialStatus(profile)}</dd></div>
+            <div><dt>Credential</dt><dd>{sharedGone ? 'Unavailable' : credentialStatus(profile)}</dd></div>
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>
             <div><dt>Consent</dt><dd>{profile.consent_active ? 'Granted for this profile' : 'Not granted'}</dd></div>
           </dl>
-          {#if profile.protocol !== 'codex_app_server' && profile.credential_source !== 'env'}
+          {#if profile.protocol !== 'codex_app_server' && profile.credential_source !== 'env' && !profile.shared}
             <form class="replacement-key" onsubmit={(event) => { event.preventDefault(); void saveReplacementKey(); }}>
               <label>Replacement API key<TextInput type="password" bind:value={replacementKey} autocomplete="new-password" required block /></label>
               <Button type="submit" disabled={busy} label="Save API key" />
             </form>
           {/if}
           <div class="actions">
-            <Button disabled={busy || !profile.credential_configured || profile.protocol === 'codex_app_server'} onclick={() => void controller.check()} label="Check provider" />
+            <Button disabled={busy || sharedGone || !profile.credential_configured || profile.protocol === 'codex_app_server'} onclick={() => void controller.check()} label="Check provider" />
             <Button disabled={busy || !controller.canSelect} onclick={() => void controller.select()} label="Select and enable" />
             {#if profile.consent_active}
               <Button disabled={busy} onclick={() => void controller.revoke()} label="Revoke consent" />
@@ -171,6 +173,11 @@
               <Button disabled={busy || controller.status.profiles.length < 2 || (controller.status.configured_enabled && controller.status.configured_name === controller.selectedName)} onclick={() => removeConfirmationName = controller.selectedName} label="Remove profile" />
             {/if}
           </div>
+          {#if sharedGone}
+            <p class="note">{sharedUnavailableNote}</p>
+          {:else if profile.shared && !profile.checked}
+            <p class="note">The shared provider is new or changed. Check it again, then grant consent.</p>
+          {/if}
           {#if controller.status.profiles.length < 2}
             <p class="note">Add another profile before removing this one.</p>
           {/if}
@@ -192,7 +199,7 @@
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
-              <p>{disclosure.shared ? `Provider: the provider set in ${sharedLabel}` : `Provider endpoint: ${disclosure.endpoint}`}</p>
+              <p>{disclosure.shared ? `Provider: the provider set in ${sharedLabel ?? 'another app'}` : `Provider endpoint: ${disclosure.endpoint}`}</p>
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>
               <Checkbox bind:checked={controller.disclosureConfirmed} label="I confirm this exact disclosure" />
