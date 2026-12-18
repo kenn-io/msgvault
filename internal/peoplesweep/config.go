@@ -413,13 +413,6 @@ func validateProviderPreset(provider ProviderConfig) error {
 		return nil
 	}
 	if provider.PresetID == "shared" {
-		_, loopback, err := validateEndpoint(provider.Endpoint)
-		if err != nil {
-			return err
-		}
-		if !loopback || provider.Protocol != ProtocolOpenAIChat || provider.Auth != AuthBearer || provider.Credential != CredentialEnv || strings.TrimSpace(provider.Generation) == "" {
-			return errors.New("shared people provider requires a loopback endpoint and bearer environment credential")
-		}
 		return nil
 	}
 	endpoint, ok := presetEndpoint(provider.PresetID)
@@ -480,12 +473,6 @@ func (c Config) ActiveProviderConfig() (string, ProviderConfig, error) {
 // selection is required only once the sweep is enabled, so profiles can be
 // published before one is chosen.
 func (c Config) Validate() error {
-	if c.Shared != nil {
-		if err := c.Shared.Validate(); err != nil {
-			return err
-		}
-	}
-
 	if c.Provider.Name != "" {
 		if err := ValidateProviderProfileName(c.Provider.Name); err != nil {
 			return err
