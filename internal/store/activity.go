@@ -980,25 +980,20 @@ func (s *Store) StaleContactStatePersonsContext(
 		if err != nil {
 			return err
 		}
+		// Walk people in ID order so LIMIT can stop the scan. Only people
+		// without state need a probe for eligible direct evidence.
 		rows, err := tx.QueryContext(ctx, `
-			SELECT person_id
-			FROM (
-				SELECT person_id
-				FROM person_contact_state
-				WHERE dirty_at IS NOT NULL
-				   OR identity_revision <> ?
-				   OR account_identity_revision <> ?
-				UNION
-				SELECT aep.person_id
-				FROM activity_event_persons aep
-				WHERE aep.evidence = 'direct' AND `+FullActivityEventWhere("aep")+`
-				  AND NOT EXISTS (
-					SELECT 1
-					FROM person_contact_state pcs
-					WHERE pcs.person_id = aep.person_id
-				  )
-			) stale
-			ORDER BY person_id
+			SELECT p.id
+			FROM persons p LEFT JOIN person_contact_state pcs ON pcs.person_id = p.id
+			WHERE pcs.dirty_at IS NOT NULL
+			   OR pcs.identity_revision <> ?
+			   OR pcs.account_identity_revision <> ?
+			   OR (pcs.person_id IS NULL AND EXISTS (
+					SELECT 1 FROM activity_event_persons aep
+					WHERE aep.person_id = p.id AND aep.evidence = 'direct'
+					  AND `+FullActivityEventWhere("aep")+`
+			   ))
+			ORDER BY p.id
 			LIMIT ?
 		`, identityRevision, accountRevision, limit)
 		if err != nil {

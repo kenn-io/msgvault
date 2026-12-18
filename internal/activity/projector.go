@@ -340,6 +340,12 @@ func (p *Projector) ProjectMessages(
 
 func (p *Projector) RecomputeStale(ctx context.Context) (RunResult, error) {
 	var result RunResult
+	// A single person's history can span many message batches. Scheduled
+	// runs commit each person before checking for a yield or deadline.
+	limit := p.batchSize
+	if p.maxBatches > 0 {
+		limit = 1
+	}
 	for {
 		current, err := p.store.ContactRevisionsContext(ctx)
 		if err != nil {
@@ -352,7 +358,7 @@ func (p *Projector) RecomputeStale(ctx context.Context) (RunResult, error) {
 		if !ok || current != reconciled {
 			return result, errProjectionEpochChanged
 		}
-		personIDs, err := p.store.StaleContactStatePersonsContext(ctx, p.batchSize)
+		personIDs, err := p.store.StaleContactStatePersonsContext(ctx, limit)
 		if err != nil {
 			return result, err
 		}

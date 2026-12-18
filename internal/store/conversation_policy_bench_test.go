@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -123,4 +124,25 @@ func BenchmarkRefreshConversationPolicyDefaultLimit(b *testing.B) {
 
 func BenchmarkRefreshConversationPolicyFullRescanActiveRoom(b *testing.B) {
 	benchmarkActiveRoomRefresh(b, conversationpolicy.RecommendedSettings(), true)
+}
+
+func BenchmarkConversationPolicyUnrelatedDirtyContacts(b *testing.B) {
+	ctx := b.Context()
+	s, sourceID, _, _ := seedBenchmarkRoom(b, conversationpolicy.DefaultSettings(), 0)
+	_, err := s.DB().ExecContext(ctx, `
+		WITH RECURSIVE contacts(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM contacts WHERE n < 256)
+		INSERT INTO persons(vcard_uid, display_name) SELECT 'contact-' || n, 'Contact ' || n FROM contacts;
+		INSERT INTO person_contact_state(person_id, dirty_at) SELECT id, CURRENT_TIMESTAMP FROM persons`)
+	require.NoError(b, err)
+	require.NoError(b, s.RefreshDirectoryProjectionContext(ctx))
+	require.NoError(b, s.SetConversationPolicyOverride(ctx, sourceID, "C_LARGE", conversationpolicy.Full))
+	tier := conversationpolicy.Cold
+	for b.Loop() {
+		require.NoError(b, s.SetConversationPolicyOverride(ctx, sourceID, "C_LARGE", tier))
+		if tier == conversationpolicy.Cold {
+			tier = conversationpolicy.Full
+		} else {
+			tier = conversationpolicy.Cold
+		}
+	}
 }

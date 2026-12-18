@@ -8,20 +8,28 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestConversationPolicyTransitionDoesNotRewriteDirtyContactState(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	s := testutil.NewTestStore(t)
+	f := storetest.New(t)
+	s := f.Store
 	source, err := s.GetOrCreateSource("beeper", "contact-invalidation")
 	requirements.NoError(err)
 	room, err := s.EnsureConversation(t.Context(), source.ID, "room", "Room")
 	requirements.NoError(err)
 	first := mustPromotedPerson(t.Context(), t, s, "first@example.com", "First Contact")
 	second := mustPromotedPerson(t.Context(), t, s, "second@example.com", "Second Contact")
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
+	message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "one", MessageType: "beeper"})
+	requirements.NoError(err)
+	projection := activityProjectionForMessage(t, f, message, first.ID, time.Now().UTC())
+	_, err = s.ProjectActivityBatchContext(t.Context(), []store.ActivityProjection{projection})
+	requirements.NoError(err)
 	for _, id := range []int64{first.ID, second.ID} {
 		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO person_contact_state(person_id,dirty_at) VALUES(?,NULL) ON CONFLICT(person_id) DO UPDATE SET dirty_at=NULL`), id)
 		requirements.NoError(err)
@@ -57,24 +65,24 @@ CREATE TRIGGER audit_policy_contact_update AFTER UPDATE ON person_contact_state 
 	}
 	before, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Cold))
 	firstRevision, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
 	assertions.Greater(firstRevision, before)
-	assertions.ElementsMatch([]int64{first.ID, second.ID}, updates())
+	assertions.ElementsMatch([]int64{first.ID}, updates())
 	firstDirty, secondDirty := dirtyAt(first.ID), dirtyAt(second.ID)
 	requirements.True(firstDirty.Valid)
-	requirements.True(secondDirty.Valid)
+	requirements.False(secondDirty.Valid, "the other person has no activity in this room")
 	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM policy_contact_updates`)
 	requirements.NoError(err)
-	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Cold))
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 	secondRevision, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
 	assertions.Greater(secondRevision, firstRevision)
 	assertions.Empty(updates(), "a second transition must not UPDATE already-dirty rows")
 	assertions.Equal(firstDirty, dirtyAt(first.ID))
 	assertions.Equal(secondDirty, dirtyAt(second.ID))
-	// Missing legacy policy state still requires generic invalidation: clean
+	// Missing legacy policy state still requires invalidation: clean
 	// derived contact state must be dirtied when that policy row is initialized.
 	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), room)
 	requirements.NoError(err)
