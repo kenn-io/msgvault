@@ -716,10 +716,10 @@ func TestPeopleInferenceSharedProvider(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, check.Code)
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.True(t, active)
+	assert.False(t, active)
 	verified, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.True(t, verified)
+	assert.False(t, verified)
 	assert.EqualValues(t, 1, calls.Load())
 	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/again", request, read.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
@@ -830,7 +830,7 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, check.Code, check.Body.String())
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.True(t, active)
+	assert.False(t, active)
 }
 
 func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {

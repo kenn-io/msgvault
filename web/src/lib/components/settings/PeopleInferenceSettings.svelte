@@ -147,7 +147,7 @@
         {#if controller.selectedProfile}
           {@const profile = controller.selectedProfile}
           <dl>
-            <div><dt>Provider</dt><dd>{profile.preset_id === 'shared' ? profile.endpoint : profile.preset_id || profile.protocol}</dd></div>
+            <div><dt>Provider</dt><dd>{profile.preset_id === 'shared' ? `Provider set in ${profile.supplier_label}` : profile.preset_id || profile.protocol}</dd></div>
             <div><dt>Model</dt><dd>{profile.model || 'Not configured'}</dd></div>
             <div><dt>Credential</dt><dd>{credentialStatus(profile)}</dd></div>
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>

@@ -196,7 +196,8 @@ describe('PeopleInferenceSettings', () => {
     const controller = new PeopleInferenceController(client);
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText('http://127.0.0.1:8080/v1');
+    await screen.findByText('Provider set in Partner');
+    expect(screen.queryByText('http://127.0.0.1:8080/v1')).toBeNull();
     expect(screen.getByText('No key needed')).toBeDefined();
     expect(screen.queryByLabelText('Replacement API key')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
