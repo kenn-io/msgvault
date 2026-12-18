@@ -147,7 +147,7 @@
         {#if controller.selectedProfile}
           {@const profile = controller.selectedProfile}
           <dl>
-            <div><dt>Provider</dt><dd>{profile.preset_id === 'shared' ? profile.endpoint || 'Not configured' : profile.preset_id || profile.protocol}</dd></div>
+            <div><dt>Provider</dt><dd>{profile.preset_id === 'shared' ? profile.endpoint : profile.preset_id || profile.protocol}</dd></div>
             <div><dt>Model</dt><dd>{profile.model || 'Not configured'}</dd></div>
             <div><dt>Credential</dt><dd>{credentialStatus(profile)}</dd></div>
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>
@@ -190,7 +190,7 @@
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
-              {#if disclosure.preset_id === 'shared'}<p>Provider: the provider set in {disclosure.supplier_label || 'the app that supplied this profile'}</p>{/if}
+              {#if disclosure.preset_id === 'shared'}<p>Provider: the provider set in {disclosure.supplier_label}</p>{/if}
               <p>Provider endpoint: {disclosure.endpoint}</p>
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>
