@@ -1725,7 +1725,8 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 				return result, err
 			}
 		}
-		// Only direct evidence in a changed room can change contact state.
+		// A first policy row can leave a room cold. Only a change in
+		// eligibility warrants looking up contacts in the room's history.
 		// Follow the message's current room, as the Directory does, even if
 		// the activity projector has not caught up with a move. CROSS JOIN
 		// keeps SQLite looking up links by message instead of scanning them.
@@ -1733,15 +1734,14 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 			SELECT aep.person_id FROM messages m CROSS JOIN activity_event_persons aep
 			WHERE m.conversation_id IN (%s) AND aep.message_id=m.id AND aep.evidence='direct'
 		)`
-		rooms := result.ChangedConversationIDs
-		if err := execInChunksContext(ctx, tx, rooms, nil, `UPDATE person_contact_state
+		if err := execInChunksContext(ctx, tx, effectiveChangedIDs, nil, `UPDATE person_contact_state
 			SET dirty_at=`+s.dialect.Now()+` WHERE dirty_at IS NULL AND `+affectedContacts); err != nil {
 			return result, err
 		}
 		// Already-dirty rows fire no update trigger. A second demotion still
 		// needs to refresh their Directory contact before the projector runs.
 		if s.withoutSyncScope().directoryProjectionReady {
-			if err := execInChunksContext(ctx, tx, rooms, nil, `INSERT INTO directory_projection_dirty(person_id)
+			if err := execInChunksContext(ctx, tx, effectiveChangedIDs, nil, `INSERT INTO directory_projection_dirty(person_id)
 				SELECT person_id FROM person_contact_state WHERE `+affectedContacts+`
 				ON CONFLICT(person_id) DO NOTHING`); err != nil {
 				return result, err
