@@ -80,6 +80,7 @@ func summarizeTool(definition toolDefinition) ToolSummary {
 func ToolSummaries() []ToolSummary {
 	definitions := operationDefinitions(catalogCapabilities{kataDocbank: true})
 	definitions = append(definitions, stableToolDiscoveryDefinition)
+	definitions = append(definitions, stableTriageFeedbackDefinitions...)
 	definitions = append(definitions, stableIdentityScoringDefinitions...)
 	summaries := make([]ToolSummary, 0, len(definitions)+1)
 	summaries = append(summaries, ToolSummary{

@@ -371,6 +371,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_saved_views` | read | — | owner-only |
 | `list_source_status` | read | — | owner-only |
 | `list_thread` | read | — | message.read |
+| `list_triage_exclusions` | read | — | owner-only |
 | `msgvault_skills` | read | — | guidance-only |
 | `prepare_kata_evidence` | read | — | owner-only |
 | `preview_carddav_publication` | read | — | owner-only |
@@ -411,6 +412,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `draft_reply` | write | — | backend-dependent |
 | `export_attachment` | write | — | owner-only |
 | `link_meeting` | write | — | owner-only |
+| `record_triage_feedback` | write | — | owner-only |
+| `remove_triage_exclusion` | write | — | owner-only |
 | `reset_meeting_link` | write | — | owner-only |
 | `stage_deletion` | write | — | owner-only |
 | `unlink_meeting` | write | — | owner-only |

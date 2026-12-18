@@ -58,6 +58,7 @@ People, organizations, and identity:
   organization         Manage curated organizations and their employment records
   person               Find contacts and manage durable person profiles
   relationship-type    Manage person relationship types
+  triage-feedback      Record explicit triage corrections and manage local exclusions
 
 Add and sync sources:
   account     List and manage source accounts

@@ -293,6 +293,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.MessageArchive = st
 	opts.IdentityScoring = st
 	opts.DeliveryPolicies = st
+	opts.TriageFeedback = st
 	opts.DraftCommands = mcpDraftCommands(false)
 	return opts
 }

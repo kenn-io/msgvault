@@ -1103,3 +1103,12 @@ type ListTextConversationMessagesPath struct {
 	// ID Conversation ID
 	ID int64 `json:"id"`
 }
+
+type RemoveTriageExclusionPath struct {
+	// ID Active exclusion ID
+	ID int64 `json:"id" validate:"gte=1"`
+}
+
+func (r RemoveTriageExclusionPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}

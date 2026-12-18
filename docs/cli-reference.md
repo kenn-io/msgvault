@@ -616,6 +616,67 @@ inspect the current tags before retrying. If the command returns
 `remote_accepted_local_failed`, the provider accepted and verified the change
 but local persistence failed, so sync the account.
 
+## triage-feedback
+
+Record a correction when a sender should be excluded from a shared category.
+Only explicit feedback teaches an exclusion. Removing provider tags, archiving
+chats and adding tags back leave these local records unchanged. msgvault does
+not map account labels to shared categories or automatically classify messages.
+
+```bash
+msgvault triage-feedback add --identifier-type email --identifier ann@example.com --category newsletters
+msgvault triage-feedback list --category newsletters
+```
+
+Replace each placeholder with an ID you select from `list`. Choose an
+`active` row for removal or a `rolled_back` row with `BATCH` set to `false`
+for reconfirmation.
+
+```bash
+msgvault triage-feedback remove ACTIVE_ID
+msgvault triage-feedback reconfirm ROLLED_BACK_ID
+```
+
+Use the exact, case-sensitive identifier type from the service catalog or
+archive. Custom relay types must already occur in the archive. Display
+names and keys derived from them cannot identify a sender.
+
+- Use `email` with a single mailbox, or `phone` with an international number
+  starting with `+` or `00`. Spaces, parentheses, periods and hyphens are allowed.
+- Use `telegram` with `@Ann` for a username. Email addresses, GitHub and Reddit
+  logins, Telegram usernames and category names are trimmed and lowercased.
+- Opaque provider IDs keep their case. For a service that requires a scope,
+  use the full provider ID, such as a Slack workspace and user ID joined
+  by `:`. An unscoped username cannot identify a workspace member.
+
+When saved contacts and eligible archive evidence identify one person, the
+exclusion follows that profile across channels. A value seen only in a Cold
+room cannot establish that connection. An ambiguous or unbound handle gets
+an exclusion for that exact handle alone. Binding it later or reconfirming
+the original correction keeps that scope. To cover the whole profile after
+binding, use `add` again. Deleting a profile hides its exclusions and retains
+the feedback history, including the original handle.
+
+Pass `--conversation-id` to record the archive thread or chat. Use `--batch`
+to log a bulk correction without creating an exclusion. Ten deliberate
+removals from the same category within 15 minutes trigger a sweep. Each
+removal by a human or an explicitly instructed agent counts, including
+repeats, batch entries and corrections whose exclusions you later removed.
+
+The tenth correction undoes exclusions learned in that window and reports
+their IDs. Earlier exclusions survive. Use `list` to inspect the rolled-back
+entries, including the triggering correction. Use `reconfirm` with a
+rolled-back ID whose `BATCH` column is `false` to restore it, even during
+a sweep. Reconfirming replaces an ordinary add for the same original
+person or handle. Independent exclusions on merged profiles survive.
+Reconfirmations survive later sweeps and do not count toward the threshold.
+The ordinary add still counts.
+Use `remove` on an active ID to stop excluding it and keep its history.
+
+Only `active` rows apply. The `list` command also shows sweep history.
+Filter it by category, by `--identifier-type` and `--identifier` together,
+or by both. All four commands accept `--json`.
+
 ## message send
 
 Send text, one file, or both to an archived Beeper chat right away. Unlike

@@ -289,3 +289,5 @@ type PutSettingsProviderCredentialBody = ProviderCredentialWriteRequest
 type PutSourceSyncSettingsBody = MailSyncUpdate
 
 type CaptureTelemetryEventBody = TelemetryEventRequest
+
+type RecordTriageFeedbackBody = TriageFeedbackInput

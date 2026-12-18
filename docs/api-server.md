@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -233,7 +233,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.121.0**.
+
+Schema 5.121.0 adds [triage feedback and exclusions](#triage-feedback-and-exclusions).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
@@ -985,6 +987,42 @@ and bounds, and leave `noresume` set to `false` if you want to reuse saved
 progress. There is no dedicated cancellation endpoint for these jobs.
 
 ## API endpoints
+
+### Triage feedback and exclusions
+
+These owner-only endpoints store explicit local feedback. Shared category
+names are independent of provider tags. See [triage-feedback](cli-reference.md#triage-feedback)
+for exact matching, the ten-correction sweep and how to undo a decision.
+
+- `POST /api/v1/triage-feedback` takes `identifier_type`, `identifier`, `category`
+  and `source` (`human`, `agent` or `rule`). Optional fields are `conversation_id`,
+  `batch` and, for agents, `instructed`. Omit unused fields. An explicit
+  `null` returns 400. Rules and uninstructed agents only
+  log feedback. Ten removals by humans or instructed agents from the same
+  category within 15 minutes trigger a sweep. Repeated corrections and
+  batch entries count even if you later remove or replace an exclusion.
+  A batch entry never creates an exclusion. The reply includes `id`,
+  `outcome` and any `rolled_back_ids`. To restore a non-batch correction, send its ID as
+  `reconfirm_id` with a human or instructed agent source in place of the
+  handle and category. Reconfirmation preserves the original person or
+  handle scope, replaces only an ordinary exclusion on that original
+  subject and survives later sweeps. It does not count as another removal.
+  An invalid correction returns 400 `invalid_triage_feedback` with its reason.
+- `GET /api/v1/triage-exclusions` lists active exclusions and sweep history.
+  Optional filters are `category` and the pair `identifier_type` and `identifier`.
+  Malformed, repeated or empty filters return 400.
+  For a decision, use only entries in `exclusions` with `state=active`. The
+  store lookup returns only active rows by default. The API, CLI and MCP
+  lists also include `state=rolled_back` rows with `rolled_back_by` and
+  `rolled_back_at`. A row with `outcome=sweep` was suppressed immediately
+  and never became active.
+- `DELETE /api/v1/triage-exclusions/{id}` removes an active exclusion and
+  returns 204. A missing or inactive ID returns 404.
+
+MCP exposes `record_triage_feedback`, `list_triage_exclusions` and
+`remove_triage_exclusion`. Recording always uses source `agent`. Setting
+`user_instructed` requires client confirmation and preserves agent attribution.
+Reconfirmation requires that flag. Removal also prompts for confirmation.
 
 ### Query the analytics cache {#post-apiv1query}
 

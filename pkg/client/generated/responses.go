@@ -4461,6 +4461,40 @@ type GetTimelineErrorResponseJSON503 = ErrorResponse
 
 type GetTimelineErrorResponseJSONDefault = ErrorResponse
 
+type ListTriageExclusionsResponse = TriageExclusions
+
+type ListTriageExclusionsErrorResponse = ErrorResponse
+
+type ListTriageExclusionsErrorResponseJSON = ErrorResponse
+
+type ListTriageExclusionsErrorResponseJSON403 = ErrorResponse
+
+type ListTriageExclusionsErrorResponseJSON503 = ErrorResponse
+
+type ListTriageExclusionsErrorResponseJSONDefault = ErrorResponse
+
+type RemoveTriageExclusionErrorResponse = ErrorResponse
+
+type RemoveTriageExclusionErrorResponseJSON = ErrorResponse
+
+type RemoveTriageExclusionErrorResponseJSON403 = ErrorResponse
+
+type RemoveTriageExclusionErrorResponseJSON404 = ErrorResponse
+
+type RemoveTriageExclusionErrorResponseJSON503 = ErrorResponse
+
+type RecordTriageFeedbackResponse = TriageFeedback
+
+type RecordTriageFeedbackErrorResponse = ErrorResponse
+
+type RecordTriageFeedbackErrorResponseJSON = ErrorResponse
+
+type RecordTriageFeedbackErrorResponseJSON403 = ErrorResponse
+
+type RecordTriageFeedbackErrorResponseJSON503 = ErrorResponse
+
+type RecordTriageFeedbackErrorResponseJSONDefault = ErrorResponse
+
 type HealthResponseJSON = HealthResponse
 
 type HealthErrorResponse = ErrorResponse
@@ -8651,6 +8685,41 @@ type GetTimelineResp struct {
 	JSON500      *GetTimelineErrorResponseJSON500
 	JSON503      *GetTimelineErrorResponseJSON503
 	JSONDefault  *GetTimelineErrorResponseJSONDefault
+}
+
+type ListTriageExclusionsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListTriageExclusionsResponse
+	JSON400      *ListTriageExclusionsErrorResponse
+	JSON401      *ListTriageExclusionsErrorResponseJSON
+	JSON403      *ListTriageExclusionsErrorResponseJSON403
+	JSON503      *ListTriageExclusionsErrorResponseJSON503
+	JSONDefault  *ListTriageExclusionsErrorResponseJSONDefault
+}
+
+type RemoveTriageExclusionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON400      *RemoveTriageExclusionErrorResponse
+	JSON401      *RemoveTriageExclusionErrorResponseJSON
+	JSON403      *RemoveTriageExclusionErrorResponseJSON403
+	JSON404      *RemoveTriageExclusionErrorResponseJSON404
+	JSON503      *RemoveTriageExclusionErrorResponseJSON503
+}
+
+type RecordTriageFeedbackResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RecordTriageFeedbackResponse
+	JSON400      *RecordTriageFeedbackErrorResponse
+	JSON401      *RecordTriageFeedbackErrorResponseJSON
+	JSON403      *RecordTriageFeedbackErrorResponseJSON403
+	JSON503      *RecordTriageFeedbackErrorResponseJSON503
+	JSONDefault  *RecordTriageFeedbackErrorResponseJSONDefault
 }
 
 type HealthResp struct {

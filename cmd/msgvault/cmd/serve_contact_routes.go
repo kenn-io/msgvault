@@ -23,3 +23,15 @@ func (a *storeAPIAdapter) SetDeliveryPolicyContext(ctx context.Context, w store.
 func (a *storeAPIAdapter) ClearDeliveryPolicyContext(ctx context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
 	return a.store.ClearDeliveryPolicyContext(ctx, w)
 }
+
+var _ api.TriageFeedbackStore = (*storeAPIAdapter)(nil)
+
+func (a *storeAPIAdapter) RecordTriageFeedbackContext(ctx context.Context, in store.TriageFeedbackInput) (*store.TriageFeedback, error) {
+	return a.store.RecordTriageFeedbackContext(ctx, in)
+}
+func (a *storeAPIAdapter) TriageExclusionsContext(ctx context.Context, filter store.TriageFilter) (*store.TriageExclusions, error) {
+	return a.store.TriageExclusionsContext(ctx, filter)
+}
+func (a *storeAPIAdapter) RemoveTriageExclusionContext(ctx context.Context, id int64) error {
+	return a.store.RemoveTriageExclusionContext(ctx, id)
+}

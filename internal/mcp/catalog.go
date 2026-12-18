@@ -213,6 +213,9 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 	definitions := []toolDefinition{}
 	if !opts.DelegatedOnly {
 		definitions = slices.Clone(stableOperationCatalogs.get(capabilitiesFor(opts)))
+		if opts.TriageFeedback != nil {
+			definitions = append(definitions, stableTriageFeedbackDefinitions...)
+		}
 		if opts.DeliveryPolicies != nil {
 			definitions = append(definitions, stableDeliveryPolicyDefinitions...)
 		}
@@ -244,7 +247,10 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 			}
 		}
 	}
-	definitions = slices.DeleteFunc(definitions, func(d toolDefinition) bool { return !opts.Families.allows(d.name) })
+	definitions = slices.DeleteFunc(definitions, func(d toolDefinition) bool {
+		// Legacy HTTP cannot confirm removal, but can still log uninstructed feedback.
+		return !opts.Families.allows(d.name) || opts.legacyHTTP && d.name == ToolRemoveTriageExclusion
+	})
 	// Metadata discovery is safe even with no archive grants or backend.
 	definitions = append(definitions, stableToolDiscoveryDefinition)
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].name < definitions[j].name })
