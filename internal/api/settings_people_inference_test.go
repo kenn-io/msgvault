@@ -653,8 +653,19 @@ request_timeout = "45s"
 
 func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	t.Setenv("SHARED_TEST_KEY", "synthetic")
-	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n"
+	var calls atomic.Int32
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
+		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(providerServer.Close)
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n"
 	srv, path := newSettingsTestServer(t, initial)
+	st := testutil.NewTestStore(t)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger})
 	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
@@ -673,6 +684,39 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	cfg, err := config.Load(path, "")
 	require.NoError(t, err)
 	assert.Empty(t, cfg.People.Sweep.Providers["shared"].PresetID)
+	assert.Equal(t, providerServer.URL+"/v1", cfg.People.Sweep.Providers["shared"].Endpoint)
+	assert.Equal(t, "model", cfg.People.Sweep.Providers["shared"].Model)
+	etag := resp.Header().Get("ETag")
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, etag, "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	var checked PeopleInferenceCheckResponse
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	require.True(t, checked.OK)
+	consent := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/consent", []byte(`{"fingerprint":"`+checked.Fingerprint+`","confirmed":true}`), etag, "")
+	require.Equal(t, http.StatusOK, consent.Code, consent.Body.String())
+	selected := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/select", []byte(`{"name":"shared"}`), etag, "")
+	require.Equal(t, http.StatusOK, selected.Code, selected.Body.String())
+
+	contents, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(contents), "synthetic")
+	require.Contains(t, string(contents), initial)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(contents), initial, "", 1)), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	body = PeopleInferenceSettingsResponse{}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
+	require.Len(t, body.Profiles, 1)
+	assert.False(t, body.Profiles[0].Shared)
+	assert.Empty(t, body.SharedLabel)
+	etag = read.Header().Get("ETag")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, etag, "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	assert.True(t, checked.OK)
+	selected = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/select", []byte(`{"name":"shared"}`), etag, "")
+	require.Equal(t, http.StatusOK, selected.Code, selected.Body.String())
+	assert.EqualValues(t, 2, calls.Load())
 }
 
 func TestPeopleInferenceUnavailableSharedProvider(t *testing.T) {
