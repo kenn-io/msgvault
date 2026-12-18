@@ -70,11 +70,11 @@ func (c *localEmbeddingsController) migrateTextIndex(ctx context.Context, report
 	if server != "" {
 		recipe = serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, server))
 	} else {
-		info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-		if !ok {
-			return errors.New("built-in Granite model unavailable")
+		e, err := graniteEmbeddings(loaded.Vector.Embeddings)
+		if err != nil {
+			return err
 		}
-		recipe = builtinRecipeEdit(info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2)
+		recipe = builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)
 	}
 	edits := []config.TableEdit{recipe}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
