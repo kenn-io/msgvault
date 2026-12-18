@@ -26,6 +26,9 @@ const (
 
 var ErrPersonSweepConsentRevoked = errors.New("person sweep provider consent is no longer active")
 
+// ErrPersonSweepCheckRequired indicates the current provider has no successful check.
+var ErrPersonSweepCheckRequired = errors.New("people inference requires a successful check for the exact provider profile; run msgvault person provider status")
+
 // ErrPersonSweepDeferred leaves changed archive work immediately claimable.
 // The attempt was cancelled before provider preparation, without a failure.
 var ErrPersonSweepDeferred = errors.New("person sweep archive changed during status apply")
@@ -1480,7 +1483,7 @@ func classifyPersonSweepFailure(err error) (FailureClass, time.Duration) {
 	var provider *ProviderError
 	var invalid invalidOutputError
 	switch {
-	case errors.Is(err, ErrPersonSweepConsentRevoked), errors.Is(err, ErrSharedOfferUnavailable):
+	case errors.Is(err, ErrPersonSweepConsentRevoked), errors.Is(err, ErrPersonSweepCheckRequired), errors.Is(err, ErrSharedOfferUnavailable):
 		return FailurePolicy, 0
 	case errors.Is(err, ErrBudgetExceeded), errors.Is(err, ErrBudgetOverflow):
 		return FailureBudget, 0

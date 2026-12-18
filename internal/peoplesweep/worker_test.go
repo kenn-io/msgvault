@@ -1302,3 +1302,21 @@ func TestSharedOfferUnavailableIsPolicyFailure(t *testing.T) {
 	assert.Equal(t, FailurePolicy, class)
 	assert.Zero(t, retry)
 }
+
+type missingCheckAuthority struct{}
+
+func (missingCheckAuthority) HasSuccessfulPersonInferenceCheck(context.Context, string) (bool, error) {
+	return false, nil
+}
+func (missingCheckAuthority) HasActivePersonInferenceConsent(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func TestMissingProviderCheckIsPolicyFailure(t *testing.T) {
+	runner := Runner{authority: missingCheckAuthority{}}
+	err := runner.requireVerifiedAndConsented(t.Context(), "fingerprint")
+	require.Error(t, err)
+	class, retry := classifyPersonSweepFailure(err)
+	assert.Equal(t, FailurePolicy, class)
+	assert.Zero(t, retry)
+}
