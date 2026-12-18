@@ -242,26 +242,25 @@ func (r replyRow) groupPredicate() (string, []any) {
 	}
 	args := []any{r.ConversationID, r.ConversationID}
 	column, kind := "c.id", "c.conversation_type IN ('group_chat','chat')"
-	if r.Channel == ChannelChat && len(r.Counterparts) > 0 {
-		// Match rosters once per candidate conversation, prefiltered by a
-		// known member, instead of comparing sets for every message.
+	if r.Channel == ChannelChat {
+		// Match rosters once per candidate conversation instead of
+		// comparing sets for every message.
 		return `c.id IN (SELECT candidate.id FROM conversations candidate
 			WHERE candidate.conversation_type IN ('group_chat','chat')
-			AND EXISTS (SELECT 1 FROM conversation_participants cp
-				WHERE cp.conversation_id=candidate.id AND cp.participant_id=?)
 			AND NOT EXISTS (` + set("?") + ` EXCEPT ` + set("candidate.id") + `)
 			AND NOT EXISTS (` + set("candidate.id") + ` EXCEPT ` + set("?") + `))`,
-			[]any{r.Counterparts[0].ParticipantID, r.ConversationID, r.ConversationID}
+			[]any{r.ConversationID, r.ConversationID}
 	}
 	if r.Channel == ChannelEmail {
 		set = replyEmailParticipants
 		args = []any{r.ID, r.ID, r.ID, r.ID}
 		column, kind = "m.id", "c.conversation_type='email_thread'"
-	}
-	if r.Channel == ChannelEmail && len(r.Counterparts) > 0 {
-		id := r.Counterparts[0].ParticipantID
-		kind += ` AND (m.sender_id=? OR m.id IN (SELECT mr.message_id FROM message_recipients mr WHERE mr.participant_id=? AND mr.recipient_type IN ('from','to','cc','bcc')))`
-		args = append([]any{id, id}, args...)
+		// Any member of this envelope must be in a matching envelope, so
+		// prefilter candidates on one (an optimization, not the match).
+		member := "(SELECT MAX(participant_id) FROM (" + set("?") + "))"
+		kind += " AND (m.sender_id=" + member + " OR m.id IN (SELECT mr.message_id FROM message_recipients mr WHERE mr.participant_id=" + member +
+			" AND mr.recipient_type IN ('from','to','cc','bcc')))"
+		args = append([]any{r.ID, r.ID, r.ID, r.ID}, args...)
 	}
 	return kind + " AND NOT EXISTS (" + set("?") + " EXCEPT " + set(column) +
 		") AND NOT EXISTS (" + set(column) + " EXCEPT " + set("?") + ")", args

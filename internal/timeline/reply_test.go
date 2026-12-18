@@ -519,3 +519,34 @@ func TestReplyContextPendingProjectionStates(t *testing.T) {
 		})
 	}
 }
+
+func TestReplyContextGroupWithSavedPeople(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	me := f.EnsureParticipant(owner, "", "example.com")
+	a := f.EnsureParticipant(peer, "", "example.com")
+	b := f.EnsureParticipant(other, "", "example.com")
+	for _, participant := range []int64{a, b} {
+		_, _, err := f.Store.CreatePersonFromParticipant(participant)
+		require.NoError(t, err)
+	}
+	src, err := f.Store.GetOrCreateSource("teams", "test-team")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.AddAccountIdentity(src.ID, owner, "manual"))
+	current := replyChat(t, f, src, "current", "group_chat", at, me, a, b)
+	replyChat(t, f, src, "equal", "group_chat", at.Add(-time.Minute), me, b, a)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner, other}, Body: "current", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: other, To: []string{peer, owner}, Body: "same", SentAt: at.Add(-2 * time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: owner, To: []string{other, peer}, Body: "email response", SentAt: at.Add(-time.Minute)})
+
+	archive := projectReplies(t, f)
+	for id, want := range map[int64]string{current: "equal response", f.ConvID: "email response"} {
+		out, err := timeline.Build(t.Context(), archive, replyRequest(id))
+		require.NoError(t, err)
+		assert.Equal(t, "group", out.Reply.Key)
+		require.Len(t, out.History, 1)
+		assert.Equal(t, want, out.History[0].Message.Snippet.Text)
+		require.NotEmpty(t, out.Reply.Examples)
+		assert.Equal(t, want, out.Reply.Examples[len(out.Reply.Examples)-1].Text.Text)
+	}
+}
