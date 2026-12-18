@@ -20,6 +20,7 @@ func newIdentityMatchesCommand() *cobra.Command {
 	command := &cobra.Command{Use: "matches", Short: "Review suggested identity matches", Args: cobra.NoArgs}
 	command.AddCommand(newIdentityMatchesListCommand())
 	command.AddCommand(newIdentityMatchesShowCommand())
+	command.AddCommand(newLinkBeeperCommand())
 	command.AddCommand(newIdentityMatchesDecisionCommand("accept"))
 	command.AddCommand(newIdentityMatchesDecisionCommand("reject"))
 	return command

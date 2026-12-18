@@ -120,6 +120,8 @@ type SearchFilesBody = FileSearchHTTPRequest
 
 type SuggestFilesBody = FileSuggestionHTTPRequest
 
+type LinkBeeperGhostParticipantsBody = BeeperGhostLinkOptions
+
 type LinkIdentityParticipantsBody = IdentityLinkRequest
 
 type ReviewAcceptIdentityMatchCandidateBody = DecideIdentityMatchReviewedRequest

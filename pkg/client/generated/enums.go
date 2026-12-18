@@ -47,6 +47,23 @@ func (a AppendPersonNoteRequestSource) Validate() error {
 	}
 }
 
+type BeeperGhostLinkResultCacheState string
+
+const (
+	BeeperGhostLinkResultCacheStateReady BeeperGhostLinkResultCacheState = "ready"
+	BeeperGhostLinkResultCacheStateStale BeeperGhostLinkResultCacheState = "stale"
+)
+
+// Validate checks if the BeeperGhostLinkResultCacheState value is valid
+func (b BeeperGhostLinkResultCacheState) Validate() error {
+	switch b {
+	case BeeperGhostLinkResultCacheStateReady, BeeperGhostLinkResultCacheStateStale:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid BeeperGhostLinkResultCacheState value, got: %v", b))
+	}
+}
+
 type CLIDeduplicatePlanRequestPlanProtocol string
 
 const (

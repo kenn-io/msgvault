@@ -22,6 +22,8 @@ import type {
   BackupFreezeBeginResponse,
   BackupFreezeEndRequest,
   BackupFreezeEndResponse,
+  BeeperGhostLinkOptions,
+  BeeperGhostLinkResult,
   BuildCLICacheParams,
   CLIAddCalendarPlanRequest,
   CLIAddCalendarPlanResponse,
@@ -1957,6 +1959,23 @@ export const getHealth = (
 ) => {
   return orvalFetch<HealthResponse>(
     { url: `/api/v1/health`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Preview, apply or undo a reviewed batch of Beeper participant links
+ */
+export const linkBeeperGhostParticipants = (
+  beeperGhostLinkOptions: BeeperGhostLinkOptions,
+  options?: SecondParameter<typeof orvalFetch<BeeperGhostLinkResult>>,
+) => {
+  return orvalFetch<BeeperGhostLinkResult>(
+    {
+      url: `/api/v1/identity/beeper-links`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: beeperGhostLinkOptions,
+    },
     options,
   );
 };

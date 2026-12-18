@@ -69,3 +69,16 @@ func (c *Client) RejectIdentityMatch(ctx context.Context, id int64, token string
 	}
 	return response.JSON200, nil
 }
+
+func (c *Client) LinkBeeperGhostParticipants(ctx context.Context, options generated.BeeperGhostLinkOptions) (*generated.BeeperGhostLinkResult, error) {
+	response, err := APIResponse(c, func(api *apiclient.Client) (*generated.LinkBeeperGhostParticipantsResp, error) {
+		return api.LinkBeeperGhostParticipantsWithResponse(ctx, &generated.LinkBeeperGhostParticipantsRequestOptions{Body: &options})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if response.JSON200 == nil {
+		return nil, errors.New("beeper link response was empty")
+	}
+	return response.JSON200, nil
+}

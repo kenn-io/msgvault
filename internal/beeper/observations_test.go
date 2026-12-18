@@ -1362,3 +1362,70 @@ func fullBeeperObservationRoom(t *testing.T, st *store.Store, sourceID int64) in
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "identity-test-room", conversationpolicy.Full))
 	return room
 }
+
+func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
+	const signalID = "00abcdef-0000-4000-8000-000000000001"
+	for _, tc := range []struct{ network, native, old, current string }{
+		{"X", "123", "@twitter_123:beeper.com", "@sh-twitter_123:beeper.local"},
+		{"Telegram", "123", "@telegram_123:beeper.com", "@sh-telegram_123:beeper.local"},
+		{"Messenger", "123", "@facebookgo_123:beeper.com", "@sh-meta_123:beeper.local"},
+		{"Opaque bridge", "123", "@discordgo_123:beeper.com", "@sh-discord_123:beeper.local"},
+		{"Signal", signalID, "@_example_signal_" + signalID + ":beeper.com", "@sh-signal_" + signalID + ":beeper.local"},
+	} {
+		t.Run(tc.network, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			recorder := newObservationRecorder(st)
+			var ids []int64
+			var room int64
+			for i, userID := range []string{tc.old, tc.current} {
+				account := fmt.Sprintf("bridge-%d", i)
+				source := newBeeperTestSource(t, st, account)
+				room = fullBeeperObservationRoom(t, st, source)
+				u := &User{ID: userID, Username: "same_user", Raw: []byte(fmt.Sprintf(`{"providerID":%q}`, tc.native))}
+				id, err := newParticipantResolver(st, account).resolveUserForPolicy(ctx, u, room)
+				require.NoError(t, err)
+				ids = append(ids, id)
+				_, err = recorder.capture(ctx, id, u, captureContext{
+					ConversationID: room, SourceID: source, AccountID: account, Network: tc.network,
+				})
+				require.NoError(t, err)
+			}
+			_, _, err := st.CreatePersonFromParticipantContext(ctx, ids[0])
+			require.NoError(t, err)
+			preview, err := st.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{DryRun: true})
+			require.NoError(t, err)
+			require.Equal(t, 1, preview.Links, "%+v", preview)
+			applied, err := st.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{ReviewToken: preview.ReviewToken})
+			require.NoError(t, err)
+			require.Equal(t, 1, applied.Memberships)
+			members, err := st.ClusterMembers(ids[0])
+			require.NoError(t, err)
+			require.ElementsMatch(t, ids, members)
+			if tc.network != "X" {
+				return
+			}
+
+			// An email upgrade replaces the bare participant and rewrites its
+			// evidence. Undo must follow the new endpoint and its membership.
+			upgraded, err := newParticipantResolver(st, "bridge-1").resolveUserForPolicy(ctx, &User{
+				ID: tc.current, Email: "upgraded@example.test",
+			}, room)
+			require.NoError(t, err)
+			require.NotEqual(t, ids[1], upgraded)
+			members, err = st.ClusterMembers(upgraded)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []int64{ids[0], upgraded}, members)
+			undo, err := st.LinkBeeperGhostParticipantsContext(ctx, store.BeeperGhostLinkOptions{Undo: true, BatchID: applied.BatchID})
+			require.NoError(t, err)
+			assert.Equal(t, 1, undo.Links)
+			assert.Equal(t, 1, undo.Memberships)
+			members, err = st.ClusterMembers(upgraded)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{upgraded}, members)
+			person, err := st.PersonForParticipantsContext(ctx, members)
+			require.NoError(t, err)
+			assert.Nil(t, person)
+		})
+	}
+}

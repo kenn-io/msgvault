@@ -162,7 +162,7 @@ func (s *Store) createPersonFromComponentTx(
 	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
-	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
+	bindingsChanged, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, bindingOwnership{})
 	if err != nil {
 		return nil, false, err
 	}
@@ -221,39 +221,40 @@ func observedPersonDisplayNameTx(ctx context.Context, tx *loggedTx, members []in
 	return nil, nil //nolint:nilnil // A cluster without an observed name has no default.
 }
 
-// bindPersonParticipantsTx binds every member to the person and keeps
-// membership ownership uniform: an all-automatic component stays automatic,
-// while any manual member makes the combined component manual. It reports
-// whether any binding was added. Callers must have verified that no member is
-// bound to a different person.
-func (s *Store) bindPersonParticipantsTx(
-	ctx context.Context, tx *loggedTx, personID int64, members []int64,
-) (bool, error) {
-	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
-	if err != nil {
-		return false, err
-	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
-	if err != nil {
-		return false, err
-	}
-	if !owned {
-		if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
-			return false, err
-		}
-	}
-	return changed, nil
+type bindingOwnership struct {
+	cardDAV, dependent bool
+}
+
+// The union includes both ends of every link, including the one just added.
+// Even a batch that originally bound nobody can propagate a later automatic
+// assignment. Only newly inserted bindings inherit that dependency.
+func automaticBindingOwnershipTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) (bindingOwnership, error) {
+	marks, args := sortedIDPlaceholders(members)
+	var ownership bindingOwnership
+	err := tx.QueryRowContext(ctx, `SELECT
+		COUNT(p.participant_id) > 0 AND COUNT(CASE WHEN NOT p.carddav_owned THEN 1 END) = 0,
+		COUNT(e.batch_id) > 0
+		FROM participants member
+		LEFT JOIN person_participants p ON p.participant_id=member.id AND p.person_id=?
+		LEFT JOIN participant_links l ON l.participant_a=member.id
+		LEFT JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
+		WHERE member.id IN (`+marks+`)`, append([]any{personID}, args...)...).Scan(&ownership.cardDAV, &ownership.dependent)
+	return ownership, err
 }
 
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
 // membership receives the supplied policy.
-func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bindingOwnership) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
-		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
+		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned, auto_link_person_id) VALUES (?, ?, ?, ?)`,
 	)
+	var autoLinkPersonID *int64
+	if owned.dependent {
+		autoLinkPersonID = &personID
+	}
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned.cardDAV, autoLinkPersonID)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
@@ -1010,11 +1011,36 @@ func (s *Store) PersonForParticipantsContext(
 // must have resolved personID via personForClusterUnionTx, which rejects
 // merges that would combine two different persons.
 func (s *Store) mergePersonBindingsTx(
-	ctx context.Context, tx *loggedTx, personID, absorbed int64, members []int64,
+	ctx context.Context, tx *loggedTx, personID, absorbed, survivor int64, members []int64,
 ) (bool, error) {
-	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
+	owned, err := automaticBindingOwnershipTx(ctx, tx, personID, members)
 	if err != nil {
 		return false, err
+	}
+	survivors := make([]int64, 0, len(members))
+	for _, memberID := range members {
+		if memberID != absorbed {
+			survivors = append(survivors, memberID)
+		}
+	}
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
+	if err != nil {
+		return false, err
+	}
+	if !owned.cardDAV {
+		marks, args := sortedIDPlaceholders(survivors)
+		if err := clearCardDAVBindingOwnershipTx(ctx, tx, marks, append([]any{personID}, args...)); err != nil {
+			return false, err
+		}
+	}
+	if owned.dependent {
+		// Either endpoint can independently support the survivor. An existing
+		// independent survivor was untouched by the insert above.
+		if _, err := tx.ExecContext(ctx, `UPDATE person_participants SET auto_link_person_id=NULL WHERE participant_id=?
+			AND EXISTS (SELECT 1 FROM person_participants p WHERE p.participant_id=?
+				AND NOT COALESCE(p.auto_link_person_id=p.person_id, FALSE))`, survivor, absorbed); err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
@@ -1024,19 +1050,6 @@ func (s *Store) mergePersonBindingsTx(
 	removed, err := result.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("check absorbed person binding for participant %d: %w", absorbed, err)
-	}
-	survivors := make([]int64, 0, len(members))
-	for _, memberID := range members {
-		if memberID != absorbed {
-			survivors = append(survivors, memberID)
-		}
-	}
-	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
-	if err == nil && !owned {
-		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
-	}
-	if err != nil {
-		return false, err
 	}
 	if removed > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
