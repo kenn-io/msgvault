@@ -119,3 +119,67 @@ func TestPersonInferenceCheckRevisionAcrossPostgresStores(t *testing.T) {
 	err = first.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model, Revision: &revision})
 	require.ErrorIs(t, err, store.ErrPersonInferenceCheckSuperseded)
 }
+
+func TestSharedConsentWithdrawalAcrossStores(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test-shared-consent.db")
+	first, err := store.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, first.Close()) })
+	require.NoError(t, first.InitSchema())
+	second, err := store.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, second.Close()) })
+	profile := inferenceTestProfile(t)
+	_, err = first.EnsurePersonInferenceProfile(t.Context(), profile)
+	require.NoError(t, err)
+	revision, err := first.PersonInferenceCheckRevision(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	check := store.PersonInferenceCheck{ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model, Revision: &revision}
+	require.NoError(t, first.RecordPersonInferenceCheck(t.Context(), check))
+	require.NoError(t, second.WithdrawSharedPersonInferenceOffer(t.Context(), profile.Fingerprint))
+	_, _, err = first.GrantCheckedPersonInferenceConsent(t.Context(), profile.Fingerprint, "web", revision)
+	require.ErrorIs(t, err, store.ErrPersonInferenceCheckSuperseded)
+	active, err := first.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	revision, err = first.PersonInferenceCheckRevision(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	require.NoError(t, first.RecordPersonInferenceCheck(t.Context(), check))
+	_, _, err = first.GrantCheckedPersonInferenceConsent(t.Context(), profile.Fingerprint, "web", revision)
+	require.NoError(t, err)
+	require.NoError(t, second.WithdrawSharedPersonInferenceOffer(t.Context(), profile.Fingerprint))
+	active, err = first.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+}
+
+func TestSharedConsentWithdrawalAcrossPostgresStores(t *testing.T) {
+	raw := os.Getenv("MSGVAULT_TEST_DB")
+	if !store.IsPostgresURL(raw) {
+		t.Skip("PostgreSQL only")
+	}
+	first := testutil.NewTestStore(t)
+	var database, schema string
+	require.NoError(t, first.DB().QueryRowContext(t.Context(), "SELECT current_database(), current_schema()").Scan(&database, &schema))
+	parsed, err := url.Parse(raw)
+	require.NoError(t, err)
+	parsed.Path = "/" + database
+	query := parsed.Query()
+	query.Set("search_path", schema)
+	parsed.RawQuery = query.Encode()
+	second, err := store.Open(parsed.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, second.Close()) })
+	profile := inferenceTestProfile(t)
+	_, err = first.EnsurePersonInferenceProfile(t.Context(), profile)
+	require.NoError(t, err)
+	revision, err := first.PersonInferenceCheckRevision(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	require.NoError(t, first.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model, Revision: &revision}))
+	require.NoError(t, second.WithdrawSharedPersonInferenceOffer(t.Context(), profile.Fingerprint))
+	_, _, err = first.GrantCheckedPersonInferenceConsent(t.Context(), profile.Fingerprint, "web", revision)
+	require.ErrorIs(t, err, store.ErrPersonInferenceCheckSuperseded)
+	active, err := first.HasActivePersonInferenceConsent(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+}

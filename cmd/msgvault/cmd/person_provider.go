@@ -34,6 +34,7 @@ const (
 )
 
 type personProviderStore interface {
+	GrantCheckedPersonInferenceConsent(context.Context, string, string, int64) (*store.ProviderConsent, bool, error)
 	PersonInferenceCheckRevision(context.Context, string) (int64, error)
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
@@ -1487,9 +1488,7 @@ func runPersonProviderConsent(
 	if _, err := st.EnsurePersonInferenceProfile(command.Context(), profile); err != nil {
 		return err
 	}
-	if _, _, err := st.GrantPersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
+	if err := grantPersonProviderConsent(command.Context(), st, profile); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -1785,9 +1784,7 @@ func runPersonProviderReverify(
 		return err
 	}
 	defer cleanup()
-	if _, _, err := st.GrantPersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
+	if err := grantPersonProviderConsent(command.Context(), st, profile); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -1800,6 +1797,19 @@ func runPersonProviderReverify(
 	printPersonProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "People inference provider reverified (fingerprint=%s).\n", profile.Fingerprint)
 	return nil
+}
+
+func grantPersonProviderConsent(ctx context.Context, st personProviderStore, profile peoplesweep.ProviderProfile) error {
+	if profile.PresetID == peoplesweep.PresetShared {
+		revision, err := st.PersonInferenceCheckRevision(ctx, profile.Fingerprint)
+		if err != nil {
+			return err
+		}
+		_, _, err = st.GrantCheckedPersonInferenceConsent(ctx, profile.Fingerprint, personProviderConsentActor, revision)
+		return err
+	}
+	_, _, err := st.GrantPersonInferenceConsent(ctx, profile.Fingerprint, personProviderConsentActor)
+	return err
 }
 
 // checkPersonProvider runs the synthetic capability check for one exact

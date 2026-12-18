@@ -336,6 +336,71 @@ func (s *Store) GrantPersonInferenceConsent(ctx context.Context, fingerprint, ac
 	return s.grantConsent(ctx, ConsentPeopleInference, fingerprint, actor)
 }
 
+// GrantCheckedPersonInferenceConsent grants only if the checked revision is still current.
+func (s *Store) GrantCheckedPersonInferenceConsent(ctx context.Context, fingerprint, actor string, revision int64) (*ProviderConsent, bool, error) {
+	actor, err := validateConsentInput(ConsentPeopleInference, fingerprint, actor)
+	if err != nil {
+		return nil, false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback() //nolint:errcheck // committed or rolled back on exit
+	result, err := tx.ExecContext(ctx, `UPDATE person_inference_check_revisions SET revision = revision WHERE profile_fingerprint = ? AND revision = ?`, fingerprint, revision)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if rows == 0 {
+		return nil, false, ErrPersonInferenceCheckSuperseded
+	}
+	var checked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_inference_checks WHERE profile_fingerprint = ?)`, fingerprint).Scan(&checked); err != nil {
+		return nil, false, err
+	}
+	if !checked {
+		return nil, false, ErrPersonInferenceCheckSuperseded
+	}
+	var consent *ProviderConsent
+	var created bool
+	for range 3 {
+		consent, created, err = grantConsentOnce(ctx, tx, ConsentPeopleInference, fingerprint, actor)
+		if !errors.Is(err, errConsentChangedConcurrent) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return consent, created, nil
+}
+
+// WithdrawSharedPersonInferenceOffer atomically revokes consent and invalidates the check.
+func (s *Store) WithdrawSharedPersonInferenceOffer(ctx context.Context, fingerprint string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // committed or rolled back on exit
+	if _, err := tx.ExecContext(ctx, `INSERT INTO person_inference_check_revisions (profile_fingerprint, revision) VALUES (?, 1) ON CONFLICT (profile_fingerprint) DO UPDATE SET revision = person_inference_check_revisions.revision + 1`, fingerprint); err != nil {
+		return err
+	}
+	if _, err := revokeConsent(ctx, tx, ConsentPeopleInference, fingerprint, "offer-withdrawn"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM person_inference_checks WHERE profile_fingerprint = ?`, fingerprint); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // RevokePersonInferenceConsent stamps the current exact grant.
 func (s *Store) RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error) {
 	return revokeConsent(ctx, s.db, ConsentPeopleInference, fingerprint, actor)

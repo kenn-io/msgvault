@@ -130,6 +130,8 @@ type peopleInferenceCheckStore interface {
 }
 
 type peopleInferenceConsentStore interface {
+	PersonInferenceCheckRevision(context.Context, string) (int64, error)
+	GrantCheckedPersonInferenceConsent(context.Context, string, string, int64) (*store.ProviderConsent, bool, error)
 	peoplesweep.ProviderAuthority
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
@@ -881,6 +883,15 @@ func (s *Server) handleConsentPeopleInferenceProvider(w http.ResponseWriter, r *
 		writeError(w, http.StatusServiceUnavailable, "people_inference_unavailable", "People inference store is unavailable")
 		return
 	}
+	var revision int64
+	if profile.PresetID == peoplesweep.PresetShared {
+		var err error
+		revision, err = st.PersonInferenceCheckRevision(r.Context(), profile.Fingerprint)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not prepare provider consent")
+			return
+		}
+	}
 	checked, err := st.HasSuccessfulPersonInferenceCheck(r.Context(), profile.Fingerprint)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not read provider check")
@@ -894,7 +905,19 @@ func (s *Server) handleConsentPeopleInferenceProvider(w http.ResponseWriter, r *
 		writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not record provider consent")
 		return
 	}
-	if _, _, err := st.GrantPersonInferenceConsent(r.Context(), profile.Fingerprint, "web"); err != nil {
+	grant := func() error {
+		if profile.PresetID == peoplesweep.PresetShared {
+			_, _, err := st.GrantCheckedPersonInferenceConsent(r.Context(), profile.Fingerprint, "web", revision)
+			return err
+		}
+		_, _, err := st.GrantPersonInferenceConsent(r.Context(), profile.Fingerprint, "web")
+		return err
+	}
+	if err := grant(); err != nil {
+		if errors.Is(err, store.ErrPersonInferenceCheckSuperseded) {
+			writeError(w, http.StatusConflict, "check_required", "Run an exact synthetic check before consenting")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not record provider consent")
 		return
 	}

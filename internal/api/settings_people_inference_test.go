@@ -692,8 +692,8 @@ func TestPeopleInferenceSharedProvider(t *testing.T) {
 	var checked PeopleInferenceCheckResponse
 	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
 	assert.True(t, checked.OK)
-	_, _, err = st.GrantPersonInferenceConsent(t.Context(), checked.Fingerprint, "web")
-	require.NoError(t, err)
+	consent := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/consent", []byte(`{"fingerprint":"`+checked.Fingerprint+`","confirmed":true}`), resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, consent.Code, consent.Body.String())
 	assert.EqualValues(t, 1, calls.Load())
 
 	content, err := os.ReadFile(path)

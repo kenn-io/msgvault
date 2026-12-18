@@ -879,14 +879,12 @@ func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile
 		}
 	}
 	if authority, ok := r.authority.(interface {
-		RevokePersonInferenceConsent(context.Context, string, string) (bool, error)
-		InvalidatePersonInferenceCheck(context.Context, string) (bool, error)
+		WithdrawSharedPersonInferenceOffer(context.Context, string) error
 	}); ok {
 		cleanup, cancel := personSweepCleanupContext(ctx)
 		defer cancel()
-		_, revokeErr := authority.RevokePersonInferenceConsent(cleanup, profile.Fingerprint, "offer-withdrawn")
-		_, invalidateErr := authority.InvalidatePersonInferenceCheck(cleanup, profile.Fingerprint)
-		return errors.Join(ErrSharedOfferUnavailable, revokeErr, invalidateErr)
+		return errors.Join(ErrSharedOfferUnavailable, authority.WithdrawSharedPersonInferenceOffer(cleanup, profile.Fingerprint))
 	}
+
 	return ErrSharedOfferUnavailable
 }

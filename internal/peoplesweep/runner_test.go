@@ -1198,6 +1198,15 @@ func (a *sharedOfferAuthority) InvalidatePersonInferenceCheck(_ context.Context,
 	return true, nil
 }
 
+func (a *sharedOfferAuthority) WithdrawSharedPersonInferenceOffer(ctx context.Context, fingerprint string) error {
+	_, err := a.RevokePersonInferenceConsent(ctx, fingerprint, "offer-withdrawn")
+	if err != nil {
+		return err
+	}
+	_, err = a.InvalidatePersonInferenceCheck(ctx, fingerprint)
+	return err
+}
+
 func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	config := runnerTestConfig()
 	offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
@@ -1339,6 +1348,12 @@ type failingSharedOfferAuthority struct{ sharedOfferAuthority }
 
 func (a *failingSharedOfferAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
 	return false, errors.New("revoke failed")
+}
+
+func (a *failingSharedOfferAuthority) WithdrawSharedPersonInferenceOffer(ctx context.Context, fingerprint string) error {
+	_, err := a.RevokePersonInferenceConsent(ctx, fingerprint, "offer-withdrawn")
+	_, invalidateErr := a.InvalidatePersonInferenceCheck(ctx, fingerprint)
+	return errors.Join(err, invalidateErr)
 }
 
 func TestSharedOfferRevocationFailureStillBlocks(t *testing.T) {
