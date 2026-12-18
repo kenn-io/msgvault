@@ -1306,7 +1306,9 @@ func TestSharedOfferWithdrawalRevokesBeforeCredentialFailure(t *testing.T) {
 			resolver := credentialResolverFunc(func(string, peoplesweep.ProviderProfile) (peoplesweep.Credential, error) {
 				return peoplesweep.Credential{}, errors.New("missing credential")
 			})
-			runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(&countingTransport{}), resolver, peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return nil, nil }))
+			runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(&countingTransport{}), resolver, peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) {
+				return nil, nil //nolint:nilnil // A withdrawn offer is represented by nil without an error.
+			}))
 			require.NoError(t, err)
 			if path == "check" {
 				_, err = runner.Check(t.Context())
@@ -1316,7 +1318,7 @@ func TestSharedOfferWithdrawalRevokesBeforeCredentialFailure(t *testing.T) {
 				require.NoError(t, err)
 				_, err = runner.BeginStructuredExecution(t.Context(), primary)
 			}
-			assert.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+			require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 			assert.EqualValues(t, 1, auth.revoked.Load())
 			assert.EqualValues(t, 1, auth.invalidated.Load())
 		})
