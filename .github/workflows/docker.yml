@@ -20,16 +20,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
+      - uses: $/.github/actions/docker-hub-mirror
+
       - name: Set up Docker Buildx
         uses: step-security/setup-buildx-action@v4.4.1
         with:
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - uses: step-security/setup-bun@v2.1.3
         with:
           bun-version: 1.4.4
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.69.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.70.0
 
       - name: Build browser application
         run: make web-assets-check

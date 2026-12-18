@@ -34,6 +34,12 @@ function setup(respond: Responder = () => Response.json(golden())) {
   return { controller, requests, timeline, ...navigation, ...view };
 }
 
+// Picks a day from the open calendar, which shows the month of the current value or today.
+async function pickAround(date: string): Promise<void> {
+  await fireEvent.click(screen.getByRole('button', { name: /^Around date/ }));
+  await fireEvent.click(within(screen.getByRole('dialog')).getByRole('gridcell', { name: (_, el) => el.getAttribute('data-date') === date }));
+}
+
 function only(patch: Partial<TimelineResult>): TimelineResult {
   return { ...golden(), days: [], upcoming: [], open_loops: [], ...patch };
 }
@@ -271,6 +277,7 @@ describe('TimelineWorkspace', () => {
   });
 
   it.each([{ before: 0, after: 0 }, { before: 2, after: 3 }])('reruns Around as the neighbor counts change to $before/$after', async ({ before, after }) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-15T12:00:00Z') });
     const { timeline } = setup();
     await screen.findByText('Authored daily note');
     await fireEvent.click(screen.getByRole('tab', { name: 'Around' }));
@@ -278,9 +285,7 @@ describe('TimelineWorkspace', () => {
     const beforeInput = screen.getByRole('spinbutton', { name: 'Before' }) as HTMLInputElement;
     const afterInput = screen.getByRole('spinbutton', { name: 'After' }) as HTMLInputElement;
     expect([beforeInput.value, afterInput.value]).toEqual(['5', '5']);
-    const anchor = screen.getByRole('textbox', { name: 'Around' });
-    await fireEvent.input(anchor, { target: { value: '2026-10-22' } });
-    await fireEvent.submit(anchor.closest('form')!);
+    await pickAround('2026-10-22');
     await waitFor(() => expect(timeline().at(-1)!.searchParams.get('around')).toBe('2026-10-22'));
     await fireEvent.input(beforeInput, { target: { value: String(before) } });
     await fireEvent.input(afterInput, { target: { value: String(after) } });
@@ -290,6 +295,36 @@ describe('TimelineWorkspace', () => {
     const sent = timeline().length;
     await fireEvent.input(beforeInput, { target: { value: '' } });
     expect(timeline()).toHaveLength(sent);
+  });
+
+  it('keeps the day of an item anchor in the Around picker while it reloads, and lets that day be picked', async () => {
+    const anchorResult = only({ mode: 'anchor', anchor: { ref: entries[2]!.anchor_ref, kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] });
+    let hold = false;
+    const { timeline } = setup((url) => {
+      if (url.searchParams.get('mode') !== 'anchor') return Response.json(only({ history: [entries[2]!] }));
+      return hold ? new Promise<Response>(() => {}) : Response.json(anchorResult);
+    });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Around' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
+    hold = true;
+    const sent = timeline().length;
+    await fireEvent.input(screen.getByRole('spinbutton', { name: 'Before' }), { target: { value: '2' } });
+    await waitFor(() => expect(timeline().length).toBeGreaterThan(sent));
+    expect(timeline().at(-1)!.searchParams.get('around')).toBe(entries[2]!.anchor_ref);
+    expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026');
+    // Picking the anchor's own day switches the view from the item to that day.
+    hold = false;
+    await pickAround('2026-10-22');
+    await waitFor(() => expect(timeline().at(-1)!.searchParams.get('around')).toBe('2026-10-22'));
+  });
+
+  it('shows the day of a noncanonical item anchor the server resolves to its canonical ref', async () => {
+    const { controller } = setup((url) => Response.json(url.searchParams.get('mode') === 'anchor'
+      ? only({ mode: 'anchor', anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time }, history: [{ ...entries[2]!, anchor: true }] })
+      : only({ history: [entries[2]!] })));
+    await screen.findByRole('button', { name: 'Around' });
+    await controller.applyURLState({ ...controller.urlState(), timelineTab: 'around', timelineAround: 'MSG:014' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Around date/ }).textContent).toContain('Oct 22, 2026'));
   });
 
   it('gathers what may be missing into one notice above the results', async () => {

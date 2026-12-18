@@ -641,6 +641,13 @@ allow_image_queries = false
 	assert.Equal(4000, cfg.Multimodal.MaxContextChars)
 }
 
+func TestBuiltinImageQueriesDisabled(t *testing.T) {
+	for _, allow := range []*bool{nil, new(true), new(false)} {
+		cfg := MultimodalConfig{Enabled: true, Provider: "builtin", AllowImageQueries: allow}
+		assert.False(t, cfg.ImageQueriesEnabled())
+	}
+}
+
 func TestMultimodalValidation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -655,6 +662,14 @@ func TestMultimodalValidation(t *testing.T) {
 		{name: "dimension", mutate: func(c *Config) { c.Multimodal.Dimension = 768 }, wantErr: "dimension"},
 		{name: "context cap", mutate: func(c *Config) { c.Multimodal.MaxContextChars = -1 }, wantErr: "max_context_chars"},
 		{name: "key env", mutate: func(c *Config) { c.Multimodal.APIKeyEnv = "BAD-NAME" }, wantErr: "api_key_env"},
+		{name: "builtin video", mutate: func(c *Config) {
+			c.Multimodal = MultimodalConfig{Enabled: true, Provider: "builtin", IncludeVideo: new(true)}
+			c.ApplyDefaults()
+		}, wantErr: "include_video"},
+		{name: "builtin model", mutate: func(c *Config) {
+			c.Multimodal = MultimodalConfig{Enabled: true, Provider: "builtin", Model: "other-model"}
+			c.ApplyDefaults()
+		}, wantErr: "model"},
 		{name: "no document media", mutate: func(c *Config) {
 			c.Multimodal.IncludeImages = new(false)
 			c.Multimodal.IncludeAnimatedGIFs = new(false)

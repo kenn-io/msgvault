@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,44 +155,76 @@ func (e *DuckDBEngine) ExploreCoverage(
 	}
 	conditions, args := e.exploreConditions(explore)
 	conditions += " AND NOT internally_deleted AND NOT deleted_from_source"
+	// DuckDB may return ORDER BY message_id as separately sorted runs when the
+	// parallel scan/sort runs with preserve_insertion_order=false, so the
+	// streamed rows cannot be trusted to be globally ascending. Buffer the
+	// population (one int64 per eligible message, ~3 MB for 400k messages) and
+	// sort it here so the ascending-batch contract is independent of engine
+	// output order.
 	rows, err := e.db.QueryContext(ctx,
-		"SELECT message_id FROM analytical_entries WHERE "+conditions+" ORDER BY message_id", args...)
+		"SELECT message_id FROM analytical_entries WHERE "+conditions, args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolve analytical coverage context: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	result := &ExploreCoverageResult{CacheRevision: state.Revision()}
-	batch := make([]int64, 0, batchSize)
-	var previous int64
+	ids := make([]int64, 0)
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			return nil, fmt.Errorf("scan analytical coverage message: %w", err)
 		}
-		if id <= previous {
-			return nil, fmt.Errorf("analytical coverage scan is not strictly ordered after message %d", previous)
-		}
-		previous = id
-		result.EligibleCount++
-		batch = append(batch, id)
-		if len(batch) == batchSize {
-			if visit != nil {
-				if err := visit(batch); err != nil {
-					return nil, err
-				}
-			}
-			batch = batch[:0]
-		}
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate analytical coverage messages: %w", err)
 	}
-	if len(batch) > 0 && visit != nil {
-		if err := visit(batch); err != nil {
-			return nil, err
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ids, err = sortedExploreCoverageIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	result := &ExploreCoverageResult{
+		CacheRevision: state.Revision(),
+		EligibleCount: int64(len(ids)),
+	}
+	if err := visitExploreCoverageBatches(ctx, ids, batchSize, visit); err != nil {
+		return nil, err
 	}
 	return result, nil
+}
+
+// sortedExploreCoverageIDs sorts a complete coverage population ascending and
+// rejects duplicate IDs instead of silently deduplicating them.
+func sortedExploreCoverageIDs(ids []int64) ([]int64, error) {
+	slices.Sort(ids)
+	for i := 1; i < len(ids); i++ {
+		if ids[i] == ids[i-1] {
+			return nil, fmt.Errorf("analytical coverage scan returned duplicate message %d", ids[i])
+		}
+	}
+	return ids, nil
+}
+
+// visitExploreCoverageBatches delivers sorted coverage IDs as bounded batches,
+// stopping before the next batch on cancellation or a visit error. Each batch
+// is capped to its own length so a caller appending to it cannot overwrite
+// later IDs.
+func visitExploreCoverageBatches(ctx context.Context, ids []int64, batchSize int, visit func([]int64) error) error {
+	if visit == nil {
+		return nil
+	}
+	for start := 0; start < len(ids); start += batchSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := min(start+batchSize, len(ids))
+		if err := visit(ids[start:end:end]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func buildExploreCandidateRank(search SearchSpec) (string, []any) {

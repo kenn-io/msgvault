@@ -43,7 +43,7 @@ Examples:
   msgvault import-pst you@outlook.com backup.pst --no-resume
 `,
 	Args: cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 		state := invocationFromCommand(cmd)
 		if state == nil || state.cfg == nil {
 			return errors.New("configuration is unavailable")
@@ -60,6 +60,11 @@ Examples:
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
+		defer func() {
+			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
+				runErr = &mailImportInterruptedError{}
+			}
+		}()
 
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -142,11 +147,11 @@ Examples:
 			return migrationErr
 		}
 
-		if ctx.Err() != nil {
-			return context.Canceled
-		}
 		if summary.HardErrors {
 			return fmt.Errorf("import completed with %d errors", summary.Errors)
+		}
+		if ctx.Err() != nil {
+			return &mailImportInterruptedError{}
 		}
 		return nil
 	},

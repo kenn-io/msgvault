@@ -273,6 +273,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"addAccount":                {},
 	"beginBackupFreeze":         {},
 	"buildCLICache":             {},
+	"cancelCLIRun":              {},
 	"cancelDeletion":            {},
 	"createCLIDeletionManifest": {},
 	"deepSearch":                {AgentReadPermission: agentgrant.PermissionSearchRead},

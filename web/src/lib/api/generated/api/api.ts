@@ -43,6 +43,7 @@ import type {
   CacheBuildAccepted,
   CacheBuildStatus,
   CacheStats,
+  CancelCLIRunPathParameters,
   CancelDeletionPathParameters,
   CancelDeletionResponse,
   CancelMicrosoftCardDAVAuthorizationPathParameters,
@@ -88,6 +89,7 @@ import type {
   CliMessageResponse,
   CliOriginalMessageResponse,
   CliRebuildFTSEvent,
+  CliRunStopResponse,
   CliSearchResponse,
   CliStatsResponse,
   CommunicationService,
@@ -1480,6 +1482,21 @@ export const runCLI = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cLIRunRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Cancel a CLI run
+ */
+export const cancelCLIRun = (
+  { id }: CancelCLIRunPathParameters,
+  options?: SecondParameter<typeof orvalFetch<CliRunStopResponse>>,
+) => {
+  return orvalFetch<CliRunStopResponse>(
+    {
+      url: `/api/v1/cli/runs/${encodeURIComponent(String(id))}`,
+      method: "DELETE",
     },
     options,
   );

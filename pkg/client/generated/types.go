@@ -1175,9 +1175,10 @@ func (c CLIRunEvent) Validate() error {
 }
 
 type CLIRunRequest struct {
-	Args []string          `json:"args" validate:"required"`
-	Cwd  *string           `json:"cwd,omitzero"`
-	Env  map[string]string `json:"env,omitempty"`
+	Args  []string          `json:"args" validate:"required"`
+	Cwd   *string           `json:"cwd,omitzero"`
+	Env   map[string]string `json:"env,omitempty"`
+	RunID *string           `json:"run_id,omitzero"`
 }
 
 func (c CLIRunRequest) Validate() error {
@@ -3251,6 +3252,14 @@ type CliRebuildFTSEvent struct {
 }
 
 func (c CliRebuildFTSEvent) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CliRunStopResponse struct {
+	Status string `json:"status" validate:"required"`
+}
+
+func (c CliRunStopResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 

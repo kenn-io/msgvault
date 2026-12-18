@@ -54,17 +54,18 @@ const (
 	setupOpenAIEndpoint    = "https://api.openai.com/v1"
 	setupOpenAITextModel   = "text-embedding-3-small"
 	setupOpenAITextDim     = 1536
-	setupOllamaTextModel   = "nomic-embed-text"
-	setupOllamaTextDim     = 768
-	setupOllamaDocPrefix   = "search_document: "
-	setupOllamaQueryPrefix = "search_query: "
+	setupOllamaTextModel   = "granite-embedding:30m"
+	setupNomicTextModel    = "nomic-embed-text"
+	setupNomicTextDim      = 768
+	setupNomicDocPrefix    = "search_document: "
+	setupNomicQueryPrefix  = "search_query: "
 	setupGeminiModel       = "gemini-embedding-2"
 	setupGeminiDocPrefix   = "title: none | text: "
 	setupGeminiQueryPrefix = vector.GeminiQueryPrefix
 	setupServerTextBuild   = "text index build"
 	setupServerTextRetry   = "rerun the same `msgvault setup providers` command"
 	setupServerVisualBuild = "msgvault multimodal build --yes"
-	setupOllamaMaxInput    = 2000
+	setupNomicMaxInput     = 2000
 	setupEmbedCron         = "*/15 * * * *"
 	setupOllamaProfile     = "ollama"
 	setupPostureDeclared   = "provider-declared"
@@ -432,6 +433,16 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		lane.Model = multimodal.Model
 		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
 		lane.Dimension = multimodal.Dimension
+	}
+	if multimodal.Provider == "builtin" {
+		if multimodal.Enabled {
+			lane.State = laneStateOn
+		} else {
+			lane.State = laneStateOff
+		}
+		lane.Reason = "runs on this computer"
+		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
+		return lane
 	}
 	if multimodal.Enabled {
 		lane.State = laneStateOn

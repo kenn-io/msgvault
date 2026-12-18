@@ -13,7 +13,7 @@
   let looking = $state(false), found = $state<MailFile[]>(), lookupError = $state('');
 
   const emailValid = $derived(/^[^\s@]+@[^\s@]+$/.test(job.email.trim()));
-  const busy = $derived(job.state === 'running');
+  const busy = $derived((job.state === 'running' || job.state === 'stopping'));
 
   async function lookInDownloads(): Promise<void> {
     looking = true; lookupError = ''; found = undefined;

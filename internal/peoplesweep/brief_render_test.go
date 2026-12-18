@@ -17,7 +17,7 @@ func TestRenderBriefMatchesTheFrozenRenderedForm(t *testing.T) {
 
 	archive := &briefFakeArchive{
 		items: []EvidenceItem{
-			briefWindowItem(10, SourceConversationText, 10, "the person wrote this"),
+			briefWindowItem(10, SourceConversationText, 10, "Hi, this is Elizabeth. I decided to change jobs."),
 			briefWindowItem(11, SourceConversationText, 12, "the person wrote this too"),
 			briefWindowItem(12, SourceConversationText, 29, "the person wrote this later"),
 		},
@@ -28,6 +28,9 @@ func TestRenderBriefMatchesTheFrozenRenderedForm(t *testing.T) {
 	request.MaxItems = 10
 	window, err := BuildBriefWindow(t.Context(), archive, request)
 	require.NoError(err)
+	assert.Contains(window.Batch.Request.InputText, "this is Elizabeth")
+	assert.Contains(window.Batch.Request.InputText, `Refer to the person by name or as "they" unless the packet shows the person explicitly declared other pronouns.`)
+	assert.Contains(window.Batch.Request.InputText, "Never infer gender or pronouns from a name or context.")
 
 	self := briefEvidenceID(t, window, 10)
 	middle := briefEvidenceID(t, window, 11)

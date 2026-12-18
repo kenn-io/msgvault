@@ -199,9 +199,18 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		_, _ = fmt.Fprintln(errOut, "Embedding scope matched 0 live messages.")
 	}
 	totalPending := int(missing)
-	personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(
-		cfg.Vector, currentSemanticPersonVectorConfigSource(state), s,
-	)
+	personConfigSource := currentSemanticPersonVectorConfigSource(state)
+	if api.ExplicitVectorConfig(ctx) {
+		liveSource := personConfigSource
+		personConfigSource = func() (vector.Config, error) {
+			live, err := liveSource()
+			if err == nil {
+				live.Embeddings = cfg.Vector.Embeddings
+			}
+			return live, err
+		}
+	}
+	personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(cfg.Vector, personConfigSource, s)
 	credentialSnapshot, err := providercredentials.Read(cfg.TokensDir())
 	if err != nil {
 		return fmt.Errorf("load provider credentials: %w", err)

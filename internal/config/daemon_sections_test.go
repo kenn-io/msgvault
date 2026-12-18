@@ -69,6 +69,7 @@ func TestClientLoadStaysStrictOutsideDaemonSections(t *testing.T) {
 		{name: "wrong type", content: "[integrations.kata]\nendpoint = 5\n", want: "decode config"},
 		{name: "chatwoot key", content: "[[chatwoot]]\nunknown = true\n", want: "unknown Chatwoot config key"},
 		{name: "backup", content: "[backup]\nzstd_level = 20\n", want: "[backup] zstd_level"},
+		{name: "search", content: "[search]\ndefault_deletion_scope = 'trash'\n", want: "[search] default_deletion_scope"},
 		{name: "auto restart", content: "[server]\ndaemon_auto_restart = 'sometimes'\n", want: "daemon_auto_restart"},
 		{name: "oauth", content: "[oauth]\nclient_secrets_command = []\n", want: "client_secrets_command"},
 		{name: "people sweep", content: "[people.sweep]\nwork_batch_size = -1\n", want: "work_batch_size"},

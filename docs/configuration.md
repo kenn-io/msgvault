@@ -1259,6 +1259,25 @@ take effect after you restart the daemon, and the UI shows a restart banner
 when the running daemon still holds an old value. Changing `server.api_key`
 also requires a restart and invalidates existing browser sessions.
 
+### `[search]`
+
+Set defaults for the `msgvault search` command. The web UI, TUI, and MCP
+tools keep their own deletion controls and ignore this section.
+
+| Key | Default | Description |
+|---|---|---|
+| `default_deletion_scope` | `active` | Source-deletion scope for full-text search when `--deletion-scope` is not passed: `active`, `deleted`, or `any` |
+
+```toml
+[search]
+default_deletion_scope = "any"
+```
+
+An explicit `--deletion-scope` flag always wins. Vector and hybrid search
+ignore this default and stay active-only because their index covers active
+messages only. See
+[Source-deleted messages](usage/searching.md#source-deleted-messages).
+
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
@@ -2780,7 +2799,7 @@ schedule = "*/30 * * * *"
 | `meetings_dir` | OS-specific Hex store | Folder containing schema-1 meeting folders; `~` expands and relative paths resolve against the config directory |
 | `enabled` | `false` | Enables scheduled scans |
 | `schedule` | Empty | Five-field cron; daemon schedule or recorder-side `sync-hex --watch` |
-| `recordings` | `false` | Retain system and microphone WAV tracks separately |
+| `recordings` | Follows **Keep audio** in Hex's default store | Set `true` to archive available WAV tracks or `false` to skip audio, regardless of Hex's setting |
 | `recording_max_bytes` | `4294967296` | Per-track recorder cap; `0` uses 4 GiB |
 
 The default folder is `~/Library/Application Support/hex/meetings` on macOS,
@@ -2793,6 +2812,18 @@ capture, keep the daemon running. For remote capture, keep
 daemon cannot read its folders. Hex defaults to 24-hour retention, so being
 offline longer can lose meetings before they are archived. See [Hex meetings](usage/meetings.md#hex) for retention and
 partial-evidence behavior.
+
+When you omit `recordings`, each scan checks `settings.json` in Hex's support
+folder on the computer reading the meetings. Only an explicit **Keep audio**
+period (`day`, `week`, `month` or `forever`) enables audio. If the setting is
+missing or unreadable, or audio follows **Keep meetings**, sync skips audio.
+
+For an alternate Hex installation, set `HEX_APPLICATION_SUPPORT_DIR` to the
+same support folder for Hex and the process reading the meetings (the
+local daemon or the remote recorder client). A `meetings_dir` alias can
+follow that installation's setting. Avoid `..` after a symlink. If resolving
+the link first changes which folder the path selects, sync skips automatic
+audio capture. For a separate store, set `recordings = true` to include audio.
 
 ### Bland sources
 
@@ -3077,12 +3108,14 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
+When search by meaning is enabled and neither `enabled` nor `provider` is set here, local photo search starts automatically. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP images on this computer. To switch to Voyage, set `provider = "voyage"` and configure its credentials and capability manifest.
+
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Turn on the visual lane. |
-| `provider` | `voyage` | `voyage`, `kit`, or `vertex`. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. |
+| `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
 | `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. |
 | `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit leaves it unset by default. |
 | `model` | `voyage-multimodal-3.5` | Voyage requires this model. |

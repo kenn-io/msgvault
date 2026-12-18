@@ -294,7 +294,7 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 		if err := env.googleCredentialError(); err != nil {
 			detection.visualUnavailable = "Google Application Default Credentials are unavailable"
 		}
-	} else {
+	} else if multimodal.Provider != "builtin" {
 		credentials, _ := providercredentials.Read(loaded.TokensDir())
 		credential, _, err := credentials.Resolve(providercredentials.VectorMultimodalID, multimodal.Endpoint, multimodal.APIKeyEnv, deps.lookupEnv)
 		if err != nil {
@@ -567,9 +567,9 @@ func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 	current.ApplyDefaults()
 	e = current.Embeddings
 	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
-		e.Model == setupOllamaTextModel && e.Dimension == setupOllamaTextDim &&
-		e.DocumentPrefix == setupOllamaDocPrefix && e.QueryPrefix == setupOllamaQueryPrefix &&
-		e.MaxInputChars == setupOllamaMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
+		e.Model == setupNomicTextModel && e.Dimension == setupNomicTextDim &&
+		e.DocumentPrefix == setupNomicDocPrefix && e.QueryPrefix == setupNomicQueryPrefix &&
+		e.MaxInputChars == setupNomicMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
 		e.BatchSize == defaults.Embeddings.BatchSize && e.Timeout == defaults.Embeddings.Timeout &&
 		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
@@ -651,14 +651,15 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		if localOnly {
 			endpoint = ""
 		}
-		model, dimension, docPrefix, queryPrefix, maxInput := setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput
+		info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+		// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
+		model, dimension, docPrefix, queryPrefix, maxInput := info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
+		if !localOnly {
+			model = setupOllamaTextModel
+		}
 		if embeddings.LocalCompatible() {
 			// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.
 			model, dimension, docPrefix, queryPrefix, maxInput = embeddings.Model, embeddings.Dimension, embeddings.DocumentPrefix, embeddings.QueryPrefix, embeddings.MaxInputChars
-		} else if localOnly {
-			info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-			// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
-			model, dimension, docPrefix, queryPrefix, maxInput = info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
 		}
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "local", model
 		lane.Reason = "local embeddings; message text stays on this machine"
@@ -724,6 +725,8 @@ func planPersonSearch(loaded *config.Config, plan *setupProvidersPlan, options s
 func planVisualSearch(loaded *config.Config, detection setupDetection) setupLanePlan {
 	lane := setupLanePlan{Lane: laneVisualSearch, Label: "Visual attachment search", Provider: loaded.Vector.Multimodal.Provider, Model: loaded.Vector.Multimodal.Model}
 	switch {
+	case loaded.Vector.Multimodal.Provider == "builtin":
+		lane.Action, lane.Reason = planActionKeep, `runs on this computer; set vector.multimodal.provider = "voyage" to use Voyage`
 	case loaded.Vector.Multimodal.UsesKit():
 		switch {
 		case detection.visualUnavailable != "":
@@ -978,7 +981,7 @@ func newSetupProvidersCommand(deps setupProvidersDeps) *cobra.Command {
                    manifest exists
   ` + setupOpenAIKeyEnv + `   search by meaning on the OpenAI-compatible path when no Voyage key
                    is present
-  (no keys)        Ollama with nomic-embed-text, or the shared local embedding server
+  (no keys)        Ollama with granite-embedding:30m, or the shared local embedding server
 
 Choose a hosted people inference provider with --provider openai, openrouter,
 or venice. Supply --model, a credential source, retention and training
@@ -1061,7 +1064,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
 	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
@@ -1569,8 +1572,11 @@ func serverTextPrefixes(model string) (doc, query string) {
 	switch {
 	case strings.HasPrefix(model, setupGeminiModel):
 		return setupGeminiDocPrefix, setupGeminiQueryPrefix
-	case strings.HasPrefix(model, setupOllamaTextModel):
-		return setupOllamaDocPrefix, setupOllamaQueryPrefix
+	case strings.HasPrefix(model, setupNomicTextModel):
+		return setupNomicDocPrefix, setupNomicQueryPrefix
+	}
+	if info, ok := embedlocal.TextInfoFor(model); ok {
+		return info.DocumentPrefix, info.QueryPrefix
 	}
 	return "", ""
 }

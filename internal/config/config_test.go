@@ -14,6 +14,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 func TestPersonMatchConfigLoadsWithoutCredentialValue(t *testing.T) {
@@ -495,6 +496,27 @@ func TestWebAndTaskIntegrationConfig(t *testing.T) {
 	assert.Equal("https://tasks.example.com", loaded.Integrations.Tasks.Endpoint)
 	assert.Equal("test-secret", loaded.Integrations.Tasks.APIKey)
 	assert.Equal("archive", loaded.Integrations.Tasks.DefaultProject)
+}
+
+func TestSearchConfigDefaultDeletionScope(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "omitted", content: "", want: "active"},
+		{name: "any", content: "[search]\ndefault_deletion_scope = \"any\"\n", want: "any"},
+		{name: "normalized", content: "[search]\ndefault_deletion_scope = \" Deleted \"\n", want: "deleted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.content), 0o600))
+			loaded, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, loaded.Search.DefaultDeletionScope)
+		})
+	}
 }
 
 func TestWebConfigRejectsInvalidValues(t *testing.T) {
@@ -2729,4 +2751,45 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	require.ErrorContains(t, err, "[microsoft.apps.missing]")
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
+}
+
+func TestBuiltinVisualDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, content, provider string
+		enabled                 bool
+		cron                    string
+		after                   bool
+	}{
+		{"default", "[vector]\nenabled=true\n", "builtin", true, "", false},
+		{"disabled", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=false\n", "builtin", false, "", false},
+		{"enabled again", "[vector]\nenabled=true\n[vector.multimodal]\nenabled=true\n", "builtin", true, "", false},
+		{"images off", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_images=false\n", "voyage", false, "", false},
+		{"animated gifs", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_animated_gifs=true\n", "voyage", false, "", false},
+		{"video", "[vector]\nenabled=true\n[vector.multimodal]\ninclude_video=true\n", "voyage", false, "", false},
+		{"voyage", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='voyage'\n", "voyage", false, "", false},
+		{"endpoint", "[vector]\nenabled=true\n[vector.multimodal]\nendpoint='https://example.com/v1'\n", "voyage", false, "", false},
+		{"credential", "[vector]\nenabled=true\n[vector.multimodal]\napi_key_env='CUSTOM_KEY'\n", "voyage", false, "", false},
+		{"model", "[vector]\nenabled=true\n[vector.multimodal]\nmodel='custom'\n", "voyage", false, "", false},
+		{"capabilities", "[vector]\nenabled=true\n[vector.multimodal]\ncapabilities_file='manifest.json'\n", "voyage", false, "", false},
+		{"empty automatic schedule", "[vector]\nenabled=true\n[vector.embed.schedule]\ncron=''\nrun_after_sync=false\n", "builtin", true, "*/15 * * * *", true},
+		{"empty explicit schedule", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='builtin'\nenabled=true\n[vector.embed.schedule]\ncron=''\nrun_after_sync=false\n", "builtin", true, "*/15 * * * *", true},
+		{"text schedule", "[vector]\nenabled=true\n[vector.multimodal]\nprovider='builtin'\nenabled=true\n[vector.embed.schedule]\ncron='0 * * * *'\nrun_after_sync=false\n", "builtin", true, "0 * * * *", false},
+		{"text off", "[vector]\nenabled=false\n", "voyage", false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content+"\n[vector.embeddings]\nendpoint='http://localhost:8080/v1'\nmodel='test'\ndimension=768\n"), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.provider, cfg.Vector.Multimodal.Provider)
+			assert.Equal(t, tc.enabled, cfg.Vector.Multimodal.Enabled)
+			if tc.cron != "" {
+				assert.Equal(t, tc.cron, cfg.Vector.Multimodal.Schedule.Cron)
+				assert.Equal(t, tc.after, cfg.Vector.Multimodal.Schedule.RunAfterSync)
+			}
+			if tc.provider == "builtin" {
+				assert.Equal(t, vector.BuiltinVisualModel, cfg.Vector.Multimodal.Model)
+			}
+		})
+	}
 }

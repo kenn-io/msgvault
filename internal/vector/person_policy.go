@@ -92,10 +92,26 @@ func SemanticPersonDisclosedFieldClasses() []string {
 	return slices.Clone(semanticPersonDisclosedFieldClasses)
 }
 
-// SemanticPersonEmbeddingProfile returns the exact current curated-person
+// SemanticPersonEmbeddingProfile returns the current curated-person
 // egress policy. Enablement is checked separately by the runtime gate so a
 // disabled but still fully configured policy remains auditable and revocable.
 func (c *Config) SemanticPersonEmbeddingProfile() (SemanticPersonEmbeddingProfile, error) {
+	policy, err := semanticPersonEmbeddingPolicyForConfig(*c)
+	if err != nil {
+		return SemanticPersonEmbeddingProfile{}, err
+	}
+	if c.Embeddings.LocalOnly {
+		if _, err := newSemanticPersonEmbeddingProfile(policy); err != nil {
+			return SemanticPersonEmbeddingProfile{}, err
+		}
+		policy.Model = "any built-in model"
+		policy.APIKeyEnv = ""
+	}
+	return newSemanticPersonEmbeddingProfile(policy)
+}
+
+// ExactSemanticPersonEmbeddingProfile returns the legacy model-specific policy.
+func (c *Config) ExactSemanticPersonEmbeddingProfile() (SemanticPersonEmbeddingProfile, error) {
 	policy, err := semanticPersonEmbeddingPolicyForConfig(*c)
 	if err != nil {
 		return SemanticPersonEmbeddingProfile{}, err
