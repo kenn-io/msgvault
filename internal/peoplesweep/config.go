@@ -373,7 +373,7 @@ func validateProviderPreset(provider ProviderConfig) error {
 	}
 	if provider.PresetID == "shared" {
 		_, loopback, err := validateEndpoint(provider.Endpoint)
-		if err != nil || !loopback || !((provider.Auth == AuthNone && provider.Credential == CredentialNone) || (provider.Auth == AuthBearer && provider.Credential == CredentialEnv)) {
+		if err != nil || !loopback || (provider.Auth != AuthNone || provider.Credential != CredentialNone) && (provider.Auth != AuthBearer || provider.Credential != CredentialEnv) {
 			return errors.New("shared people provider must be loopback with no auth or an environment bearer credential")
 		}
 		return nil
