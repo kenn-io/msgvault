@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -1285,7 +1285,9 @@ For older versions, when citation order cannot be accounted for exactly,
 `evidence_ordinals` is empty and a client falls back to the whole `evidence`
 array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
-later status event invalidates an item's source. `dropped_item_count` counts the
+later status event invalidates an item's source. Email citations also report
+`false` in any version if verified email is off or the receiver is no longer
+pinned for that source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,
@@ -1352,8 +1354,9 @@ no request body.
 `brief_version` is the version the attempt stored, or `0` when it stored none.
 `brief_failure_class` names a brief-generation failure when the overall attempt
 succeeded, and it can also be empty with version `0`: having no eligible
-evidence is a successful attempt that produces no brief, as with an email-only
-person. The forced run bypasses the minimum interval and the new-activity check,
+evidence is a successful attempt that produces no brief. This can happen for
+an email-only contact when [verified email](configuration.md#peoplesweepbrief)
+is off. The forced run bypasses the minimum interval and the new-activity check,
 but still requires enrollment, a consented provider profile with
 `allow_sensitive = true`, and available budget. It spends provider budget on
 every call it makes, and when a person's cursors are already caught up, it may
@@ -1370,10 +1373,11 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
-Briefs use only supported chat and text-message sources within
-`conversation_text`; email, meeting transcripts, documents, and owner-authored
-messages are excluded. A scheduled sweep skips brief generation if the profile
-does not permit its sources or sensitive content.
+Briefs use supported chat and text messages within `conversation_text`.
+Email in that lane requires [`verified_email`](configuration.md#peoplesweepbrief)
+and verification by a pinned receiver. Meeting transcripts, documents, and
+owner-authored messages stay excluded. A scheduled sweep skips brief generation
+if the profile does not permit its sources or sensitive content.
 
 After enabling sweeps or changing the selected provider, restart the daemon.
 Manual brief generation uses the configuration loaded at startup.
