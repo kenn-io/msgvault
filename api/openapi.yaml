@@ -1289,6 +1289,8 @@ components:
           additionalProperties:
             type: string
           type: object
+        run_id:
+          type: string
       required:
         - args
       type: object
@@ -3328,6 +3330,14 @@ components:
           type: string
       required:
         - type
+      type: object
+    CliRunStopResponse:
+      additionalProperties: true
+      properties:
+        status:
+          type: string
+      required:
+        - status
       type: object
     CliSearchResponse:
       additionalProperties: true
@@ -23958,6 +23968,34 @@ paths:
       security:
         - apiKey: []
       summary: Run an allowlisted CLI command
+      tags:
+        - API
+  /api/v1/cli/runs/{id}:
+    delete:
+      operationId: cancelCLIRun
+      parameters:
+        - description: CLI run ID
+          in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CliRunStopResponse"
+          description: Accepted
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Cancel a CLI run
       tags:
         - API
   /api/v1/cli/search:

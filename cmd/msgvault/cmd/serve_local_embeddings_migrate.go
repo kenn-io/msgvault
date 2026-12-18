@@ -18,6 +18,42 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+func graniteEmbeddings(e vector.EmbeddingsConfig) (vector.EmbeddingsConfig, error) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+	if !ok {
+		return e, errors.New("built-in Granite model unavailable")
+	}
+	e.Model = info.Name
+	e.Dimension = info.Dimensions
+	e.DocumentPrefix = info.DocumentPrefix
+	e.QueryPrefix = info.QueryPrefix
+	e.MaxInputChars = info.MaxTokens - 2
+	return e, nil
+}
+
+func carryLocalPersonConsent(ctx context.Context, st personProviderStore, cfg vector.Config) error {
+	if !cfg.Embeddings.LocalOnly {
+		return nil
+	}
+	exact, err := cfg.ExactSemanticPersonEmbeddingProfile()
+	if err != nil {
+		return nil //nolint:nilerr // An invalid policy cannot have an active grant.
+	}
+	local, err := cfg.SemanticPersonEmbeddingProfile()
+	if err != nil {
+		return nil //nolint:nilerr // An invalid local profile cannot receive a grant.
+	}
+	active, err := st.HasActivePersonSemanticEmbeddingConsent(ctx, exact.Fingerprint)
+	if err != nil || !active {
+		return err
+	}
+	if _, err := st.EnsurePersonSemanticEmbeddingProfile(ctx, local); err != nil {
+		return err
+	}
+	_, _, err = st.GrantPersonSemanticEmbeddingConsent(ctx, local.Fingerprint, personProviderConsentActor)
+	return err
+}
+
 func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
 	c.handle.mu.Lock()
 	live := c.handle.vf
@@ -25,11 +61,11 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if live == nil {
 		return nil
 	}
-	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-	if !ok {
-		return errors.New("built-in Granite model unavailable")
+	e, err := graniteEmbeddings(loaded.Vector.Embeddings)
+	if err != nil {
+		return err
 	}
-	edits := []config.TableEdit{builtinRecipeEdit(info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2)}
+	edits := []config.TableEdit{builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars)}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
 	if err != nil {
 		return err
@@ -57,7 +93,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return fmt.Errorf("read active index: %w", err)
 	}
 	alreadyActive := err == nil && active.Fingerprint == fingerprint
-	endpoint, err := c.graniteEndpoint(ctx, report, info.Name, alreadyActive)
+	endpoint, err := c.graniteEndpoint(ctx, report, e.Model, alreadyActive)
 	if err != nil {
 		return err
 	}
@@ -82,7 +118,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
 	}
 	edited, committed := false, config.ConfigFile{}
-	edit := func(context.Context) error {
+	edit := func(ctx context.Context) error {
 		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}

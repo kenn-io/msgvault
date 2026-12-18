@@ -169,6 +169,15 @@ func (a AddCLICollectionSourcesPath) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(a))
 }
 
+type CancelCLIRunPath struct {
+	// ID CLI run ID
+	ID string `json:"id" validate:"required"`
+}
+
+func (c CancelCLIRunPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type GetConversationPath struct {
 	// ID Conversation ID
 	ID int64 `json:"id"`

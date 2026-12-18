@@ -3,7 +3,6 @@ package querytest
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -119,7 +118,7 @@ func (m *MockEngine) GetMessage(ctx context.Context, id int64) (*query.MessageDe
 			return msg, nil
 		}
 	}
-	return nil, errors.New("not found")
+	return nil, nil //nolint:nilnil // mirrors Engine.GetMessage (nil, nil) not-found contract
 }
 
 func (m *MockEngine) GetMessageBySourceID(ctx context.Context, sourceID string, sourceIDs []int64) (*query.MessageDetail, error) {

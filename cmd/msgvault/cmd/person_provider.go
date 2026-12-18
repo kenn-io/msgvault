@@ -1712,6 +1712,19 @@ func runPersonSemanticProviderRevoke(
 		return err
 	}
 	defer cleanup()
+	if profile.LocalOnly {
+		profiles, err := st.ListPersonSemanticEmbeddingProfiles(command.Context())
+		if err != nil {
+			return err
+		}
+		for _, old := range profiles {
+			if old.LocalOnly && old.Fingerprint != profile.Fingerprint && old.RetentionPosture == profile.RetentionPosture && old.TrainingPosture == profile.TrainingPosture {
+				if _, err := st.RevokePersonSemanticEmbeddingConsent(command.Context(), old.Fingerprint, personProviderConsentActor); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if _, err := st.RevokePersonSemanticEmbeddingConsent(
 		command.Context(), profile.Fingerprint, personProviderConsentActor,
 	); err != nil {
@@ -2276,7 +2289,7 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 
 func consentEndpoint(endpoint string, local bool) string {
 	if local {
-		return "shared local embedding server"
+		return "built-in embedding server"
 	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil {

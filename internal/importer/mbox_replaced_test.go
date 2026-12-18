@@ -116,12 +116,12 @@ func TestImportMbox_RejectsDifferentCheckpoint(t *testing.T) {
 					require.NoError(t, f.Close())
 				}
 				writeExport("Original")
-				old, err := mboxzip.ResolveMboxExport(export, dir, nil)
+				old, err := mboxzip.ResolveMboxExport(t.Context(), export, dir, nil)
 				require.NoError(t, err)
 				require.Len(t, old, 1)
 				first = old[0]
 				writeExport("Replacement")
-				replacement, err := mboxzip.ResolveMboxExport(export, dir, nil)
+				replacement, err := mboxzip.ResolveMboxExport(t.Context(), export, dir, nil)
 				require.NoError(t, err)
 				require.Len(t, replacement, 1)
 				current, opts.Export = replacement[0], export

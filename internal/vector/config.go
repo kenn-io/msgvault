@@ -105,6 +105,8 @@ type Config struct {
 	SkipExtensionCreate bool `toml:"skip_extension_create"`
 }
 
+const BuiltinVisualModel = "nomic-embed-multimodal-v1.5@7f27034fd90c3f5c2f9a37524321b72948cffb3ffee8c9dbe459e5c027f4704e"
+
 // MultimodalConfig is an independently enabled hosted visual-embedding lane.
 // Pointer booleans preserve the difference between an omitted option (use the
 // checked-in capability default) and an explicit operator opt-out.
@@ -128,7 +130,9 @@ type MultimodalConfig struct {
 }
 
 // UsesKit reports whether visual requests use Kit's client.
-func (m MultimodalConfig) UsesKit() bool { return m.Provider == "kit" || m.Provider == "vertex" }
+func (m MultimodalConfig) UsesKit() bool {
+	return m.Provider == "kit" || m.Provider == "vertex" || m.Provider == "builtin"
+}
 
 func configuredBool(value *bool, defaultValue bool) bool {
 	if value == nil {
@@ -155,11 +159,11 @@ func (m MultimodalConfig) configuredAnimatedGIFs() bool {
 }
 
 func (m MultimodalConfig) configuredVideo() bool {
-	return configuredBool(m.IncludeVideo, true)
+	return m.Provider != "builtin" && configuredBool(m.IncludeVideo, true)
 }
 
 func (m MultimodalConfig) configuredImageQueries() bool {
-	return configuredBool(m.AllowImageQueries, true)
+	return m.Provider != "builtin" && configuredBool(m.AllowImageQueries, true)
 }
 
 // ImagesEnabled reports effective runtime consent for still-image documents.
@@ -712,6 +716,18 @@ func (m MultimodalConfig) validate() error {
 	if !m.configuredImages() && !m.configuredAnimatedGIFs() && !m.configuredVideo() {
 		return errors.New("vector.multimodal: at least one document media type must be enabled")
 	}
+	if m.Provider == "builtin" {
+		if m.IncludeVideo != nil && *m.IncludeVideo {
+			return errors.New("vector.multimodal.include_video: builtin does not support video")
+		}
+		if m.Model != "" && m.Model != BuiltinVisualModel {
+			return fmt.Errorf("vector.multimodal.model: builtin requires %q", BuiltinVisualModel)
+		}
+		if m.configuredAnimatedGIFs() {
+			return errors.New("vector.multimodal.include_animated_gifs: builtin does not support GIFs")
+		}
+		return nil
+	}
 	if m.UsesKit() {
 		if err := (embedconfig.Deployment{API: embedconfig.API(m.Provider), BaseURL: m.Endpoint, TrustPrivateNetwork: true}).Validate(); err != nil {
 			return fmt.Errorf("vector.multimodal.endpoint: %w", err)
@@ -728,7 +744,7 @@ func (m MultimodalConfig) validate() error {
 		return nil
 	}
 	if m.Provider != "voyage" {
-		return fmt.Errorf("vector.multimodal.provider: must be voyage, kit, or vertex, got %q", m.Provider)
+		return fmt.Errorf("vector.multimodal.provider: must be voyage, kit, vertex, or builtin, got %q", m.Provider)
 	}
 	normalizedEndpoint, err := normalizedMultimodalEndpoint(m.Endpoint)
 	if err != nil {
@@ -841,6 +857,9 @@ func (c *Config) ApplyDefaults() {
 		c.Multimodal.APIKeyEnv = "VOYAGE_API_KEY"
 	}
 	c.Multimodal.Model = strings.TrimSpace(c.Multimodal.Model)
+	if c.Multimodal.Provider == "builtin" && c.Multimodal.Model == "" {
+		c.Multimodal.Model = BuiltinVisualModel
+	}
 	if c.Multimodal.Provider == "voyage" && c.Multimodal.Model == "" {
 		c.Multimodal.Model = "voyage-multimodal-3.5"
 	}

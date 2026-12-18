@@ -51,7 +51,7 @@ choose people to track, or enroll anyone in conversation briefs.
 | --------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VOYAGE_API_KEY`                        | text search, semantic people search, visual attachments (after the probe)       | `voyage-context-4` (1024), `voyage-multimodal-3.5` (1024)                           | Beeper chats use conversation windows; meetings use speaker turns. Other messages share the generation as individual documents.                                                        |
 | `OPENAI_API_KEY`                        | text search only when no Voyage key      | `text-embedding-3-small` (1536)               | The OpenAI text path gives per-message vectors and does not enable visual search. Configure a visual provider separately.                                                     |
-| no key for the feature being configured | text: Ollama with `nomic-embed-text`, then the shared local server; sweep: loopback Ollama at `[chat].server`                               | `nomic-embed-text` (768); the `[chat].model` for the sweep with `--allow-sensitive` | Text uses Ollama only without Voyage or OpenAI keys. Inference uses it without an OpenAI key, even when Voyage or Mistral is configured. The Ollama model must already be installed. Setup asks before downloading missing files for the shared local server. |
+| no key for the feature being configured | text: Ollama with `granite-embedding:30m`, then the shared local server; sweep: loopback Ollama at `[chat].server`                          | `granite-embedding:30m` (384); the `[chat].model` for the sweep with `--allow-sensitive` | Text uses Ollama only without Voyage or OpenAI keys. Inference uses it without an OpenAI key, even when Voyage or Mistral is configured. The Ollama model must already be installed. Setup asks before downloading missing files for the shared local server. |
 
 These defaults apply during setup, not as runtime failover. Adding a Voyage key
 does not replace an existing OpenAI text index, and an unavailable inference
@@ -167,7 +167,7 @@ for the build and search workflow.
 
 ### `[vector.multimodal]`
 
-For `provider = "voyage"`, the visual lane needs a capability manifest from an
+First set `vector.multimodal.provider = "voyage"` in your configuration. The visual lane needs a capability manifest from an
 authenticated probe of Voyage using private synthetic fixtures. To run the
 probe, supply four seed files: a WebP and an MP4, each with a contrasting
 variant. Enabling Voyage without the manifest makes the daemon refuse every

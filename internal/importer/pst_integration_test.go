@@ -3,6 +3,7 @@ package importer
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"os"
@@ -359,54 +360,51 @@ func TestImportPst_SupportPST_ContextCancelled(t *testing.T) {
 
 func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		batchSize int
+		name                string
+		batchSize, cancelAt int
+		cancelDuring        bool
 	}{
-		{"inside a batch", 2},
-		{"between batches", 1},
+		{"inside a batch", 2, 1, false},
+		{"between batches", 1, 1, false},
+		{"during ingest", 2, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
 			st := openIntegrationStore(t)
-			pstPath := filepath.Join(pstTestdataDir, "support.pst")
+			path := filepath.Join(pstTestdataDir, "support.pst")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-
-			var ingestCalls int
-			interrupted, err := importPstWithBatchSize(ctx, st, pstPath, PstImportOptions{
-				Identifier:         "owner@example.test",
-				CheckpointInterval: 200,
-				IngestFunc: func(
-					ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string,
-					labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
-					log *slog.Logger,
-				) error {
-					ingestCalls++
-					err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs,
-						sourceMsgID, rawHash, raw, fallbackDate, log, nil)
-					if err == nil && ingestCalls == 1 {
+			calls := 0
+			interrupted, err := importPstWithBatchSize(ctx, st, path, PstImportOptions{
+				Identifier: "owner@example.test", CheckpointInterval: 200,
+				IngestFunc: func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger) error {
+					calls++
+					if calls == tc.cancelAt && tc.cancelDuring {
+						cancel()
+						return context.Canceled
+					}
+					err := IngestRawMessage(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, nil)
+					if err == nil && calls == tc.cancelAt {
 						cancel()
 					}
 					return err
 				},
 			}, tc.batchSize)
-			require.NoError(err, "an interrupted import reports through the summary, not an error")
-			require.Equal(1, ingestCalls)
-			require.Equal(int64(1), interrupted.MessagesAdded)
-
-			resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
-				Identifier: "owner@example.test",
-			})
-			require.NoError(err)
-			assert.True(resumed.WasResumed)
-
-			var messageCount int64
-			require.NoError(st.DB().QueryRowContext(
-				t.Context(),
-				`SELECT COUNT(*) FROM messages WHERE source_id = ?`, interrupted.SourceID,
-			).Scan(&messageCount))
-			assert.Equal(int64(17), messageCount)
+			require.NoError(t, err)
+			require.Equal(t, tc.cancelAt, calls)
+			run, err := st.GetLatestSync(interrupted.SourceID)
+			require.NoError(t, err)
+			assert.Equal(t, store.SyncStatusCancelled, run.Status)
+			if tc.cancelDuring {
+				var cursor pstCheckpoint
+				require.NoError(t, json.Unmarshal([]byte(run.CursorBefore.String), &cursor))
+				require.EqualValues(t, 1, cursor.MsgIndex)
+			}
+			resumed, err := ImportPst(t.Context(), st, path, PstImportOptions{Identifier: "owner@example.test"})
+			require.NoError(t, err)
+			assert.True(t, resumed.WasResumed)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ?`, interrupted.SourceID).Scan(&count))
+			assert.Equal(t, 17, count)
 		})
 	}
 }
@@ -618,11 +616,11 @@ func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
 func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
 	require := require.New(t)
 	st := openIntegrationStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' AND NEW.source_message_id NOT LIKE '%#saving' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
 	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge})
 	require.NoError(err)
-	require.Len(summary.NotImported, 1)
+	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: the message is over the size limit`}, summary.NotImported)
 	require.True(summary.HardErrors, "an omission Sources can't show fails the run")
 }
 
@@ -1037,10 +1035,10 @@ func TestImportPst_ResumedImportKeepsOmissions(t *testing.T) {
 	resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", CheckpointInterval: 1})
 	require.NoError(err)
 	require.True(resumed.WasResumed)
-	require.Equal([]string{"earlier: couldn't save the message"}, resumed.NotImported)
+	require.Equal([]string{"earlier: couldn't save the message", `support.pst › "Release 9.5.2" in Drafts: couldn't save the message`}, resumed.NotImported)
 	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
 	require.NoError(err)
-	require.EqualValues(1, unresolved.Messages)
+	require.EqualValues(2, unresolved.Messages)
 
 	_, err = ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
 	require.NoError(err)
@@ -1137,10 +1135,23 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
 	require.NoError(err)
 	require.True(summary.HardErrors)
-	require.Equal([]string{`support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`}, summary.NotImported)
+	require.Len(summary.NotImported, 17)
+	require.Contains(summary.NotImported, `support.pst › "IMPORTANT: Support portal downtime for maintenance" in Sent Messages: couldn't save the message`)
 	var saved int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = ?`, supportImportantID).Scan(&saved))
 	require.Zero(saved)
+}
+
+func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
+	st := openIntegrationStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
+	require.NoError(t, err)
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	require.NoError(t, err)
+	require.True(t, summary.HardErrors)
+	var saved int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&saved))
+	require.Zero(t, saved)
 }
 
 func TestImportPst_SettledPendingSavesAreNoFailures(t *testing.T) {

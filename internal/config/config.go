@@ -38,6 +38,7 @@ import (
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/internal/persontiers"
 	"go.kenn.io/msgvault/internal/recordingref"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
@@ -120,6 +121,28 @@ func (w *WebConfig) Validate() error {
 	}
 	if !slices.Contains([]string{WebDensityCompact, WebDensityComfortable}, w.Density) {
 		return fmt.Errorf("invalid [web] density %q", w.Density)
+	}
+	return nil
+}
+
+// SearchConfig stores defaults for the msgvault search command. They do not
+// affect the web UI, TUI, or MCP tools, which have their own deletion controls.
+type SearchConfig struct {
+	// DefaultDeletionScope is the source-deletion scope msgvault search uses
+	// in full-text mode when --deletion-scope is not passed.
+	DefaultDeletionScope string `toml:"default_deletion_scope"`
+}
+
+func (s *SearchConfig) ApplyDefaults() {
+	s.DefaultDeletionScope = strings.ToLower(strings.TrimSpace(s.DefaultDeletionScope))
+	if s.DefaultDeletionScope == "" {
+		s.DefaultDeletionScope = string(search.DeletionScopeActive)
+	}
+}
+
+func (s *SearchConfig) Validate() error {
+	if _, err := search.ParseDeletionScope(s.DefaultDeletionScope); err != nil {
+		return fmt.Errorf("invalid [search] default_deletion_scope %q (want active, deleted, or any)", s.DefaultDeletionScope)
 	}
 	return nil
 }
@@ -687,6 +710,7 @@ type Config struct {
 	Server             ServerConfig              `toml:"server"`
 	Analytics          AnalyticsConfig           `toml:"analytics"`
 	Web                WebConfig                 `toml:"web"`
+	Search             SearchConfig              `toml:"search"`
 	Integrations       IntegrationsConfig        `toml:"integrations"`
 	Remote             RemoteConfig              `toml:"remote"`
 	Remotes            map[string]RemoteConfig   `toml:"remotes,omitempty"`
@@ -1089,6 +1113,7 @@ func NewDefaultConfig() *Config {
 			Theme:             WebThemeSystem,
 			Density:           WebDensityCompact,
 		},
+		Search: SearchConfig{DefaultDeletionScope: string(search.DeletionScopeActive)},
 		Integrations: IntegrationsConfig{
 			Tasks: TaskIntegrationConfig{DefaultProject: "msgvault"},
 			Kata:  TaskIntegrationConfig{DefaultProject: "msgvault"},
@@ -1274,6 +1299,25 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		return nil, fmt.Errorf("decode config: %w", err)
 	}
 	cfg.MultimodalConfigured = metadata.IsDefined("vector", "multimodal")
+	if cfg.Vector.Enabled && !metadata.IsDefined("vector", "multimodal", "provider") &&
+		!metadata.IsDefined("vector", "multimodal", "capabilities_file") &&
+		!metadata.IsDefined("vector", "multimodal", "endpoint") &&
+		!metadata.IsDefined("vector", "multimodal", "api_key_env") &&
+		!metadata.IsDefined("vector", "multimodal", "model") &&
+		cfg.Vector.Multimodal.ConfiguredImages() && !cfg.Vector.Multimodal.ConfiguredAnimatedGIFs() &&
+		(cfg.Vector.Multimodal.IncludeVideo == nil || !*cfg.Vector.Multimodal.IncludeVideo) {
+		cfg.Vector.Multimodal.Provider = "builtin"
+		if !metadata.IsDefined("vector", "multimodal", "enabled") {
+			cfg.Vector.Multimodal.Enabled = true
+		}
+	}
+	if cfg.Vector.Multimodal.Provider == "builtin" && cfg.Vector.Multimodal.Enabled && !metadata.IsDefined("vector", "multimodal", "schedule") {
+		cfg.Vector.Multimodal.Schedule = cfg.Vector.Embed.Schedule
+		if cfg.Vector.Multimodal.Schedule.Cron == "" && !cfg.Vector.Multimodal.Schedule.RunAfterSync {
+			cfg.Vector.Multimodal.Schedule.Cron = "*/15 * * * *"
+			cfg.Vector.Multimodal.Schedule.RunAfterSync = true
+		}
+	}
 	if metadata.IsDefined("server", "bind_addr") {
 		cfg.bindSource = path
 	}
@@ -1440,6 +1484,10 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	}
 	cfg.Web.ApplyDefaults()
 	cfg.deferDaemonError(cfg.Web.Validate())
+	cfg.Search.ApplyDefaults()
+	if err := cfg.Search.Validate(); err != nil {
+		return nil, err
+	}
 	if !ValidCardDAVProvider(cfg.CardDAV.Provider) {
 		cfg.deferDaemonError(errors.New("carddav.provider must be empty, \"google\" or \"microsoft\""))
 	}

@@ -254,6 +254,15 @@ msgvault search "quarterly report" --deletion-scope any
 
 Accepted values are `active` (the default), `deleted`, and `any`. This scope applies to source deletion (`deleted_from_source_at`); rows hidden internally by deduplication are never returned. It works only with `--mode fts` because the vector index intentionally covers active messages only, and vector and hybrid search reject non-active deletion scopes instead of returning incomplete results.
 
+To make one of these the default, set `default_deletion_scope` in the [`[search]`](../configuration.md#search) section of `config.toml`:
+
+```toml
+[search]
+default_deletion_scope = "any"
+```
+
+An explicit `--deletion-scope` flag overrides the configured default. Vector and hybrid searches ignore the configured default and stay active-only.
+
 Gmail incremental sync records History API deletion events. When the saved history cursor expires, msgvault reconciles deletion metadata only after an unfiltered, unlimited snapshot of the complete mailbox succeeds. A regular `sync-full` result, including one narrowed by a query, limit, or date range, is not treated as proof that omitted messages were deleted. In either path, the archive keeps the message and raw MIME data and updates only its source-presence metadata.
 
 HTTP clients can pass the same values as `deletion_scope` on `GET /api/v1/cli/search`.

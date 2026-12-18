@@ -718,6 +718,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[DeletionManifestDetail](
 		apiV1, "getDeletion", http.MethodGet, "/deletions/{id}",
 		"Inspect a staged deletion manifest", s.handleGetDeletion)
+	registerAPIV1RawHumaJSONRoute[cliRunStopResponse](apiV1, "cancelCLIRun", http.MethodDelete, "/cli/runs/{id}", "Cancel a CLI run", s.handleCancelCLIRun, http.StatusAccepted)
 	registerAPIV1RawHumaJSONRoute[CancelDeletionResponse](
 		apiV1, "cancelDeletion", http.MethodDelete, "/deletions/{id}",
 		"Cancel a staged deletion manifest", s.handleCancelDeletion)
@@ -1040,6 +1041,8 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "listDeletions":
 		return []*huma.Param{queryStringParam("status",
 			"Filter manifests by status (pending, in_progress, completed, failed, cancelled)", false)}
+	case "cancelCLIRun":
+		return []*huma.Param{pathStringParam("id", "CLI run ID")}
 	case "getDeletion", "cancelDeletion":
 		return []*huma.Param{pathStringParam("id", "Deletion manifest ID")}
 	case "getAttachment":

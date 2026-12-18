@@ -1917,8 +1917,8 @@ msgvault sync-hex [identifier] --watch
 With no identifier, sync all configured sources. `--watch` requires an enabled
 source with a schedule and cannot combine with `--limit`, `--after`, `--full`
 or `--build-cache`. Edits update archived meetings; source expiry never deletes
-the archive. See [Hex meetings](usage/meetings.md#hex) for the 24-hour retention
-window, source paths, incomplete transcripts and audio opt-in.
+the archive. See [Hex meetings](usage/meetings.md#hex) for retention, source
+paths, incomplete transcripts and how **Keep audio** affects sync.
 
 ## add-muesli
 
@@ -4002,7 +4002,7 @@ msgvault search <query> [flags]
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
 | `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
-| `--deletion-scope` | Source-deletion scope: `active` (default), `deleted`, or `any`. Non-active scopes require `--mode fts`. |
+| `--deletion-scope` | Source-deletion scope: `active`, `deleted`, or `any`. Defaults to `active`, or to `[search] default_deletion_scope` from `config.toml` in full-text mode. Non-active scopes require `--mode fts`. |
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
@@ -6623,7 +6623,7 @@ The wizard also saves the remote URL and API key in the `remote` config block so
 Configure optional search and people features based on your available API keys.
 The command checks `VOYAGE_API_KEY` and `OPENAI_API_KEY`. For each unset text
 feature, it picks Voyage contextual embeddings first, then OpenAI embeddings,
-then an available Ollama `nomic-embed-text` model, and finally the shared local
+then an available Ollama `granite-embedding:30m` model, and finally the shared local
 server. Hosted people inference requires an explicit `--provider` and `--model`;
 an OpenAI key alone does not select it. Without an OpenAI key or explicit
 provider choice, setup can offer the configured local Ollama chat model. Once

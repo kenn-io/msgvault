@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -189,6 +190,12 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 			}
 		}
 	}
+	ordinary := make(map[string]string)
+	for _, item := range items {
+		if (strings.HasPrefix(item.ErrorKind, "mbox_") || strings.HasPrefix(item.ErrorKind, "directory_")) && !strings.HasSuffix(item.SourceMessageID, "#saving") {
+			ordinary[item.SourceMessageID] = item.ErrorKind
+		}
+	}
 	groups := make(map[string]*UnresolvedItemGroup)
 	messages := make(map[string]bool)
 	counted := make(map[[2]string]bool)
@@ -199,7 +206,25 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		if hasRaw && messageErrorKinds[item.ErrorKind] {
 			continue
 		}
-		cause := unresolvedCauses[UnresolvedBaseKind(item.ErrorKind)]
+		// A marker and its ordinary failure describe the same message.
+		id := item.SourceMessageID
+		if strings.HasPrefix(item.ErrorKind, "pst_") {
+			id = strings.TrimSuffix(strings.TrimSuffix(id, "#attachments"), "#saving")
+		} else if strings.HasPrefix(item.ErrorKind, "directory_") {
+			id = strings.TrimSuffix(id, "#saving")
+		} else if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(id, "#saving") {
+			id = strings.TrimSuffix(id, "#saving")
+			if len(id) >= 65 && id[len(id)-65] == '#' {
+				if _, err := hex.DecodeString(id[len(id)-64:]); err == nil {
+					id = id[:len(id)-65]
+				}
+			}
+		}
+		kind := item.ErrorKind
+		if other := ordinary[id]; other != "" && id != item.SourceMessageID {
+			kind = other
+		}
+		cause := unresolvedCauses[UnresolvedBaseKind(kind)]
 		if cause == "" {
 			cause = UnresolvedCauseOther
 		}
@@ -207,12 +232,6 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		if group == nil {
 			group = &UnresolvedItemGroup{Cause: cause, Examples: []string{}}
 			groups[cause] = group
-		}
-		// A PST message missing attachments counts once, in each cause and in
-		// all; a folder isn't a message.
-		id := item.SourceMessageID
-		if strings.HasPrefix(item.ErrorKind, "pst_") {
-			id = strings.TrimSuffix(strings.TrimSuffix(id, "#attachments"), "#saving")
 		}
 		if !counted[[2]string{cause, id}] {
 			counted[[2]string{cause, id}] = true
@@ -240,7 +259,7 @@ func (s *Store) SummarizeUnresolved(ctx context.Context, sourceID int64) (Unreso
 		example := ""
 		switch {
 		case strings.HasPrefix(item.ErrorKind, "directory_"):
-			example = item.SourceMessageID
+			example = id
 		case strings.HasPrefix(item.ErrorKind, "mbox_"), strings.HasPrefix(item.ErrorKind, "pst_"):
 			example = item.ErrorMessage
 		case isArchived && len(group.Examples) < 3:

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
@@ -240,19 +241,13 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	)
 	started := time.Now()
 
-	// Only send an explicitly requested scope: the daemon's default is
-	// already active-only.
-	deletionScope := ""
-	if cmd.Flags().Changed("deletion-scope") {
-		deletionScope = searchDeletionScope
-	}
 	resp, err := s.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
 		Query:          queryStr,
 		IncludeSnippet: searchJSON || searchShowSnippet,
 		Account:        searchAccount,
 		Collection:     searchCollection,
 		MessageTypes:   searchMessageTypes,
-		DeletionScope:  deletionScope,
+		DeletionScope:  searchRequestDeletionScope(cmd, state.cfg),
 		Limit:          searchLimit,
 		Offset:         searchOffset,
 	})
@@ -439,6 +434,21 @@ func outputSearchResultsJSON(results []query.MessageSummary) error {
 	return printJSON(output)
 }
 
+// searchRequestDeletionScope returns the deletion scope a full-text search
+// sends: --deletion-scope when passed, otherwise [search]
+// default_deletion_scope. Empty keeps the daemon's active-only default.
+// Vector and hybrid searches never call this, so a configured default
+// cannot widen them past the active-only vector index.
+func searchRequestDeletionScope(cmd *cobra.Command, cfg *config.Config) string {
+	if cmd.Flags().Changed("deletion-scope") {
+		return searchDeletionScope
+	}
+	if cfg == nil || cfg.Search.DefaultDeletionScope == string(search.DeletionScopeActive) {
+		return ""
+	}
+	return cfg.Search.DefaultDeletionScope
+}
+
 func init() {
 	rootCmd.AddCommand(searchCmd)
 	searchCmd.Flags().IntVarP(&searchLimit, "limit", "n", 50, "Maximum number of results")
@@ -454,7 +464,7 @@ func init() {
 	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
-		"Source deletion scope: active|deleted|any (FTS mode only)")
+		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")
 	searchCmd.Flags().StringSliceVar(&searchMessageTypes, "message-type", nil,
 		"Limit results to message type(s), e.g. email, sms, calendar_event, meeting_transcript, or an imported type")
 }

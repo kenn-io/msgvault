@@ -28,7 +28,8 @@ func runHexClientAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := probeHexMeetings(cmd.Context(), source.EffectiveMeetingsDir()); err != nil {
+	meetings := source.EffectiveMeetingsDir()
+	if err := probeHexMeetings(cmd.Context(), meetings); err != nil {
 		return err
 	}
 	client, _, err := OpenHTTPStore(cmd.Context())
@@ -45,8 +46,10 @@ func runHexClientAdd(cmd *cobra.Command, args []string) error {
 	}
 	// The daemon may no longer hold meetings this Mac uploaded before, such as
 	// after the source was removed, so the next sync offers every meeting.
-	opts := hexImportOptions(source)
-	opts.RemoteTarget, opts.LockDir = state.cfg.Remote.URL, hexSyncStateDir(state.cfg)
+	opts := hex.ImportOptions{
+		Identifier: source.Identifier, MeetingsDir: meetings,
+		RemoteTarget: state.cfg.Remote.URL, LockDir: hexSyncStateDir(state.cfg),
+	}
 	if err := hex.ForgetRemoteUploads(cmd.Context(), opts); err != nil {
 		return err
 	}

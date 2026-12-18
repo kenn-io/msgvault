@@ -131,7 +131,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
-	// Turning on prefers an existing local Nomic model over a download.
+	// Turning on prefers an existing local Granite 30M model over a download.
 	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
 		provider, status.DownloadBytes = "ollama", 0
 	}
@@ -143,7 +143,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
-// on this machine and holds the Nomic text model, which setup prefers for an
+// on this machine and holds the Granite 30M text model, which setup prefers for an
 // unconfigured install.
 func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
 	server := strings.TrimRight(strings.TrimSpace(c.state.cfg.Chat.Server), "/")
@@ -231,21 +231,6 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		}
 	}
 	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
-		if !recovery {
-			// An invalid policy cannot have a matching consent; disabled people
-			// search commonly has no retention or training posture configured.
-			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
-			if profileErr == nil {
-				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
-				if err != nil {
-					return fmt.Errorf("check people search consent: %w", err)
-				}
-				if active {
-					loggerFromContext(ctx).Info("Keeping Nomic for people search; to move to Granite, run `msgvault person provider revoke --semantic-embeddings`, restart msgvault, wait until `msgvault embeddings list` shows the Granite index active, then review `msgvault person provider consent --semantic-embeddings`, check that it names Granite, and grant consent with `msgvault person provider consent --semantic-embeddings --yes`")
-					return nil
-				}
-			}
-		}
 		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
 		if err != nil {
 			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
@@ -429,7 +414,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	multimodal := runtimeConfig.Vector.Multimodal
 	runtimeConfig.Vector = nextConfig.Vector
-	runtimeConfig.Vector.Multimodal = multimodal
+	if live != nil {
+		runtimeConfig.Vector.Multimodal = multimodal
+	}
 	state := *c.state
 	state.cfg = &runtimeConfig
 	nextCtx := withInvocation(runtimeCtx, &state)

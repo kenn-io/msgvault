@@ -274,7 +274,7 @@ var settingsCatalog = []settingDefinition{
 	stringArraySetting("vector.embed.scope.accounts", "search", func(c *config.Config) []string { return c.Vector.Embed.Scope.Accounts }),
 	stringSetting("vector.embed.backstop_interval", "search", nil, func(c *config.Config) string { return c.Vector.Embed.BackstopInterval.String() }),
 	boolSetting("vector.multimodal.enabled", "search", func(c *config.Config) bool { return c.Vector.Multimodal.Enabled }),
-	stringSetting("vector.multimodal.provider", "search", []string{"voyage", "kit", "vertex"}, func(c *config.Config) string { return c.Vector.Multimodal.Provider }),
+	stringSetting("vector.multimodal.provider", "search", []string{"builtin", "voyage", "kit", "vertex"}, func(c *config.Config) string { return c.Vector.Multimodal.Provider }),
 	stringSetting("vector.multimodal.endpoint", "search", nil, func(c *config.Config) string { return c.Vector.Multimodal.Endpoint }),
 	localOnlyStringSetting("vector.multimodal.api_key_env", "search", func(c *config.Config) string { return c.Vector.Multimodal.APIKeyEnv }),
 	providerCredentialSetting("vector.multimodal.api_key", "search", providercredentials.VectorMultimodalID,

@@ -255,6 +255,22 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 	}
 
 	checkpointBlocked := false
+	failFile := func(filename, kind, msg string) error {
+		saved.FailedFiles[filename] = true
+		if err := recordFile(filename, store.SyncRunItemStatusError, kind); err != nil {
+			return err
+		}
+		checkpointBlocked = true
+		if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
+			failSync(err.Error())
+			return fmt.Errorf("%s: %w", msg, err)
+		}
+		return nil
+	}
+	saver := &directorySaver{
+		st: st, opts: opts, ingest: ingestFn, log: log, sourceID: source.ID,
+		sourceType: layout.sourceType, pending: pending, record: recordFile, failSync: failSync,
+	}
 	flagLabelIDs := make(map[string]int64)
 	for boxIndex, mailbox := range mailboxes {
 		labelID, err := st.EnsureLabel(ownershipCtx, source.ID, mailbox.Label, mailbox.Label, "user")
@@ -271,18 +287,12 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			summary.MessagesProcessed++
 			raw, err := layout.read(filename, opts.MaxMessageBytes)
 			if err != nil {
-				saved.FailedFiles[filename] = true
 				kind := "directory_read_error"
 				if errors.Is(err, errMessageTooLarge) {
 					kind = "directory_too_large"
 				}
-				if err := recordFile(filename, store.SyncRunItemStatusError, kind); err != nil {
+				if err := failFile(filename, kind, "save failed directory message"); err != nil {
 					return nil, err
-				}
-				checkpointBlocked = true
-				if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
-					failSync(err.Error())
-					return nil, fmt.Errorf("save failed directory message: %w", err)
 				}
 				log.Warn("failed to read directory message", "file", filename, "error", err)
 				continue
@@ -308,59 +318,26 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 					}
 				}
 			}
-			hash := sha256.Sum256(raw)
-			rawHash := hex.EncodeToString(hash[:])
-			sourceMessageID := layout.sourceType + "-" + rawHash
-			existing, err := st.MessageExistsWithRawBatchContext(ctx, source.ID, []string{sourceMessageID})
+			outcome, fileErr, err := saver.save(ctx, filename, raw, labelIDs)
 			if err != nil {
-				failSync(err.Error())
-				return nil, fmt.Errorf("check existing directory message: %w", err)
+				return nil, err
 			}
-			if messageID, ok := existing[sourceMessageID]; ok && pending[filename] == "" {
-				if err := st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
-					failSync(err.Error())
-					return nil, fmt.Errorf("add directory label to existing message: %w", err)
+			if fileErr != nil {
+				if err := failFile(filename, importErrorKind("directory", fileErr), "save failed directory message"); err != nil {
+					return nil, err
 				}
+				log.Warn("failed to ingest directory message", "file", filename, "error", fileErr)
+				continue
+			}
+			switch outcome {
+			case directorySkipped:
 				summary.MessagesSkipped++
-			} else {
-				existingAny, err := st.MessageExistsBatchContext(ctx, source.ID, []string{sourceMessageID})
-				if err != nil {
-					failSync(err.Error())
-					return nil, fmt.Errorf("check directory message metadata: %w", err)
-				}
-				_, updating := existingAny[sourceMessageID]
-				if ok {
-					// A retry keeps the labels the archived message already has.
-					current, err := st.MessageLabelIDsContext(ctx, messageID)
-					if err != nil {
-						failSync(err.Error())
-						return nil, fmt.Errorf("load directory message labels: %w", err)
-					}
-					labelIDs = slices.Concat(current, store.MissingLabelIDs(current, labelIDs))
-				}
-				if err := ingestFn(
-					ctx, st, source.ID, opts.Identifier, opts.AttachmentsDir,
-					labelIDs, sourceMessageID, rawHash, raw, time.Time{}, log,
-				); err != nil {
-					saved.FailedFiles[filename] = true
-					if err := recordFile(filename, store.SyncRunItemStatusError, importErrorKind("directory", err)); err != nil {
-						return nil, err
-					}
-					checkpointBlocked = true
-					if err := saveEMLCheckpoint(st, syncID, absRoot, lastBox, lastPath, lastFile, saved.FailedFiles, &checkpoint); err != nil {
-						failSync(err.Error())
-						return nil, fmt.Errorf("save failed directory message: %w", err)
-					}
-					log.Warn("failed to ingest directory message", "file", filename, "error", err)
-					continue
-				}
-				if updating {
-					checkpoint.MessagesUpdated++
-					summary.MessagesUpdated++
-				} else {
-					checkpoint.MessagesAdded++
-					summary.MessagesAdded++
-				}
+			case directoryUpdated:
+				checkpoint.MessagesUpdated++
+				summary.MessagesUpdated++
+			default:
+				checkpoint.MessagesAdded++
+				summary.MessagesAdded++
 			}
 
 			delete(saved.FailedFiles, filename)
@@ -398,6 +375,99 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 		return summary, err
 	}
 	return finishRawDirectory(st, syncID, summary)
+}
+
+type directoryOutcome int
+
+const (
+	directoryAdded directoryOutcome = iota
+	directoryUpdated
+	directorySkipped
+)
+
+// directorySaver stores one directory file's message. A "<file>#saving"
+// marker, recorded before the save and resolved after it, lets a later
+// run repair a message an interruption left without its attachments.
+type directorySaver struct {
+	st         *store.Store
+	opts       EMLImportOptions
+	ingest     func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error
+	log        *slog.Logger
+	sourceID   int64
+	sourceType string
+	pending    map[string]string
+	record     func(id, status, kind string) error
+	failSync   func(string)
+}
+
+// save returns a failure of this file as fileErr and a fatal one as err.
+func (d *directorySaver) save(ctx context.Context, filename string, raw []byte, labelIDs []int64) (outcome directoryOutcome, fileErr, err error) {
+	hash := sha256.Sum256(raw)
+	rawHash := hex.EncodeToString(hash[:])
+	sourceMessageID := d.sourceType + "-" + rawHash
+	fatal := func(what string, err error) (directoryOutcome, error, error) {
+		d.failSync(err.Error())
+		return outcome, nil, fmt.Errorf("%s: %w", what, err)
+	}
+	existing, err := d.st.MessageExistsWithRawBatchContext(ctx, d.sourceID, []string{sourceMessageID})
+	if err != nil {
+		return fatal("check existing directory message", err)
+	}
+	messageID, ok := existing[sourceMessageID]
+	markerID := filename + "#saving"
+	previous, hasMarker := d.pending[markerID]
+	repair := ok && hasMarker
+	if ok && d.pending[filename] == "" && !repair {
+		if err := d.st.AddMessageLabels(ctx, messageID, labelIDs); err != nil {
+			return fatal("add directory label to existing message", err)
+		}
+		return directorySkipped, nil, nil
+	}
+	existingAny, err := d.st.MessageExistsBatchContext(ctx, d.sourceID, []string{sourceMessageID})
+	if err != nil {
+		return fatal("check directory message metadata", err)
+	}
+	if _, updating := existingAny[sourceMessageID]; updating {
+		outcome = directoryUpdated
+	}
+	if ok && !repair {
+		// A retry keeps the labels the archived message already has.
+		current, err := d.st.MessageLabelIDsContext(ctx, messageID)
+		if err != nil {
+			return fatal("load directory message labels", err)
+		}
+		labelIDs = slices.Concat(current, store.MissingLabelIDs(current, labelIDs))
+	}
+	kind := "directory_ingest_error"
+	if d.opts.AttachmentsDir != "" {
+		kind += "+attachment"
+		if d.opts.RemoteImages != nil {
+			kind += "+remote_image"
+		}
+	}
+	markSaving := !ok || repair
+	if markSaving {
+		if err := d.record(markerID, store.SyncRunItemStatusError, failureKind(kind, previous)); err != nil {
+			return outcome, nil, err
+		}
+	}
+	if repair {
+		fileErr = repairSavedMessage(ctx, d.st, d.sourceID, d.opts.AttachmentsDir, messageID, raw, d.log, d.opts.RemoteImages)
+		if fileErr == nil {
+			fileErr = d.st.AddMessageLabels(ctx, messageID, labelIDs)
+		}
+	} else {
+		fileErr = d.ingest(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, labelIDs, sourceMessageID, rawHash, raw, time.Time{}, d.log)
+	}
+	if fileErr != nil {
+		return outcome, fileErr, nil
+	}
+	if markSaving && settlesOnRetry(failureKind(kind, previous), d.opts.RemoteImages, d.opts.AttachmentsDir) {
+		if err := d.record(markerID, store.SyncRunItemStatusResolved, ""); err != nil {
+			return outcome, nil, err
+		}
+	}
+	return outcome, nil, nil
 }
 
 func finishRawDirectory(st *store.Store, syncID int64, summary *EMLImportSummary) (*EMLImportSummary, error) {

@@ -71,11 +71,11 @@ MsgVault rebuilds the message index at its next start.
 
 The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
 
-An active people-search consent for the current Nomic model keeps that model in place. To move to Granite, run `msgvault person provider revoke --semantic-embeddings`, then restart msgvault with `msgvault daemon restart`. After migration, review the new policy with `msgvault person provider consent --semantic-embeddings` and grant consent with `msgvault person provider consent --semantic-embeddings --yes`. Consent for Nomic does not transfer to Granite.
+One people-search consent covers every built-in model. Revoking it covers them all. Other embedding servers require their own consent.
 
 The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
-If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an
+If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
@@ -148,7 +148,7 @@ go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 ## Enable
 
 Run `msgvault setup providers` to pick default embedding settings. When you do
-not have a hosted key, setup uses Ollama with `nomic-embed-text` or offers the
+not have a hosted key, setup uses Ollama with `granite-embedding:30m` or offers the
 shared local server, asking once before downloading any missing model and
 runtime files.
 
@@ -157,19 +157,17 @@ If Ollama is running and you want to switch to the shared local server, run
 message index that uses the same recipe keeps its generation, and the next
 build embeds only new messages. Switching from another model requires
 `msgvault embeddings build --full-rebuild --yes`. This CLI switch changes
-semantic-person consent identities once, so renew those consents afterward.
-Later port changes on the local server preserve the local generation and
+semantic-person consent identities, so renew those consents afterward.
+Later port changes on the built-in server preserve the local generation and
 consent identities. Configured providers remain tied to their endpoints.
 
 To configure vector search by hand, add a `[vector]` block to
 `~/.msgvault/config.toml`.
 
-Guided Ollama setup sets a conservative `max_input_chars = 2000` to leave
-extra room for token-dense content. To raise it to `6000` as shown below,
-first check representative content against the
-[sizing guidance](#matching-max_input_chars-to-your-embedders-context-window),
-then update `max_input_chars` under `[vector.embeddings]` in
-`~/.msgvault/config.toml`.
+Guided Ollama setup sets `max_input_chars = 510` to fit Granite 30M's
+512-token window. The Nomic example below uses `6000`; before using that
+value, check representative content against the
+[sizing guidance](#matching-max_input_chars-to-your-embedders-context-window).
 
 This manual example uses an OpenAI-compatible endpoint:
 
@@ -917,9 +915,9 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description or a similar image, returning the attachment and its containing message. It uses a separate index, so enabling message search does not enable visual uploads. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled without an explicit visual provider, photo search runs on this computer and downloads about 650 MB of models on first use. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
-Choose Voyage, Vertex, or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. All providers receive the text or image used as a query.
+To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
 ### Enable and build
 
@@ -932,7 +930,7 @@ msgvault multimodal build --yes
 msgvault multimodal status --json
 ```
 
-For Voyage, set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
+For Voyage, first set `vector.multimodal.provider = "voyage"` in your configuration. Set `VOYAGE_API_KEY` and prepare a private directory containing synthetic files named `image_webp.webp`, `image_webp_alt.webp`, `video_mp4.mp4`, and `video_mp4_alt.mp4`, with visibly different content in each alternate file. The probe generates the remaining synthetic fixtures.
 
 ```bash
 msgvault multimodal probe \

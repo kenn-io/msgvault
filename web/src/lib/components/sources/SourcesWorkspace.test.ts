@@ -130,16 +130,51 @@ describe('SourcesWorkspace', () => {
       screen.getByText(stderr.trim());
     });
 
-    it('stops the import on Cancel and says how to resume', async () => {
-      let signal: AbortSignal | undefined;
+    it('waits for the importer to exit after Cancel', async () => {
+      let signal: AbortSignal | undefined, runId = '';
+      const cancelled: string[] = [];
+      let finish!: (event: string) => void;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
+        if (url.pathname === '/api/v1/cli/run') {
+          signal = request.signal;
+          const stream = openImportStream(request); finish = stream.finish;
+          return request.clone().json().then(body => { runId = body.run_id; return stream.response; });
+        }
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) {
+          cancelled.push(decodeURIComponent(url.pathname.split('/').pop()!));
+          return Response.json({ status: 'stopping' }, { status: 202 });
+        }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Stopping a.mbox…');
+      // The action stays in place, disabled, so the notice keeps its height while stopping.
+      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true);
+      await waitFor(() => expect(cancelled).toEqual([runId]));
+      expect(signal?.aborted).toBe(false);
+      expect(screen.queryByText('Stopped importing a.mbox. Import it again to resume.')).toBeNull();
+      expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
+      finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'error', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
-      expect(signal?.aborted).toBe(true);
+      await fireEvent.click(screen.getByText('Details'));
+      expect(screen.getByText(/Skipped folder: Deleted Items/)).toBeDefined();
+      expect(screen.getByText(/Skipped attachment warning/)).toBeDefined();
+    });
+
+    it('shows a failed stop request and lets the user retry', async () => {
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) throw new Error('Connection lost');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText("Couldn't stop importing a.mbox. It's still running.");
+      await fireEvent.click(screen.getByText('Details'));
+      screen.getByText('Connection lost');
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+      expect((screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement).disabled).toBe(false);
     });
 
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {

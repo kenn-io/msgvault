@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { Button, DatePicker, EmptyState, IconButton, NumberInput, overlayScrollbars, PageHeader, SearchInput, Spinner, Tabs, TextInput } from '@kenn-io/kit-ui';
+  import { Button, DatePicker, EmptyState, IconButton, NumberInput, overlayScrollbars, PageHeader, SearchInput, Spinner, Tabs } from '@kenn-io/kit-ui';
   import ChevronLeft from '@lucide/svelte/icons/chevron-left';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { TimelineDay, TimelineEntry } from '../../api/generated/models';
   import { channelLabel } from '../../directory/labels';
+  import { isCalendarDate } from '../../directory/dates';
   import { defaultExploreURLState, serializeExploreURLState } from '../../explore/state.svelte';
   import { NEIGHBOR_MAX, type TimelineController, type TimelineTab } from '../../timeline/controller.svelte';
   import { REBUILD_MESSAGE } from '../../timeline/api';
@@ -54,11 +55,15 @@
   let results = $state<HTMLElement>();
   // The picker replaces a loaded person's timeline while the search box is in use.
   let pickerExpanded = $state(false);
-  let anchorDraft = $state('');
-  $effect(() => { anchorDraft = controller.anchor; });
 
   const showPicker = $derived(
     controller.tab === 'person' && (pickerExpanded || !controller.personRef || controller.candidates.length > 0),
+  );
+  // A date anchor is the date itself; an item anchor shows its day once loaded.
+  const aroundDate = $derived(
+    isCalendarDate(controller.anchor)
+      ? controller.anchor
+      : result?.mode === 'anchor' && result.anchor ? localDate(result.anchor.time, timezone) : null,
   );
   const shownDate = $derived(controller.date || (result?.mode === 'day' ? result.window.to : null));
   const days = $derived(result?.days ?? []);
@@ -214,10 +219,6 @@
     }
   }
 
-  function applyAnchor(): void {
-    if (anchorDraft.trim() && anchorDraft.trim() !== controller.anchor) controller.showAround(anchorDraft);
-  }
-
   function setNeighbors(before: number | null, after: number | null): void {
     const valid = (value: number | null): value is number =>
       value !== null && Number.isInteger(value) && value >= 0 && value <= NEIGHBOR_MAX;
@@ -283,11 +284,11 @@
         />
       </div>
     {:else}
-      <form class="around" onsubmit={(event) => { event.preventDefault(); applyAnchor(); }}>
-        <label class="field anchor-field">
+      <div class="around">
+        <div class="field anchor-field">
           <span>Around</span>
-          <span class="anchor"><TextInput block bind:value={anchorDraft} placeholder="Date, like 2026-10-22" onchange={applyAnchor} /></span>
-        </label>
+          <span class="anchor"><DatePicker block ariaLabel="Around date" value={aroundDate} onchange={(date) => controller.showAround(date)} /></span>
+        </div>
         <label class="field">
           <span>Before</span>
           <span class="neighbors"><NumberInput block min={0} max={NEIGHBOR_MAX} step={1} required value={controller.before} oninput={(value) => setNeighbors(value, controller.after)} /></span>
@@ -296,7 +297,7 @@
           <span>After</span>
           <span class="neighbors"><NumberInput block min={0} max={NEIGHBOR_MAX} step={1} required value={controller.after} oninput={(value) => setNeighbors(controller.before, value)} /></span>
         </label>
-      </form>
+      </div>
     {/if}
     {#if controller.loading && result}<span class="busy"><Spinner size={14} label="Loading timeline" /></span>{/if}
   </div>
@@ -480,7 +481,8 @@
   .heading { --page-header-gap: 0px; display: grid; gap: var(--field-gap); padding: var(--space-5) var(--page-gutter) 0; }
   .controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-height: var(--control-h); padding: var(--space-group) var(--page-gutter); border-bottom: 1px solid var(--border-muted); }
   .person-search { width: min(100%, 24rem); }
-  .around { display: flex; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-width: 0; }
+  /* The picker's width is a percentage, so the row takes the controls' width itself and the three fields stay on one line. */
+  .around { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: end; gap: var(--control-gap); min-width: 0; }
   .field { display: grid; gap: var(--space-1); color: var(--text-secondary); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   /* The anchor gives up width first, so all three fields stay on one line on a phone. */
   .anchor-field { flex: 1 1 9rem; max-width: 14rem; }
