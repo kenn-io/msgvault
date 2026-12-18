@@ -201,6 +201,8 @@ func (c *Client) Import(
 // ImportWithProgress reports cumulative progress after each page.
 func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
 	summary = &ImportSummary{LastROWID: c.afterROWID, LastGUID: c.afterGUID}
+	// Refresh optional columns in case chat.db's schema changed between imports.
+	c.messageColumns = nil
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
@@ -427,13 +429,20 @@ func (c *Client) fetchPage(
 			assocEmoji = "m.associated_message_emoji"
 		}
 	}
+	revisionColumns := strings.Join([]string{
+		optionalColumn(c.messageColumns, "m", "date_edited", "0"),
+		optionalColumn(c.messageColumns, "m", "date_retracted", "0"),
+		optionalColumn(c.messageColumns, "m", "message_summary_info", "x''"),
+	}, ", ")
 	sqlQuery := `
 		SELECT
 			m.ROWID, m.guid, m.text, m.attributedBody,
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
 			h.id,
-			c.ROWID, c.guid, c.display_name, c.chat_identifier, ` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `
+			c.ROWID, c.guid, c.display_name, c.chat_identifier,
+			` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `,
+			` + revisionColumns + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -470,7 +479,9 @@ func (c *Client) fetchPage(
 			&msg.HasAttachments,
 			&msg.HandleID,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
-			&msg.ChatIdentifier, &msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
+			&msg.ChatIdentifier,
+			&msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
+			&msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
@@ -544,15 +555,28 @@ func (c *Client) importMessage(
 		msgType = "sms"
 	}
 
-	// Extract body text
-	body := ""
-	bodyDecodeFailed := false
+	rev := parseRevisions(msg.SummaryInfo)
+	edited := msg.DateEdited > 0 || rev.changed()
+	body, decoded := "", true
 	if msg.Text != nil {
 		body = *msg.Text
-	} else if len(msg.AttributedBody) > 0 {
-		var decoded bool
+	}
+	switch {
+	case rev.fullyRetracted():
+		// A full retraction overrides even a stale or unreadable attributed body.
+		body = ""
+	case len(msg.AttributedBody) > 0 && (msg.Text == nil || edited && body == ""):
+		// On edited rows, trust the attributed body as current only when
+		// plain text is absent or empty.
 		body, decoded = extractAttributedBodyTextWithStatus(msg.AttributedBody)
-		bodyDecodeFailed = !decoded
+		if !decoded && rev.changed() {
+			body, decoded = rev.current("")
+		}
+	case rev.changed():
+		body, decoded = rev.current(body)
+	case edited:
+		// An edit date alone cannot confirm the plain text is current.
+		body, decoded = "", false
 	}
 
 	msgDate := appleTimestampToTime(msg.Date)
@@ -561,12 +585,12 @@ func (c *Client) importMessage(
 		sentAt = sql.NullTime{Time: msgDate, Valid: true}
 	}
 	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
-	if bodyDecodeFailed {
+	if !decoded {
 		existing, archived := stored[sourceMessageID]
 		if archived {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
 			if err != nil {
-				return fmt.Errorf("read archived body after attributed body decode failure: %w", err)
+				return fmt.Errorf("read archived body: %w", err)
 			}
 		}
 		summary.BodiesUndecoded++
@@ -584,7 +608,11 @@ func (c *Client) importMessage(
 		if summary.BodiesUndecoded == 1 {
 			level = slog.LevelWarn
 		}
-		c.logger.Log(ctx, level, "failed to decode attributed body",
+		warning := "failed to decode attributed body"
+		if edited {
+			warning = "could not determine current message text"
+		}
+		c.logger.Log(ctx, level, warning,
 			"rowid", msg.ROWID, "archived_text_kept", archived)
 	}
 	message := &store.Message{
@@ -638,6 +666,7 @@ func (c *Client) importMessage(
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
+		Edited:  edited,
 		Message: message, BodyText: sql.NullString{String: body, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
@@ -793,7 +822,16 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 		"date":            msg.Date,
 		"is_from_me":      msg.IsFromMe,
 		"body":            body,
-		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal; nil omitted
+		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal
+	}
+	if msg.DateEdited != 0 {
+		raw["date_edited"] = msg.DateEdited
+	}
+	if msg.DateRetracted != 0 {
+		raw["date_retracted"] = msg.DateRetracted
+	}
+	if len(msg.SummaryInfo) > 0 {
+		raw["message_summary_info"] = msg.SummaryInfo
 	}
 	if msg.Service != nil {
 		raw["service"] = *msg.Service

@@ -4,7 +4,7 @@ package imessage
 
 import "time"
 
-// UnreadableMessage identifies a message whose attributed body could not be decoded.
+// UnreadableMessage identifies a message whose current text could not be read.
 type UnreadableMessage struct {
 	RowID    int64
 	ChatName string
@@ -22,6 +22,9 @@ type messageRow struct {
 	Text            *string // nullable - some messages only have attributedBody
 	AttributedBody  []byte  // NSKeyedArchiver blob; fallback when Text is nil (macOS Ventura+)
 	Date            int64   // Apple epoch timestamp (seconds or nanoseconds)
+	DateEdited      int64
+	DateRetracted   int64
+	SummaryInfo     []byte
 	IsFromMe        int
 	Service         *string // "iMessage", "SMS", or NULL for system messages
 	HasAttachments  int
@@ -54,8 +57,8 @@ type ImportSummary struct {
 	AttachmentsUnavailable int
 	// AttachmentsSkipped counts attachments left out by the media policy.
 	AttachmentsSkipped int
-	// BodiesUndecoded counts messages whose attributedBody could not be
-	// decoded. Their archived text, if any, is kept.
+	// BodiesUndecoded counts messages whose current text could not be read.
+	// Their archived text, if any, is kept.
 	BodiesUndecoded      int
 	Unreadable           []UnreadableMessage
 	unreadableAlsoFailed int
