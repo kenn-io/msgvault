@@ -1302,12 +1302,3 @@ func TestSharedOfferUnavailableIsPolicyFailure(t *testing.T) {
 	assert.Equal(t, FailurePolicy, class)
 	assert.Zero(t, retry)
 }
-
-type missingCheckAuthority struct{}
-
-func (missingCheckAuthority) HasSuccessfulPersonInferenceCheck(context.Context, string) (bool, error) {
-	return false, nil
-}
-func (missingCheckAuthority) HasActivePersonInferenceConsent(context.Context, string) (bool, error) {
-	return false, nil
-}

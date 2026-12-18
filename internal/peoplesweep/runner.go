@@ -615,7 +615,7 @@ func (r *Runner) generateAndValidateResolved(
 	credential Credential,
 	prepared PreparedStructuredRequest,
 ) (StructuredResponse, error) {
-	if err := r.requireSharedOffer(ctx, profile); err != nil {
+	if err := r.requireSharedOffer(profile); err != nil {
 		return StructuredResponse{}, err
 	}
 	driverResponse, err := r.driver.GeneratePrepared(ctx, cloneProviderProfile(profile), credential,
@@ -846,7 +846,7 @@ func WithSharedOffer(read func() (*SharedProvider, error)) RunnerOption {
 	return func(r *Runner) { r.sharedOffer = read }
 }
 
-func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile) error {
+func (r *Runner) requireSharedOffer(profile ProviderProfile) error {
 	if profile.PresetID != PresetShared {
 		return nil
 	}
