@@ -190,8 +190,11 @@
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
-              {#if disclosure.preset_id === 'shared'}<p>Provider: the provider set in {disclosure.supplier_label}</p>{/if}
-              <p>Provider endpoint: {disclosure.endpoint}</p>
+              {#if disclosure.preset_id === 'shared'}
+                <p>Provider: the provider set in {disclosure.supplier_label}</p>
+              {:else}
+                <p>Provider endpoint: {disclosure.endpoint}</p>
+              {/if}
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>
               <Checkbox bind:checked={controller.disclosureConfirmed} label="I confirm this exact disclosure" />

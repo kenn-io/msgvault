@@ -192,7 +192,7 @@ describe('PeopleInferenceSettings', () => {
     expect(screen.queryByLabelText('Replacement API key')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
     await screen.findByText('Provider: the provider set in Partner');
-    await screen.findByText('Provider endpoint: http://127.0.0.1:8080/v1');
+    expect(screen.queryByText('Provider endpoint: http://127.0.0.1:8080/v1')).toBeNull();
     expect(screen.queryByText('Provider: the provider set in New partner')).toBeNull();
   });
 

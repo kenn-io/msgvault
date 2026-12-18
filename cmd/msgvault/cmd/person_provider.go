@@ -2270,7 +2270,11 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	}
 	_, _ = fmt.Fprintln(w, "People inference provider disclosure:")
 	_, _ = fmt.Fprintf(w, "Fingerprint: %s\n", profile.Fingerprint)
-	_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	if profile.PresetID == "shared" {
+		_, _ = fmt.Fprintf(w, "Provider: the provider set in %s\n", profile.SupplierLabel)
+	} else {
+		_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	}
 	_, _ = fmt.Fprintf(w, "Model: %s\n", profile.Model)
 	_, _ = fmt.Fprintf(w, "Authentication: %s\n", authentication)
 	_, _ = fmt.Fprintf(w, "Provider assertions: retention=%s, training=%s\n",

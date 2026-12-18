@@ -689,6 +689,24 @@ func TestPersonProviderReverifySelectsDisabledNamedProfile(t *testing.T) {
 	assert.Equal(int64(1), checker.calls.Load())
 }
 
+func TestPersonProviderDisclosureDestination(t *testing.T) {
+	for _, test := range []struct {
+		name, preset, supplier, want, absent string
+	}{
+		{"shared", "shared", "Partner", "Provider: the provider set in Partner", "Destination:"},
+		{"other", "openai", "", "Destination: https://example.test/v1", "Provider: the provider set in"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			printPersonProviderDisclosure(&output, peoplesweep.ProviderProfile{
+				PresetID: test.preset, SupplierLabel: test.supplier, Endpoint: "https://example.test/v1",
+			})
+			assert.Contains(t, output.String(), test.want)
+			assert.NotContains(t, output.String(), test.absent)
+		})
+	}
+}
+
 func TestPersonProviderConsentDisclosesBeforeConfirmationAndIsIdempotent(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
