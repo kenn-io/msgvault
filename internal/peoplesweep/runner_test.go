@@ -72,6 +72,13 @@ func (c *countingConsent) HasSuccessfulPersonInferenceCheck(
 	return !c.unverified, c.verificationErr
 }
 
+func (c *countingConsent) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (c *countingConsent) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type countingTransport struct {
 	response         peoplesweep.DriverResponse
 	err              error
@@ -1189,24 +1196,32 @@ type sharedOfferAuthority struct {
 	countingConsent
 
 	revoked, invalidated atomic.Int64
+	withdrawn            atomic.Bool
+	checkInvalidated     atomic.Bool
 }
 
 func (a *sharedOfferAuthority) RevokePersonInferenceConsent(_ context.Context, _, _ string) (bool, error) {
 	a.revoked.Add(1)
+	a.withdrawn.Store(true)
 	return true, nil
 }
 func (a *sharedOfferAuthority) InvalidatePersonInferenceCheck(_ context.Context, _ string) (bool, error) {
 	a.invalidated.Add(1)
+	a.checkInvalidated.Store(true)
 	return true, nil
 }
 
-func (a *sharedOfferAuthority) WithdrawSharedPersonInferenceOffer(ctx context.Context, fingerprint string) error {
-	_, err := a.RevokePersonInferenceConsent(ctx, fingerprint, "offer-withdrawn")
-	if err != nil {
-		return err
+func (a *sharedOfferAuthority) HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error) {
+	if a.checkInvalidated.Load() {
+		return false, nil
 	}
-	_, err = a.InvalidatePersonInferenceCheck(ctx, fingerprint)
-	return err
+	return a.countingConsent.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
+}
+func (a *sharedOfferAuthority) HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error) {
+	if a.withdrawn.Load() {
+		return false, nil
+	}
+	return a.countingConsent.HasActivePersonInferenceConsent(ctx, fingerprint)
 }
 
 func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
@@ -1229,11 +1244,16 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	current = nil
 	_, err = runner.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	assert.EqualValues(t, 1, auth.revoked.Load())
+	assert.EqualValues(t, 1, auth.invalidated.Load())
+	current = offer
 	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
-	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	require.ErrorContains(t, err, "successful check")
+	auth.checkInvalidated.Store(false)
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrPersonSweepConsentRevoked)
+	auth.withdrawn.Store(false)
 	assert.EqualValues(t, 1, transport.calls.Load())
-	assert.EqualValues(t, 0, auth.revoked.Load())
-	assert.EqualValues(t, 0, auth.invalidated.Load())
 	restarted, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil), peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return &peoplesweep.SharedProvider{}, nil }))
 	require.NoError(t, err)
 	_, err = restarted.Check(t.Context())
@@ -1250,12 +1270,10 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 		current = &changed
 		_, err = runner.Check(t.Context())
 		require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
-		_, err = runner.RunStructured(t.Context(), structuredTestRequest())
-		require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 		assert.EqualValues(t, 1, transport.calls.Load())
 	}
-	assert.EqualValues(t, 0, auth.revoked.Load())
-	assert.EqualValues(t, 0, auth.invalidated.Load())
+	assert.Positive(t, auth.revoked.Load())
+	assert.Positive(t, auth.invalidated.Load())
 	noReader, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(transport), lookupCredentialResolver(nil))
 	require.NoError(t, err)
 	_, err = noReader.Check(t.Context())
@@ -1265,11 +1283,9 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	_, err = failingReader.Check(t.Context())
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	assert.NotContains(t, err.Error(), "secret path")
-	_, err = failingReader.RunStructured(t.Context(), structuredTestRequest())
-	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	assert.EqualValues(t, 1, transport.calls.Load())
-	assert.EqualValues(t, 0, auth.revoked.Load())
-	assert.EqualValues(t, 0, auth.invalidated.Load())
+	assert.Positive(t, auth.revoked.Load())
+	assert.Positive(t, auth.invalidated.Load())
 }
 
 func TestSharedOfferReaderIgnoredForNonSharedProfile(t *testing.T) {
@@ -1349,5 +1365,5 @@ func TestSharedOfferWithdrawalBlocksRepair(t *testing.T) {
 	_, err = repairCall.Execute(t.Context(), func(context.Context) error { return nil })
 	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 	assert.Equal(t, 1, transport.calls)
-	assert.EqualValues(t, 0, auth.revoked.Load())
+	assert.Positive(t, auth.revoked.Load())
 }

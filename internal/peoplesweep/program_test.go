@@ -23,6 +23,13 @@ func (extractionConsent) HasSuccessfulPersonInferenceCheck(context.Context, stri
 	return true, nil
 }
 
+func (extractionConsent) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (extractionConsent) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type extractionTransport struct{ output json.RawMessage }
 
 func (t extractionTransport) Prepare(_ ProviderProfile, request StructuredRequest) (PreparedStructuredRequest, error) {

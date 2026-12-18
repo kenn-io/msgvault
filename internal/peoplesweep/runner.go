@@ -50,6 +50,8 @@ var syntheticCheckSchema = jsontext.Value(`{
 type ProviderAuthority interface {
 	HasSuccessfulPersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 	HasActivePersonInferenceConsent(ctx context.Context, fingerprint string) (bool, error)
+	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
+	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
 // CredentialLookup resolves exactly one configured environment-variable name.
@@ -615,7 +617,7 @@ func (r *Runner) generateAndValidateResolved(
 	credential Credential,
 	prepared PreparedStructuredRequest,
 ) (StructuredResponse, error) {
-	if err := r.requireSharedOffer(profile); err != nil {
+	if err := r.requireSharedOffer(ctx, profile); err != nil {
 		return StructuredResponse{}, err
 	}
 	driverResponse, err := r.driver.GeneratePrepared(ctx, cloneProviderProfile(profile), credential,
@@ -846,16 +848,17 @@ func WithSharedOffer(read func() (*SharedProvider, error)) RunnerOption {
 	return func(r *Runner) { r.sharedOffer = read }
 }
 
-func (r *Runner) requireSharedOffer(profile ProviderProfile) error {
+func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile) error {
 	if profile.PresetID != PresetShared {
 		return nil
 	}
-	if r.sharedOffer == nil {
-		return ErrSharedOfferUnavailable
-	}
-	offer, err := r.sharedOffer()
-	if err != nil {
-		return ErrSharedOfferUnavailable
+	var offer *SharedProvider
+	if r.sharedOffer != nil {
+		var err error
+		offer, err = r.sharedOffer()
+		if err != nil {
+			offer = nil
+		}
 	}
 	if offer.Available() {
 		config := r.config
@@ -873,5 +876,11 @@ func (r *Runner) requireSharedOffer(profile ProviderProfile) error {
 		}
 	}
 
+	if _, err := r.authority.RevokePersonInferenceConsent(ctx, profile.Fingerprint, "offer-withdrawn"); err != nil {
+		return fmt.Errorf("revoke shared people provider consent: %w", err)
+	}
+	if _, err := r.authority.InvalidatePersonInferenceCheck(ctx, profile.Fingerprint); err != nil {
+		return fmt.Errorf("invalidate shared people provider check: %w", err)
+	}
 	return ErrSharedOfferUnavailable
 }

@@ -479,6 +479,13 @@ func (a workerRepairAuthority) HasActivePersonInferenceConsent(context.Context, 
 	return a.consentErr == nil, a.consentErr
 }
 
+func (workerRepairAuthority) RevokePersonInferenceConsent(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (workerRepairAuthority) InvalidatePersonInferenceCheck(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 type workerRepairDriver struct {
 	responses   []DriverResponse
 	requests    []StructuredRequest
