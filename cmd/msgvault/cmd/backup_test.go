@@ -1146,3 +1146,19 @@ func TestResolveBackupRepoNilConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/flag/repo", repo)
 }
+
+func TestBackupVerifyReportsBeforeFirstProgressEvent(t *testing.T) {
+	repoPath := filepath.Join(t.TempDir(), "repo")
+	_, err := backup.Init(repoPath)
+	require.NoError(t, err)
+	previousRepo := backupVerifyRepo
+	backupVerifyRepo = repoPath
+	t.Cleanup(func() { backupVerifyRepo = previousRepo })
+	var out bytes.Buffer
+	cmd := commandWithInvocation(t, &cobra.Command{}, lifecycleTestConfig(t.TempDir()), invocationOptions{})
+	cmd.SetOut(&out)
+	err = runBackupVerify(cmd, nil)
+	require.Error(t, err, "the synthetic repository has no snapshots")
+	require.Contains(t, out.String(), "verify: in progress")
+	require.NotContains(t, out.String(), "%")
+}
