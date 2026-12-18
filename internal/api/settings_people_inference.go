@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
+	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -1025,6 +1026,11 @@ func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, confi
 		if profile.CredentialSource == string(peoplesweep.CredentialEnv) {
 			value, exists := os.LookupEnv(profile.CredentialEnv)
 			profile.CredentialConfigured = exists && value != ""
+			continue
+		}
+		if profile.CredentialSource == string(peoplesweep.CredentialFile) {
+			_, err := providercredentials.ReadSecretFile(configured.People.Sweep.Providers[profile.Name].CredentialFile)
+			profile.CredentialConfigured = err == nil
 			continue
 		}
 		if profile.CredentialSource != string(peoplesweep.CredentialStored) {

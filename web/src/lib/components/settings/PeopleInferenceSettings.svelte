@@ -153,7 +153,7 @@
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>
             <div><dt>Consent</dt><dd>{profile.consent_active ? 'Granted for this profile' : 'Not granted'}</dd></div>
           </dl>
-          {#if profile.protocol !== 'codex_app_server' && profile.credential_source !== 'env' && profile.credential_source !== 'none'}
+          {#if profile.protocol !== 'codex_app_server' && profile.credential_source === 'stored'}
             <form class="replacement-key" onsubmit={(event) => { event.preventDefault(); void saveReplacementKey(); }}>
               <label>Replacement API key<TextInput type="password" bind:value={replacementKey} autocomplete="new-password" required block /></label>
               <Button type="submit" disabled={busy} label="Save API key" />

@@ -2255,6 +2255,8 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	switch profile.Credential {
 	case peoplesweep.CredentialEnv:
 		authentication = "environment variable " + profile.CredentialRef
+	case peoplesweep.CredentialFile:
+		authentication = "credential file " + profile.CredentialRef
 	case peoplesweep.CredentialStored:
 		authentication = "stored credential (" + string(profile.Auth) + ")"
 	case peoplesweep.CredentialNone:

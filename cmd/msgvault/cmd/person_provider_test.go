@@ -2140,3 +2140,9 @@ func TestLocalPersonRevokeRetryAfterLegacyFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, active)
 }
+
+func TestPersonProviderDisclosureFileCredential(t *testing.T) {
+	var out bytes.Buffer
+	printPersonProviderDisclosure(&out, peoplesweep.ProviderProfile{Credential: peoplesweep.CredentialFile, CredentialRef: "/tmp/key"})
+	assert.Contains(t, out.String(), "credential file /tmp/key")
+}

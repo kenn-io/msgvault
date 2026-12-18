@@ -768,6 +768,12 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
 	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	var settings PeopleInferenceSettingsResponse
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	require.Len(t, settings.Profiles, 1)
+	assert.True(t, settings.Profiles[0].CredentialConfigured)
+	assert.NotContains(t, read.Body.String(), file.Name())
 	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, resp.Header().Get("ETag"), "")
 	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
 	var checked PeopleInferenceCheckResponse
@@ -777,6 +783,8 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 
 	require.NoError(t, os.Remove(file.Name()))
 	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	assert.False(t, settings.Profiles[0].CredentialConfigured)
 	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
 	assert.NotContains(t, check.Body.String(), "withdrawn")
 	assert.NotEqual(t, http.StatusOK, check.Code)

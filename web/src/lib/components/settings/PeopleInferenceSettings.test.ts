@@ -180,6 +180,15 @@ describe('PeopleInferenceSettings', () => {
     await expect(writes[0]!.json()).resolves.toEqual({ ...preset, preset_id: 'shared', model: 'shared-model' });
   });
 
+  it('shows file credential status without a replacement form', async () => {
+    const { client } = fixture({ ...status, profiles: [{ ...profile, credential_source: 'file', credential_configured: true }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText('Key file ready');
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
+  });
+
   it('shows the saved destination when the shared offer has changed', async () => {
     const { client } = fixture({ ...status, shared_label: 'New partner', shared_model: 'model-two',
       profiles: [{ ...profile, preset_id: 'shared', supplier_label: 'Partner', credential_source: 'none',
