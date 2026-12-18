@@ -443,6 +443,15 @@ func TestProviderConfigTOMLValuesUseTaggedOptionalFields(t *testing.T) {
 	assert.Equal(provider.RequestTimeout, values["request_timeout"])
 	assert.Equal(provider.Endpoint, values["endpoint"])
 
+	provider.PresetID = "shared"
+	values = peoplesweep.ProviderTOMLValues(provider)
+	for _, key := range []string{"protocol", "endpoint", "model", "auth", "credential", "credential_env", "output_mode", "token_limit_parameter"} {
+		assert.NotContains(values, key)
+	}
+	assert.Equal("shared", values["preset_id"])
+	assert.Equal(provider.RetentionPosture, values["retention_posture"])
+	provider.PresetID = ""
+
 	provider.Endpoint = ""
 	provider.CredentialEnv = ""
 	provider.TokenLimitParameter = ""
@@ -967,6 +976,21 @@ func TestSharedProvider(t *testing.T) {
 		assert.Error(t, invalid.Validate())
 		assert.False(t, invalid.Available())
 	}
+	config := validConfig()
+	config.Shared = shared
+	provider := config.Providers["default"]
+	provider.PresetID = "shared"
+	config.Providers["default"] = provider
+	config.ApplyDefaults()
+	first, err := config.Profile()
+	require.NoError(t, err)
+	changed := *shared
+	changed.Generation = "two"
+	config.Shared = &changed
+	config.ApplyDefaults()
+	second, err := config.Profile()
+	require.NoError(t, err)
+	assert.NotEqual(t, first.Fingerprint, second.Fingerprint)
 	var absent *peoplesweep.SharedProvider
 	assert.False(t, absent.Available())
 }

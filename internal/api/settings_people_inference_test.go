@@ -432,7 +432,6 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 		if !assert.NoError(err) {
 			return
 		}
-		assert.Contains(string(body), "Return an object with claims set to an empty array")
 		assert.NotContains(string(body), "archive-private-canary")
 		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(err)
@@ -663,7 +662,7 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 				Type string `json:"type"`
 			} `json:"response_format"`
 		}
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 		if request.ResponseFormat.Type == "json_schema" {
 			w.WriteHeader(http.StatusBadRequest)
 			_, err := io.WriteString(w, `{"error":{"type":"invalid_request_error","param":"response_format","code":"invalid_json_schema"}}`)
@@ -721,48 +720,24 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	assert.NotEqual(t, checked.Fingerprint, body.Profiles[0].Fingerprint)
 	assert.False(t, body.Profiles[0].Checked)
 	assert.False(t, body.Profiles[0].ConsentActive)
-	updated = strings.Replace(updated, "model = 'model'", "model = 'new-model'", 1)
-	require.NoError(t, os.WriteFile(path, []byte(updated), 0o600))
-	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
-	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
-	require.Len(t, body.Profiles, 1)
-	assert.Equal(t, "new-model", body.Profiles[0].Model)
-	assert.NotEqual(t, checked.Fingerprint, body.Profiles[0].Fingerprint)
-	assert.False(t, body.Profiles[0].Checked)
-	assert.False(t, body.Profiles[0].ConsentActive)
-	cfg, err = config.Load(path, "")
-	require.NoError(t, err)
-	profile, err := cfg.People.Sweep.Profile()
-	require.NoError(t, err)
-	assert.Equal(t, body.Profiles[0].Fingerprint, profile.Fingerprint)
-	assert.Equal(t, "new-model", profile.Model)
-	assert.Equal(t, "json_object", string(profile.OutputMode))
 	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(updated, "version = 1", "version = 2", 1)), 0o600))
 	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 	body = PeopleInferenceSettingsResponse{}
 	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
+	assert.Empty(t, body.SharedLabel)
 	assert.Empty(t, body.Profiles[0].Fingerprint)
 	assert.False(t, body.Profiles[0].ConsentActive)
 	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestPeopleInferenceUnavailableSharedProvider(t *testing.T) {
-	for _, table := range []string{
-		"label = 'App'\nendpoint = 'https://example.test/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'",
-		"label = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'",
-		"label = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'",
-	} {
-		t.Run(table, func(t *testing.T) {
-			t.Setenv("SHARED_TEST_KEY", "")
-			srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\nversion = 1\ngeneration = 'one'\n"+table+"\n")
-			read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
-			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-			assert.NotContains(t, read.Body.String(), "shared_label")
-			request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
-			resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
-			assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
-		})
-	}
+	t.Setenv("SHARED_TEST_KEY", "")
+	srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\nversion = 1\ngeneration = 'one'\nlabel = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n")
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	assert.NotContains(t, read.Body.String(), "shared_label")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 }

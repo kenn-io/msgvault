@@ -155,15 +155,6 @@ describe('PeopleInferenceSettings', () => {
   });
 
   it('offers the shared provider only when another app supplies one, and creates it without a key', async () => {
-    const { client } = fixture({ ...status, profiles: [] });
-    const controller = new PeopleInferenceController(client);
-    await controller.load();
-    const view = render(PeopleInferenceSettings, { client, controller });
-    await screen.findByLabelText('Profile name');
-    await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
-    expect(screen.queryByRole('option', { name: 'Provider set in Partner' })).toBeNull();
-    view.unmount();
-
     const shared = fixture({ ...status, profiles: [], shared_label: 'Partner', shared_model: 'shared-model' });
     const sharedController = new PeopleInferenceController(shared.client);
     await sharedController.load();
@@ -182,6 +173,7 @@ describe('PeopleInferenceSettings', () => {
     await fireEvent.click(screen.getByLabelText('Allow sensitive content'));
     await fireEvent.click(screen.getByRole('button', { name: 'Create profile' }));
     await waitFor(() => expect(shared.requests.some((request) => request.method === 'PUT')).toBe(true));
+    await waitFor(() => expect(sharedController.busy).toBe(false));
     const writes = shared.requests.filter((request) => request.method !== 'GET');
     expect(writes).toHaveLength(1);
     await expect(writes[0]!.json()).resolves.toEqual({ ...preset, preset_id: 'shared', model: 'shared-model' });
@@ -199,6 +191,8 @@ describe('PeopleInferenceSettings', () => {
     controller.status = { ...controller.status!, shared_label: undefined, shared_model: undefined };
     await screen.findByLabelText('API key');
     expect(screen.getByLabelText('Model ID')).toBeDefined();
+    await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
+    expect(screen.queryByRole('option', { name: 'Provider set in Partner' })).toBeNull();
   });
 
   it('names the supplying app on the profile card and in the consent step', async () => {
@@ -209,31 +203,21 @@ describe('PeopleInferenceSettings', () => {
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByText('Provider set in Partner');
-    await screen.findByText('Environment SHARED_KEY ready');
+    await screen.findByText('The shared provider is new or changed. Check it again, then grant consent.');
+    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
     await screen.findByText('Provider: the provider set in Partner');
     expect(screen.queryByText(/127\.0\.0\.1/)).toBeNull();
   });
 
-  it('tells the user to recheck a changed shared provider and offers no key form', async () => {
-    const { client } = fixture({ ...status, shared_label: 'Partner', shared_model: 'model-two',
-      profiles: [{ ...profile, shared: true, credential_source: 'env', credential_env: 'SHARED_KEY',
-        model: 'model-two', checked: false, consent_active: false }] });
-    const controller = new PeopleInferenceController(client);
-    await controller.load();
-    render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText('The shared provider is new or changed. Check it again, then grant consent.');
-    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
-  });
-
   it('explains an unavailable shared provider and blocks checking it', async () => {
     const { client } = fixture({ ...status,
-      profiles: [{ ...profile, shared: true, credential_source: '', credential_configured: false, model: '' }] });
+      profiles: [{ ...profile, shared: true, credential_source: '', credential_configured: true, model: '' }] });
     const controller = new PeopleInferenceController(client);
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByText('Shared provider unavailable');
+    await screen.findByText('Unavailable');
     await screen.findByText(/no longer offers this provider/);
     expect(screen.queryByLabelText('Replacement API key')).toBeNull();
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
