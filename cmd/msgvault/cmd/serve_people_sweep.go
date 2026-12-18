@@ -123,22 +123,5 @@ func newProductionStructuredRunner(
 	credentials := peoplesweep.NewCredentialResolver(
 		peoplesweep.NewStoredCredentials(cfg.TokensDir()), os.LookupEnv,
 	)
-	runner, err := peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
-	if err != nil {
-		return nil, err
-	}
-	if cfg.People.Sweep.Providers[cfg.People.Sweep.Provider.Name].PresetID == "shared" {
-		runner.SetCurrentProfile(func() (peoplesweep.ProviderProfile, error) {
-			snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
-			if err != nil {
-				return peoplesweep.ProviderProfile{}, err
-			}
-			current, err := cfg.ReloadConfigFile(snapshot)
-			if err != nil || !current.People.Sweep.Enabled || current.People.Sweep.Provider.Name != cfg.People.Sweep.Provider.Name {
-				return peoplesweep.ProviderProfile{}, errors.New("shared people provider unavailable")
-			}
-			return current.People.Sweep.Profile()
-		})
-	}
-	return runner, nil
+	return peoplesweep.NewRunner(cfg.People.Sweep, st, registry, credentials)
 }

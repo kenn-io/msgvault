@@ -9,7 +9,7 @@ const profile: PeopleInferenceProfileSetting = {
   name: 'routed', preset_id: 'openrouter', protocol: 'openai-chat', model: 'model-one',
   endpoint: 'https://openrouter.example.test/api/v1', credential_source: 'stored',
   credential_configured: true, credential_revision: '"credential-a"', checked: false,
-  consent_active: false, fingerprint: 'fingerprint-routed', selected: false, shared: false,
+  consent_active: false, fingerprint: 'fingerprint-routed', selected: false,
   output_mode: 'strict_schema', allowed_sources: ['conversation_text'], source_since: '2025-01-01',
   allow_sensitive: true, retention_posture: 'No retention', training_posture: 'No training',
 };
@@ -179,60 +179,21 @@ describe('PeopleInferenceSettings', () => {
     await expect(writes[0]!.json()).resolves.toEqual({ ...preset, preset_id: 'shared', model: 'shared-model' });
   });
 
-  it('returns to OpenAI when the shared provider disappears after it was chosen', async () => {
-    const { client } = fixture({ ...status, profiles: [], shared_label: 'Partner', shared_model: 'shared-model' });
-    const controller = new PeopleInferenceController(client);
-    await controller.load();
-    render(PeopleInferenceSettings, { client, controller });
-    await screen.findByLabelText('Profile name');
-    await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
-    await fireEvent.click(screen.getByRole('option', { name: 'Provider set in Partner' }));
-    expect(screen.queryByLabelText('API key')).toBeNull();
-    controller.status = { ...controller.status!, shared_label: undefined, shared_model: undefined };
-    await screen.findByLabelText('API key');
-    expect(screen.getByLabelText('Model ID')).toBeDefined();
-    await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
-    expect(screen.queryByRole('option', { name: 'Provider set in Partner' })).toBeNull();
-  });
-
   it('names the supplying app on the profile card and in the consent step', async () => {
     const { client } = fixture({ ...status, shared_label: 'Partner', shared_model: 'model-one',
-      profiles: [{ ...profile, shared: true, credential_source: 'env', credential_env: 'SHARED_KEY',
+      profiles: [{ ...profile, preset_id: 'shared', credential_source: 'none',
         endpoint: 'http://127.0.0.1:8080/v1' }] });
     const controller = new PeopleInferenceController(client);
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByText('Provider set in Partner');
-    await screen.findByText('The shared provider is new or changed. Check it again, then grant consent.');
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
     await screen.findByText('Provider: the provider set in Partner');
     expect(screen.queryByText(/127\.0\.0\.1/)).toBeNull();
-  });
-
-  it('explains an unavailable shared provider and blocks checking it', async () => {
-    const { client } = fixture({ ...status,
-      profiles: [{ ...profile, shared: true, credential_source: '', credential_configured: true, model: '' }] });
-    const controller = new PeopleInferenceController(client);
-    await controller.load();
-    render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText('Shared provider unavailable');
-    await screen.findByText('Unavailable');
-    await screen.findByText(/no longer offers this provider/);
-    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('tells the person to set the key when the shared provider is offered but its key is missing', async () => {
-    const { client } = fixture({ ...status,
-      profiles: [{ ...profile, shared: true, credential_source: 'env', credential_env: 'SHARED_KEY', credential_configured: false }] });
-    const controller = new PeopleInferenceController(client);
-    await controller.load();
-    render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText("Set SHARED_KEY in the background service's environment, then restart it");
-    expect(screen.queryByText(/no longer offers this provider/)).toBeNull();
-    expect(screen.queryByText('Unavailable')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(screen.getByLabelText('I confirm this exact disclosure'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Grant consent' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Select and enable' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('clears the checked disclosure when a repeat check fails and shows the daemon error', async () => {
@@ -363,7 +324,7 @@ describe('PeopleInferenceSettings', () => {
     const controller = new PeopleInferenceController(client);
     await controller.load();
     const rendered = render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText("Set PEOPLE_API_KEY in the background service's environment, then restart it");
+    await screen.findByText("Set PEOPLE_API_KEY on daemon host");
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
     rendered.unmount();
     const codex = fixture({ ...status, profiles: [{ ...profile, protocol: 'codex_app_server' }] });

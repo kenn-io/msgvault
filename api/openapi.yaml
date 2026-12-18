@@ -12161,8 +12161,6 @@ components:
           type: string
         selected:
           type: boolean
-        shared:
-          type: boolean
         source_since:
           type: string
         source_until:
@@ -12170,7 +12168,6 @@ components:
         training_posture:
           type: string
       required:
-        - shared
         - name
         - selected
         - protocol

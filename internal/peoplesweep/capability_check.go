@@ -366,7 +366,7 @@ func runCapabilityAttempt(
 	if err != nil {
 		return StructuredResponse{}, err
 	}
-	return validateCapabilityResponse(structuredResponseFromDriver(driverResponse))
+	return validateCapabilityResponse(driverResponse)
 }
 
 // capabilitySyntheticRequest exercises the exact frozen extraction schema
@@ -384,7 +384,8 @@ func capabilitySyntheticRequest() StructuredRequest {
 	}
 }
 
-func validateCapabilityResponse(response StructuredResponse) (StructuredResponse, error) {
+func validateCapabilityResponse(driverResponse DriverResponse) (StructuredResponse, error) {
+	response := structuredResponseFromDriver(driverResponse)
 	if !safeProviderMetadata(response.ProviderVersion) ||
 		!safeProviderMetadata(response.ModelVersion) ||
 		(response.ProviderRequestID != "" && !safeProviderMetadata(response.ProviderRequestID)) {

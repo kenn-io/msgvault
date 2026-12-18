@@ -37,6 +37,13 @@ var (
 	providerMetadataPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 )
 
+var syntheticCheckSchema = jsontext.Value(`{
+	"type":"object",
+	"properties":{"ok":{"type":"boolean","const":true}},
+	"required":["ok"],
+	"additionalProperties":false
+}`)
+
 // ProviderAuthority is the runner's complete store dependency. It cannot read
 // messages, attachments, or any other archive content.
 type ProviderAuthority interface {
@@ -50,16 +57,10 @@ type CredentialLookup func(string) (string, bool)
 // Runner enforces request, exact-consent, source, credential, and output-schema
 // policy around one protocol-selected structured driver.
 type Runner struct {
-	config         Config
-	authority      ProviderAuthority
-	driver         StructuredDriver
-	resolver       CredentialResolver
-	currentProfile func() (ProviderProfile, error)
-}
-
-// SetCurrentProfile checks a shared provider's current configuration before sending.
-func (r *Runner) SetCurrentProfile(current func() (ProviderProfile, error)) {
-	r.currentProfile = current
+	config    Config
+	authority ProviderAuthority
+	driver    StructuredDriver
+	resolver  CredentialResolver
 }
 
 type runnerExecutionSession struct {
@@ -155,15 +156,16 @@ func (r *Runner) RunStructured(
 // Check exercises the real provider boundary with package-owned synthetic
 // input. It cannot accept archive text or source selectors.
 func (r *Runner) Check(ctx context.Context) (StructuredResponse, error) {
-	prepared, err := r.prepare(ctx, capabilitySyntheticRequest(), true)
+	prepared, err := r.prepare(ctx, StructuredRequest{
+		ProgramID: "provider-check", ProgramVersion: "1",
+		InputText:  "Return an object with ok set to true.",
+		SchemaName: "provider_check", JSONSchema: slices.Clone(syntheticCheckSchema),
+		MaxOutputTokens: 16,
+	}, true)
 	if err != nil {
 		return StructuredResponse{}, err
 	}
-	response, err := r.runPrepared(ctx, prepared, true)
-	if err != nil {
-		return response, err
-	}
-	return validateCapabilityResponse(response)
+	return r.runPrepared(ctx, prepared, true)
 }
 
 // PrepareStructured validates an ordinary request and deterministically creates
@@ -567,12 +569,6 @@ func (r *Runner) validatePrepared(
 }
 
 func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint string) error {
-	if r.currentProfile != nil {
-		current, err := r.currentProfile()
-		if err != nil || current.Fingerprint != fingerprint {
-			return errors.New("people inference provider configuration changed; restart and recheck consent")
-		}
-	}
 	verified, err := r.authority.HasSuccessfulPersonInferenceCheck(ctx, fingerprint)
 	if err != nil {
 		return fmt.Errorf("check exact people inference provider verification: %w", err)

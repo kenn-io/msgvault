@@ -300,9 +300,7 @@ CI requirements.
 
 ### Shared provider
 
-Another local application can offer its provider by writing `[people.sweep.shared]` with `version = 1`, `label`, `endpoint`, `model`, `generation`, and `credential_env`. The endpoint must be loopback, and the environment variable named by `credential_env` must be set in the daemon's environment. The endpoint must speak OpenAI chat completions with `json_object` responses and `max_completion_tokens`. Unknown keys are ignored. An unsupported version or invalid table makes the provider unavailable. Without the credential variable in the daemon's environment, Settings doesn't offer the provider, and an existing shared profile can't be checked until you set the variable in the background service's environment and restart it.
-
-The supplier must assign a new, never reused generation whenever the upstream destination changes, including when an endpoint or model is reused. A generation change requires a new check and consent. Existing shared profiles resolve the current supplier settings when the configuration is loaded. The supplier must stop serving the previous destination when it changes.
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, and `model`. The endpoint must be loopback and keyless, and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. When its upstream changes, the supplier offers a new model or endpoint so the person can add a new profile.
 
 ### `[people.sweep]`
 

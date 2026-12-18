@@ -54,7 +54,7 @@ func TestPersonProviderUpgradeImportsLegacyKeyAndConsent(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
+			"choices":[{"message":{"content":"{\"ok\":true}"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}
 		}`)
 	}))

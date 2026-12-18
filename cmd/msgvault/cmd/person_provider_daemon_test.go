@@ -101,7 +101,7 @@ func TestSavedPersonProviderCheckForwardsExactCredentialThroughDaemon(t *testing
 		}
 		received.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 	}))
 	t.Cleanup(provider.Close)
 	peopleConfig := personProviderTestConfig()
@@ -197,7 +197,7 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 		w.Header().Set("X-Request-ID", "req-daemon")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
+			"choices":[{"message":{"content":"{\"ok\":true}"}}],
 			"usage":{"prompt_tokens":9,"completion_tokens":2}
 		}`)
 	}))
@@ -265,6 +265,12 @@ func TestPersonProviderRealDaemonSyntheticCheckAndRevoke(t *testing.T) {
 	assert.Equal("Bearer "+environmentSecretCanary, captured.Authorization)
 	assert.Equal("/v1/chat/completions", captured.Path)
 	assert.Equal("test-model", captured.Body["model"])
+	messages, ok := captured.Body["messages"].([]any)
+	require.True(ok)
+	require.Len(messages, 2)
+	message, ok := messages[1].(map[string]any)
+	require.True(ok)
+	assert.Equal("Return an object with ok set to true.", message["content"])
 	assert.NotContains(string(mustJSON(t, captured.Body)), "archive")
 	for range 3 {
 		req := <-requestsToDaemon
@@ -301,7 +307,7 @@ func TestPersonProviderStoredCheckKeepsSecretOutOfDaemonMetadata(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{
 			"model":"test-model",
-			"choices":[{"message":{"content":"{\"claims\":[]}"}}],
+			"choices":[{"message":{"content":"{\"ok\":true}"}}],
 			"usage":{"prompt_tokens":1,"completion_tokens":1}
 		}`)
 	}))
@@ -366,7 +372,7 @@ func TestPeopleInferenceSettingsWithDaemonStore(t *testing.T) {
 	require := require.New(t)
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("/v1/chat/completions", r.URL.Path)
-		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
+		_, _ = io.WriteString(w, `{"model":"test-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
 	}))
 	defer providerServer.Close()
 	configured := config.NewDefaultConfig()
@@ -528,55 +534,4 @@ func TestPersonProviderRemoveRevokesRunningPolicyThroughDaemon(t *testing.T) {
 	_, err = runner.RunStructured(t.Context(), request)
 	require.Error(err)
 	assert.Equal(int64(1), calls.Load(), "removal must prevent further provider requests")
-}
-
-func TestSharedProviderRunningConsentTracksSupplier(t *testing.T) {
-	t.Setenv("SHARED_TEST_KEY", "synthetic")
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		_, _ = io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
-	}))
-	t.Cleanup(server.Close)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
-	contents := fmt.Sprintf(`[people.sweep]
-enabled = true
-provider = "shared"
-[people.sweep.shared]
-version = 1
-label = "Local app"
-endpoint = %q
-model = "model"
-generation = "one"
-credential_env = "SHARED_TEST_KEY"
-[people.sweep.providers.shared]
-preset_id = "shared"
-retention_posture = "operator-confirmed"
-training_posture = "operator-confirmed"
-allowed_sources = ["conversation_text"]
-source_since = "2025-01-01"
-`, server.URL+"/v1")
-	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(contents), 0o600))
-	cfg, err := config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
-	require.NoError(t, err)
-	profile, err := cfg.People.Sweep.Profile()
-	require.NoError(t, err)
-	st := testutil.NewSQLiteTestStore(t)
-	_, err = st.EnsurePersonInferenceProfile(t.Context(), profile)
-	require.NoError(t, err)
-	require.NoError(t, st.RecordPersonInferenceCheck(t.Context(), store.PersonInferenceCheck{ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now(), DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode, ModelVersion: profile.Model}))
-	_, _, err = st.GrantPersonInferenceConsent(t.Context(), profile.Fingerprint, "test")
-	require.NoError(t, err)
-	runner, err := newProductionStructuredRunner(cfg, st)
-	require.NoError(t, err)
-	request := peoplesweep.StructuredRequest{ProgramID: "test", ProgramVersion: "1", InputText: "synthetic", SchemaName: "test", Sources: []peoplesweep.SourceDescriptor{{Class: peoplesweep.SourceConversationText, ObservedOn: "2025-06-01"}}, JSONSchema: []byte(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`), MaxOutputTokens: 16}
-	_, err = runner.RunStructured(t.Context(), request)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, calls.Load())
-	require.NoError(t, os.WriteFile(cfg.ConfigFilePath(), []byte(strings.Replace(contents, `generation = "one"`, `generation = "two"`, 1)), 0o600))
-	_, err = runner.RunStructured(t.Context(), request)
-	require.ErrorContains(t, err, "provider configuration changed")
-	assert.EqualValues(t, 1, calls.Load())
 }

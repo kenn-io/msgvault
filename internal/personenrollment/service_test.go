@@ -1,7 +1,6 @@
 package personenrollment
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -224,119 +223,6 @@ func TestServiceRemoveProfileRevokesAndKeepsSelectedFallback(t *testing.T) {
 	require.NoError(err)
 	_, err = service.RemoveProfile(t.Context(), removedFirst.ETag, "default", "", "test", nil)
 	assert.ErrorIs(err, ErrOnlyProfile)
-}
-
-func TestServiceRemoveSelectedWithdrawnSharedProfile(t *testing.T) {
-	for _, complete := range []bool{false, true} {
-		t.Run(fmt.Sprintf("complete replacement=%t", complete), func(t *testing.T) {
-			require := require.New(t)
-			configured := config.NewDefaultConfig()
-			configured.HomeDir = t.TempDir()
-			require.NoError(configured.Save())
-			before, err := config.ReadConfigFile(configured.ConfigFilePath())
-			require.NoError(err)
-			provider := leftoverKeyTestProvider(t)
-			service := NewService(configured.ConfigFilePath(), testutil.NewTestStore(t))
-			created, err := service.CreateProfile(before.ETag, "replacement", provider)
-			require.NoError(err)
-			edits := []config.TableEdit{
-				{Path: []string{"people", "sweep"}, Values: map[string]any{"enabled": true, "provider": "partner"}},
-				{Path: []string{"people", "sweep", "providers", "partner"}, Values: map[string]any{"preset_id": "shared"}},
-				{Path: []string{"people", "sweep", "providers", "default"}, Remove: true},
-			}
-			if !complete {
-				edits = append(edits, config.TableEdit{Path: []string{"people", "sweep", "providers", "replacement"}, Values: map[string]any{"model": ""}})
-			}
-			withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, edits)
-			require.NoError(err)
-			_, err = service.RemoveProfile(t.Context(), withdrawn.ETag, "partner", "", "test", nil)
-			require.NoError(err)
-			after, err := config.Load(configured.ConfigFilePath(), "")
-			require.NoError(err)
-			require.False(after.People.Sweep.Enabled)
-			require.Equal("replacement", after.People.Sweep.Provider.Name)
-			require.NotContains(after.People.Sweep.Providers, "partner")
-		})
-	}
-}
-
-func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
-	require := require.New(t)
-	configured := config.NewDefaultConfig()
-	configured.HomeDir = t.TempDir()
-	require.NoError(configured.Save())
-	st := testutil.NewTestStore(t)
-	service := NewService(configured.ConfigFilePath(), st)
-	before, err := config.ReadConfigFile(configured.ConfigFilePath())
-	require.NoError(err)
-	shared := peoplesweep.ProviderConfig{
-		PresetID:         "shared",
-		RetentionPosture: "operator-confirmed", TrainingPosture: "operator-confirmed",
-		AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
-		SourceSince:    "2025-01-01", RequestTimeout: time.Minute,
-	}
-	t.Setenv("PARTNER_TEST_KEY", "synthetic")
-	supplied, err := config.EditConfigTables(configured.ConfigFilePath(), before.ETag, []config.TableEdit{{
-		Path: []string{"people", "sweep", "shared"},
-		Values: map[string]any{
-			"version": 1, "label": "Partner", "endpoint": "http://127.0.0.1:8080/v1", "model": "model",
-			"generation": "one", "credential_env": "PARTNER_TEST_KEY",
-		},
-	}})
-	require.NoError(err)
-	created, err := service.CreateProfile(supplied.ETag, "partner", shared)
-	require.NoError(err)
-	fingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "partner")
-	edited, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, []config.TableEdit{{
-		Path: []string{"people", "sweep", "providers", "partner"}, Values: map[string]any{"source_since": "2026-01-01"},
-	}})
-	require.NoError(err)
-	editedFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "partner")
-	other := shared
-	other.SourceSince = "2024-01-01"
-	sibling, err := service.CreateProfile(edited.ETag, "other", other)
-	require.NoError(err)
-	otherFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "other")
-	control, err := service.CreateProfile(sibling.ETag, "control", leftoverKeyTestProvider(t))
-	require.NoError(err)
-	controlFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "control")
-	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), control.ETag, []config.TableEdit{{
-		Path: []string{"people", "sweep", "shared"}, Remove: true,
-	}})
-	require.NoError(err)
-	removed, err := service.RemoveProfile(t.Context(), withdrawn.ETag, "partner", "", "test", nil)
-	require.NoError(err)
-	after, err := config.Load(configured.ConfigFilePath(), "")
-	require.NoError(err)
-	require.NotContains(after.People.Sweep.Providers, "partner")
-	require.Equal("partner", removed.Name)
-	active, err := st.HasActivePersonInferenceConsent(t.Context(), fingerprint)
-	require.NoError(err)
-	require.False(active)
-	checked, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), fingerprint)
-	require.NoError(err)
-	require.False(checked)
-	for _, fingerprint := range []string{editedFingerprint, otherFingerprint, controlFingerprint} {
-		active, err = st.HasActivePersonInferenceConsent(t.Context(), fingerprint)
-		require.NoError(err)
-		require.Equal(fingerprint == controlFingerprint, active)
-		checked, err = st.HasSuccessfulPersonInferenceCheck(t.Context(), fingerprint)
-		require.NoError(err)
-		require.Equal(fingerprint == controlFingerprint, checked)
-	}
-	republished, err := config.EditConfigTables(configured.ConfigFilePath(), removed.ETag, []config.TableEdit{{
-		Path: []string{"people", "sweep", "shared"},
-		Values: map[string]any{
-			"version": 1, "label": "Partner", "endpoint": "http://127.0.0.1:8080/v1", "model": "model",
-			"generation": "one", "credential_env": "PARTNER_TEST_KEY",
-		},
-	}})
-	require.NoError(err)
-	recreated, err := service.CreateProfile(republished.ETag, "partner", shared)
-	require.NoError(err)
-	require.Equal(fingerprint, recreated.Fingerprint)
-	_, err = service.SelectProfile(t.Context(), recreated.ETag, "partner")
-	require.ErrorIs(err, ErrCheckRequired)
 }
 
 // TestServiceRemoveLeftoverKeyThenRecreateRequiresFreshConsent covers a

@@ -20,7 +20,6 @@ import (
 // PeopleInferenceProfileSetting exposes policy fields used during enrollment.
 // Credential values and Codex authentication state are intentionally absent.
 type PeopleInferenceProfileSetting struct {
-	Shared               bool     `json:"shared"`
 	Name                 string   `json:"name"`
 	Selected             bool     `json:"selected"`
 	PresetID             string   `json:"preset_id,omitempty"`
@@ -438,7 +437,7 @@ func (s *Server) handleCreatePeopleInferencePreset(w http.ResponseWriter, r *htt
 			writeError(w, http.StatusConflict, "shared_provider_changed", "Shared provider changed; reload settings")
 			return
 		}
-		provider.PresetID = "shared"
+		provider = shared.ProviderConfig()
 	} else {
 		provider, err = peoplesweep.PresetProviderConfig(request.PresetID, request.Model)
 	}
@@ -1014,6 +1013,10 @@ func (s *Server) buildPeopleInferenceSettingsResponse(ctx context.Context, confi
 			profile.CredentialConfigured = codexAuthFileConfigured(configured.TokensDir())
 			continue
 		}
+		if profile.CredentialSource == string(peoplesweep.CredentialNone) {
+			profile.CredentialConfigured = true
+			continue
+		}
 		if profile.CredentialSource == string(peoplesweep.CredentialEnv) {
 			value, exists := os.LookupEnv(profile.CredentialEnv)
 			profile.CredentialConfigured = exists && value != ""
@@ -1082,8 +1085,7 @@ func peopleInferenceSettingsResponse(configured, running peoplesweep.Config) Peo
 	for _, name := range names {
 		provider := configured.Providers[name]
 		entry := PeopleInferenceProfileSetting{
-			Shared: provider.PresetID == "shared",
-			Name:   name, Selected: name == configured.Provider.Name,
+			Name: name, Selected: name == configured.Provider.Name,
 			PresetID: provider.PresetID,
 			Protocol: string(provider.Protocol),
 			Model:    provider.Model, CredentialSource: string(provider.Credential),

@@ -368,7 +368,7 @@ func TestPeopleInferenceCheckRejectsKeyChangedDuringRequest(t *testing.T) {
 		case <-r.Context().Done():
 			return
 		}
-		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}]}`)
+		_, err := io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}]}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -432,8 +432,9 @@ func TestPeopleInferenceAPICheckConsentAndSelectUsesSyntheticProviderPath(t *tes
 		if !assert.NoError(err) {
 			return
 		}
+		assert.Contains(string(body), "Return an object with ok set to true")
 		assert.NotContains(string(body), "archive-private-canary")
-		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		_, err = io.WriteString(w, `{"model":"example-model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(err)
 	}))
 	defer providerServer.Close()
@@ -651,11 +652,10 @@ request_timeout = "45s"
 }
 
 func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
-	t.Setenv("SHARED_TEST_KEY", "synthetic")
 	var calls atomic.Int32
 	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		assert.Equal(t, "Bearer synthetic", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Get("Authorization"))
 		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
 		var request struct {
 			ResponseFormat struct {
@@ -663,18 +663,12 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 			} `json:"response_format"`
 		}
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
-		if request.ResponseFormat.Type == "json_schema" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, err := io.WriteString(w, `{"error":{"type":"invalid_request_error","param":"response_format","code":"invalid_json_schema"}}`)
-			assert.NoError(t, err)
-			return
-		}
-		assert.Equal(t, "json_object", request.ResponseFormat.Type)
-		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"claims\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.Equal(t, "json_schema", request.ResponseFormat.Type)
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
 		assert.NoError(t, err)
 	}))
 	t.Cleanup(providerServer.Close)
-	initial := "[people.sweep.shared]\nversion = 1\ngeneration = 'one'\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n"
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\n"
 	srv, path := newSettingsTestServer(t, initial)
 	st := testutil.NewTestStore(t)
 	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger})
@@ -690,8 +684,9 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
 	assert.Equal(t, "Local app", body.SharedLabel)
 	require.Len(t, body.Profiles, 1)
-	assert.True(t, body.Profiles[0].Shared)
-	assert.Equal(t, "env", body.Profiles[0].CredentialSource)
+	assert.Equal(t, "shared", body.Profiles[0].PresetID)
+	assert.Equal(t, "none", body.Profiles[0].CredentialSource)
+	assert.True(t, body.Profiles[0].CredentialConfigured)
 	assert.NotContains(t, resp.Body.String(), "synthetic")
 	cfg, err := config.Load(path, "")
 	require.NoError(t, err)
@@ -709,31 +704,11 @@ func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
 	selected := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/select", []byte(`{"name":"shared"}`), etag, "")
 	require.Equal(t, http.StatusOK, selected.Code, selected.Body.String())
 
-	contents, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.NotContains(t, string(contents), "synthetic")
-	updated := strings.Replace(string(contents), "generation = 'one'", "generation = 'two'", 1)
-	require.NoError(t, os.WriteFile(path, []byte(updated), 0o600))
-	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
-	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
-	assert.NotEqual(t, checked.Fingerprint, body.Profiles[0].Fingerprint)
-	assert.False(t, body.Profiles[0].Checked)
-	assert.False(t, body.Profiles[0].ConsentActive)
-	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(updated, "version = 1", "version = 2", 1)), 0o600))
-	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
-	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
-	body = PeopleInferenceSettingsResponse{}
-	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
-	assert.Empty(t, body.SharedLabel)
-	assert.Empty(t, body.Profiles[0].Fingerprint)
-	assert.False(t, body.Profiles[0].ConsentActive)
 	assert.EqualValues(t, 1, calls.Load())
 }
 
 func TestPeopleInferenceUnavailableSharedProvider(t *testing.T) {
-	t.Setenv("SHARED_TEST_KEY", "")
-	srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\nversion = 1\ngeneration = 'one'\nlabel = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n")
+	srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\nlabel = 'App'\nendpoint = 'https://example.test/v1'\nmodel = 'model'\n")
 	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
 	assert.NotContains(t, read.Body.String(), "shared_label")
