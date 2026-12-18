@@ -155,8 +155,10 @@ func (s *SharedProvider) Validate() error {
 	return nil
 }
 
+// Available reports whether the daemon holds the shared provider's credential.
+// Config loading has already validated the table and dropped an invalid one.
 func (s *SharedProvider) Available() bool {
-	return s != nil && s.Validate() == nil && os.Getenv(s.CredentialEnv) != ""
+	return s != nil && os.Getenv(s.CredentialEnv) != ""
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the

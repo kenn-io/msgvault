@@ -741,3 +741,14 @@ func TestPeopleInferenceUnavailableSharedProvider(t *testing.T) {
 	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 }
+
+func TestPeopleInferenceInvalidSharedProviderIsNotOffered(t *testing.T) {
+	t.Setenv("SHARED_TEST_KEY", "synthetic")
+	srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\nversion = 2\ngeneration = 'one'\nlabel = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n")
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	assert.NotContains(t, read.Body.String(), "shared_label")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+}

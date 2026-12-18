@@ -974,7 +974,6 @@ func TestSharedProvider(t *testing.T) {
 		invalid := *shared
 		mutate(&invalid)
 		assert.Error(t, invalid.Validate())
-		assert.False(t, invalid.Available())
 	}
 	config := validConfig()
 	config.Shared = shared
@@ -993,4 +992,6 @@ func TestSharedProvider(t *testing.T) {
 	assert.NotEqual(t, first.Fingerprint, second.Fingerprint)
 	var absent *peoplesweep.SharedProvider
 	assert.False(t, absent.Available())
+	t.Setenv("SHARED_TEST_KEY", "")
+	assert.False(t, shared.Available())
 }
