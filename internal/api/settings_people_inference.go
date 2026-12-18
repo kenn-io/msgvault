@@ -123,6 +123,7 @@ type PeopleCodexProfileRequest struct {
 }
 
 type peopleInferenceCheckStore interface {
+	PersonInferenceCheckRevision(context.Context, string) (int64, error)
 	peoplesweep.ProviderAuthority
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
@@ -423,7 +424,7 @@ func (s *Server) handleCreatePeopleInferencePreset(w http.ResponseWriter, r *htt
 	}
 	var provider peoplesweep.ProviderConfig
 	var err error
-	if request.PresetID == "shared" {
+	if request.PresetID == peoplesweep.PresetShared {
 		_, configured, readErr := s.readPersistedSettings()
 		if readErr != nil {
 			s.writeSettingsConfigError(w, readErr)
@@ -782,13 +783,22 @@ func (s *Server) runPeopleInferenceCheck(
 			return
 		}
 	}
+	var checkRevision *int64
+	if profile.PresetID == peoplesweep.PresetShared {
+		revision, err := st.PersonInferenceCheckRevision(r.Context(), profile.Fingerprint)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not prepare provider check")
+			return
+		}
+		checkRevision = &revision
+	}
 	response, err := check(r.Context())
 	if errors.Is(err, peoplesweep.ErrSharedOfferUnavailable) {
 		writeError(w, http.StatusConflict, "shared_provider_unavailable", "Shared provider is unavailable")
 		return
 	}
 	if err != nil {
-		if profile.PresetID == "shared" && !requirePeopleCredentialSource(w, profile) {
+		if profile.PresetID == peoplesweep.PresetShared && !requirePeopleCredentialSource(w, profile) {
 			return
 		}
 		writeError(w, http.StatusBadGateway, "provider_check_failed", "Synthetic provider check failed")
@@ -832,10 +842,14 @@ func (s *Server) runPeopleInferenceCheck(
 		return
 	}
 	if err := st.RecordPersonInferenceCheck(r.Context(), store.PersonInferenceCheck{
-		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now().UTC(),
+		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now().UTC(), Revision: checkRevision,
 		DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode,
 		ProviderRequestID: response.ProviderRequestID, ModelVersion: response.ModelVersion,
 	}); err != nil {
+		if errors.Is(err, store.ErrPersonInferenceCheckSuperseded) {
+			writeError(w, http.StatusConflict, "check_superseded", "Provider changed during the check; retry")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not record provider check")
 		return
 	}

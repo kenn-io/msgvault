@@ -3953,6 +3953,10 @@ func (a *storeAPIAdapter) EnsurePersonInferenceProfile(ctx context.Context, prof
 	return a.store.EnsurePersonInferenceProfile(ctx, profile)
 }
 
+func (a *storeAPIAdapter) PersonInferenceCheckRevision(ctx context.Context, fingerprint string) (int64, error) {
+	return a.store.PersonInferenceCheckRevision(ctx, fingerprint)
+}
+
 func (a *storeAPIAdapter) RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error {
 	return a.store.RecordPersonInferenceCheck(ctx, check)
 }

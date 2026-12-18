@@ -23,6 +23,7 @@ import (
 )
 
 const (
+	PresetShared                           = "shared"
 	ProtocolOpenAIChat            Protocol = "openai_chat"
 	ProtocolOpenAIResponses       Protocol = "openai_responses"
 	ProtocolAnthropicMessages     Protocol = "anthropic_messages"
@@ -140,7 +141,7 @@ func (s *SharedProvider) Available() bool {
 }
 
 func (s *SharedProvider) ProviderConfig() ProviderConfig {
-	provider := ProviderConfig{PresetID: "shared", SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
+	provider := ProviderConfig{PresetID: PresetShared, SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
 	if s.KeyEnv != "" {
 		provider.Auth = AuthBearer
 		provider.Credential = CredentialEnv
@@ -380,7 +381,7 @@ func validateProviderPreset(provider ProviderConfig) error {
 	if provider.PresetID == "" {
 		return nil
 	}
-	if provider.PresetID == "shared" {
+	if provider.PresetID == PresetShared {
 		_, loopback, err := validateEndpoint(provider.Endpoint)
 		if strings.TrimSpace(provider.SupplierLabel) == "" || err != nil || !loopback || (provider.Auth != AuthNone || provider.Credential != CredentialNone) && (provider.Auth != AuthBearer || (provider.Credential != CredentialEnv && provider.Credential != CredentialFile)) {
 			return errors.New("shared people provider must be loopback with no auth or a bearer credential")
@@ -601,7 +602,7 @@ func (c Config) validateHTTPProvider(provider ProviderConfig, capability Protoco
 		return fmt.Errorf("invalid [people.sweep.provider] credential %q", provider.Credential)
 	}
 	if provider.Credential == CredentialFile {
-		if provider.PresetID != "shared" || !filepath.IsAbs(provider.CredentialFile) {
+		if provider.PresetID != PresetShared || !filepath.IsAbs(provider.CredentialFile) {
 			return errors.New("invalid shared credential file")
 		}
 	} else if provider.CredentialFile != "" {

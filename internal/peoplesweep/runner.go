@@ -853,7 +853,7 @@ func WithSharedOffer(read func() (*SharedProvider, error)) RunnerOption {
 }
 
 func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile) error {
-	if profile.PresetID != "shared" {
+	if profile.PresetID != PresetShared {
 		return nil
 	}
 	if r.sharedOffer == nil {

@@ -34,6 +34,7 @@ const (
 )
 
 type personProviderStore interface {
+	PersonInferenceCheckRevision(context.Context, string) (int64, error)
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
 	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
@@ -1830,6 +1831,14 @@ func checkPersonProvider(
 	if err != nil {
 		return personProviderCheckOutput{}, err
 	}
+	var checkRevision *int64
+	if profile.PresetID == peoplesweep.PresetShared {
+		revision, err := st.PersonInferenceCheckRevision(command.Context(), profile.Fingerprint)
+		if err != nil {
+			return personProviderCheckOutput{}, err
+		}
+		checkRevision = &revision
+	}
 	response, err := checker.Check(command.Context())
 	if err != nil {
 		return personProviderCheckOutput{}, err
@@ -1845,6 +1854,7 @@ func checkPersonProvider(
 	}
 	if err := st.RecordPersonInferenceCheck(command.Context(), store.PersonInferenceCheck{
 		ProfileFingerprint: profile.Fingerprint,
+		Revision:           checkRevision,
 		CheckedAt:          time.Now().UTC(),
 		DriverVersion:      profile.DriverVersion,
 		OutputMode:         profile.OutputMode,
@@ -2274,7 +2284,7 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	}
 	_, _ = fmt.Fprintln(w, "People inference provider disclosure:")
 	_, _ = fmt.Fprintf(w, "Fingerprint: %s\n", profile.Fingerprint)
-	if profile.PresetID == "shared" {
+	if profile.PresetID == peoplesweep.PresetShared {
 		_, _ = fmt.Fprintf(w, "Provider: the provider set in %s\n", profile.SupplierLabel)
 	} else {
 		_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)

@@ -535,6 +535,11 @@ CREATE TABLE IF NOT EXISTS person_inference_profiles (
     created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS person_inference_check_revisions (
+    profile_fingerprint TEXT PRIMARY KEY,
+    revision BIGINT NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS person_inference_checks (
     profile_fingerprint  TEXT PRIMARY KEY REFERENCES person_inference_profiles(fingerprint),
     checked_at           TEXT NOT NULL,

@@ -2146,3 +2146,34 @@ func TestPersonProviderDisclosureFileCredential(t *testing.T) {
 	printPersonProviderDisclosure(&out, peoplesweep.ProviderProfile{Credential: peoplesweep.CredentialFile, CredentialRef: "/tmp/key"})
 	assert.Contains(t, out.String(), "credential file /tmp/key")
 }
+
+type invalidatingProviderChecker struct {
+	st      *store.Store
+	profile peoplesweep.ProviderProfile
+}
+
+func (c invalidatingProviderChecker) Check(ctx context.Context) (peoplesweep.StructuredResponse, error) {
+	_, err := c.st.InvalidatePersonInferenceCheck(ctx, c.profile.Fingerprint)
+	if err != nil {
+		return peoplesweep.StructuredResponse{}, err
+	}
+	return peoplesweep.StructuredResponse{ProviderVersion: c.profile.DriverVersion, ModelVersion: c.profile.Model}, nil
+}
+
+func TestSharedProviderCheckRejectsConcurrentInvalidation(t *testing.T) {
+	cfg := personProviderTestConfig()
+	mutateConfiguredPersonProvider(&cfg, func(p *peoplesweep.ProviderConfig) {
+		p.PresetID, p.SupplierLabel, p.Endpoint = "shared", "App", "http://127.0.0.1:8080/v1"
+	})
+	profile, err := cfg.Profile()
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	deps := localPersonProviderDeps(cfg, st, invalidatingProviderChecker{st: st, profile: profile})
+	command := &cobra.Command{}
+	command.SetContext(t.Context())
+	_, err = checkPersonProvider(command, deps, "")
+	require.ErrorIs(t, err, store.ErrPersonInferenceCheckSuperseded)
+	checked, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), profile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, checked)
+}
