@@ -136,7 +136,7 @@ func (s *SharedProvider) Available() bool {
 }
 
 func (s *SharedProvider) ProviderConfig() ProviderConfig {
-	return ProviderConfig{PresetID: "shared", Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
+	return ProviderConfig{PresetID: "shared", SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the
@@ -181,6 +181,7 @@ type BudgetConfig struct {
 // that must be consented before use.
 type ProviderConfig struct {
 	PresetID            string           `toml:"preset_id,omitempty"`
+	SupplierLabel       string           `toml:"supplier_label,omitempty"`
 	Protocol            Protocol         `toml:"protocol"`
 	Endpoint            string           `toml:"endpoint,omitempty"`
 	Model               string           `toml:"model"`
@@ -236,6 +237,7 @@ func ProviderTOMLValues(provider ProviderConfig) map[string]any {
 type ProviderProfile struct {
 	Fingerprint           string           `json:"fingerprint"`
 	PresetID              string           `json:"preset_id,omitempty"`
+	SupplierLabel         string           `json:"supplier_label,omitempty"`
 	Protocol              Protocol         `json:"protocol"`
 	Endpoint              string           `json:"endpoint"`
 	Model                 string           `json:"model"`
@@ -662,7 +664,7 @@ func (c Config) Profile() (ProviderProfile, error) {
 	sources := slices.Clone(provider.AllowedSources)
 	slices.Sort(sources)
 	profile := ProviderProfile{
-		PresetID: provider.PresetID,
+		PresetID: provider.PresetID, SupplierLabel: provider.SupplierLabel,
 		Protocol: provider.Protocol, Model: strings.TrimSpace(provider.Model),
 		Auth: provider.Auth, Credential: provider.Credential, CredentialRef: credentialRef,
 		OutputMode: provider.OutputMode, TokenLimitParameter: provider.TokenLimitParameter,
@@ -786,7 +788,7 @@ func CanonicalProviderProfile(p ProviderProfile) (ProviderProfile, error) {
 
 func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 	provider := ProviderConfig{
-		PresetID: p.PresetID,
+		PresetID: p.PresetID, SupplierLabel: p.SupplierLabel,
 		Protocol: p.Protocol, Endpoint: p.Endpoint, Model: p.Model, Auth: p.Auth,
 		Credential: p.Credential, OutputMode: p.OutputMode,
 		TokenLimitParameter: p.TokenLimitParameter, ReasoningEffort: p.ReasoningEffort,

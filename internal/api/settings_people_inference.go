@@ -23,6 +23,7 @@ type PeopleInferenceProfileSetting struct {
 	Name                 string   `json:"name"`
 	Selected             bool     `json:"selected"`
 	PresetID             string   `json:"preset_id,omitempty"`
+	SupplierLabel        string   `json:"supplier_label,omitempty"`
 	Protocol             string   `json:"protocol"`
 	Endpoint             string   `json:"endpoint,omitempty"`
 	Model                string   `json:"model"`
@@ -1086,7 +1087,7 @@ func peopleInferenceSettingsResponse(configured, running peoplesweep.Config) Peo
 		provider := configured.Providers[name]
 		entry := PeopleInferenceProfileSetting{
 			Name: name, Selected: name == configured.Provider.Name,
-			PresetID: provider.PresetID,
+			PresetID: provider.PresetID, SupplierLabel: provider.SupplierLabel,
 			Protocol: string(provider.Protocol),
 			Model:    provider.Model, CredentialSource: string(provider.Credential),
 			CredentialEnv: provider.CredentialEnv,

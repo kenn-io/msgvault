@@ -190,7 +190,7 @@
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
-              {#if disclosure.preset_id === 'shared'}<p>Provider: the provider set in the app that supplied this profile</p>{/if}
+              {#if disclosure.preset_id === 'shared'}<p>Provider: the provider set in {disclosure.supplier_label || 'the app that supplied this profile'}</p>{/if}
               <p>Provider endpoint: {disclosure.endpoint}</p>
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>

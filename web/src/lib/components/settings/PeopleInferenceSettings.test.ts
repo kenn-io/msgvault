@@ -181,7 +181,7 @@ describe('PeopleInferenceSettings', () => {
 
   it('shows the saved destination when the shared offer has changed', async () => {
     const { client } = fixture({ ...status, shared_label: 'New partner', shared_model: 'model-two',
-      profiles: [{ ...profile, preset_id: 'shared', credential_source: 'none',
+      profiles: [{ ...profile, preset_id: 'shared', supplier_label: 'Partner', credential_source: 'none',
         endpoint: 'http://127.0.0.1:8080/v1' }] });
     const controller = new PeopleInferenceController(client);
     await controller.load();
@@ -189,7 +189,7 @@ describe('PeopleInferenceSettings', () => {
     await screen.findByText('http://127.0.0.1:8080/v1');
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
-    await screen.findByText('Provider: the provider set in the app that supplied this profile');
+    await screen.findByText('Provider: the provider set in Partner');
     await screen.findByText('Provider endpoint: http://127.0.0.1:8080/v1');
     expect(screen.queryByText('Provider: the provider set in New partner')).toBeNull();
     await fireEvent.click(screen.getByLabelText('I confirm this exact disclosure'));

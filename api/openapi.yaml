@@ -12165,6 +12165,8 @@ components:
           type: string
         source_until:
           type: string
+        supplier_label:
+          type: string
         training_posture:
           type: string
       required:
@@ -19851,7 +19853,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.113.0
+  version: 5.114.0
 openapi: 3.1.0
 paths:
   /api/ping:

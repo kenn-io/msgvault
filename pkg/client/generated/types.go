@@ -11673,6 +11673,7 @@ type PeopleInferenceProfileSetting struct {
 	Selected             bool     `json:"selected"`
 	SourceSince          string   `json:"source_since" validate:"required"`
 	SourceUntil          *string  `json:"source_until,omitzero"`
+	SupplierLabel        *string  `json:"supplier_label,omitzero"`
 	TrainingPosture      string   `json:"training_posture" validate:"required"`
 }
 
