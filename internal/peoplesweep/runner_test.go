@@ -1291,6 +1291,38 @@ func TestSharedOfferRunnerBlocksWithdrawnAndChanged(t *testing.T) {
 	assert.Positive(t, auth.invalidated.Load())
 }
 
+func TestSharedOfferWithdrawalRevokesBeforeCredentialFailure(t *testing.T) {
+	for _, path := range []string{"check", "execution"} {
+		t.Run(path, func(t *testing.T) {
+			config := runnerTestConfig()
+			offer := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
+			mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+				supplier := offer.ProviderConfig()
+				p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplier.PresetID, supplier.SupplierLabel, supplier.Endpoint, supplier.Model
+				p.Auth, p.Credential, p.CredentialEnv = supplier.Auth, supplier.Credential, ""
+			})
+			auth := &sharedOfferAuthority{}
+			auth.active = true
+			resolver := credentialResolverFunc(func(string, peoplesweep.ProviderProfile) (peoplesweep.Credential, error) {
+				return peoplesweep.Credential{}, errors.New("missing credential")
+			})
+			runner, err := peoplesweep.NewRunner(config, auth, testDriverRegistry(&countingTransport{}), resolver, peoplesweep.WithSharedOffer(func() (*peoplesweep.SharedProvider, error) { return nil, nil }))
+			require.NoError(t, err)
+			if path == "check" {
+				_, err = runner.Check(t.Context())
+			} else {
+				var primary peoplesweep.PreparedStructuredRequest
+				primary, err = runner.PrepareStructured(t.Context(), structuredTestRequest())
+				require.NoError(t, err)
+				_, err = runner.BeginStructuredExecution(t.Context(), primary)
+			}
+			assert.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+			assert.EqualValues(t, 1, auth.revoked.Load())
+			assert.EqualValues(t, 1, auth.invalidated.Load())
+		})
+	}
+}
+
 func TestSharedOfferReaderIgnoredForNonSharedProfile(t *testing.T) {
 	var reads atomic.Int64
 	transport := &countingTransport{response: peoplesweep.DriverResponse{CandidateJSON: json.RawMessage(`{"ok":true}`)}}
