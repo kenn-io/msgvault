@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -22,7 +23,11 @@ func RunWithTempHome(m *testing.M, setup func(root, home string) error) (code in
 		// under Go's trusted test scratch directory (GOTMPDIR or the OS default).
 		if err := os.RemoveAll(root); err != nil {
 			fmt.Fprintln(os.Stderr, "remove test root:", err)
-			code = 1
+			// Windows keeps loaded DLLs, such as DuckDB's extension under
+			// the home, locked until the process exits. Runner temp is ephemeral.
+			if runtime.GOOS != "windows" {
+				code = 1
+			}
 		}
 	}()
 
