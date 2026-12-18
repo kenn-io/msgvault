@@ -301,9 +301,14 @@ func (s *Service) RemoveProfile(
 	profileConfig := configured.People.Sweep
 	profileConfig.Enabled = true
 	profileConfig.Provider = peoplesweep.ProviderSelection{Name: name}
-	profile, err := profileConfig.Profile()
-	if err != nil {
-		return Selection{}, err
+	// A shared profile whose supplier withdrew it has no policy to fingerprint;
+	// only the running policy is revoked.
+	var profile peoplesweep.ProviderProfile
+	if provider.PresetID != "shared" || profileConfig.Shared != nil {
+		profile, err = profileConfig.Profile()
+		if err != nil {
+			return Selection{}, err
+		}
 	}
 	if err := config.ValidateConfigTableEdits(snapshot, edits); err != nil {
 		return Selection{}, err
@@ -323,7 +328,10 @@ func (s *Service) RemoveProfile(
 	if !ok {
 		return Selection{}, errors.New("people provider consent store is unavailable")
 	}
-	fingerprints := []string{profile.Fingerprint}
+	var fingerprints []string
+	if profile.Fingerprint != "" {
+		fingerprints = append(fingerprints, profile.Fingerprint)
+	}
 	if runningFingerprint != "" && runningFingerprint != profile.Fingerprint {
 		fingerprints = append(fingerprints, runningFingerprint)
 	}

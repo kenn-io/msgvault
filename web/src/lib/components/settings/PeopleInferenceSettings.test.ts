@@ -223,6 +223,18 @@ describe('PeopleInferenceSettings', () => {
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('tells the person to set the key when the shared provider is offered but its key is missing', async () => {
+    const { client } = fixture({ ...status,
+      profiles: [{ ...profile, shared: true, credential_source: 'env', credential_env: 'SHARED_KEY', credential_configured: false }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText("Set SHARED_KEY in the background service's environment, then restart it");
+    expect(screen.queryByText(/no longer offers this provider/)).toBeNull();
+    expect(screen.queryByText('Unavailable')).toBeNull();
+    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('clears the checked disclosure when a repeat check fails and shows the daemon error', async () => {
     let failCheck = false;
     const { client } = fixture(status, (request) => {
@@ -351,7 +363,7 @@ describe('PeopleInferenceSettings', () => {
     const controller = new PeopleInferenceController(client);
     await controller.load();
     const rendered = render(PeopleInferenceSettings, { client, controller });
-    await screen.findByText('Set PEOPLE_API_KEY on daemon host');
+    await screen.findByText("Set PEOPLE_API_KEY in the background service's environment, then restart it");
     expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(true);
     rendered.unmount();
     const codex = fixture({ ...status, profiles: [{ ...profile, protocol: 'codex_app_server' }] });

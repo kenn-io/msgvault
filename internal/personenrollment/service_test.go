@@ -225,6 +225,43 @@ func TestServiceRemoveProfileRevokesAndKeepsSelectedFallback(t *testing.T) {
 	assert.ErrorIs(err, ErrOnlyProfile)
 }
 
+func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
+	require := require.New(t)
+	configured := config.NewDefaultConfig()
+	configured.HomeDir = t.TempDir()
+	require.NoError(configured.Save())
+	service := NewService(configured.ConfigFilePath(), testutil.NewTestStore(t))
+	before, err := config.ReadConfigFile(configured.ConfigFilePath())
+	require.NoError(err)
+	shared := peoplesweep.ProviderConfig{
+		PresetID:         "shared",
+		RetentionPosture: "operator-confirmed", TrainingPosture: "operator-confirmed",
+		AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText},
+		SourceSince:    "2025-01-01", RequestTimeout: time.Minute,
+	}
+	t.Setenv("PARTNER_TEST_KEY", "synthetic")
+	supplied, err := config.EditConfigTables(configured.ConfigFilePath(), before.ETag, []config.TableEdit{{
+		Path: []string{"people", "sweep", "shared"},
+		Values: map[string]any{
+			"version": 1, "label": "Partner", "endpoint": "http://127.0.0.1:8080/v1", "model": "model",
+			"generation": "one", "credential_env": "PARTNER_TEST_KEY",
+		},
+	}})
+	require.NoError(err)
+	created, err := service.CreateProfile(supplied.ETag, "partner", shared)
+	require.NoError(err)
+	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, []config.TableEdit{{
+		Path: []string{"people", "sweep", "shared"}, Remove: true,
+	}})
+	require.NoError(err)
+	removed, err := service.RemoveProfile(t.Context(), withdrawn.ETag, "partner", "", "test", nil)
+	require.NoError(err)
+	after, err := config.Load(configured.ConfigFilePath(), "")
+	require.NoError(err)
+	require.NotContains(after.People.Sweep.Providers, "partner")
+	require.Equal("partner", removed.Name)
+}
+
 // TestServiceRemoveLeftoverKeyThenRecreateRequiresFreshConsent covers a
 // profile deleted from the config by hand. Removing its leftover key must
 // revoke the consent and check of every policy that used the key, so the same

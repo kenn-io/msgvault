@@ -149,9 +149,9 @@
           onchange={(value) => { removeConfirmationName = ''; replacementKey = ''; controller.choose(value); }} />
         {#if controller.selectedProfile}
           {@const profile = controller.selectedProfile}
-          {@const sharedGone = profile.shared && !sharedLabel}
+          {@const sharedGone = profile.shared && !profile.credential_env}
           <dl>
-            <div><dt>Provider</dt><dd>{profile.shared ? (sharedLabel ? `Provider set in ${sharedLabel}` : 'Shared provider unavailable') : profile.preset_id || profile.protocol}</dd></div>
+            <div><dt>Provider</dt><dd>{profile.shared ? (sharedGone ? 'Shared provider unavailable' : `Provider set in ${sharedLabel ?? 'the other app'}`) : profile.preset_id || profile.protocol}</dd></div>
             <div><dt>Model</dt><dd>{profile.model || 'Not configured'}</dd></div>
             <div><dt>Credential</dt><dd>{sharedGone ? 'Unavailable' : credentialStatus(profile)}</dd></div>
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>
