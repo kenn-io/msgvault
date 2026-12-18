@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -25,7 +26,7 @@ func SharedOfferReader(path string) func() (*peoplesweep.SharedProvider, error) 
 			} `toml:"people"`
 		}
 		if _, err := toml.Decode(string(snapshot.Content), &config); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode shared provider offer: %w", err)
 		}
 		return config.People.Sweep.Shared, nil
 	}

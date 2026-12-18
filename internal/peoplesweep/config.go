@@ -831,6 +831,7 @@ func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 		provider.CredentialEnv = p.CredentialRef
 	case CredentialFile:
 		provider.CredentialFile = p.CredentialRef
+	case CredentialStored, CredentialNone:
 	}
 	return provider
 }

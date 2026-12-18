@@ -12,10 +12,7 @@ import (
 
 // PersonInferenceCheck records one successful synthetic capability check for
 // an exact immutable provider profile. It contains no credential values.
-var ErrPersonInferenceCheckSuperseded = errors.New("people inference check was superseded")
-
 type PersonInferenceCheck struct {
-	Revision           *int64                 `json:"-"`
 	ProfileFingerprint string                 `json:"profile_fingerprint"`
 	CheckedAt          time.Time              `json:"checked_at"`
 	DriverVersion      string                 `json:"driver_version"`
@@ -47,25 +44,7 @@ func (s *Store) RecordPersonInferenceCheck(
 	if check.DriverVersion != driverVersion || string(check.OutputMode) != outputMode {
 		return errors.New("people inference check does not match the immutable provider profile")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck // committed or rolled back on exit
-	if check.Revision != nil {
-		result, err := tx.ExecContext(ctx, `UPDATE person_inference_check_revisions SET revision = revision WHERE profile_fingerprint = ? AND revision = ?`, check.ProfileFingerprint, *check.Revision)
-		if err != nil {
-			return err
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if rows == 0 {
-			return ErrPersonInferenceCheckSuperseded
-		}
-	}
-	_, err = tx.ExecContext(ctx, `
+	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO person_inference_checks
 			(profile_fingerprint, checked_at, driver_version, output_mode,
 			 provider_request_id, model_version)
@@ -82,20 +61,7 @@ func (s *Store) RecordPersonInferenceCheck(
 	if err != nil {
 		return fmt.Errorf("record people inference check: %w", err)
 	}
-	return tx.Commit()
-}
-
-// PersonInferenceCheckRevision captures a durable revision before a provider check.
-func (s *Store) PersonInferenceCheckRevision(ctx context.Context, fingerprint string) (int64, error) {
-	if !validLowerSHA256(fingerprint) {
-		return 0, errors.New("invalid people inference fingerprint")
-	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO person_inference_check_revisions (profile_fingerprint, revision) VALUES (?, 0) ON CONFLICT (profile_fingerprint) DO NOTHING`, fingerprint); err != nil {
-		return 0, err
-	}
-	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT revision FROM person_inference_check_revisions WHERE profile_fingerprint = ?`, fingerprint).Scan(&revision)
-	return revision, err
+	return nil
 }
 
 // GetPersonInferenceCheck returns the successful check for one exact profile.
@@ -162,24 +128,14 @@ func (s *Store) InvalidatePersonInferenceCheck(ctx context.Context, fingerprint 
 	if !validLowerSHA256(fingerprint) {
 		return false, errors.New("people inference check requires a lowercase SHA-256 fingerprint")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	result, err := s.db.ExecContext(ctx,
+		`DELETE FROM person_inference_checks WHERE profile_fingerprint = ?`, fingerprint)
 	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback() //nolint:errcheck // committed or rolled back on exit
-	if _, err := tx.ExecContext(ctx, `INSERT INTO person_inference_check_revisions (profile_fingerprint, revision) VALUES (?, 1) ON CONFLICT (profile_fingerprint) DO UPDATE SET revision = person_inference_check_revisions.revision + 1`, fingerprint); err != nil {
-		return false, err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM person_inference_checks WHERE profile_fingerprint = ?`, fingerprint)
-	if err != nil {
-		return false, err
+		return false, fmt.Errorf("invalidate people inference check: %w", err)
 	}
 	rows, err := result.RowsAffected()
 	if err != nil {
-		return false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
+		return false, fmt.Errorf("count invalidated people inference checks: %w", err)
 	}
 	return rows > 0, nil
 }

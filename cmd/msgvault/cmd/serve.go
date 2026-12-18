@@ -3953,17 +3953,6 @@ func (a *storeAPIAdapter) EnsurePersonInferenceProfile(ctx context.Context, prof
 	return a.store.EnsurePersonInferenceProfile(ctx, profile)
 }
 
-func (a *storeAPIAdapter) WithdrawSharedPersonInferenceOffer(ctx context.Context, fingerprint string) error {
-	return a.store.WithdrawSharedPersonInferenceOffer(ctx, fingerprint)
-}
-func (a *storeAPIAdapter) GrantCheckedPersonInferenceConsent(ctx context.Context, fingerprint, actor string, revision int64) (*store.ProviderConsent, bool, error) {
-	return a.store.GrantCheckedPersonInferenceConsent(ctx, fingerprint, actor, revision)
-}
-
-func (a *storeAPIAdapter) PersonInferenceCheckRevision(ctx context.Context, fingerprint string) (int64, error) {
-	return a.store.PersonInferenceCheckRevision(ctx, fingerprint)
-}
-
 func (a *storeAPIAdapter) RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error {
 	return a.store.RecordPersonInferenceCheck(ctx, check)
 }

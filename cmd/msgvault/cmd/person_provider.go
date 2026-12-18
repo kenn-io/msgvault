@@ -34,8 +34,6 @@ const (
 )
 
 type personProviderStore interface {
-	GrantCheckedPersonInferenceConsent(context.Context, string, string, int64) (*store.ProviderConsent, bool, error)
-	PersonInferenceCheckRevision(context.Context, string) (int64, error)
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	ListPersonInferenceProfiles(ctx context.Context) ([]peoplesweep.ProviderProfile, error)
 	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
@@ -1488,7 +1486,7 @@ func runPersonProviderConsent(
 	if _, err := st.EnsurePersonInferenceProfile(command.Context(), profile); err != nil {
 		return err
 	}
-	if err := grantPersonProviderConsent(command.Context(), st, profile); err != nil {
+	if _, _, err := st.GrantPersonInferenceConsent(command.Context(), profile.Fingerprint, personProviderConsentActor); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -1784,7 +1782,7 @@ func runPersonProviderReverify(
 		return err
 	}
 	defer cleanup()
-	if err := grantPersonProviderConsent(command.Context(), st, profile); err != nil {
+	if _, _, err := st.GrantPersonInferenceConsent(command.Context(), profile.Fingerprint, personProviderConsentActor); err != nil {
 		return err
 	}
 	if jsonOutput {
@@ -1797,19 +1795,6 @@ func runPersonProviderReverify(
 	printPersonProviderDisclosure(command.OutOrStdout(), profile)
 	_, _ = fmt.Fprintf(command.OutOrStdout(), "People inference provider reverified (fingerprint=%s).\n", profile.Fingerprint)
 	return nil
-}
-
-func grantPersonProviderConsent(ctx context.Context, st personProviderStore, profile peoplesweep.ProviderProfile) error {
-	if profile.PresetID == peoplesweep.PresetShared {
-		revision, err := st.PersonInferenceCheckRevision(ctx, profile.Fingerprint)
-		if err != nil {
-			return err
-		}
-		_, _, err = st.GrantCheckedPersonInferenceConsent(ctx, profile.Fingerprint, personProviderConsentActor, revision)
-		return err
-	}
-	_, _, err := st.GrantPersonInferenceConsent(ctx, profile.Fingerprint, personProviderConsentActor)
-	return err
 }
 
 // checkPersonProvider runs the synthetic capability check for one exact
@@ -1841,14 +1826,6 @@ func checkPersonProvider(
 	if err != nil {
 		return personProviderCheckOutput{}, err
 	}
-	var checkRevision *int64
-	if profile.PresetID == peoplesweep.PresetShared {
-		revision, err := st.PersonInferenceCheckRevision(command.Context(), profile.Fingerprint)
-		if err != nil {
-			return personProviderCheckOutput{}, err
-		}
-		checkRevision = &revision
-	}
 	response, err := checker.Check(command.Context())
 	if err != nil {
 		return personProviderCheckOutput{}, err
@@ -1864,7 +1841,6 @@ func checkPersonProvider(
 	}
 	if err := st.RecordPersonInferenceCheck(command.Context(), store.PersonInferenceCheck{
 		ProfileFingerprint: profile.Fingerprint,
-		Revision:           checkRevision,
 		CheckedAt:          time.Now().UTC(),
 		DriverVersion:      profile.DriverVersion,
 		OutputMode:         profile.OutputMode,

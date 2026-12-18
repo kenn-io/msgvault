@@ -123,15 +123,12 @@ type PeopleCodexProfileRequest struct {
 }
 
 type peopleInferenceCheckStore interface {
-	PersonInferenceCheckRevision(context.Context, string) (int64, error)
 	peoplesweep.ProviderAuthority
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	RecordPersonInferenceCheck(ctx context.Context, check store.PersonInferenceCheck) error
 }
 
 type peopleInferenceConsentStore interface {
-	PersonInferenceCheckRevision(context.Context, string) (int64, error)
-	GrantCheckedPersonInferenceConsent(context.Context, string, string, int64) (*store.ProviderConsent, bool, error)
 	peoplesweep.ProviderAuthority
 	EnsurePersonInferenceProfile(ctx context.Context, profile peoplesweep.ProviderProfile) (bool, error)
 	GrantPersonInferenceConsent(ctx context.Context, fingerprint, actor string) (*store.ProviderConsent, bool, error)
@@ -692,24 +689,6 @@ func (s *Server) peopleInferenceProfileForRequest(
 	return snapshot, configured, selected, profile, true
 }
 
-// requirePeopleCredentialSource writes a 400 and returns false when an
-// environment or file credential is missing or unreadable.
-func requirePeopleCredentialSource(w http.ResponseWriter, profile peoplesweep.ProviderProfile) bool {
-	switch profile.Credential {
-	case peoplesweep.CredentialEnv:
-		if os.Getenv(profile.CredentialRef) == "" {
-			writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential environment variable is not set")
-			return false
-		}
-	case peoplesweep.CredentialFile:
-		if _, err := peoplesweep.ReadFileCredential(profile.CredentialRef); err != nil {
-			writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential file is missing or invalid")
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *http.Request) {
 	ifMatch, ok := requiredSingleIfMatch(w, r)
 	if !ok {
@@ -785,24 +764,12 @@ func (s *Server) runPeopleInferenceCheck(
 			return
 		}
 	}
-	var checkRevision *int64
-	if profile.PresetID == peoplesweep.PresetShared {
-		revision, err := st.PersonInferenceCheckRevision(r.Context(), profile.Fingerprint)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not prepare provider check")
-			return
-		}
-		checkRevision = &revision
-	}
 	response, err := check(r.Context())
 	if errors.Is(err, peoplesweep.ErrSharedOfferUnavailable) {
 		writeError(w, http.StatusConflict, "shared_provider_unavailable", "Shared provider is unavailable")
 		return
 	}
 	if err != nil {
-		if profile.PresetID == peoplesweep.PresetShared && !requirePeopleCredentialSource(w, profile) {
-			return
-		}
 		writeError(w, http.StatusBadGateway, "provider_check_failed", "Synthetic provider check failed")
 		return
 	}
@@ -844,14 +811,10 @@ func (s *Server) runPeopleInferenceCheck(
 		return
 	}
 	if err := st.RecordPersonInferenceCheck(r.Context(), store.PersonInferenceCheck{
-		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now().UTC(), Revision: checkRevision,
+		ProfileFingerprint: profile.Fingerprint, CheckedAt: time.Now().UTC(),
 		DriverVersion: profile.DriverVersion, OutputMode: profile.OutputMode,
 		ProviderRequestID: response.ProviderRequestID, ModelVersion: response.ModelVersion,
 	}); err != nil {
-		if errors.Is(err, store.ErrPersonInferenceCheckSuperseded) {
-			writeError(w, http.StatusConflict, "check_superseded", "Provider changed during the check; retry")
-			return
-		}
 		writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not record provider check")
 		return
 	}
@@ -883,15 +846,6 @@ func (s *Server) handleConsentPeopleInferenceProvider(w http.ResponseWriter, r *
 		writeError(w, http.StatusServiceUnavailable, "people_inference_unavailable", "People inference store is unavailable")
 		return
 	}
-	var revision int64
-	if profile.PresetID == peoplesweep.PresetShared {
-		var err error
-		revision, err = st.PersonInferenceCheckRevision(r.Context(), profile.Fingerprint)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not prepare provider consent")
-			return
-		}
-	}
 	checked, err := st.HasSuccessfulPersonInferenceCheck(r.Context(), profile.Fingerprint)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "provider_check_store_failed", "Could not read provider check")
@@ -905,19 +859,7 @@ func (s *Server) handleConsentPeopleInferenceProvider(w http.ResponseWriter, r *
 		writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not record provider consent")
 		return
 	}
-	grant := func() error {
-		if profile.PresetID == peoplesweep.PresetShared {
-			_, _, err := st.GrantCheckedPersonInferenceConsent(r.Context(), profile.Fingerprint, "web", revision)
-			return err
-		}
-		_, _, err := st.GrantPersonInferenceConsent(r.Context(), profile.Fingerprint, "web")
-		return err
-	}
-	if err := grant(); err != nil {
-		if errors.Is(err, store.ErrPersonInferenceCheckSuperseded) {
-			writeError(w, http.StatusConflict, "check_required", "Run an exact synthetic check before consenting")
-			return
-		}
+	if _, _, err := st.GrantPersonInferenceConsent(r.Context(), profile.Fingerprint, "web"); err != nil {
 		writeError(w, http.StatusInternalServerError, "consent_store_failed", "Could not record provider consent")
 		return
 	}

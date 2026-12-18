@@ -246,9 +246,6 @@ func (r *Runner) BeginStructuredExecution(
 	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
 		return nil, err
 	}
-	if err := r.requireSharedOffer(ctx, profile); err != nil {
-		return nil, err
-	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
 	if err != nil {
 		return nil, err
@@ -581,7 +578,7 @@ func (r *Runner) requireVerifiedAndConsented(ctx context.Context, fingerprint st
 		return fmt.Errorf("check exact people inference provider verification: %w", err)
 	}
 	if !verified {
-		return ErrPersonSweepCheckRequired
+		return errors.New("people inference requires a successful check for the exact provider profile; run msgvault person provider status")
 	}
 	active, err := r.authority.HasActivePersonInferenceConsent(ctx, fingerprint)
 	if err != nil {
@@ -599,9 +596,6 @@ func (r *Runner) generateAndValidate(
 	profile ProviderProfile,
 	prepared PreparedStructuredRequest,
 ) (StructuredResponse, error) {
-	if err := r.requireSharedOffer(ctx, profile); err != nil {
-		return StructuredResponse{}, err
-	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
 	if err != nil {
 		return StructuredResponse{}, err
@@ -623,11 +617,6 @@ func (r *Runner) generateAndValidateResolved(
 ) (StructuredResponse, error) {
 	if err := r.requireSharedOffer(ctx, profile); err != nil {
 		return StructuredResponse{}, err
-	}
-	if profile.PresetID == PresetShared && !prepared.synthetic {
-		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
-			return StructuredResponse{}, err
-		}
 	}
 	driverResponse, err := r.driver.GeneratePrepared(ctx, cloneProviderProfile(profile), credential,
 		clonePreparedStructuredRequest(prepared))
@@ -881,15 +870,6 @@ func (r *Runner) requireSharedOffer(ctx context.Context, profile ProviderProfile
 		candidate, err := config.Profile()
 		if err == nil && candidate.Fingerprint == profile.Fingerprint {
 			return nil
-		}
-	}
-	if authority, ok := r.authority.(interface {
-		WithdrawSharedPersonInferenceOffer(context.Context, string) error
-	}); ok {
-		cleanup, cancel := personSweepCleanupContext(ctx)
-		defer cancel()
-		if err := authority.WithdrawSharedPersonInferenceOffer(cleanup, profile.Fingerprint); err != nil {
-			return fmt.Errorf("withdraw shared people provider consent: %w", err)
 		}
 	}
 

@@ -716,10 +716,10 @@ func TestPeopleInferenceSharedProvider(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, check.Code)
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.False(t, active)
+	assert.True(t, active)
 	verified, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.False(t, verified)
+	assert.True(t, verified)
 	assert.EqualValues(t, 1, calls.Load())
 	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/again", request, read.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
@@ -764,7 +764,7 @@ func TestPeopleInferenceSharedProviderEnvironmentCredential(t *testing.T) {
 	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
 	assert.NotContains(t, check.Body.String(), "withdrawn")
-	assert.Contains(t, strings.ToLower(check.Body.String()), "credential")
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
 	assert.EqualValues(t, 1, calls.Load())
 }
 
@@ -801,7 +801,8 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	var checked PeopleInferenceCheckResponse
 	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
 	assert.True(t, checked.OK)
-	st := srv.store.(peopleInferenceConsentStore)
+	st, ok := srv.store.(peopleInferenceConsentStore)
+	require.True(t, ok)
 	_, _, err = st.GrantPersonInferenceConsent(t.Context(), checked.Fingerprint, "web")
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, calls.Load())
@@ -817,9 +818,10 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.False(t, settings.Profiles[0].CredentialConfigured)
 	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
 	assert.NotContains(t, check.Body.String(), "withdrawn")
-	assert.Equal(t, http.StatusBadRequest, check.Code)
-	assert.Contains(t, check.Body.String(), "credential_not_found")
+	assert.Equal(t, http.StatusBadGateway, check.Code)
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
 	assert.EqualValues(t, 1, calls.Load())
+	require.NoError(t, os.WriteFile(file.Name(), []byte("valid-key"), 0o600))
 	contents, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(string(contents), "label = 'Local app'", "label = ''", 1)), 0o600))
@@ -828,8 +830,7 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, check.Code, check.Body.String())
 	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
 	require.NoError(t, err)
-	assert.False(t, active)
-
+	assert.True(t, active)
 }
 
 func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {
@@ -850,30 +851,4 @@ func TestPeopleInferenceExistingProviderMissingEnvironmentCheck(t *testing.T) {
 	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/primary/check", nil, read.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusBadGateway, check.Code, check.Body.String())
 	assert.Contains(t, check.Body.String(), "provider_check_failed")
-}
-
-func TestSharedOfferCheckInvalidatedDuringRequest(t *testing.T) {
-	initial := "[people.sweep.shared]\nlabel = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\n"
-	srv, _ := newSettingsTestServer(t, initial)
-	st := testutil.NewTestStore(t)
-	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger})
-	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
-	body := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
-	created := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", body, read.Header().Get("ETag"), "")
-	require.Equal(t, http.StatusOK, created.Code, created.Body.String())
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil)
-	request.SetPathValue("name", "shared")
-	_, configured, _, profile, ok := srv.peopleInferenceProfileForRequest(httptest.NewRecorder(), request, created.Header().Get("ETag"))
-	require.True(t, ok)
-	result := httptest.NewRecorder()
-	srv.runPeopleInferenceCheck(result, request, created.Header().Get("ETag"), profile, peoplesweep.NewStoredCredentials(configured.TokensDir()), func(ctx context.Context) (peoplesweep.StructuredResponse, error) {
-		_, err := st.InvalidatePersonInferenceCheck(ctx, profile.Fingerprint)
-		require.NoError(t, err)
-		return peoplesweep.StructuredResponse{ProviderVersion: profile.DriverVersion, ModelVersion: profile.Model}, nil
-	})
-	assert.Equal(t, http.StatusConflict, result.Code, result.Body.String())
-	assert.Contains(t, result.Body.String(), "check_superseded")
-	exists, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), profile.Fingerprint)
-	require.NoError(t, err)
-	assert.False(t, exists)
 }
