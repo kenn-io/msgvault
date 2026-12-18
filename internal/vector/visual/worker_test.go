@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +138,29 @@ func TestVisualWorkerPublishesOnlyAfterUnreachableVectorWrite(t *testing.T) {
 	assert.Equal(work[0].Document.Revision, publication.PublishedRevision)
 	assert.NotEmpty(publication.CurrentVectorToken)
 	assert.Equal([]float32{1, 2}, backend.vectors[VectorToken(publication.CurrentVectorToken)])
+}
+
+func TestBuiltinWorkerStopsAfterFailedReconnect(t *testing.T) {
+	f, generation, work := workerFixture(t, 6)
+	server := httptest.NewServer(nil)
+	endpoint := server.URL
+	server.Close()
+	attempts := 0
+	provider := NewBuiltinProvider(func(context.Context) (string, error) {
+		attempts++
+		if attempts == 1 {
+			return endpoint, nil
+		}
+		return "", errors.New("server unavailable")
+	}, server.Client(), "test")
+	worker := newTestVisualWorker(t, f, provider, newFakeVisualBackend())
+	worker.config.MaxBatchItems = 1
+	_, err := worker.Run(t.Context(), work)
+	require.ErrorIs(t, err, ErrProviderConfiguration)
+	assert.Equal(t, 2, attempts)
+	claims, err := f.Store.CountActiveVisualClaims(t.Context(), generation.ID, time.Now())
+	require.NoError(t, err)
+	assert.Zero(t, claims)
 }
 
 func TestVisualWorkerSplitsSizeRejectedBatchesWithoutTruncatingMedia(t *testing.T) {

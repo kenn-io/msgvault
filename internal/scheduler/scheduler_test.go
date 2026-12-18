@@ -2580,6 +2580,38 @@ func TestScheduledSyncYieldsToWaiter(t *testing.T) {
 	})
 }
 
+func TestVisualPostSyncYieldsToQueuedSync(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldPoll := yieldPollInterval
+		yieldPollInterval = time.Second
+		defer func() { yieldPollInterval = oldPoll }()
+		started := make(chan struct{})
+		synced := make(chan struct{})
+		yielded := make(chan error, 1)
+		s := New(func(context.Context, string) error { close(synced); return nil }).WithWorkTracker(newSerialWorkTracker())
+		defer func() { <-s.Stop().Done() }()
+		require.NoError(t, s.AddAccount("test@example.com", "0 0 1 1 *"))
+		s.SetVisualPostSyncJob(func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			yielded <- context.Cause(ctx)
+			return nil
+		})
+		s.startVisualPostSync()
+		<-started
+		s.SetVisualPostSyncJob(nil)
+		require.NoError(t, s.TriggerSync("test@example.com", false))
+		time.Sleep(preemptAfter + 3*time.Second)
+		synctest.Wait()
+		require.ErrorIs(t, <-yielded, ErrYieldedToWaiter)
+		select {
+		case <-synced:
+		default:
+			assert.Fail(t, "queued sync did not run")
+		}
+	})
+}
+
 func TestScheduler_VisualPostSyncQueuesPendingRunWhileActive(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		requirements := require.New(t)
@@ -3830,4 +3862,44 @@ func TestEndedPassKeepsAcceptedTrigger(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestVisualPostSyncResumesAfterPreemption(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldPoll := yieldPollInterval
+		yieldPollInterval = time.Second
+		defer func() { yieldPollInterval = oldPoll }()
+		started := make(chan struct{})
+		synced := make(chan struct{})
+		yielded := make(chan error, 1)
+		resumed := 0
+		s := New(func(context.Context, string) error { close(synced); return errors.New("sync failed") }).WithWorkTracker(newSerialWorkTracker())
+		defer func() { <-s.Stop().Done() }()
+		require.NoError(t, s.AddAccount("test@example.com", "0 0 1 1 *"))
+		s.SetVisualPostSyncJob(func(ctx context.Context) error {
+			select {
+			case <-started:
+				resumed++
+				return nil
+			default:
+				close(started)
+			}
+			<-ctx.Done()
+			yielded <- context.Cause(ctx)
+			return nil
+		})
+		s.startVisualPostSync()
+		<-started
+
+		require.NoError(t, s.TriggerSync("test@example.com", false))
+		time.Sleep(preemptAfter + 3*time.Second)
+		synctest.Wait()
+		require.ErrorIs(t, <-yielded, ErrYieldedToWaiter)
+		assert.Equal(t, 1, resumed)
+		select {
+		case <-synced:
+		default:
+			assert.Fail(t, "queued sync did not run")
+		}
+	})
 }

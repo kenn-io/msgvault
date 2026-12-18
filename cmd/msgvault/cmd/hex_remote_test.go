@@ -41,9 +41,10 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 	source := meetingimport.Source{Identifier: "recorder", AccountEmail: "you@example.com"}
 	registered, err := client.ImportHex(t.Context(), hex.RemoteRequest{Action: "register", Source: source})
 	must.NoError(err)
-	root := t.TempDir()
-	dir := filepath.Join(root, "synthetic")
-	must.NoError(os.Mkdir(dir, 0700))
+	support := t.TempDir()
+	t.Setenv("HEX_APPLICATION_SUPPORT_DIR", support)
+	dir := filepath.Join(support, "meetings", "synthetic")
+	must.NoError(os.MkdirAll(dir, 0700))
 	must.NoError(os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"schema_version":1,"id":"synthetic","title":"HTTP fixture","status":"complete","created_at_ms":1790000000123,"notes":{"title":"Notes","summary":"A synthetic summary"},"calendar":{"title":"Calendar fixture","attendees":["Guest","guest@example.com"]}}`), 0600))
 	must.NoError(os.WriteFile(filepath.Join(dir, "transcript.ndjson"), []byte("{\"source\":\"system\",\"start_ms\":1200,\"end_ms\":2000,\"text\":\"HTTP fixture transcript\"}\n"), 0600))
 	for _, track := range []string{"system", "microphone"} {
@@ -52,7 +53,12 @@ func TestHexRecorderToHTTPArchiveAndMeetingContext(t *testing.T) {
 		old := time.Now().Add(-time.Minute)
 		must.NoError(os.Chtimes(path, old, old))
 	}
-	options := hex.ImportOptions{Identifier: source.Identifier, AccountEmail: source.AccountEmail, MeetingsDir: root, LockDir: t.TempDir(), RemoteTarget: server.URL, Recordings: true}
+	recorder := config.HexSource{Identifier: source.Identifier, AccountEmail: source.AccountEmail}
+	check.False(hexImportOptions(recorder).Recordings)
+	must.NoError(os.WriteFile(filepath.Join(support, "settings.json"),
+		[]byte(`{"migrations":["meeting-labs-settings"],"meetings":{"audio_retention":"week"}}`), 0600))
+	options := hexImportOptions(recorder)
+	options.LockDir, options.RemoteTarget = t.TempDir(), server.URL
 	options.SendRecording = func(ctx context.Context, u hex.RecordingUpload, r *meetingarchive.Recording) error {
 		u.NoBuildCache = true
 		return client.ImportHexRecording(ctx, u, r)

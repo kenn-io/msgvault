@@ -3,7 +3,7 @@
   "addLabels": ["dependencies"],
   "extends": ["config:recommended", "schedule:weekly", "github>kenn-io/actions//renovate/release-age"],
   "timezone": "America/New_York",
-  "enabledManagers": ["bun", "dockerfile", "github-actions", "gomod", "pep621"],
+  "enabledManagers": ["bun", "custom.regex", "dockerfile", "github-actions", "gomod", "pep621"],
   "osvVulnerabilityAlerts": true,
   "prCreation": "not-pending",
   "constraints": {
@@ -14,6 +14,14 @@
       "enabled": true
     }
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/.github/workflows/ci.yml/"],
+      "matchStrings": ["# renovate: datasource=docker\\s+(?:PG_IMAGE|DEBIAN_IMAGE): (?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?"],
+      "datasourceTemplate": "docker"
+    }
+  ],
   "packageRules": [
     {
       "matchManagers": ["dockerfile"],
@@ -21,7 +29,7 @@
       "groupSlug": "dockerfile-dependencies"
     },
     {
-      "matchManagers": ["github-actions"],
+      "matchManagers": ["github-actions", "custom.regex"],
       "groupName": "GitHub Actions dependencies",
       "groupSlug": "github-actions-dependencies",
       "separateMajorMinor": false,

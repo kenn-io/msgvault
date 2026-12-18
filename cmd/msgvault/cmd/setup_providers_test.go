@@ -115,7 +115,7 @@ func TestSetupProvidersRejectsUnusableVisualManifest(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig)
+			fixture := newSetupProvidersFixture(t, setupProvidersMinimalConfig+"\n[vector.multimodal]\nprovider = \"voyage\"\nenabled = false\n")
 			fixture.env[setupVoyageKeyEnv] = setupProvidersTestKey
 			path := filepath.Join(fixture.dir, setupVoyageManifestName)
 			if kind == "malformed" {
@@ -731,7 +731,7 @@ func TestSetupProvidersExplicitOpenAIOnboardsInference(t *testing.T) {
 	assert.Equal(setupOpenAITextModel, loaded.Vector.Embeddings.Model)
 	assert.Equal(setupOpenAITextDim, loaded.Vector.Embeddings.Dimension)
 	assert.Equal(setupOpenAIKeyEnv, loaded.Vector.Embeddings.APIKeyEnv)
-	assert.False(loaded.Vector.Multimodal.Enabled)
+	assert.Equal("builtin", loaded.Vector.Multimodal.Provider)
 
 	sweep := loaded.People.Sweep
 	require.True(sweep.Enabled)
@@ -1707,9 +1707,9 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
 		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
-			wantText: planActionEnable, wantVisual: planActionSkip, doc: "passage: ", query: "query: "},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin", doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
-			wantText: planActionEnable, wantVisual: planActionSkip},
+			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin"},
 		{name: "Voyage contextual text stays", config: `[vector]
 enabled = true
 [vector.embeddings]
@@ -1717,7 +1717,7 @@ api_format = "voyage-contextual"
 endpoint = "https://api.voyageai.com/v1"
 model = "voyage-context-4"
 dimension = 1024
-`, model: "gemini-embedding-2", dimensions: 1024, wantText: planActionKeep, wantVisual: planActionSkip, reason: "contextual"},
+`, model: "gemini-embedding-2", dimensions: 1024, wantText: planActionKeep, wantVisual: planActionEnable, reason: "contextual"},
 		{name: "disabled vector search stays disabled", config: "[vector]\nenabled = false\n", model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionSkip, wantVisual: planActionSkip},
 	} {
@@ -1812,6 +1812,41 @@ func TestEmbeddingServerRejectsIncompleteFlags(t *testing.T) {
 }
 
 func TestEmbeddingServerPeoplePosturesUseExplicitAssertions(t *testing.T) {
+	for _, tc := range []struct {
+		name, embeddings, endpoint string
+		wantFlags                  bool
+	}{
+		{"built-in to loopback", "local_only = true\n", "http://127.0.0.1:8080/v1", false},
+		{"built-in to remote", "local_only = true\n", "https://server.example/v1", true},
+		{"ollama to loopback", "endpoint = \"http://127.0.0.1:11434/v1\"\n", "http://127.0.0.1:8080/v1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "[vector]\nenabled = true\n[vector.embeddings]\n" + tc.embeddings + "model = \"nomic-embed-text\"\ndimension = 768\n[vector.people]\nenabled = true\nretention_posture = \"no retention\"\ntraining_posture = \"no training\"\n"
+			f := newSetupProvidersFixture(t, content)
+			deps := f.deps(t)
+			(&serverSetupSteps{}).install(&deps)
+			args := func(extra ...string) []string {
+				return serverSetupArgs("nomic-embed-text", 768, append([]string{"--embedding-server", tc.endpoint}, extra...)...)
+			}
+			stdout, err := runServerSetup(t, deps, nil, args("--dry-run", "--json")...)
+			require.NoError(t, err)
+			var preview setupProvidersOutput
+			require.NoError(t, json.Unmarshal([]byte(stdout), &preview))
+			index := slices.IndexFunc(preview.Plan, func(lane setupLanePlan) bool { return lane.Lane == lanePersonSearch })
+			require.NotEqual(t, -1, index)
+			if tc.wantFlags {
+				assert.Equal(t, []string{"--retention-posture", "--training-posture"}, preview.Plan[index].RequiredFlags)
+				_, err = runServerSetup(t, deps, nil, args("--yes")...)
+				require.ErrorContains(t, err, "--retention-posture")
+				return
+			}
+			assert.Empty(t, preview.Plan[index].RequiredFlags)
+			_, err = runServerSetup(t, deps, nil, args("--yes")...)
+			require.NoError(t, err)
+			assert.Equal(t, "no retention", f.load(t).Vector.People.RetentionPosture)
+			assert.Equal(t, "no training", f.load(t).Vector.People.TrainingPosture)
+		})
+	}
 	sameEndpointConfig := `[vector]
 enabled = true
 [vector.embeddings]

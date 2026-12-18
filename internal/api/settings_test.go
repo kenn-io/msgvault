@@ -1126,7 +1126,7 @@ func TestSettingsVisualProviders(t *testing.T) {
 			var body SettingsResponse
 			require.NoError(t, json.Unmarshal(get.Body.Bytes(), &body))
 			settings := settingsByKey(body.Settings)
-			assert.Equal(t, []string{"voyage", "kit", "vertex"}, settings["vector.multimodal.provider"].Options)
+			assert.Equal(t, []string{"builtin", "voyage", "kit", "vertex"}, settings["vector.multimodal.provider"].Options)
 			assert.Empty(t, settings["vector.multimodal.model"].Options)
 			payload := fmt.Sprintf(`{"updates":[{"key":"vector.multimodal.enabled","value":{"boolean":true}},{"key":"vector.multimodal.provider","value":{"string":%q}},{"key":"vector.multimodal.endpoint","value":{"string":%q}},{"key":"vector.multimodal.model","value":{"string":%q}}]}`, tc.provider, tc.endpoint, tc.model)
 			patched := patchSettings(t, srv, payload)

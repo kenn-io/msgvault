@@ -231,16 +231,6 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		}
 	}
 	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
-		if !recovery {
-			allowed, err := c.granitePeopleConsentAllowsMigration(ctx, loaded.Vector)
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				loggerFromContext(ctx).Info("Keeping Nomic for people search; review `msgvault person provider consent --semantic-embeddings --granite`, then grant consent with `--yes`")
-				return nil
-			}
-		}
 		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
 		if err != nil {
 			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
@@ -424,7 +414,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	multimodal := runtimeConfig.Vector.Multimodal
 	runtimeConfig.Vector = nextConfig.Vector
-	runtimeConfig.Vector.Multimodal = multimodal
+	if live != nil {
+		runtimeConfig.Vector.Multimodal = multimodal
+	}
 	state := *c.state
 	state.cfg = &runtimeConfig
 	nextCtx := withInvocation(runtimeCtx, &state)
