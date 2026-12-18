@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -108,6 +109,25 @@ func storedKeyFingerprints(ctx context.Context, st ProfileRevocationStore, name 
 	fingerprints := make([]string, 0, len(profiles))
 	for _, profile := range profiles {
 		if profile.Credential == peoplesweep.CredentialStored && profile.CredentialRef == name {
+			fingerprints = append(fingerprints, profile.Fingerprint)
+		}
+	}
+	return fingerprints, nil
+}
+
+func withdrawnSharedFingerprints(ctx context.Context, st ProfileRevocationStore, provider peoplesweep.ProviderConfig) ([]string, error) {
+	profiles, err := st.ListPersonInferenceProfiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list people provider policies: %w", err)
+	}
+	sources := slices.Clone(provider.AllowedSources)
+	slices.Sort(sources)
+	var fingerprints []string
+	for _, profile := range profiles {
+		if profile.PresetID == "shared" && slices.Equal(profile.AllowedSources, sources) &&
+			profile.SourceSince == provider.SourceSince && profile.SourceUntil == provider.SourceUntil &&
+			profile.RetentionPosture == strings.TrimSpace(provider.RetentionPosture) &&
+			profile.TrainingPosture == strings.TrimSpace(provider.TrainingPosture) && profile.AllowSensitive == provider.AllowSensitive {
 			fingerprints = append(fingerprints, profile.Fingerprint)
 		}
 	}
@@ -301,8 +321,7 @@ func (s *Service) RemoveProfile(
 	profileConfig := configured.People.Sweep
 	profileConfig.Enabled = true
 	profileConfig.Provider = peoplesweep.ProviderSelection{Name: name}
-	// A shared profile whose supplier withdrew it has no policy to fingerprint;
-	// only the running policy is revoked.
+	// A withdrawn shared profile has no current policy to fingerprint.
 	var profile peoplesweep.ProviderProfile
 	if provider.PresetID != "shared" || profileConfig.Shared != nil {
 		profile, err = profileConfig.Profile()
@@ -329,10 +348,20 @@ func (s *Service) RemoveProfile(
 		return Selection{}, errors.New("people provider consent store is unavailable")
 	}
 	var fingerprints []string
+	if provider.PresetID == "shared" && profileConfig.Shared == nil {
+		profiles, ok := s.store.(ProfileRevocationStore)
+		if !ok {
+			return Selection{}, errors.New("people provider policy store is unavailable")
+		}
+		fingerprints, err = withdrawnSharedFingerprints(ctx, profiles, provider)
+		if err != nil {
+			return Selection{}, err
+		}
+	}
 	if profile.Fingerprint != "" {
 		fingerprints = append(fingerprints, profile.Fingerprint)
 	}
-	if runningFingerprint != "" && runningFingerprint != profile.Fingerprint {
+	if runningFingerprint != "" && !slices.Contains(fingerprints, runningFingerprint) {
 		fingerprints = append(fingerprints, runningFingerprint)
 	}
 	for _, fingerprint := range fingerprints {

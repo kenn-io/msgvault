@@ -230,7 +230,8 @@ func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
 	configured := config.NewDefaultConfig()
 	configured.HomeDir = t.TempDir()
 	require.NoError(configured.Save())
-	service := NewService(configured.ConfigFilePath(), testutil.NewTestStore(t))
+	st := testutil.NewTestStore(t)
+	service := NewService(configured.ConfigFilePath(), st)
 	before, err := config.ReadConfigFile(configured.ConfigFilePath())
 	require.NoError(err)
 	shared := peoplesweep.ProviderConfig{
@@ -250,7 +251,13 @@ func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
 	require.NoError(err)
 	created, err := service.CreateProfile(supplied.ETag, "partner", shared)
 	require.NoError(err)
-	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, []config.TableEdit{{
+	fingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "partner")
+	other := shared
+	other.SourceSince = "2024-01-01"
+	sibling, err := service.CreateProfile(created.ETag, "other", other)
+	require.NoError(err)
+	otherFingerprint := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "other")
+	withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), sibling.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep", "shared"}, Remove: true,
 	}})
 	require.NoError(err)
@@ -260,6 +267,28 @@ func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {
 	require.NoError(err)
 	require.NotContains(after.People.Sweep.Providers, "partner")
 	require.Equal("partner", removed.Name)
+	active, err := st.HasActivePersonInferenceConsent(t.Context(), fingerprint)
+	require.NoError(err)
+	require.False(active)
+	checked, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), fingerprint)
+	require.NoError(err)
+	require.False(checked)
+	active, err = st.HasActivePersonInferenceConsent(t.Context(), otherFingerprint)
+	require.NoError(err)
+	require.True(active)
+	republished, err := config.EditConfigTables(configured.ConfigFilePath(), removed.ETag, []config.TableEdit{{
+		Path: []string{"people", "sweep", "shared"},
+		Values: map[string]any{
+			"version": 1, "label": "Partner", "endpoint": "http://127.0.0.1:8080/v1", "model": "model",
+			"generation": "one", "credential_env": "PARTNER_TEST_KEY",
+		},
+	}})
+	require.NoError(err)
+	recreated, err := service.CreateProfile(republished.ETag, "partner", shared)
+	require.NoError(err)
+	require.Equal(fingerprint, recreated.Fingerprint)
+	_, err = service.SelectProfile(t.Context(), recreated.ETag, "partner")
+	require.ErrorIs(err, ErrCheckRequired)
 }
 
 // TestServiceRemoveLeftoverKeyThenRecreateRequiresFreshConsent covers a
