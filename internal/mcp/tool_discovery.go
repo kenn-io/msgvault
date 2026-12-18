@@ -68,30 +68,47 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 		return toolErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
 	limit := limitArg(args, "limit", 5)
-	var families *ArchiveFamilies
-	if h.toolDiscovery.discoverFamilies != nil {
-		families = h.toolDiscovery.discoverFamilies(ctx)
-	}
-	definitions := slices.DeleteFunc(slices.Clone(h.toolDiscovery.definitions), func(d toolDefinition) bool {
-		return !families.allows(d.name)
-	})
-	return discoverTools(definitions, query, limit)
+	return h.toolDiscovery.discoverTools(ctx, query, limit)
 }
 
-func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
+func (d toolDiscovery) visible(ctx context.Context) (map[string]toolDefinition, []string) {
+	var families *ArchiveFamilies
+	if d.discoverFamilies != nil {
+		families = d.discoverFamilies(ctx)
+	}
+	byName := make(map[string]toolDefinition, len(d.definitions))
+	var hidden []string
+	for _, def := range d.definitions {
+		if families.allows(def.name) {
+			byName[def.name] = def
+		} else {
+			hidden = append(hidden, def.name)
+		}
+	}
+	describeCalendarTools(byName)
+	return byName, hidden
+}
+
+func (d toolDiscovery) discoverTools(ctx context.Context, query string, limit int) (*toolResult, error) {
 	root := &cobra.Command{Use: "msgvault"}
-	byName := make(map[string]toolDefinition, len(definitions))
-	for _, definition := range definitions {
+	byName, _ := d.visible(ctx)
+	booking := calendarBookingTool(byName)
+	for _, definition := range byName {
+		terms := calendarSearchTerms(definition.name, booking, query)
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
-		command := &cobra.Command{Use: definition.name, Short: definition.description, Run: func(*cobra.Command, []string) {}}
-		keywords := []string{definition.name}
+		// Index task phrases in both fields like the canonical name, so a
+		// matching input on another tool doesn't outweigh the task itself.
+		command := &cobra.Command{
+			Use: definition.name, Aliases: terms, Short: definition.description,
+			Run: func(*cobra.Command, []string) {},
+		}
+		keywords := append([]string{definition.name}, terms...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}
 		clisearch.SetKeywords(command, keywords...)
 		root.AddCommand(command)
-		byName[definition.name] = definition
 	}
 	ranked := clisearch.Search(root, query, maxToolDiscoveryResults, clisearch.Options{})
 	response := toolDiscoveryResponse{
