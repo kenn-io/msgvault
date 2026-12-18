@@ -689,6 +689,24 @@ func (s *Server) peopleInferenceProfileForRequest(
 	return snapshot, configured, selected, profile, true
 }
 
+// requirePeopleCredentialSource writes a 400 and returns false when an
+// environment or file credential is missing or unreadable.
+func requirePeopleCredentialSource(w http.ResponseWriter, profile peoplesweep.ProviderProfile) bool {
+	switch profile.Credential {
+	case peoplesweep.CredentialEnv:
+		if os.Getenv(profile.CredentialRef) == "" {
+			writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential environment variable is not set")
+			return false
+		}
+	case peoplesweep.CredentialFile:
+		if _, err := peoplesweep.ReadFileCredential(profile.CredentialRef); err != nil {
+			writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential file is missing or invalid")
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *http.Request) {
 	ifMatch, ok := requiredSingleIfMatch(w, r)
 	if !ok {
@@ -702,15 +720,8 @@ func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusServiceUnavailable, "codex_unavailable", "Codex inference is unavailable until an inference build is approved")
 		return
 	}
-	if profile.Credential == peoplesweep.CredentialEnv && os.Getenv(profile.CredentialRef) == "" {
-		writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential environment variable is not set")
+	if !requirePeopleCredentialSource(w, profile) {
 		return
-	}
-	if profile.Credential == peoplesweep.CredentialFile {
-		if _, err := peoplesweep.ReadFileCredential(profile.CredentialRef); err != nil {
-			writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential file is missing or invalid")
-			return
-		}
 	}
 	st, ok := s.store.(peopleInferenceCheckStore)
 	if !ok {
