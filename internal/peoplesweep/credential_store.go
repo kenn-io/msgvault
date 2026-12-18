@@ -393,13 +393,9 @@ func (r *credentialResolver) Resolve(profileName string, profile ProviderProfile
 		}
 		return NewCredential(profile.Auth, value), nil
 	case CredentialFile:
-		value, err := providercredentials.ResolveSecret("", profile.CredentialRef, "")
+		value, err := ReadFileCredential(profile.CredentialRef)
 		if err != nil {
 			return Credential{}, err
-		}
-		value = strings.TrimSpace(value)
-		if value == "" || strings.ContainsAny(value, "\r\n") {
-			return Credential{}, errors.New("invalid people provider credential file")
 		}
 		return NewCredential(profile.Auth, value), nil
 	case CredentialNone:
@@ -407,4 +403,17 @@ func (r *credentialResolver) Resolve(profileName string, profile ProviderProfile
 	default:
 		return Credential{}, errors.New("people provider profile has an invalid credential source")
 	}
+}
+
+// ReadFileCredential reads and validates a shared provider's token.
+func ReadFileCredential(path string) (string, error) {
+	value, err := providercredentials.ReadSecretFile(path)
+	if err != nil {
+		return "", err
+	}
+	value = strings.TrimSpace(value)
+	if value == "" || strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("invalid people provider credential file")
+	}
+	return value, nil
 }

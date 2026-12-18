@@ -781,6 +781,11 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.True(t, checked.OK)
 	assert.EqualValues(t, 1, calls.Load())
 
+	require.NoError(t, os.WriteFile(file.Name(), []byte("one\ntwo\n"), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	assert.False(t, settings.Profiles[0].CredentialConfigured)
+
 	require.NoError(t, os.Remove(file.Name()))
 	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
