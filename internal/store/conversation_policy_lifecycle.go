@@ -139,25 +139,37 @@ func (s *Store) finishConversationPolicyLifecycleTx(ctx context.Context, tx *log
 	return err
 }
 
+// conversationPolicyRoomParticipantsSQL takes one list of room IDs. Every
+// branch starts from the target rooms and reaches its tables by room, message
+// or observation key, so a call costs the size of those rooms. The branches
+// are merged in participant order: with a correlated EXISTS or an IN on
+// target_rooms, SQLite can instead walk messages, recipients or observations
+// in that order and test the room once per row, which costs the size of the
+// archive. SQLite keeps the left table of a CROSS JOIN in the outer loop;
+// PostgreSQL plans it as an inner join.
+const conversationPolicyRoomParticipantsSQL = `WITH target_rooms AS (SELECT id FROM conversations WHERE id IN (%s))
+	 SELECT cp.participant_id FROM target_rooms r
+	 CROSS JOIN conversation_participants cp
+	 WHERE cp.conversation_id=r.id
+	 UNION SELECT m.sender_id FROM target_rooms r
+	 CROSS JOIN messages m
+	 WHERE m.conversation_id=r.id AND m.sender_id IS NOT NULL
+	 UNION SELECT mr.participant_id FROM target_rooms r
+	 CROSS JOIN messages m
+	 CROSS JOIN message_recipients mr
+	 WHERE m.conversation_id=r.id AND mr.message_id=m.id
+	 UNION SELECT o.participant_id FROM target_rooms r
+	 CROSS JOIN participant_contact_observation_conversations edge
+	 CROSS JOIN participant_contact_observations o
+	 WHERE edge.conversation_id=r.id AND o.id=edge.observation_id
+	 ORDER BY participant_id`
+
 // conversationPolicyRoomParticipantsTx returns the participants a room's
 // tier controls: its members, its senders and recipients, and the owners of
 // observations the room supports.
 func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *loggedTx, rooms []int64) ([]int64, error) {
 	var participants []int64
-	err := queryInChunksContext(ctx, tx, rooms, nil,
-		`WITH target_rooms AS (SELECT id FROM conversations WHERE id IN (%s))
-		 SELECT cp.participant_id FROM conversation_participants cp
-		 WHERE EXISTS (SELECT 1 FROM target_rooms WHERE id=cp.conversation_id)
-		 UNION SELECT m.sender_id FROM messages m
-		 WHERE m.sender_id IS NOT NULL AND EXISTS (SELECT 1 FROM target_rooms WHERE id=m.conversation_id)
-		 UNION SELECT mr.participant_id FROM message_recipients mr
-		 WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id
-		               AND EXISTS (SELECT 1 FROM target_rooms WHERE id=m.conversation_id))
-		 UNION SELECT o.participant_id FROM participant_contact_observations o
-		 WHERE EXISTS (SELECT 1 FROM participant_contact_observation_conversations edge
-		               WHERE edge.observation_id=o.id
-		                 AND EXISTS (SELECT 1 FROM target_rooms WHERE id=edge.conversation_id))
-		 ORDER BY participant_id`,
+	err := queryInChunksContext(ctx, tx, rooms, nil, conversationPolicyRoomParticipantsSQL,
 		func(rows *loggedRows) error {
 			var id int64
 			if err := rows.Scan(&id); err != nil {
