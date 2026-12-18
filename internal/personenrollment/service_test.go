@@ -1,6 +1,7 @@
 package personenrollment
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -223,6 +224,40 @@ func TestServiceRemoveProfileRevokesAndKeepsSelectedFallback(t *testing.T) {
 	require.NoError(err)
 	_, err = service.RemoveProfile(t.Context(), removedFirst.ETag, "default", "", "test", nil)
 	assert.ErrorIs(err, ErrOnlyProfile)
+}
+
+func TestServiceRemoveSelectedWithdrawnSharedProfile(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		t.Run(fmt.Sprintf("complete replacement=%t", complete), func(t *testing.T) {
+			require := require.New(t)
+			configured := config.NewDefaultConfig()
+			configured.HomeDir = t.TempDir()
+			require.NoError(configured.Save())
+			before, err := config.ReadConfigFile(configured.ConfigFilePath())
+			require.NoError(err)
+			provider := leftoverKeyTestProvider(t)
+			service := NewService(configured.ConfigFilePath(), testutil.NewTestStore(t))
+			created, err := service.CreateProfile(before.ETag, "replacement", provider)
+			require.NoError(err)
+			edits := []config.TableEdit{
+				{Path: []string{"people", "sweep"}, Values: map[string]any{"enabled": true, "provider": "partner"}},
+				{Path: []string{"people", "sweep", "providers", "partner"}, Values: map[string]any{"preset_id": "shared"}},
+				{Path: []string{"people", "sweep", "providers", "default"}, Remove: true},
+			}
+			if !complete {
+				edits = append(edits, config.TableEdit{Path: []string{"people", "sweep", "providers", "replacement"}, Values: map[string]any{"model": ""}})
+			}
+			withdrawn, err := config.EditConfigTables(configured.ConfigFilePath(), created.ETag, edits)
+			require.NoError(err)
+			_, err = service.RemoveProfile(t.Context(), withdrawn.ETag, "partner", "", "test", nil)
+			require.NoError(err)
+			after, err := config.Load(configured.ConfigFilePath(), "")
+			require.NoError(err)
+			require.False(after.People.Sweep.Enabled)
+			require.Equal("replacement", after.People.Sweep.Provider.Name)
+			require.NotContains(after.People.Sweep.Providers, "partner")
+		})
+	}
 }
 
 func TestServiceRemoveSharedProfileAfterSupplierWithdrawsIt(t *testing.T) {

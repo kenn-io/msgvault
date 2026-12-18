@@ -309,7 +309,7 @@ func (s *Service) RemoveProfile(
 		}
 		slices.Sort(names)
 		edits = append(edits, config.TableEdit{
-			Path: []string{"people", "sweep"}, Values: map[string]any{"provider": names[0]},
+			Path: []string{"people", "sweep"}, Values: map[string]any{"provider": names[0], "enabled": false},
 		})
 	}
 	edits = append(edits, config.TableEdit{Path: []string{"people", "sweep", "providers", name}, Remove: true})

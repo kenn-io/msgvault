@@ -579,5 +579,4 @@ source_since = "2025-01-01"
 	_, err = runner.RunStructured(t.Context(), request)
 	require.ErrorContains(t, err, "provider configuration changed")
 	assert.EqualValues(t, 1, calls.Load())
-
 }

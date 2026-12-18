@@ -973,7 +973,7 @@ func TestSharedProvider(t *testing.T) {
 	} {
 		invalid := *shared
 		mutate(&invalid)
-		assert.Error(t, invalid.Validate())
+		require.Error(t, invalid.Validate())
 		assert.False(t, invalid.Available())
 	}
 	config := validConfig()
