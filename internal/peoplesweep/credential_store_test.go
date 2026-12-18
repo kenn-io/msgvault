@@ -477,6 +477,7 @@ func TestSharedFileCredentialRejectsUnsafeFiles(t *testing.T) {
 	config := validConfig()
 	mutateActiveProvider(&config, func(provider *peoplesweep.ProviderConfig) {
 		provider.PresetID = "shared"
+		provider.SupplierLabel = "App"
 		provider.Endpoint = "http://127.0.0.1:8080/v1"
 		provider.Auth = peoplesweep.AuthBearer
 		provider.Credential = peoplesweep.CredentialFile

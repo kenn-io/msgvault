@@ -958,6 +958,7 @@ func TestSharedProvider(t *testing.T) {
 		mutate func(*peoplesweep.SharedProvider)
 	}{
 		{"no label", func(s *peoplesweep.SharedProvider) { s.Label = "" }},
+		{"invalid environment", func(s *peoplesweep.SharedProvider) { s.KeyEnv = "bad name" }},
 		{"relative file", func(s *peoplesweep.SharedProvider) { s.KeyFile = "relative" }},
 		{"both keys", func(s *peoplesweep.SharedProvider) { s.KeyEnv = "KEY"; s.KeyFile = "/key" }},
 		{"remote endpoint", func(s *peoplesweep.SharedProvider) { s.Endpoint = "https://example.test/v1" }},
@@ -971,4 +972,15 @@ func TestSharedProvider(t *testing.T) {
 	}
 	var absent *peoplesweep.SharedProvider
 	assert.False(t, absent.Available())
+}
+
+func TestSharedProviderRequiresSupplierLabel(t *testing.T) {
+	config := validConfig()
+	mutateActiveProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		p.PresetID = "shared"
+		p.SupplierLabel = ""
+		p.Endpoint = "http://127.0.0.1:8080/v1"
+	})
+	_, err := config.Profile()
+	require.Error(t, err)
 }

@@ -411,8 +411,7 @@ func ReadFileCredential(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value = strings.TrimSpace(value)
-	if value == "" || strings.ContainsAny(value, "\r\n") {
+	if strings.ContainsAny(value, "\r\n") {
 		return "", errors.New("invalid people provider credential file")
 	}
 	return value, nil

@@ -792,6 +792,17 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.False(t, settings.Profiles[0].CredentialConfigured)
 	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
 	assert.NotContains(t, check.Body.String(), "withdrawn")
-	assert.NotEqual(t, http.StatusOK, check.Code)
+	assert.Equal(t, http.StatusBadRequest, check.Code)
+	assert.Contains(t, check.Body.String(), "credential_not_found")
 	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\nkey_env = 'bad name'\n"
+	srv, _ := newSettingsTestServer(t, initial)
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
 }
