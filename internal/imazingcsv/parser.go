@@ -198,6 +198,14 @@ func normalizeHeader(value string) string {
 	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(value, "\ufeff")))
 }
 
+// Whitespace alone supplies no evidence. Preserve all other text verbatim.
+func nonBlankText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	return text
+}
+
 func normalizeRow(values []string, indexes map[string]int, originals []string, file string, record int, loc *time.Location) (Row, error) {
 	raw := make(map[string]string, len(values))
 	for i, value := range values {
@@ -250,6 +258,9 @@ func normalizeRow(values []string, indexes map[string]int, originals []string, f
 	if hasReadTime {
 		readAt = &readTime
 	}
+	// Only a valid Edited Date is evidence. Keep unrecognized values and
+	// Deleted Date in Raw without inferring a change in message state.
+	_, edited, _ := parseOptionalTime(value("edited date"), loc)
 
 	return Row{
 		ChatSession:    chatSession,
@@ -263,6 +274,7 @@ func normalizeRow(values []string, indexes map[string]int, originals []string, f
 		ReplyingTo:     rawValue("replying to"),
 		Subject:        rawValue("subject"),
 		Text:           rawValue("text"),
+		Edited:         edited,
 		Attachment:     value("attachment"),
 		AttachmentType: value("attachment type"),
 		Direction:      direction,

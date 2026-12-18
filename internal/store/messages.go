@@ -469,11 +469,13 @@ type Message struct {
 }
 
 // MessageMetadataRecord is the archive identity and optional provider metadata
-// for one message returned by MessageMetadataBatch.
+// for one message returned by MessageMetadataBatch or SourceMessageMetadata.
 type MessageMetadataRecord struct {
-	ID                   int64
-	Metadata             sql.NullString
+	ID       int64
+	Metadata sql.NullString
+	// SourceMessageMetadata also returns the conversation and edit state.
 	SourceConversationID sql.NullString
+	Edited               bool
 }
 
 // MessageWithRawMetadata identifies an archived message and the RFC822
@@ -1057,7 +1059,7 @@ func (s *Store) MessageMetadataBatch(
 // linear in the archived messages of the source.
 func (s *Store) SourceMessageMetadata(ctx context.Context, sourceID int64) (map[string]MessageMetadataRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.source_message_id, m.id, m.metadata, c.source_conversation_id
+		SELECT m.source_message_id, m.id, m.metadata, c.source_conversation_id, COALESCE(m.is_edited, FALSE)
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.source_id = ?`, sourceID)
@@ -1071,7 +1073,7 @@ func (s *Store) SourceMessageMetadata(ctx context.Context, sourceID int64) (map[
 		var sourceMessageID string
 		var record MessageMetadataRecord
 		if err := rows.Scan(
-			&sourceMessageID, &record.ID, &record.Metadata, &record.SourceConversationID,
+			&sourceMessageID, &record.ID, &record.Metadata, &record.SourceConversationID, &record.Edited,
 		); err != nil {
 			return nil, fmt.Errorf("scan source message metadata: %w", err)
 		}
@@ -1175,6 +1177,15 @@ func (s *Store) SetMessageMetadata(messageID int64, metadata sql.NullString) err
 
 // SetMessageMetadataContext honors cancellation during SetMessageMetadata.
 func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, metadata sql.NullString) error {
+	return s.setMessageMetadataContext(ctx, messageID, metadata, nil)
+}
+
+// ReplaceReactionsAndMetadataContext commits a reaction snapshot and its provider evidence together.
+func (s *Store) ReplaceReactionsAndMetadataContext(ctx context.Context, messageID int64, reactions []ReactionRef, metadata sql.NullString) error {
+	return s.setMessageMetadataContext(ctx, messageID, metadata, &reactions)
+}
+
+func (s *Store) setMessageMetadataContext(ctx context.Context, messageID int64, metadata sql.NullString, reactions *[]ReactionRef) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
 			return err
@@ -1184,6 +1195,11 @@ func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, 
 		}
 		if err := setMessageMetadataWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, messageID, metadata); err != nil {
 			return err
+		}
+		if reactions != nil {
+			if _, err := s.replaceReactionsWith(ctx, tx, messageID, *reactions); err != nil {
+				return err
+			}
 		}
 		if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
 			return err
@@ -2401,6 +2417,26 @@ func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string
 		return "", err
 	}
 	return nullStringValue(body), nil
+}
+
+// ScanMessageBodyTextBatch visits non-NULL plain text by message ID without
+// holding a second copy of every matched body during import reconciliation.
+func (s *Store) ScanMessageBodyTextBatch(ctx context.Context, ids []int64, visit func(int64, string)) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil,
+		`SELECT message_id, body_text FROM message_bodies WHERE message_id IN (%s) AND body_text IS NOT NULL`,
+		func(rows *loggedRows) error {
+			var id int64
+			var text string
+			if err := rows.Scan(&id, &text); err != nil {
+				return err
+			}
+			visit(id, text)
+			return nil
+		})
+	if err != nil {
+		return fmt.Errorf("load message body text: %w", err)
+	}
+	return nil
 }
 
 func decodeMessageRaw(compressed []byte, compression sql.NullString) ([]byte, error) {
@@ -7786,6 +7822,37 @@ type ReactionRef struct {
 	Type          string
 	Value         string
 	CreatedAt     time.Time
+}
+
+// MessageReactionsBatchContext reads active reactions for messages.
+func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
+	result := make(map[int64][]ReactionRef, len(ids))
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		var r ReactionRef
+		var created sql.NullTime
+		if err := rows.Scan(&id, &r.ParticipantID, &r.Type, &r.Value, &created); err != nil {
+			return err
+		}
+		if created.Valid {
+			r.CreatedAt = created.Time
+		}
+		result[id] = append(result[id], r)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load message reactions: %w", err)
+	}
+	return result, nil
+}
+
+// ReactionMatches compares an archived reaction at the timestamp precision of the store.
+func (s *Store) ReactionMatches(stored, desired ReactionRef) bool {
+	if s.IsPostgreSQL() {
+		desired.CreatedAt = desired.CreatedAt.Truncate(time.Microsecond)
+	}
+	return stored.ParticipantID == desired.ParticipantID && stored.Type == desired.Type &&
+		stored.Value == desired.Value && stored.CreatedAt.Equal(desired.CreatedAt)
 }
 
 // ReplaceReactions replaces all reactions for a message atomically.

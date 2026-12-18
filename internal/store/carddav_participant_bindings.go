@@ -120,7 +120,7 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 		return nil, err
 	}
 	plan.result.CardsScanned = scanned
-	matched, disputed, retained, shadowed, participantKinds, err := cardDAVParticipantMatchesTx(ctx, tx, claims, conflicted, common)
+	matched, disputed, retained, shadowed, participantKinds, err := s.cardDAVParticipantMatchesTx(ctx, tx, claims, conflicted, common)
 	if err != nil {
 		return nil, err
 	}

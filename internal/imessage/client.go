@@ -21,6 +21,7 @@ import (
 )
 
 const defaultPageSize = 500
+const defaultOwnerEmail = "me@imessage.local"
 
 // Client reads from macOS's iMessage chat.db and imports messages
 // directly into the msgvault store.
@@ -40,6 +41,7 @@ type Client struct {
 	mediaPolicy       attachmentpolicy.Policy
 	attachmentQuery   string
 	participantCounts map[int64]int
+	messageColumns    map[string]bool
 	// afterFingerprint lets tests change chat.db between the fingerprint and the full check.
 	afterFingerprint func()
 }
@@ -170,6 +172,12 @@ func (c *Client) dateFilter(col string) (string, []any) {
 // the date filters, for progress reporting.
 func (c *Client) CountFilteredMessages(ctx context.Context) int64 {
 	sqlQuery := "SELECT COUNT(*) FROM message WHERE 1=1"
+	if err := c.prepareMessageColumns(ctx); err != nil {
+		c.logger.Warn("could not inspect iMessage columns for progress count", "error", err)
+	}
+	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
+		sqlQuery += " AND (associated_message_type IS NULL OR associated_message_type NOT BETWEEN 2000 AND 2007 AND associated_message_type NOT BETWEEN 3000 AND 3007)"
+	}
 	clause, args := c.dateFilter("date")
 	sqlQuery += clause
 
@@ -193,6 +201,12 @@ func (c *Client) Import(
 // ImportWithProgress reports cumulative progress after each page.
 func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
 	summary = &ImportSummary{LastROWID: c.afterROWID, LastGUID: c.afterGUID}
+	// Refresh optional columns in case chat.db's schema changed between imports.
+	c.messageColumns = nil
+	if err := c.prepareMessageColumns(ctx); err != nil {
+		return summary, fmt.Errorf("read message schema: %w", err)
+	}
+	tapbacks := make(map[string][]messageRow)
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -240,15 +254,14 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 		ownerPID = pid
 	} else {
-		// No --me flag: create a "Me" participant by email convention
-		pidMap, err := s.EnsureParticipantsBatch(
-			ctx,
-			[]mime.Address{{Email: "me@imessage.local", Name: "Me"}},
-		)
+		// A merge may have retained the default address as an alias.
+		ownerPID, err = s.EmailParticipantContext(ctx, defaultOwnerEmail)
+		if err == nil && ownerPID == 0 {
+			ownerPID, err = s.EnsureParticipantContext(ctx, defaultOwnerEmail, "Me", "")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve default owner: %w", err)
 		}
-		ownerPID = pidMap["me@imessage.local"]
 	}
 
 	// Track resolved participants to avoid repeated DB calls
@@ -319,6 +332,19 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			}
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
+			if isTapback(msg.AssocType) {
+				target := tapbackTarget(msg.AssocGUID)
+				if target == "" || (*msg.AssocType == 2006 && (msg.AssocEmoji == nil || *msg.AssocEmoji == "")) {
+					summary.TapbacksDropped++
+					continue
+				}
+				// Keep only the event fields while later pages import its target.
+				tapbacks[target] = append(tapbacks[target], messageRow{
+					ROWID: msg.ROWID, GUID: msg.GUID, Date: msg.Date, IsFromMe: msg.IsFromMe, ChatROWID: msg.ChatROWID,
+					HandleID: msg.HandleID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji,
+				})
+				continue
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
@@ -336,12 +362,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 					// Keep scanning later messages and report the count once the scan ends.
 					// importMessage has already persisted this message row.
 					imported++
-					// The first failure explains the run; the count covers the rest.
-					level := slog.LevelDebug
-					if summary.AttachmentFailures == 1 {
-						level = slog.LevelWarn
-					}
-					c.logger.Log(ctx, level, "failed to import message attachments", "rowid", msg.ROWID, "error", err)
 					continue
 				}
 				c.logger.Warn(
@@ -359,6 +379,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		if onProgress != nil {
 			onProgress(*summary)
 		}
+	}
+
+	if err := c.flushTapbacks(ctx, s, sourceID, tapbacks, ownerPID, phoneCache, emailCache, summary); err != nil {
+		return summary, err
 	}
 
 	if !identity.hasCursor && identity.hasDBFirst && identity.dbFirst.GUID != "" && summary.MessagesImported > 0 {
@@ -397,13 +421,28 @@ func (c *Client) fetchPage(
 	ctx context.Context,
 	afterROWID int64,
 ) ([]messageRow, error) {
+	assocType, assocGUID, assocEmoji := "NULL", "NULL", "NULL"
+	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
+		assocType = "m.associated_message_type"
+		assocGUID = "m.associated_message_guid"
+		if c.messageColumns["associated_message_emoji"] {
+			assocEmoji = "m.associated_message_emoji"
+		}
+	}
+	revisionColumns := strings.Join([]string{
+		optionalColumn(c.messageColumns, "m", "date_edited", "0"),
+		optionalColumn(c.messageColumns, "m", "date_retracted", "0"),
+		optionalColumn(c.messageColumns, "m", "message_summary_info", "x''"),
+	}, ", ")
 	sqlQuery := `
 		SELECT
 			m.ROWID, m.guid, m.text, m.attributedBody,
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
 			h.id,
-			c.ROWID, c.guid, c.display_name, c.chat_identifier
+			c.ROWID, c.guid, c.display_name, c.chat_identifier,
+			` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `,
+			` + revisionColumns + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -441,6 +480,8 @@ func (c *Client) fetchPage(
 			&msg.HandleID,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
 			&msg.ChatIdentifier,
+			&msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
+			&msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
@@ -514,15 +555,28 @@ func (c *Client) importMessage(
 		msgType = "sms"
 	}
 
-	// Extract body text
-	body := ""
-	bodyDecodeFailed := false
+	rev := parseRevisions(msg.SummaryInfo)
+	edited := msg.DateEdited > 0 || rev.changed()
+	body, decoded := "", true
 	if msg.Text != nil {
 		body = *msg.Text
-	} else if len(msg.AttributedBody) > 0 {
-		var decoded bool
+	}
+	switch {
+	case rev.fullyRetracted():
+		// A full retraction overrides even a stale or unreadable attributed body.
+		body = ""
+	case len(msg.AttributedBody) > 0 && (msg.Text == nil || edited && body == ""):
+		// On edited rows, trust the attributed body as current only when
+		// plain text is absent or empty.
 		body, decoded = extractAttributedBodyTextWithStatus(msg.AttributedBody)
-		bodyDecodeFailed = !decoded
+		if !decoded && rev.changed() {
+			body, decoded = rev.current("")
+		}
+	case rev.changed():
+		body, decoded = rev.current(body)
+	case edited:
+		// An edit date alone cannot confirm the plain text is current.
+		body, decoded = "", false
 	}
 
 	msgDate := appleTimestampToTime(msg.Date)
@@ -531,12 +585,12 @@ func (c *Client) importMessage(
 		sentAt = sql.NullTime{Time: msgDate, Valid: true}
 	}
 	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
-	if bodyDecodeFailed {
+	if !decoded {
 		existing, archived := stored[sourceMessageID]
 		if archived {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
 			if err != nil {
-				return fmt.Errorf("read archived body after attributed body decode failure: %w", err)
+				return fmt.Errorf("read archived body: %w", err)
 			}
 		}
 		summary.BodiesUndecoded++
@@ -554,7 +608,11 @@ func (c *Client) importMessage(
 		if summary.BodiesUndecoded == 1 {
 			level = slog.LevelWarn
 		}
-		c.logger.Log(ctx, level, "failed to decode attributed body",
+		warning := "failed to decode attributed body"
+		if edited {
+			warning = "could not determine current message text"
+		}
+		c.logger.Log(ctx, level, warning,
 			"rowid", msg.ROWID, "archived_text_kept", archived)
 	}
 	message := &store.Message{
@@ -608,6 +666,7 @@ func (c *Client) importMessage(
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
+		Edited:  edited,
 		Message: message, BodyText: sql.NullString{String: body, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
@@ -631,7 +690,9 @@ func (c *Client) importMessage(
 }
 
 func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, msgID int64, msg *messageRow, summary *ImportSummary, existing, countUpdate bool) error {
-	summary.MessagesImported++
+	if !isTapback(msg.AssocType) {
+		summary.MessagesImported++
+	}
 	changed, err := c.importAttachments(ctx, s, msgID, msg, summary, existing)
 	if countUpdate && changed {
 		summary.MessagesUpdated++
@@ -641,6 +702,12 @@ func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, m
 			return err
 		}
 		summary.AttachmentFailures++
+		// The first failure explains the run; the count covers the rest.
+		level := slog.LevelDebug
+		if summary.AttachmentFailures == 1 {
+			level = slog.LevelWarn
+		}
+		c.logger.Log(ctx, level, "failed to import message attachments", "rowid", msg.ROWID, "error", err)
 		return fmt.Errorf("%w: %w", ErrAttachmentImport, err)
 	}
 
@@ -755,7 +822,16 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 		"date":            msg.Date,
 		"is_from_me":      msg.IsFromMe,
 		"body":            body,
-		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal; nil omitted
+		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal
+	}
+	if msg.DateEdited != 0 {
+		raw["date_edited"] = msg.DateEdited
+	}
+	if msg.DateRetracted != 0 {
+		raw["date_retracted"] = msg.DateRetracted
+	}
+	if len(msg.SummaryInfo) > 0 {
+		raw["message_summary_info"] = msg.SummaryInfo
 	}
 	if msg.Service != nil {
 		raw["service"] = *msg.Service
@@ -982,12 +1058,18 @@ func (c *Client) resolveParticipant(
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
 		}
-		// Pass empty displayName: chat.db has no contact names, only handles.
-		// Leaving display_name NULL lets later imports (Gmail, Google Voice,
-		// WhatsApp --contacts, or import-contacts) populate the real name.
-		pid, err := s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
+		pid, err := s.PhoneParticipantContext(ctx, phone)
 		if err != nil {
-			return 0, fmt.Errorf("ensure participant by phone %s: %w", phone, err)
+			return 0, err
+		}
+		if pid == 0 {
+			// Leave the display name for an import with contact names.
+			pid, err = s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
+		} else {
+			err = s.SetParticipantIdentifierContext(ctx, pid, "imessage", phone)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("resolve iMessage phone participant: %w", err)
 		}
 		phoneCache[phone] = pid
 		summary.ParticipantsResolved++
@@ -998,13 +1080,17 @@ func (c *Client) resolveParticipant(
 		if pid, ok := emailCache[email]; ok {
 			return pid, nil
 		}
-		result, err := s.EnsureParticipantsBatch(ctx, []mime.Address{
-			{Email: email},
-		})
+		pid, err := s.EmailParticipantContext(ctx, email)
 		if err != nil {
-			return 0, fmt.Errorf("ensure participant by email %s: %w", email, err)
+			return 0, err
 		}
-		pid := result[email]
+		if pid == 0 {
+			result, err := s.EnsureParticipantsBatch(ctx, []mime.Address{{Email: email}})
+			if err != nil {
+				return 0, fmt.Errorf("ensure participant by email %s: %w", email, err)
+			}
+			pid = result[email]
+		}
 		emailCache[email] = pid
 		summary.ParticipantsResolved++
 		return pid, nil

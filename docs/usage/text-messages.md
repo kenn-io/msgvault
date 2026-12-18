@@ -292,7 +292,15 @@ the run history and offers **Sync now**.
 !!! warning
     **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`. Before running this command, grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**.
 
-This import is read-only and does not modify your iMessage database.
+This import is read-only and does not modify your iMessage database. New imports
+store tapbacks as reactions on their target messages. Tapbacks on different parts
+of a message share one reaction per sender. Date and message limits apply to
+tapback events selected by the import; later bounded imports retain reactions
+from events already applied.
+
+Tapbacks whose target is missing from the source or archive are reported as
+dropped tapbacks. A resumed import does not retry them after advancing its
+cursor; a later full read can retry them if the source target is available.
 
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.
@@ -330,6 +338,7 @@ previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
 
 Each full read updates archived messages to match `chat.db`.
+msgvault marks edited messages and removes any parts the sender unsent.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword
@@ -337,8 +346,9 @@ search no longer matches that text. The message itself stays in the archive
 with its date and participants. Messages deleted from `chat.db` also stay in
 the archive.
 
-If msgvault cannot decode a message's text in `chat.db`, it keeps the archived
-text and counts the message under `Unreadable text` in the import summary.
+If msgvault cannot decode a message's text or verify the current wording after
+an edit, it keeps any archived text and counts the message under
+`Unreadable text` in the import summary.
 Each unreadable message counts as one run error. Sources lists up to 10 unreadable messages, and each run reports them until
 their text can be read.
 
@@ -434,9 +444,23 @@ source, and any later import for the same `--me` value must use the same zone
 to keep offset-free dates stable across machines and daylight-saving
 transitions.
 
-Running the command again converges on the same messages and attachment
-occurrences and adds new rows without moving existing message IDs. msgvault
-copies referenced files under `attachments/` into its content-addressed store
+### What happens on re-import
+
+Matched messages keep their IDs. If the `Text` cell is empty or contains
+only whitespace, msgvault keeps the archived text. A valid `Edited Date`
+marks a message as edited, as does replacing existing text with different
+nonblank text. The mark stays even if a later export omits the date.
+
+msgvault keeps `Deleted Date` in the raw row. It never infers that a message
+was unsent or deleted from that date, a blank cell, or a missing row.
+
+If several messages share the same chat, send time, direction, sender, and
+service, msgvault uses the other exported fields to tell them apart. When
+it cannot match a changed row to one of them, it adds a new message and
+leaves the archived messages intact.
+
+Re-imports reuse existing attachment occurrences. msgvault copies
+referenced files under `attachments/` into its content-addressed store
 up to 100 MiB per file, and records larger files as skipped. Missing files and
 filenames that match several files are reported as missing and can be resolved
 on a later rerun. None of those outcomes stop the import or contact enrichment

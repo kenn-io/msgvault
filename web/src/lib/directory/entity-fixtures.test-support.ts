@@ -1,6 +1,7 @@
 import { organization, employment } from './entity-data.test-support';
 export { organization, employment, directoryPerson, relationshipType, relationship, candidate } from './entity-data.test-support';
 import { createAPIClient } from '../api/client';
+import type { PersonAddress } from '../api/generated/models';
 import { DirectoryEntityController } from './entity-controller.svelte';
 
 export { person, mergeResult } from './person-fixtures.test-support';
@@ -24,6 +25,13 @@ export function organizationProfile(revision = 1, name = 'Synthetic Org') {
 
 export function envelope(id: number, overrides: Record<string, unknown> = {}) {
   return { id, ordinal: 0, source: 'user', created_at: '2026-08-01T00:00:00Z', updated_at: '2026-08-01T00:00:00Z', vcard: {}, ...overrides };
+}
+
+export function postalAddress(street = '12 Maple Ave', overrides: Partial<PersonAddress> = {}): PersonAddress {
+  return {
+    person_id: 7, address_kind: 'postal', street_address: street, original_value: street,
+    envelope: envelope(11), ...overrides,
+  };
 }
 
 export function richOrganizationProfile(revision = 3) {

@@ -68,17 +68,18 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 			}
 		}
 		queryText = buildExploreFastListingSQL(conditions, candidateRankExpression,
-			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), shareFilteredPopulation)
+			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), shareFilteredPopulation,
+			exploreEntryOrder(request, "", "occurred_at"))
 		if !shareFilteredPopulation {
 			args = append(args, conditionArgs...) // membership rescan
 			args = append(args, conditionArgs...) // total-count scan
 		}
 	} else {
 		queryText = buildExploreSQL(conditions, candidateRankExpression,
-			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants))
+			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), exploreEntryOrder(request, "", "occurred_at"))
 	}
 
-	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText), args...)
+	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText, exploreEntryOrder(request, "page_rows.", "occurred_at")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("explore analytical entries: %w", err)
 	}
@@ -609,14 +610,14 @@ func buildIdentityPredicateCondition(identity *IdentityPredicate, prefix string,
 // smallest remaining participant ID on the entry is returned. If neither a
 // global owner nor a message-relative outbound owner is known, the column is
 // NULL — never a guess at "the other side" from participant_ids[0] alone.
-func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string) string {
+func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob, order string) string {
 	return buildExploreLogicalSQLWithCandidateRank(conditions, candidateRankExpression) + fmt.Sprintf(`
 ), counted AS (
     SELECT *, COUNT(*) OVER () AS total_count
     FROM logical_entries
 ), page AS MATERIALIZED (
     SELECT * FROM counted
-    ORDER BY occurred_at DESC, source_id ASC, entry_key ASC
+    ORDER BY `+order+`
     LIMIT ? OFFSET ?
 ), page_senders AS (
     %s
@@ -743,7 +744,7 @@ SELECT COUNT(*) FROM logical_entries`
 //
 // Output columns, ordering, and pagination are identical to buildExploreSQL;
 // TestExploreListingFastPathMatchesLegacy pins the equivalence.
-func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string, shareFilteredPopulation bool) string {
+func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string, shareFilteredPopulation bool, pageOrder string) string {
 	population := "entry_core AS analytical_entries"
 	populationConditions := conditions
 	if shareFilteredPopulation {
@@ -754,7 +755,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
 		exploreLogicalEntryKeysCTE() + fmt.Sprintf(`
 ), page_keys AS MATERIALIZED (
     SELECT * FROM logical_entry_keys
-    ORDER BY occurred_at DESC, source_id ASC, entry_key ASC
+    ORDER BY `+pageOrder+`
     LIMIT ? OFFSET ?
 ), page AS MATERIALIZED (
     SELECT k.*,
@@ -897,13 +898,13 @@ LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 // participant_labels and participant_ids are sorted independently, so a
 // client cannot pair them to name the other side of an entry itself.
 // The outer ORDER BY preserves page order after the join.
-func withCounterpartLabel(pageSQL string) string {
+func withCounterpartLabel(pageSQL, order string) string {
 	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
 FROM (
 ` + pageSQL + `
 ) page_rows
 LEFT JOIN participants cp ON cp.id = page_rows.counterpart_participant_id
-ORDER BY page_rows.occurred_at DESC, page_rows.source_id ASC, page_rows.entry_key ASC`
+ORDER BY ` + order
 }
 
 func buildExploreLogicalSQL(conditions string) string {
@@ -1099,6 +1100,18 @@ func exploreLogicalEntryKeysCTE() string {
     GROUP BY source_id, conversation_id`
 }
 
+// exploreEntryOrder renders the entry page order for a validated request:
+// timeColumn in the requested direction (newest first by default), then the
+// fixed source and entry-key tie-breakers that keep offset pages stable.
+// columnPrefix qualifies the columns, such as "p.".
+func exploreEntryOrder(request ExploreRequest, columnPrefix, timeColumn string) string {
+	direction := sqlSortDirections[sortDirectionDesc]
+	if len(request.Sort) == 1 {
+		direction = sqlSortDirections[request.Sort[0].Direction]
+	}
+	return columnPrefix + timeColumn + " " + direction + ", " + columnPrefix + "source_id ASC, " + columnPrefix + "entry_key ASC"
+}
+
 func validateExploreRequest(request ExploreRequest) (SearchProvenance, error) {
 	if err := search.ValidateAccountScopes(request.Context.AccountScopes); err != nil {
 		return SearchProvenance{}, fmt.Errorf("%w: %w", ErrInvalidExploreRequest, err)
@@ -1118,8 +1131,8 @@ func validateExploreRequest(request ExploreRequest) (SearchProvenance, error) {
 		return SearchProvenance{}, fmt.Errorf("%w: unsupported presentation %q", ErrInvalidExploreRequest, request.Presentation)
 	}
 	if len(request.Sort) > 1 || (len(request.Sort) == 1 &&
-		(request.Sort[0].Field != "sent_at" || request.Sort[0].Direction != sortDirectionDesc)) {
-		return SearchProvenance{}, fmt.Errorf("%w: only sent_at descending sort is supported", ErrInvalidExploreRequest)
+		(request.Sort[0].Field != "sent_at" || sqlSortDirections[request.Sort[0].Direction] == "")) {
+		return SearchProvenance{}, fmt.Errorf("%w: only sent_at sort, ascending or descending, is supported", ErrInvalidExploreRequest)
 	}
 	return validateResolvedSearch(request.Search)
 }

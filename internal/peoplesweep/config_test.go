@@ -958,6 +958,8 @@ func TestSharedProvider(t *testing.T) {
 		mutate func(*peoplesweep.SharedProvider)
 	}{
 		{"no label", func(s *peoplesweep.SharedProvider) { s.Label = "" }},
+		{"relative file", func(s *peoplesweep.SharedProvider) { s.KeyFile = "relative" }},
+		{"both keys", func(s *peoplesweep.SharedProvider) { s.KeyEnv = "KEY"; s.KeyFile = "/key" }},
 		{"remote endpoint", func(s *peoplesweep.SharedProvider) { s.Endpoint = "https://example.test/v1" }},
 		{"no model", func(s *peoplesweep.SharedProvider) { s.Model = "" }},
 	} {

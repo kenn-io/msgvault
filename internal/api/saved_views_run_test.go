@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -223,11 +224,30 @@ func TestRunSavedViewRelaysSavedViewAndExploreErrors(t *testing.T) {
 
 	srv.savedViewStore = &staleSavedViewStore{view: store.SavedView{
 		ID: 1, Name: "Stale", SchemaVersion: 1, Revision: 1,
-		CanonicalState: json.RawMessage(`{"sort":[{"field":"occurred_at","direction":"asc"}]}`),
+		CanonicalState: json.RawMessage(`{"sort":[{"field":"size","direction":"asc"}]}`),
 	}}
-	ascending, _ := runSavedView(t, srv, 1, `{}`)
-	assertions.Equal(http.StatusBadRequest, ascending.Code, ascending.Body.String())
-	assertions.Contains(ascending.Body.String(), "sort[0] must be occurred_at desc")
+	bySize, _ := runSavedView(t, srv, 1, `{}`)
+	assertions.Equal(http.StatusBadRequest, bySize.Code, bySize.Body.String())
+	assertions.Contains(bySize.Body.String(), "sort[0] must be occurred_at desc or asc")
+}
+
+func TestRunSavedViewKeepsOldestFirstSort(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	srv, st := newSavedViewRunTestServer(t)
+	newestView := createRunTestView(t, st, "Newest", `{}`)
+	oldestView := createRunTestView(t, st, "Oldest", `{"sort":[{"field":"occurred_at","direction":"asc"}]}`)
+
+	response, newest := runSavedView(t, srv, newestView.ID, `{}`)
+	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+	response, oldest := runSavedView(t, srv, oldestView.ID, `{}`)
+	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+	requirements.Greater(len(oldest.Rows), 1)
+	assertions.True(slices.IsSortedFunc(oldest.Rows, func(a, b query.EntryRow) int {
+		return a.OccurredAt.Compare(b.OccurredAt)
+	}), "rows run oldest first")
+	assertions.Equal(newest.Rows[len(newest.Rows)-1].Key, oldest.Rows[0].Key)
 }
 
 func TestRunSavedViewRejectsInvalidStoredDefinitions(t *testing.T) {
@@ -240,6 +260,7 @@ func TestRunSavedViewRejectsInvalidStoredDefinitions(t *testing.T) {
 		"semantic blank query":  `{"query":" \t\n ","search_mode":"semantic"}`,
 		"hybrid empty query":    `{"search_mode":"hybrid"}`,
 		"hybrid blank query":    `{"query":" \t\n ","search_mode":"hybrid"}`,
+		"semantic oldest first": `{"query":"invoice","search_mode":"semantic","sort":[{"field":"occurred_at","direction":"asc"}]}`,
 	}
 	for name, state := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -333,7 +354,7 @@ func TestExploreRequestEnumsMatchTheCatalog(t *testing.T) {
 	assertions.ElementsMatch(explorecatalog.SearchModes(), enumTag(ExploreHTTPRequest{}, "SearchMode"))
 	assertions.ElementsMatch(explorecatalog.Presentations(), enumTag(ExploreHTTPRequest{}, "Presentation"))
 	assertions.Equal([]string{explorecatalog.EntrySortField}, enumTag(ExploreSort{}, "Field"))
-	assertions.Equal([]string{explorecatalog.EntrySortDirection}, enumTag(ExploreSort{}, "Direction"))
+	assertions.ElementsMatch(explorecatalog.EntrySortDirections(), enumTag(ExploreSort{}, "Direction"))
 }
 
 // TestRunSavedViewFilesDeclaresSemanticDeletionScope pins that a semantic

@@ -369,10 +369,7 @@ func FullParticipantIdentifierWherePostgres(alias string) string {
 	return fullParticipantIdentifierWhere(alias, true)
 }
 
-func fullParticipantIdentifierWhere(alias string, postgres bool) string {
-	const observation = "identifier_observation"
-	const source = "identifier_source"
-	const originSource = "identifier_origin_source"
+func fullIdentifierObservationWhere(alias, observation string, postgres bool) string {
 	nullSafeEqual := "IS"
 	if postgres {
 		nullSafeEqual = "IS NOT DISTINCT FROM"
@@ -380,6 +377,15 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
 	classification := observation + `.service_id ` + nullSafeEqual + ` ` + alias + `.service_id
  AND ` + observation + `.scope_kind ` + nullSafeEqual + ` ` + alias + `.scope_kind
  AND ` + observation + `.scope_value ` + nullSafeEqual + ` ` + alias + `.scope_value`
+	return observation + `.participant_id=` + alias + `.participant_id
+ AND ` + observation + `.active_until IS NULL AND ` + observation + `.superseded_at IS NULL
+ AND ` + FullObservationWhere(observation) + `
+ AND ` + classification
+}
+
+// beeperIdentifierOriginSQL returns the observed user ID and the predicate
+// proving that it belongs to this exact account-qualified identifier.
+func beeperIdentifierOriginSQL(alias, observation, source, originSource string, postgres bool) (user, match string) {
 	// Beeper's identifier is its account/user fallback anchor; provider_user_id
 	// may instead be a native provider key. Source merges move observations to the
 	// destination source, while source_ref retains the account that originally
@@ -387,7 +393,7 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
 	// current source, using byte lengths for the length-delimited anchor and
 	// character positions for the textual source ref.
 	prefix := `('beeper:' || ` + originSource + `.identifier || ':')`
-	user := `SUBSTR(` + observation + `.source_ref,LENGTH(` + prefix + `)+1)`
+	user = `SUBSTR(` + observation + `.source_ref,LENGTH(` + prefix + `)+1)`
 	byteLength := func(value string) string {
 		if postgres {
 			return `OCTET_LENGTH(` + value + `)`
@@ -395,11 +401,19 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
 		return `LENGTH(CAST(` + value + ` AS BLOB))`
 	}
 	anchor := `('beeper:' || CAST(` + byteLength(originSource+`.identifier`) + ` AS TEXT) || ':' || ` + originSource + `.identifier || ':' || CAST(` + byteLength(user) + ` AS TEXT) || ':' || ` + user + `)`
-	beeper := alias + `.identifier_type='beeper' AND EXISTS(SELECT 1 FROM sources ` + originSource + `
-	 WHERE ` + originSource + `.source_type='beeper'
-		 AND ` + source + `.source_type='beeper'
+	match = originSource + `.source_type='beeper'
+	 AND ` + source + `.source_type='beeper'
 	 AND SUBSTR(` + observation + `.source_ref,1,LENGTH(` + prefix + `))=` + prefix + `
-	 AND LENGTH(` + user + `)>0 AND ` + alias + `.identifier_value=` + anchor + `)`
+	 AND LENGTH(` + user + `)>0 AND ` + alias + `.identifier_value=` + anchor
+	return user, match
+}
+
+func fullParticipantIdentifierWhere(alias string, postgres bool) string {
+	const observation = "identifier_observation"
+	const source = "identifier_source"
+	const originSource = "identifier_origin_source"
+	_, match := beeperIdentifierOriginSQL(alias, observation, source, originSource, postgres)
+	beeper := alias + `.identifier_type='beeper' AND EXISTS(SELECT 1 FROM sources ` + originSource + ` WHERE ` + match + `)`
 	// A Slack export or Discord data package records the service's own IDs
 	// under its own source type.
 	provider := alias + `.identifier_type<>'beeper' AND ` + observation + `.provider_user_id=` + alias + `.identifier_value
@@ -410,10 +424,7 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
 	return `(NOT ` + participantChatProvenanceWhere(alias+".participant_id") + ` OR (` + alias + `.identifier_type IN ('email','phone') AND ` + fullParticipantChatValueSupportWhere(alias+".participant_id", alias+".identifier_type", alias+".identifier_value") + `) OR (` + alias + `.identifier_type NOT IN ('email','phone') AND (` + nativeParticipantIdentifierHistoryWhere(alias) + ` OR EXISTS(
  SELECT 1 FROM participant_contact_observations ` + observation + `
  LEFT JOIN sources ` + source + ` ON ` + source + `.id=` + observation + `.source_id
- WHERE ` + observation + `.participant_id=` + alias + `.participant_id
- AND ` + observation + `.active_until IS NULL AND ` + observation + `.superseded_at IS NULL
- AND ` + FullObservationWhere(observation) + `
- AND ` + classification + ` AND ((` + beeper + `) OR (` + provider + `))))))`
+ WHERE ` + fullIdentifierObservationWhere(alias, observation, postgres) + ` AND ((` + beeper + `) OR (` + provider + `))))))`
 }
 
 // Native import evidence is tied to one exact stored identifier and a message

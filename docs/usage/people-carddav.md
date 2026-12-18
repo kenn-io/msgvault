@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-15"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -318,6 +318,19 @@ binds subscribed contacts to matching archived participants. Email matches ignor
 case. Phone matches require `+`, `00`, or a numeric `tel:` phone context before
 using the archive's phone normalization. Names never establish
 a match. Phone extensions and service-scoped handles are excluded.
+
+If a Beeper participant has no explicit phone number, CardDAV can use the
+exact number in an iMessage bridge ID such as
+`@_alex_imessagecloud_+12025550100:beeper.com`. The archive must tie the ID
+to its original Beeper account and a current iMessage observation from a
+Full conversation. Once a card has a profile, even on its first sync,
+the embedded number can bind the participant to that profile. It cannot
+select an existing profile for a new card.
+
+Changing a conversation to Cold leaves existing memberships in place until
+CardDAV checks them again. The next sync or `msgvault carddav bind-participants`
+removes automatic memberships that have lost their last supporting match.
+Manually confirmed memberships stay in place.
 
 Each match includes that participant's existing identity links. A saved person
 can cover several identity clusters; CardDAV does not create new links between

@@ -793,3 +793,58 @@ func TestImportHasAttachmentsFollowsSourceFlagWithoutRows(t *testing.T) {
 		})
 	}
 }
+
+func TestImportTapbackAttachments(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		configure func(importFixtureParts)
+		want      attachmentpolicy.DownloadState
+	}{
+		{"copy", nil, attachmentpolicy.StateStored},
+		{"metadata only", func(f importFixtureParts) { f.c.attachmentsDir = "" }, attachmentpolicy.StatePending},
+		{"roster limit", func(f importFixtureParts) { f.c.mediaPolicy.MaxParticipants = 2 }, attachmentpolicy.StateSkipped},
+		{"copy failure", func(f importFixtureParts) {
+			f.c.attachmentsDir = filepath.Join(f.root, "Attachments", "voice.caf")
+		}, attachmentpolicy.StateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newImportFixture(t, attachmentpolicy.Policy{})
+			_, err := f.db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+				ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+				UPDATE message SET guid = 'target' WHERE ROWID = 1`)
+			require.NoError(t, err)
+			first, err := f.c.Import(t.Context(), f.st, f.source)
+			require.NoError(t, err)
+			id, original := importedAttachment(t, f.st, f.source, "1")
+			_, err = f.db.ExecContext(t.Context(), `INSERT INTO handle VALUES ('other@example.test');
+				INSERT INTO chat_handle_join VALUES (1,2);
+				INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('reaction',700000002,'p:0/target',2007);
+				INSERT INTO chat_message_join VALUES (1,3);
+				INSERT INTO attachment VALUES ('sticker','~/Library/Messages/Attachments/voice.caf','sticker.caf','audio/x-caf','',13,1);
+				INSERT INTO message_attachment_join VALUES (3,2)`)
+			require.NoError(t, err)
+			if tc.configure != nil {
+				tc.configure(f)
+			}
+			f.c.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+			summary, err := f.c.Import(t.Context(), f.st, f.source)
+			if tc.want == attachmentpolicy.StateFailed {
+				require.ErrorIs(t, err, ErrAttachmentImport)
+				assert.Equal(t, 1, summary.AttachmentFailures)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Zero(t, summary.MessagesImported)
+			refs, err := f.st.MessageIMessageAttachmentsContext(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, original, refs["imessage:1"])
+			require.Contains(t, refs, "imessage:2")
+			sticker := refs["imessage:2"]
+			assert.Equal(t, store.AttachmentRoleSticker, sticker.Role)
+			assert.Equal(t, tc.want, sticker.State)
+			if tc.want == attachmentpolicy.StateStored {
+				assert.Equal(t, original.ContentHash, sticker.ContentHash)
+			}
+		})
+	}
+}

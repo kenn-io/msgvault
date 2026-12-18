@@ -30,7 +30,8 @@ Inline replies, uncertain wrapped headers, and complete URLs are preserved.
 Only ">" quoting and English "On ... wrote:" headers are recognized; Outlook
 "Original Message" blocks and other languages stay as written.
 Text and JSON use the same --strip-quoted policy.
-Use --strip-quoted=false to print the archived body text unchanged.
+Use --strip-quoted=false to keep quoted text and signatures.
+Text output shows [attachment] at inline iMessage attachment markers; JSON keeps the markers.
 The default page contains at most 100 messages; --limit accepts 1–500.
 Use --offset to read another page. JSON includes conversation_id, total, offset,
 has_more, and messages. An exhausted offset returns an empty page.

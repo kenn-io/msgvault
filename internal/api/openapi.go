@@ -503,6 +503,7 @@ import (
 // 5.108.0 adds imported transactional records and related message links.
 // 5.111.0 adds run IDs and cancellation for CLI runs and reports interrupted mail imports.
 // 5.112.0 adds the built-in visual search provider to settings.
+// 5.113.0 lets entry exploration and Saved Views sort oldest first (occurred_at asc).
 // 5.114.0 includes the saved supplier label in people provider settings.
 const APISchemaVersion = "5.114.0"
 
@@ -972,7 +973,7 @@ func hardenSavedViewSchemas(doc *huma.OpenAPI) {
 	}
 	if sort := schemas["SavedViewSort"]; sort != nil {
 		sort.Properties["field"].Enum = enumValues([]string{explorecatalog.EntrySortField})
-		sort.Properties["direction"].Enum = enumValues([]string{explorecatalog.EntrySortDirection})
+		sort.Properties["direction"].Enum = enumValues(explorecatalog.EntrySortDirections())
 	}
 	if state := schemas["SavedViewStateEnvelope"]; state != nil {
 		for _, name := range []string{"filters", "grouping", "sort", "columns"} {
@@ -1697,7 +1698,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		},
 		"ExploreSelection": {"mode": {"ExploreSelectionModeExplicit", "ExploreSelectionModeAllMatching"}},
 		"ExploreSort": {
-			"direction": {"ExploreSortDirectionDesc"},
+			"direction": {"ExploreSortDirectionDesc", "ExploreSortDirectionAsc"},
 			"field":     {"ExploreSortFieldOccurredAt"},
 		},
 	} {

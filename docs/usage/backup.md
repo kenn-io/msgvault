@@ -80,6 +80,8 @@ Checks repository integrity and exits non-zero if it finds any problem, printing
 - `--quick` runs structural checks only (every referenced blob resolves, indexes decode, and packs exist) without reading blob contents.
 - `--all` verifies every snapshot, reading shared content once and reusing the verdict.
 
+In redirected plain output, a quiet stage emits a heartbeat about every 30 seconds with its elapsed time and last reported counts. The counts may remain unchanged while verification checks shared pages; a heartbeat does not establish forward progress or completion. Use the command summary and exit status for the result.
+
 Verification takes a shared lock, so multiple verifies can run at the same time, though never during a `create`.
 
 For repositories on spinning disks or NAS shares, pass `--jobs 1` to read packs strictly one at a time instead of using the default one-reader-per-CPU parallelism. `create` accepts the same flag for its attachment reads and changed-page packing.
@@ -98,7 +100,7 @@ Restore verifies its own work. It checks every database page against the snapsho
 - Restore refuses to write into the live archive home of a *running* daemon. Stop the daemon first or restore elsewhere.
 - When you restore an old backup onto a newer msgvault, opening the restored database for the first time runs normal schema migration, the same path as any upgrade.
 - `--jobs 1` serializes pack reads for repositories on spinning disks or NAS shares.
-- `--integrity-check` adds SQLite's full `PRAGMA integrity_check` after materialization. It reads the entire restored database single-threaded and can take much longer than the default hash and manifest-statistics verification on large archives; the `SQLite check` progress line keeps counting elapsed time while it runs.
+- `--integrity-check` adds SQLite's full `PRAGMA integrity_check` after materialization. It reads the entire restored database single-threaded and can take much longer than the default hash and manifest-statistics verification on large archives; the `SQLite check` stage shows elapsed time and remains indeterminate until it finishes. Redirected output includes periodic heartbeats while it is quiet.
 
 Restore takes a shared repository lock, so it can run alongside verifies, but never during a `create`.
 

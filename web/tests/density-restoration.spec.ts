@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { setTemporaryDensity } from './kit-ui';
+import { messagesScroller } from './messages-grid';
 
 const total = 300;
 
@@ -23,7 +24,7 @@ test('Everything preserves a deep focused row across density changes', async ({ 
   } }));
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
   const grid = page.getByRole('grid', { name: 'Messages results' });
-  await grid.evaluate((element) => {
+  await messagesScroller(grid).evaluate((element) => {
     element.scrollTop = 249 * 36;
     element.dispatchEvent(new Event('scroll'));
   });
@@ -33,7 +34,7 @@ test('Everything preserves a deep focused row across density changes', async ({ 
   await setTemporaryDensity(page, 'Comfortable');
 
   await expect(grid).toHaveAttribute('aria-activedescendant', /message-3a-250/);
-  await expect(grid.getByText('Synthetic subject 250').locator('xpath=ancestor::*[@role="row"]')).toHaveCSS('height', '46px');
+  await expect(grid.getByRole('row', { name: /Synthetic subject 250\b/ })).toHaveCSS('height', '46px');
 });
 
 test('Group preserves a deep focused row across density changes', async ({ page }) => {
@@ -217,9 +218,10 @@ for (const workspace of ['everything', 'files', 'groups'] as const) {
       await page.setViewportSize({ width: 1280, height: 720 });
       await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(state))}`);
       const grid = page.getByRole('grid', { name: workspace === 'everything' ? 'Messages results' : workspace === 'files' ? 'Files results' : 'Messages grouped by source' });
+      const scroller = workspace === 'everything' ? messagesScroller(grid) : grid;
       let row = grid.locator('[aria-rowindex="251"]');
       await expect(grid.locator('[aria-rowindex]').first()).toHaveCSS('height', '36px');
-      await grid.evaluate(el => { el.scrollTop = 249 * 36; el.dispatchEvent(new Event('scroll')); });
+      await scroller.evaluate(el => { el.scrollTop = 249 * 36; el.dispatchEvent(new Event('scroll')); });
       await expect(row).toBeInViewport();
       if (focused) {
         if (workspace === 'files') await row.dispatchEvent('pointerdown');
@@ -240,9 +242,9 @@ for (const workspace of ['everything', 'files', 'groups'] as const) {
       const header = workspace === 'everything' ? 'Subject / title' : workspace === 'groups' ? 'Items' : 'People';
       await expect(grid.getByRole('columnheader', { name: header, exact: true })).not.toHaveClass(/\bkit-sr-only\b/);
       if (focused && workspace !== 'files') {
-        const rebased = await grid.evaluate(el => el.scrollTop);
+        const rebased = await scroller.evaluate(el => el.scrollTop);
         await page.reload();
-        await expect.poll(() => grid.evaluate(el => el.scrollTop)).toBe(rebased);
+        await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBe(rebased);
         await expect(row).toBeInViewport();
       }
     }
@@ -257,7 +259,7 @@ for (const workspace of ['everything', 'files'] as const) {
     const grid = page.getByRole('grid', { name: workspace === 'everything' ? 'Messages results' : 'Files results' });
     const height = workspace === 'everything' ? 72 : 58;
     await expect(grid.locator('[aria-rowindex]').first()).toHaveCSS('height', `${height}px`);
-    await grid.evaluate((el, height) => {
+    await (workspace === 'everything' ? messagesScroller(grid) : grid).evaluate((el, height) => {
       el.scrollTop = 249 * height - (el.clientHeight - height - 30);
       el.dispatchEvent(new Event('scroll'));
     }, height);

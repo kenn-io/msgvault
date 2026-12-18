@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-13"
+last_edited: "2026-12-16"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -146,7 +146,10 @@ One toolbar sits above the results:
   newest first in your time zone, with bars showing each group's share of all
   items. You can add more levels to group within groups.
 - **Show as.** Switch between Table, Timeline, and Files.
-- **Sort.** Shows the fixed newest-first Messages order.
+- **Sort.** Choose Newest first or Oldest first. Clicking the **Time** column
+  header or pressing `r` flips between them. The order is part of the link.
+  Search by meaning ranks results by relevance, so Sort shows Most relevant
+  until you clear that search.
 - **Result count.** The count at the end reports items, or groups when the view
   is grouped.
 
@@ -503,6 +506,14 @@ filled, it moves into **More fields**. After you fill in a birthday, open
 **Date** in **More fields** to edit dates. Removing a value asks for
 confirmation and keeps the row visible until the save succeeds.
 
+When you add or edit a postal address, msgvault checks that profile locally
+and shows a possible match and its source. It recognizes Ave, St, Rd, Blvd,
+Dr, Ln and Ct, so `12 Maple Ave, Apt 4` can match `12 Maple Avenue, Unit 4`.
+A missing or different unit, ambiguous country, conflicting text or other
+differences such as `CA` versus `California` can prevent a match. The hint
+never merges addresses or blocks saving. It doesn't confirm that mail can
+reach the address or that the person lives there.
+
 **More actions** in the person header holds **Rename…**, **Keep this profile
 updated**, **Publish to address book…**, **History**, and **Delete…**. **Keep
 this profile updated** is a switch inside the menu; the line beneath it shows
@@ -811,7 +822,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 
 | Key | Action |
 |---|---|
-| `j` / `k`, `↓` / `↑` | Move to the next or previous row |
+| `j` / `k`, `↓` / `↑` | Move to the next or previous row; in Messages, `↑` from the first row moves to the column headers, where `←` / `→` pick a column, `Enter` sorts by **Time**, and `↓` returns to the rows |
 | `H` / `L` | Open the previous or next item in the reader |
 | `Home` / `End` | Move to the first or last row |
 | `PgUp` / `PgDn` | Move up or down one page |
@@ -826,7 +837,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `f` | Open Filters |
 | `g` | Open Group by |
 | `s` | Open Sort |
-| `r` | Show sort order; in Files, point to the Sort menu |
+| `r` | In Messages, flip between newest and oldest first; in Files, point to the Sort menu |
 | `?` | Open the searchable Keyboard shortcuts dialog |
 | `Ctrl K`, `⌘ K` on Mac | Open the command palette |
 

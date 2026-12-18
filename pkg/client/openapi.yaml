@@ -6102,11 +6102,14 @@ components:
       additionalProperties: false
       properties:
         direction:
+          description: Semantic and hybrid search rank by relevance and accept only desc
           enum:
             - desc
+            - asc
           type: string
           x-enum-names:
             - ExploreSortDirectionDesc
+            - ExploreSortDirectionAsc
         field:
           enum:
             - occurred_at
@@ -16630,6 +16633,7 @@ components:
         direction:
           enum:
             - desc
+            - asc
           type: string
         field:
           enum:

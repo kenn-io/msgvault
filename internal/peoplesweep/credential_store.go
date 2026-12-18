@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
@@ -389,6 +390,16 @@ func (r *credentialResolver) Resolve(profileName string, profile ProviderProfile
 		value, ok := r.lookup(profile.CredentialRef)
 		if !ok || value == "" {
 			return Credential{}, fmt.Errorf("people provider credential environment variable %s is not set", profile.CredentialRef)
+		}
+		return NewCredential(profile.Auth, value), nil
+	case CredentialFile:
+		value, err := providercredentials.ResolveSecret("", profile.CredentialRef, "")
+		if err != nil {
+			return Credential{}, err
+		}
+		value = strings.TrimSpace(value)
+		if value == "" || strings.ContainsAny(value, "\r\n") {
+			return Credential{}, errors.New("invalid people provider credential file")
 		}
 		return NewCredential(profile.Auth, value), nil
 	case CredentialNone:

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
@@ -21,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -208,7 +210,7 @@ func runBackupVerify(cmd *cobra.Command, args []string) error {
 	// only admits "backup create"), so cmd.OutOrStdout() here is always the
 	// real end-user process's own stdout: auto-detection is safe without a
 	// --progress flag to route it through a subprocess boundary.
-	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), progressModeAuto)
+	renderer := newBackupVerifyProgressRenderer(cmd.OutOrStdout())
 	// An error mid-stage leaves the in-place TTY line open; close it so the
 	// error prints on its own row.
 	defer renderer.finish()
@@ -457,8 +459,12 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 		return nil, err
 	}
 
+	var configuredRoot *os.Root
 	success := false
 	defer func() {
+		if configuredRoot != nil {
+			_ = configuredRoot.Close()
+		}
 		if !success {
 			lease.targetRoot = nil // No restore was published by this lease.
 			_ = lease.Release()
@@ -469,14 +475,13 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 		if err := os.MkdirAll(c.dataDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create configured data directory for restore exclusion: %w", err)
 		}
-		lockRoot, err := os.OpenRoot(c.dataDir)
+		configuredRoot, err = os.OpenRoot(c.dataDir)
 		if err != nil {
 			return nil, fmt.Errorf("pin configured data directory for restore exclusion: %w", err)
 		}
-		lease.daemonOwner, lease.writeOwner, err = acquireRestoreExclusionLocks(lockRoot, c.dataDir)
-		closeErr := lockRoot.Close()
-		if err != nil || closeErr != nil {
-			return nil, errors.Join(err, closeErr)
+		lease.daemonOwner, lease.writeOwner, err = acquireRestoreExclusionLocks(configuredRoot, c.dataDir)
+		if err != nil {
+			return nil, err
 		}
 	}
 	lockDir := c.target
@@ -489,6 +494,21 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 	}
 	if err := c.validateRestoreTargetContents(root, true); err != nil {
 		return nil, err
+	}
+	// An external database directory can also be its own archive. Invalidate
+	// both caches only after we hold both homes' exclusion locks.
+	if targetKind != pinnedRestoreTargetDatabaseDir || c.overwrite {
+		if err := lease.invalidateRestoreCache(ctx, root); err != nil {
+			return nil, err
+		}
+	}
+	if configuredRoot != nil {
+		err := lease.invalidateRestoreCache(ctx, configuredRoot)
+		closeErr := configuredRoot.Close()
+		configuredRoot = nil
+		if err != nil || closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
 	}
 	success = true
 	return lease, nil
@@ -538,6 +558,70 @@ func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemon
 		}
 	}
 	return daemonLock, writeLock, nil
+}
+
+// Invalidate before Kit can publish the database. A failed restore may leave
+// the old database with an invalidated cache, which can safely be rebuilt.
+func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, root *os.Root) error {
+	const cache = "analytics"
+	// A first build stages beside analytics and creates it only at publication.
+	// Leave fresh targets empty only when there's no builder to wait for either.
+	if _, err := root.Lstat(cache); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(cacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+
+	pinnedInfo, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	pathInfo, err := os.Stat(root.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(pinnedInfo, pathInfo) {
+		return errors.New("restore cache directory changed")
+	}
+
+	// Lock files are siblings of analytics. Create them through the pinned
+	// root and verify the path-based flock acquired the same inodes.
+	for _, name := range []string{cacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return fmt.Errorf("open pinned cache lock: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+	}
+	analyticsDir := filepath.Join(root.Name(), cache)
+	builder, err := acquireCacheBuildLock(ctx, analyticsDir)
+	if err != nil {
+		return err
+	}
+	l.cacheBuilders = append(l.cacheBuilders, builder)
+	return invalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
+		for _, lock := range []*flock.Flock{builder, publication} {
+			name := filepath.Base(lock.Path())
+			pinned, err := root.Stat(name)
+			if err != nil {
+				return err
+			}
+			held, err := lock.Stat()
+			if err != nil {
+				return fmt.Errorf("inspect held restore cache lock %s: %w", name, err)
+			}
+			if !os.SameFile(pinned, held) {
+				return fmt.Errorf("restore cache lock %s changed", name)
+			}
+		}
+		err := root.Remove(query.CacheStatePath(cache))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	})
 }
 
 func (c *daemonRestoreTargetCoordinator) newRestoreTargetLease(
@@ -663,6 +747,7 @@ type daemonRestoreTargetLease struct {
 	databaseExisted      bool
 	resetTargetVector    bool
 	configuredVectorPath string
+	cacheBuilders        []*flock.Flock
 }
 
 func (l *daemonRestoreTargetLease) Release() error {
@@ -680,6 +765,10 @@ func (l *daemonRestoreTargetLease) Release() error {
 	l.daemonOwner = nil
 	l.targetRoot = nil
 	cleanupErr := l.removePublishedVectorBackends(targetRoot)
+	for _, builder := range l.cacheBuilders {
+		cleanupErr = errors.Join(cleanupErr, builder.Unlock())
+	}
+	l.cacheBuilders = nil
 	return errors.Join(cleanupErr, targetWriteOwner.Close(), targetDaemonOwner.Close(),
 		writeOwner.Close(), daemonOwner.Close())
 }

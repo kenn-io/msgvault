@@ -6090,7 +6090,7 @@ processing. Voyage also requires a probed capability manifest. See
 
 | Subcommand | Purpose |
 |---|---|
-| `probe --seeds <dir> --out <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
+| `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
 | `build --yes` | Record consent for the configured generation and build the visual index. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
@@ -6725,6 +6725,10 @@ non-English headers, unquoted inline and bottom-posted replies, complete URLs,
 uncertain wrapped headers, and ordinary prose intact. In JSON output, cleaning
 updates `body_text` while keeping the original `body_html`.
 
+On newer `main` builds, text output (including `--body-only`) shows
+`[attachment]` in place of each inline U+FFFC marker in iMessages with
+attachments. JSON output keeps the original markers.
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
@@ -6763,7 +6767,9 @@ internal message ID from `search` output. An offset past the end of the thread
 returns an empty page. JSON output includes `conversation_id`, `total`,
 `offset`, `has_more`, and `messages` with cleaned `body_text`. Text and JSON
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
-archived body text unchanged.
+quoted text and signatures. On newer `main` builds, text output replaces
+each inline iMessage attachment marker with `[attachment]`, just as in
+`show-message`. JSON keeps the original markers.
 
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if

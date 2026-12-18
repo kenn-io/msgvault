@@ -189,6 +189,9 @@ func cloneCommandDefinition(source *cobra.Command, name string) *cobra.Command {
 			}
 		})
 	}
+	// Normalize functions carry flag aliases such as --out for --output.
+	target.Flags().SetNormalizeFunc(source.Flags().GetNormalizeFunc())
+	target.PersistentFlags().SetNormalizeFunc(source.PersistentFlags().GetNormalizeFunc())
 	copyFlags(source.LocalNonPersistentFlags(), target.Flags())
 	copyFlags(source.PersistentFlags(), target.PersistentFlags())
 	for _, child := range source.Commands() {

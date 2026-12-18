@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -39,6 +40,7 @@ const (
 
 	CredentialStored CredentialSource = "stored"
 	CredentialEnv    CredentialSource = "env"
+	CredentialFile   CredentialSource = "file"
 	CredentialNone   CredentialSource = "none"
 
 	CodexExecutionBoundaryV1     = "codex-app-server-packet-only-v1"
@@ -126,10 +128,11 @@ type SharedProvider struct {
 	Endpoint string `toml:"endpoint"`
 	Model    string `toml:"model"`
 	KeyEnv   string `toml:"key_env"`
+	KeyFile  string `toml:"key_file"`
 }
 
 func (s *SharedProvider) Available() bool {
-	if s == nil || strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" {
+	if s == nil || (s.KeyEnv != "" && s.KeyFile != "") || (s.KeyFile != "" && !filepath.IsAbs(s.KeyFile)) || strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" {
 		return false
 	}
 	_, loopback, err := validateEndpoint(s.Endpoint)
@@ -142,6 +145,11 @@ func (s *SharedProvider) ProviderConfig() ProviderConfig {
 		provider.Auth = AuthBearer
 		provider.Credential = CredentialEnv
 		provider.CredentialEnv = s.KeyEnv
+	}
+	if s.KeyFile != "" {
+		provider.Auth = AuthBearer
+		provider.Credential = CredentialFile
+		provider.CredentialFile = s.KeyFile
 	}
 	return provider
 }
@@ -194,6 +202,7 @@ type ProviderConfig struct {
 	Model               string           `toml:"model"`
 	Auth                AuthScheme       `toml:"auth"`
 	Credential          CredentialSource `toml:"credential"`
+	CredentialFile      string           `toml:"credential_file,omitempty"`
 	CredentialEnv       string           `toml:"credential_env,omitempty"`
 	OutputMode          OutputMode       `toml:"output_mode"`
 	TokenLimitParameter string           `toml:"token_limit_parameter,omitempty"`
@@ -373,8 +382,8 @@ func validateProviderPreset(provider ProviderConfig) error {
 	}
 	if provider.PresetID == "shared" {
 		_, loopback, err := validateEndpoint(provider.Endpoint)
-		if err != nil || !loopback || (provider.Auth != AuthNone || provider.Credential != CredentialNone) && (provider.Auth != AuthBearer || provider.Credential != CredentialEnv) {
-			return errors.New("shared people provider must be loopback with no auth or an environment bearer credential")
+		if err != nil || !loopback || (provider.Auth != AuthNone || provider.Credential != CredentialNone) && (provider.Auth != AuthBearer || (provider.Credential != CredentialEnv && provider.Credential != CredentialFile)) {
+			return errors.New("shared people provider must be loopback with no auth or a bearer credential")
 		}
 		return nil
 	}
@@ -588,8 +597,15 @@ func (c Config) validateHTTPProvider(provider ProviderConfig, capability Protoco
 	if err := capability.validateHTTP(provider); err != nil {
 		return err
 	}
-	if !slices.Contains([]CredentialSource{CredentialStored, CredentialEnv, CredentialNone}, provider.Credential) {
+	if !slices.Contains([]CredentialSource{CredentialStored, CredentialEnv, CredentialFile, CredentialNone}, provider.Credential) {
 		return fmt.Errorf("invalid [people.sweep.provider] credential %q", provider.Credential)
+	}
+	if provider.Credential == CredentialFile {
+		if provider.PresetID != "shared" || !filepath.IsAbs(provider.CredentialFile) {
+			return errors.New("invalid shared credential file")
+		}
+	} else if provider.CredentialFile != "" {
+		return errors.New("credential_file requires credential=file")
 	}
 	if provider.Credential == CredentialEnv {
 		if !environmentNamePattern.MatchString(provider.CredentialEnv) {
@@ -663,6 +679,8 @@ func (c Config) Profile() (ProviderProfile, error) {
 	switch provider.Credential {
 	case CredentialEnv:
 		credentialRef = provider.CredentialEnv
+	case CredentialFile:
+		credentialRef = provider.CredentialFile
 	case CredentialStored:
 		credentialRef = name
 	case CredentialNone:
@@ -727,7 +745,7 @@ func CanonicalStoredProviderProfile(p ProviderProfile) (ProviderProfile, error) 
 		return ProviderProfile{}, err
 	}
 	switch p.Credential {
-	case CredentialEnv:
+	case CredentialEnv, CredentialFile:
 	case CredentialStored:
 		if err := ValidateProviderProfileName(p.CredentialRef); err != nil {
 			return ProviderProfile{}, err
@@ -780,6 +798,8 @@ func CanonicalProviderProfile(p ProviderProfile) (ProviderProfile, error) {
 	switch p.Credential {
 	case CredentialEnv:
 		provider.CredentialEnv = p.CredentialRef
+	case CredentialFile:
+		provider.CredentialFile = p.CredentialRef
 	case CredentialStored:
 		name = p.CredentialRef
 	case CredentialNone:
@@ -807,6 +827,8 @@ func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 	}
 	if p.Credential == CredentialEnv {
 		provider.CredentialEnv = p.CredentialRef
+	} else if p.Credential == CredentialFile {
+		provider.CredentialFile = p.CredentialRef
 	}
 	return provider
 }
