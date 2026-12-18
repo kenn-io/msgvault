@@ -702,6 +702,10 @@ func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusServiceUnavailable, "codex_unavailable", "Codex inference is unavailable until an inference build is approved")
 		return
 	}
+	if profile.Credential == peoplesweep.CredentialEnv && os.Getenv(profile.CredentialRef) == "" {
+		writeError(w, http.StatusBadRequest, "credential_not_found", "People provider credential environment variable is not set")
+		return
+	}
 	st, ok := s.store.(peopleInferenceCheckStore)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "people_inference_unavailable", "People inference store is unavailable")

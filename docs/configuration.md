@@ -300,7 +300,7 @@ CI requirements.
 
 ### Shared provider
 
-Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, and `model`. The endpoint must be loopback and keyless, and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. When its upstream changes, the supplier offers a new model or endpoint so the person can add a new profile.
+Another local application can offer a provider through `[people.sweep.shared]` with `label`, `endpoint`, `model`, and optional `key_env`, the name of an environment variable containing a bearer token. The endpoint must be loopback and support OpenAI chat completions with a strict JSON schema and `max_completion_tokens`. On every upstream provider change, the supplier must use a new endpoint, model, or key variable name that has never been used before, and revoke the old token, so the person can consent to a new profile.
 
 ### `[people.sweep]`
 

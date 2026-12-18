@@ -125,6 +125,7 @@ type SharedProvider struct {
 	Label    string `toml:"label"`
 	Endpoint string `toml:"endpoint"`
 	Model    string `toml:"model"`
+	KeyEnv   string `toml:"key_env"`
 }
 
 func (s *SharedProvider) Available() bool {
@@ -136,7 +137,13 @@ func (s *SharedProvider) Available() bool {
 }
 
 func (s *SharedProvider) ProviderConfig() ProviderConfig {
-	return ProviderConfig{PresetID: "shared", SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
+	provider := ProviderConfig{PresetID: "shared", SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
+	if s.KeyEnv != "" {
+		provider.Auth = AuthBearer
+		provider.Credential = CredentialEnv
+		provider.CredentialEnv = s.KeyEnv
+	}
+	return provider
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the
@@ -366,8 +373,8 @@ func validateProviderPreset(provider ProviderConfig) error {
 	}
 	if provider.PresetID == "shared" {
 		_, loopback, err := validateEndpoint(provider.Endpoint)
-		if err != nil || !loopback || provider.Auth != AuthNone || provider.Credential != CredentialNone {
-			return errors.New("shared people provider must be keyless and loopback")
+		if err != nil || !loopback || !((provider.Auth == AuthNone && provider.Credential == CredentialNone) || (provider.Auth == AuthBearer && provider.Credential == CredentialEnv)) {
+			return errors.New("shared people provider must be loopback with no auth or an environment bearer credential")
 		}
 		return nil
 	}

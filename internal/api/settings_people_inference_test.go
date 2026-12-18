@@ -713,3 +713,35 @@ func TestPeopleInferenceSharedProvider(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
 }
+
+func TestPeopleInferenceSharedProviderEnvironmentCredential(t *testing.T) {
+	t.Setenv("MSGVAULT_SHARED_TEST_KEY", "synthetic-token")
+	var calls atomic.Int32
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "Bearer synthetic-token", r.Header.Get("Authorization"))
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(providerServer.Close)
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\nkey_env = 'MSGVAULT_SHARED_TEST_KEY'\n"
+	srv, _ := newSettingsTestServer(t, initial)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	var checked PeopleInferenceCheckResponse
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	assert.True(t, checked.OK)
+	assert.EqualValues(t, 1, calls.Load())
+
+	t.Setenv("MSGVAULT_SHARED_TEST_KEY", "")
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.NotContains(t, check.Body.String(), "withdrawn")
+	assert.Contains(t, strings.ToLower(check.Body.String()), "credential")
+	assert.EqualValues(t, 1, calls.Load())
+}
