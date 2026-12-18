@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,21 +113,6 @@ func TestConversationPolicyRoomParticipantsStartFromTargetRooms(t *testing.T) {
 	observation(outsiderObserved, other)
 	observation(outsiderObserved)
 
-	// With statistics for only a handful of messages, SQLite reads messages in
-	// sender order instead of by room, which costs nothing at that size. These
-	// rooms give ANALYZE an archive in which one room is a small part of each
-	// table.
-	for i := range 40 {
-		name := fmt.Sprintf("bulk-%02d", i)
-		bulk := room(name)
-		peer := participant(name)
-		member(bulk, peer)
-		for range 20 {
-			message(bulk, peer, outsiderRecipient)
-		}
-		observation(peer, bulk)
-	}
-
 	var lastRoom int64
 	requirements.NoError(tx.QueryRowContext(ctx, `SELECT MAX(id) FROM conversations`).Scan(&lastRoom))
 	requirements.NoError(tx.Commit())
@@ -176,31 +162,52 @@ func TestConversationPolicyRoomParticipantsStartFromTargetRooms(t *testing.T) {
 	if st.IsPostgreSQL() {
 		return
 	}
-	for _, analyzed := range []bool{false, true} {
-		if analyzed {
-			_, err = st.db.ExecContext(ctx, `ANALYZE`)
-			requirements.NoError(err)
+	// One connection keeps the statistics each state loads visible to EXPLAIN.
+	conn, err := st.db.Conn(ctx)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = conn.Close() })
+	states := []struct {
+		name  string
+		setup string
+	}{
+		{"without statistics", ""},
+		// Statistics for a handful of messages make SQLite read messages in
+		// sender order instead of by room, which costs nothing at that size.
+		// Multiplying every row count describes an archive in which one room
+		// is a small part of each table, without inserting that archive.
+		{"archive statistics", `ANALYZE;
+			UPDATE sqlite_stat1
+			SET stat = (CAST(stat AS INTEGER) * 1000000) ||
+				CASE WHEN instr(stat, ' ') > 0 THEN substr(stat, instr(stat, ' ')) ELSE '' END
+			WHERE tbl IN ('conversations', 'conversation_participants', 'messages', 'message_recipients',
+				'participant_contact_observations', 'participant_contact_observation_conversations');
+			ANALYZE sqlite_schema`},
+	}
+	for _, state := range states {
+		if state.setup != "" {
+			_, err := conn.ExecContext(ctx, state.setup)
+			requirements.NoError(err, state.name)
 		}
 		for _, rooms := range [][]int64{{first}, {first, second, empty}} {
-			t.Run(fmt.Sprintf("plan analyzed=%t rooms=%d", analyzed, len(rooms)), func(t *testing.T) {
+			t.Run(fmt.Sprintf("plan %s rooms=%d", state.name, len(rooms)), func(t *testing.T) {
 				placeholders := strings.TrimSuffix(strings.Repeat("?,", len(rooms)), ",")
 				args := make([]any, len(rooms))
 				for i, roomID := range rooms {
 					args[i] = roomID
 				}
-				checkSQLiteConversationPolicyRoomParticipantsPlan(t, st,
+				checkSQLiteConversationPolicyRoomParticipantsPlan(t, conn,
 					fmt.Sprintf(conversationPolicyRoomParticipantsSQL, placeholders), args)
 			})
 		}
 	}
 }
 
-func checkSQLiteConversationPolicyRoomParticipantsPlan(t *testing.T, st *Store, query string, args []any) {
+func checkSQLiteConversationPolicyRoomParticipantsPlan(t *testing.T, conn *sql.Conn, query string, args []any) {
 	t.Helper()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
+	rows, err := conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 	requirements.NoError(err)
 	defer func() { _ = rows.Close() }()
 
