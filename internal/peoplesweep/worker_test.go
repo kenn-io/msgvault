@@ -1296,3 +1296,9 @@ func TestPersonSweepWorkerNoChangedSeedAdvancesCursorWithoutProvider(t *testing.
 	checks.Equal(int64(1), request.CursorAdvances[0].NextSequence)
 	checks.Equal(request.CursorAdvances, result.CursorAdvances)
 }
+
+func TestSharedOfferUnavailableIsPolicyFailure(t *testing.T) {
+	class, retry := classifyPersonSweepFailure(ErrSharedOfferUnavailable)
+	assert.Equal(t, FailurePolicy, class)
+	assert.Zero(t, retry)
+}

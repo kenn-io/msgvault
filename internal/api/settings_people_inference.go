@@ -720,7 +720,7 @@ func (s *Server) handleCheckPeopleInferenceProvider(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusServiceUnavailable, "codex_unavailable", "Codex inference is unavailable until an inference build is approved")
 		return
 	}
-	if !requirePeopleCredentialSource(w, profile) {
+	if profile.PresetID != "shared" && !requirePeopleCredentialSource(w, profile) {
 		return
 	}
 	st, ok := s.store.(peopleInferenceCheckStore)
@@ -791,6 +791,9 @@ func (s *Server) runPeopleInferenceCheck(
 		return
 	}
 	if err != nil {
+		if profile.PresetID == "shared" && !requirePeopleCredentialSource(w, profile) {
+			return
+		}
 		writeError(w, http.StatusBadGateway, "provider_check_failed", "Synthetic provider check failed")
 		return
 	}

@@ -246,6 +246,9 @@ func (r *Runner) BeginStructuredExecution(
 	if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
 		return nil, err
 	}
+	if err := r.requireSharedOffer(ctx, profile); err != nil {
+		return nil, err
+	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
 	if err != nil {
 		return nil, err
@@ -596,6 +599,9 @@ func (r *Runner) generateAndValidate(
 	profile ProviderProfile,
 	prepared PreparedStructuredRequest,
 ) (StructuredResponse, error) {
+	if err := r.requireSharedOffer(ctx, profile); err != nil {
+		return StructuredResponse{}, err
+	}
 	profileName, provider, err := r.config.ActiveProviderConfig()
 	if err != nil {
 		return StructuredResponse{}, err

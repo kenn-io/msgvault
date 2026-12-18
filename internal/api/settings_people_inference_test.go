@@ -724,6 +724,16 @@ func TestPeopleInferenceSharedProvider(t *testing.T) {
 	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/again", request, read.Header().Get("ETag"), "")
 	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	removed := performSettingsRequest(t, srv, http.MethodDelete, peopleInferenceSettingsPath+"/providers/shared", nil, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, removed.Code, removed.Body.String())
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	active, err = st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	verified, err = st.HasSuccessfulPersonInferenceCheck(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, verified)
 }
 
 func TestPeopleInferenceSharedProviderEnvironmentCredential(t *testing.T) {
@@ -774,7 +784,7 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	}))
 	t.Cleanup(providerServer.Close)
 	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\nkey_file = '" + file.Name() + "'\n"
-	srv, _ := newSettingsTestServer(t, initial)
+	srv, configPath := newSettingsTestServer(t, initial)
 	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
 	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
 	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
@@ -791,6 +801,9 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	var checked PeopleInferenceCheckResponse
 	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
 	assert.True(t, checked.OK)
+	st := srv.store.(peopleInferenceConsentStore)
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), checked.Fingerprint, "web")
+	require.NoError(t, err)
 	assert.EqualValues(t, 1, calls.Load())
 
 	require.NoError(t, os.WriteFile(file.Name(), []byte("one\ntwo\n"), 0o600))
@@ -807,6 +820,16 @@ func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, check.Code)
 	assert.Contains(t, check.Body.String(), "credential_not_found")
 	assert.EqualValues(t, 1, calls.Load())
+	contents, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(string(contents), "label = 'Local app'", "label = ''", 1)), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, check.Code, check.Body.String())
+	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+
 }
 
 func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {
