@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,7 +182,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 	repliesLinked, repliesUnresolved, err := resolveReplies(
 		ctx, syncStore, source.ID, source.Identifier, importer.opts.Timezone, owner,
-		plans, len(retainedConversations) > 0,
+		plans, retainedConversations,
 	)
 	if err != nil {
 		return Summary{}, err
@@ -374,7 +375,8 @@ func chatHasDisplayName(chat *chatPlan, name string) bool {
 	return false
 }
 
-// assignMessageIDs gives every planned row a durable source message ID. Rows
+// assignMessageIDs gives every planned row a durable source message ID and
+// reconciles its text against the matched archived body. Rows
 // whose identity-bearing fields match share one base ID and are told apart by
 // an occurrence suffix. Because a later export can insert, reorder, or drop
 // physical rows, the suffix cannot follow the current row order alone: the
@@ -417,10 +419,17 @@ func assignMessageIDs(
 	if err != nil {
 		return nil, fmt.Errorf("load existing iMazing CSV messages: %w", err)
 	}
+	matched := make(map[int64]*Row)
 	for _, base := range groupOrder {
-		reconcileDuplicateOccurrences(groups[base].base, groups[base].plans, existing)
+		group := groups[base]
+		reconcileDuplicateOccurrences(group.base, group.plans, existing)
+		for _, plan := range group.plans {
+			if record, ok := existing[plan.sourceMessageID]; ok && needsArchivedText(plan.row, record.Edited) {
+				matched[record.ID] = &plan.row
+			}
+		}
 	}
-	return existing, nil
+	return existing, reconcileMessageText(ctx, st, matched)
 }
 
 func duplicateOccurrenceID(base string, occurrence int) string {
@@ -444,7 +453,7 @@ type rowEvidenceFingerprint struct {
 func rowEvidenceFingerprintOf(row Row) rowEvidenceFingerprint {
 	return rowEvidenceFingerprint{
 		status: row.Status, delivered: row.DeliveredDate, read: row.ReadDate,
-		replyingTo: row.ReplyingTo, subject: row.Subject, text: row.Text,
+		replyingTo: row.ReplyingTo, subject: row.Subject, text: nonBlankText(row.Text),
 		attachment: row.Attachment,
 	}
 }
@@ -468,7 +477,7 @@ func storedEvidenceFingerprint(metadata sql.NullString) rowEvidenceFingerprint {
 	}
 	return rowEvidenceFingerprint{
 		status: decoded.Status, delivered: decoded.Delivered, read: decoded.Read,
-		replyingTo: decoded.ReplyingTo, subject: decoded.Subject, text: decoded.Text,
+		replyingTo: decoded.ReplyingTo, subject: decoded.Subject, text: nonBlankText(decoded.Text),
 		attachment: decoded.Attachment,
 	}
 }
@@ -513,35 +522,44 @@ func reconcileDuplicateOccurrences(
 ) {
 	occurrenceNumbers := archivedOccurrenceNumbers(base, existing)
 	fingerprints := make([]rowEvidenceFingerprint, len(occurrenceNumbers))
+	archivedEdited := make([]bool, len(occurrenceNumbers))
 	for index, number := range occurrenceNumbers {
-		fingerprints[index] = storedEvidenceFingerprint(existing[duplicateOccurrenceID(base, number)].Metadata)
+		record := existing[duplicateOccurrenceID(base, number)]
+		fingerprints[index] = storedEvidenceFingerprint(record.Metadata)
+		archivedEdited[index] = record.Edited
 	}
 
 	rowAssigned := make([]bool, len(plans))
 	occurrenceRow := make([]int, len(occurrenceNumbers))
-	currentFingerprints := make([]rowEvidenceFingerprint, len(plans))
-	for rowIndex, plan := range plans {
-		currentFingerprints[rowIndex] = rowEvidenceFingerprintOf(plan.row)
-	}
+	currentFingerprints, dated := duplicateEvidence(plans)
 	for index := range occurrenceRow {
 		occurrenceRow[index] = -1
 	}
 	// Phase 1 preserves exact evidence classes before considering wildcard
 	// compatibility. This prevents a row with omitted evidence from taking an
 	// archived occurrence for which an exact current row still exists.
-	for index := range occurrenceNumbers {
-		for rowIndex := range plans {
-			if rowAssigned[rowIndex] || currentFingerprints[rowIndex] != fingerprints[index] {
+	// Prefer matching edit evidence within an exact class so a reordered
+	// Edited Date cannot mark a second copy. Older exports may omit the date.
+	for _, matchEdit := range []bool{true, false} {
+		for index := range occurrenceNumbers {
+			if occurrenceRow[index] >= 0 || (matchEdit && !dated[fingerprints[index]]) {
 				continue
 			}
-			occurrenceRow[index], rowAssigned[rowIndex] = rowIndex, true
-			break
+			for rowIndex, plan := range plans {
+				if rowAssigned[rowIndex] || currentFingerprints[rowIndex] != fingerprints[index] {
+					continue
+				}
+				if matchEdit && plan.row.Edited != archivedEdited[index] {
+					continue
+				}
+				occurrenceRow[index], rowAssigned[rowIndex] = rowIndex, true
+				break
+			}
 		}
 	}
 	// Phase 2 claims rows with one possible archived occurrence. Identical rows
-	// share a candidate in CSV order; different evidence competing for the same
-	// occurrence stays unresolved. Each claim can leave a wildcard row with one
-	// match too.
+	// prefer matching edit evidence, then CSV order. Different evidence
+	// competing for the same occurrence stays unresolved.
 	matchCounts := make([]int, len(plans))
 	// The XOR of matching indexes is the sole candidate only when the count is one.
 	matchIndexes := make([]int, len(plans))
@@ -564,11 +582,11 @@ func reconcileDuplicateOccurrences(
 				continue
 			}
 			match := matchIndexes[rowIndex]
-			if previous, contested := soleRows[match]; contested {
-				if previous >= 0 && currentFingerprints[rowIndex] != currentFingerprints[previous] {
-					soleRows[match] = -1
-				}
-			} else {
+			previous, contested := soleRows[match]
+			if contested && (previous < 0 || currentFingerprints[rowIndex] != currentFingerprints[previous]) {
+				soleRows[match] = -1
+			} else if !contested || (plans[previous].row.Edited != archivedEdited[match] &&
+				plans[rowIndex].row.Edited == archivedEdited[match]) {
 				soleRows[match] = rowIndex
 			}
 		}
@@ -632,6 +650,40 @@ func reconcileDuplicateOccurrences(
 	}
 }
 
+// Without a date in an evidence class, a sticky edit flag on its own
+// cannot distinguish current copies. Keep CSV order for those rows.
+func duplicateEvidence(plans []*plannedMessage) ([]rowEvidenceFingerprint, map[rowEvidenceFingerprint]bool) {
+	fingerprints := make([]rowEvidenceFingerprint, len(plans))
+	var dated map[rowEvidenceFingerprint]bool
+	for i, plan := range plans {
+		fingerprints[i] = rowEvidenceFingerprintOf(plan.row)
+		if plan.row.Edited {
+			if dated == nil {
+				dated = make(map[rowEvidenceFingerprint]bool)
+			}
+			dated[fingerprints[i]] = true
+		}
+	}
+	return fingerprints, dated
+}
+
+func needsArchivedText(row Row, alreadyEdited bool) bool {
+	return (!alreadyEdited && !row.Edited) || nonBlankText(row.Text) == ""
+}
+
+// Metadata identifies occurrences but can be stale. Resolve text from the
+// archived body only after matching, leaving the original CSV in Raw.
+func reconcileMessageText(ctx context.Context, st *store.Store, rows map[int64]*Row) error {
+	return st.ScanMessageBodyTextBatch(ctx, slices.Collect(maps.Keys(rows)), func(id int64, previous string) {
+		row := rows[id]
+		if nonBlankText(row.Text) == "" {
+			row.Text = previous
+		} else if row.Text != previous && nonBlankText(previous) != "" {
+			row.Edited = true
+		}
+	})
+}
+
 func persistMessages(
 	ctx context.Context,
 	st *store.Store,
@@ -691,6 +743,7 @@ func persistMessages(
 				PreserveExistingParticipants: preserveHistoricalConversation,
 			},
 			Delivery:   &delivery,
+			Edited:     plan.row.Edited,
 			Metadata:   &sql.NullString{String: metadata, Valid: true},
 			BodyText:   sql.NullString{String: plan.row.Text, Valid: plan.row.Text != ""},
 			RawMIME:    raw,

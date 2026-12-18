@@ -80,8 +80,9 @@ func TestParseFilesSupportedDialectsAndRawColumns(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			dir := t.TempDir()
-			header := replaceDelimiter(testHeader+",New Column", tt.delimiter)
-			row := replaceDelimiter(`Family,2018-12-24 17:42:03,,,SMS,Incoming,+15550000002,Alice,Delivered,,,,,text/plain,future value`, tt.delimiter)
+			header := replaceDelimiter(testHeader+",Edited Date,Deleted Date,New Column", tt.delimiter)
+			row := replaceDelimiter("Family,2018-12-24 17:42:03,,,SMS,Incoming,+15550000002,Alice,Delivered,,,,,"+
+				"text/plain,2018-12-24 17:43:00,2018-12-24 17:44:00,future value", tt.delimiter)
 			writeTestFile(t, filepath.Join(dir, "messages.csv"), tt.bom+header+"\r\n"+row+"\r\n")
 
 			layout, err := Discover(dir)
@@ -92,6 +93,9 @@ func TestParseFilesSupportedDialectsAndRawColumns(t *testing.T) {
 			assert.Equal("Family", rows[0].ChatSession)
 			assert.Equal(DirectionIncoming, rows[0].Direction)
 			assert.Equal("sms", rows[0].Service)
+			assert.True(rows[0].Edited)
+			assert.Equal("2018-12-24 17:43:00", rows[0].Raw["Edited Date"])
+			assert.Equal("2018-12-24 17:44:00", rows[0].Raw["Deleted Date"])
 			assert.Equal("future value", rows[0].Raw["New Column"])
 			assert.Equal(2, rows[0].Record)
 			assert.Equal(time.Date(2018, 12, 24, 22, 42, 3, 0, time.UTC), rows[0].SentAt)
