@@ -20,6 +20,7 @@ export interface PeopleInferenceProfileSetting {
   protocol: string;
   retention_posture: string;
   selected: boolean;
+  shared: boolean;
   source_since: string;
   source_until?: string;
   training_posture: string;

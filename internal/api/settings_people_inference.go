@@ -20,6 +20,7 @@ import (
 // PeopleInferenceProfileSetting exposes policy fields used during enrollment.
 // Credential values and Codex authentication state are intentionally absent.
 type PeopleInferenceProfileSetting struct {
+	Shared               bool     `json:"shared"`
 	Name                 string   `json:"name"`
 	Selected             bool     `json:"selected"`
 	PresetID             string   `json:"preset_id,omitempty"`
@@ -45,6 +46,8 @@ type PeopleInferenceProfileSetting struct {
 // PeopleInferenceSettingsResponse distinguishes disk configuration from the
 // policy the daemon loaded at startup. A saved change takes effect on restart.
 type PeopleInferenceSettingsResponse struct {
+	SharedLabel           string                          `json:"shared_label,omitempty"`
+	SharedModel           string                          `json:"shared_model,omitempty"`
 	Profiles              []PeopleInferenceProfileSetting `json:"profiles"`
 	ConfiguredName        string                          `json:"configured_name,omitempty"`
 	ConfiguredEnabled     bool                            `json:"configured_enabled"`
@@ -63,7 +66,7 @@ type PeopleInferenceSelectionRequest struct {
 // field. The daemon binds the selected vendor destination before a separate
 // credential write can occur.
 type PeopleInferencePresetCreateRequest struct {
-	PresetID         string   `json:"preset_id" enum:"openai,openrouter,venice"`
+	PresetID         string   `json:"preset_id" enum:"openai,openrouter,venice,shared"`
 	Model            string   `json:"model" minLength:"1"`
 	RetentionPosture string   `json:"retention_posture" minLength:"1"`
 	TrainingPosture  string   `json:"training_posture" minLength:"1"`
@@ -418,7 +421,27 @@ func (s *Server) handleCreatePeopleInferencePreset(w http.ResponseWriter, r *htt
 		writeError(w, http.StatusBadRequest, "invalid_provider_name", "People inference provider name is invalid")
 		return
 	}
-	provider, err := peoplesweep.PresetProviderConfig(request.PresetID, request.Model)
+	var provider peoplesweep.ProviderConfig
+	var err error
+	if request.PresetID == "shared" {
+		_, configured, readErr := s.readPersistedSettings()
+		if readErr != nil {
+			s.writeSettingsConfigError(w, readErr)
+			return
+		}
+		shared := configured.People.Sweep.Shared
+		if !shared.Available() {
+			writeError(w, http.StatusConflict, "shared_provider_unavailable", "Shared provider is unavailable")
+			return
+		}
+		if request.Model != shared.Model {
+			writeError(w, http.StatusConflict, "shared_provider_changed", "Shared provider changed; reload settings")
+			return
+		}
+		provider, err = shared.ProviderConfig()
+	} else {
+		provider, err = peoplesweep.PresetProviderConfig(request.PresetID, request.Model)
+	}
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "invalid_provider", "People inference provider preset is invalid")
 		return
@@ -1047,6 +1070,10 @@ func peopleInferenceSettingsResponse(configured, running peoplesweep.Config) Peo
 		RunningName:       running.Provider.Name,
 		RunningEnabled:    running.Enabled,
 	}
+	if configured.Shared.Available() {
+		result.SharedLabel = configured.Shared.Label
+		result.SharedModel = configured.Shared.Model
+	}
 	names := make([]string, 0, len(configured.Providers))
 	for name := range configured.Providers {
 		names = append(names, name)
@@ -1055,7 +1082,8 @@ func peopleInferenceSettingsResponse(configured, running peoplesweep.Config) Peo
 	for _, name := range names {
 		provider := configured.Providers[name]
 		entry := PeopleInferenceProfileSetting{
-			Name: name, Selected: name == configured.Provider.Name,
+			Shared: configured.Shared.Available() && configured.Shared.Matches(provider),
+			Name:   name, Selected: name == configured.Provider.Name,
 			PresetID: provider.PresetID,
 			Protocol: string(provider.Protocol),
 			Model:    provider.Model, CredentialSource: string(provider.Credential),

@@ -650,3 +650,46 @@ request_timeout = "45s"
 `, "ENABLED", status)
 	return strings.ReplaceAll(content, "MODEL", model)
 }
+
+func TestPeopleInferenceSharedProviderCreation(t *testing.T) {
+	t.Setenv("SHARED_TEST_KEY", "synthetic")
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'\n"
+	srv, path := newSettingsTestServer(t, initial)
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
+	changed := []byte(strings.Replace(string(request), `"model":"model"`, `"model":"old"`, 1))
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", changed, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code)
+	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	var body PeopleInferenceSettingsResponse
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+	assert.Equal(t, "Local app", body.SharedLabel)
+	require.Len(t, body.Profiles, 1)
+	assert.True(t, body.Profiles[0].Shared)
+	assert.Equal(t, "env", body.Profiles[0].CredentialSource)
+	assert.NotContains(t, resp.Body.String(), "synthetic")
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	assert.Empty(t, cfg.People.Sweep.Providers["shared"].PresetID)
+}
+
+func TestPeopleInferenceUnavailableSharedProvider(t *testing.T) {
+	for _, table := range []string{
+		"label = 'App'\nendpoint = 'https://example.test/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'",
+		"label = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'",
+		"label = 'App'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\ncredential_env = 'SHARED_TEST_KEY'",
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Setenv("SHARED_TEST_KEY", "")
+			srv, _ := newSettingsTestServer(t, "[people.sweep.shared]\n"+table+"\n")
+			read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+			require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+			assert.NotContains(t, read.Body.String(), "shared_label")
+			request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
+			resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+			assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+		})
+	}
+}

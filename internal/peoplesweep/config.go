@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -98,12 +99,13 @@ func (s *ProviderSelection) MarshalTOML() ([]byte, error) {
 //
 //nolint:recvcheck // ApplyDefaults mutates while validation and profile construction do not.
 type Config struct {
-	Enabled              bool   `toml:"enabled"`
-	Schedule             string `toml:"schedule"`
-	WorkBatchSize        int    `toml:"work_batch_size"`
-	ChangeBatchSize      int    `toml:"change_batch_size"`
-	HistoricalMessageCap int    `toml:"historical_message_cap"`
-	ContextPerTarget     int    `toml:"context_per_target"`
+	Shared               *SharedProvider `toml:"shared"`
+	Enabled              bool            `toml:"enabled"`
+	Schedule             string          `toml:"schedule"`
+	WorkBatchSize        int             `toml:"work_batch_size"`
+	ChangeBatchSize      int             `toml:"change_batch_size"`
+	HistoricalMessageCap int             `toml:"historical_message_cap"`
+	ContextPerTarget     int             `toml:"context_per_target"`
 	// ExtractionMaxOutputTokens caps the output of one extraction request.
 	// Reasoning models spend part of it on thinking before they answer.
 	ExtractionMaxOutputTokens int                       `toml:"extraction_max_output_tokens"`
@@ -117,6 +119,47 @@ type Config struct {
 	Brief                     BriefConfig               `toml:"brief"`
 	Provider                  ProviderSelection         `toml:"provider"`
 	Providers                 map[string]ProviderConfig `toml:"providers"`
+}
+
+// SharedProvider describes a local provider supplied by another application.
+type SharedProvider struct {
+	Label         string `toml:"label"`
+	Endpoint      string `toml:"endpoint"`
+	Model         string `toml:"model"`
+	CredentialEnv string `toml:"credential_env"`
+}
+
+func (s *SharedProvider) ProviderConfig() (ProviderConfig, error) {
+	if s == nil || strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" || !environmentNamePattern.MatchString(s.CredentialEnv) {
+		return ProviderConfig{}, errors.New("invalid shared provider")
+	}
+	_, loopback, err := validateEndpoint(s.Endpoint)
+	if err != nil || !loopback {
+		return ProviderConfig{}, errors.New("shared provider endpoint must be loopback")
+	}
+	p, err := PresetProviderConfig("openai", s.Model)
+	if err != nil {
+		return ProviderConfig{}, err
+	}
+	p.PresetID, p.Endpoint, p.Credential, p.CredentialEnv = "", s.Endpoint, CredentialEnv, s.CredentialEnv
+	return p, nil
+}
+
+func (s *SharedProvider) Available() bool {
+	_, err := s.ProviderConfig()
+	return err == nil && os.Getenv(s.CredentialEnv) != ""
+}
+
+func (s *SharedProvider) Matches(p ProviderConfig) bool {
+	if s == nil {
+		return false
+	}
+	a, _, err := validateEndpoint(s.Endpoint)
+	if err != nil {
+		return false
+	}
+	b, _, err := validateEndpoint(p.Endpoint)
+	return err == nil && canonicalEndpoint(a) == canonicalEndpoint(b) && strings.TrimSpace(s.Model) == strings.TrimSpace(p.Model) && s.CredentialEnv == p.CredentialEnv && p.Credential == CredentialEnv
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the

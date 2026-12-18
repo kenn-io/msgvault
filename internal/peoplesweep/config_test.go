@@ -949,3 +949,31 @@ func TestRemovedDocumentSourceIsIgnored(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedProvider(t *testing.T) {
+	shared := &peoplesweep.SharedProvider{Label: "Local app", Endpoint: "http://127.0.0.1:8080/v1", Model: "model", CredentialEnv: "SHARED_TEST_KEY"}
+	p, err := shared.ProviderConfig()
+	require.NoError(t, err)
+	assert.Empty(t, p.PresetID)
+	assert.Equal(t, peoplesweep.CredentialEnv, p.Credential)
+	assert.False(t, shared.Available())
+	t.Setenv("SHARED_TEST_KEY", "synthetic")
+	assert.True(t, shared.Available())
+	p.Model = " model "
+	assert.True(t, shared.Matches(p))
+	p.Model = "other"
+	assert.False(t, shared.Matches(p))
+	for _, mutate := range []func(*peoplesweep.SharedProvider){
+		func(s *peoplesweep.SharedProvider) { s.Label = "" },
+		func(s *peoplesweep.SharedProvider) { s.Endpoint = "https://example.test/v1" },
+		func(s *peoplesweep.SharedProvider) { s.Model = "" },
+		func(s *peoplesweep.SharedProvider) { s.CredentialEnv = "bad-name" },
+	} {
+		invalid := *shared
+		mutate(&invalid)
+		_, err := invalid.ProviderConfig()
+		assert.Error(t, err)
+	}
+	var absent *peoplesweep.SharedProvider
+	assert.False(t, absent.Available())
+}

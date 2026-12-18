@@ -11671,6 +11671,7 @@ type PeopleInferenceProfileSetting struct {
 	Protocol             string   `json:"protocol" validate:"required"`
 	RetentionPosture     string   `json:"retention_posture" validate:"required"`
 	Selected             bool     `json:"selected"`
+	Shared               bool     `json:"shared"`
 	SourceSince          string   `json:"source_since" validate:"required"`
 	SourceUntil          *string  `json:"source_until,omitzero"`
 	TrainingPosture      string   `json:"training_posture" validate:"required"`
@@ -11697,6 +11698,8 @@ type PeopleInferenceSettingsResponse struct {
 	RunningEnabled        bool                            `json:"running_enabled"`
 	RunningFingerprint    *string                         `json:"running_fingerprint,omitzero"`
 	RunningName           *string                         `json:"running_name,omitzero"`
+	SharedLabel           *string                         `json:"shared_label,omitzero"`
+	SharedModel           *string                         `json:"shared_model,omitzero"`
 }
 
 func (p PeopleInferenceSettingsResponse) Validate() error {

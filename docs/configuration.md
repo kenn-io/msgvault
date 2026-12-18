@@ -298,6 +298,12 @@ passing check does not grant consent on its own; run
 credential checks are optional developer or operator verification and are never
 CI requirements.
 
+### Shared provider
+
+Another local application can offer its provider by writing `[people.sweep.shared]` with `label`, `endpoint`, `model`, and `credential_env`. The endpoint must be loopback, and the environment variable named by `credential_env` must be set in the daemon's environment.
+
+When the upstream destination changes, the supplier must change the endpoint or model to a value it has never used before, after stripping trailing endpoint slashes and trimming model whitespace. It must also stop serving the old destination.
+
 ### `[people.sweep]`
 
 Before enabling model-assisted profile maintenance, configure, check, and
