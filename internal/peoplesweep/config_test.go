@@ -953,14 +953,19 @@ func TestRemovedDocumentSourceIsIgnored(t *testing.T) {
 func TestSharedProvider(t *testing.T) {
 	shared := &peoplesweep.SharedProvider{Label: "App", Endpoint: "http://127.0.0.1:8080/v1", Model: "model"}
 	assert.True(t, shared.Available())
-	for _, mutate := range []func(*peoplesweep.SharedProvider){
-		func(s *peoplesweep.SharedProvider) { s.Label = "" },
-		func(s *peoplesweep.SharedProvider) { s.Endpoint = "https://example.test/v1" },
-		func(s *peoplesweep.SharedProvider) { s.Model = "" },
+	for _, mutation := range []struct {
+		name   string
+		mutate func(*peoplesweep.SharedProvider)
+	}{
+		{"no label", func(s *peoplesweep.SharedProvider) { s.Label = "" }},
+		{"remote endpoint", func(s *peoplesweep.SharedProvider) { s.Endpoint = "https://example.test/v1" }},
+		{"no model", func(s *peoplesweep.SharedProvider) { s.Model = "" }},
 	} {
-		invalid := *shared
-		mutate(&invalid)
-		assert.False(t, invalid.Available())
+		t.Run(mutation.name, func(t *testing.T) {
+			invalid := *shared
+			mutation.mutate(&invalid)
+			assert.False(t, invalid.Available())
+		})
 	}
 	var absent *peoplesweep.SharedProvider
 	assert.False(t, absent.Available())

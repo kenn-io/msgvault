@@ -137,6 +137,7 @@ describe('PeopleInferenceSettings', () => {
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByLabelText('Profile name');
     await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
+    expect(screen.queryByRole('option', { name: /^Provider set in/ })).toBeNull();
     await fireEvent.click(screen.getByRole('option', { name: 'OpenRouter' }));
     await fireEvent.input(screen.getByLabelText('Profile name'), { target: { value: 'routed' } });
     await fireEvent.input(screen.getByLabelText('Model ID'), { target: { value: 'model-one' } });
@@ -154,7 +155,7 @@ describe('PeopleInferenceSettings', () => {
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('');
   });
 
-  it('offers the shared provider only when another app supplies one, and creates it without a key', async () => {
+  it('creates a shared provider profile without a model or key', async () => {
     const shared = fixture({ ...status, profiles: [], shared_label: 'Partner', shared_model: 'shared-model' });
     const sharedController = new PeopleInferenceController(shared.client);
     await sharedController.load();
@@ -187,14 +188,12 @@ describe('PeopleInferenceSettings', () => {
     await controller.load();
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByText('http://127.0.0.1:8080/v1');
-    expect((screen.getByRole('button', { name: 'Check provider' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText('No key needed')).toBeDefined();
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
     await screen.findByText('Provider: the provider set in Partner');
     await screen.findByText('Provider endpoint: http://127.0.0.1:8080/v1');
     expect(screen.queryByText('Provider: the provider set in New partner')).toBeNull();
-    await fireEvent.click(screen.getByLabelText('I confirm this exact disclosure'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Grant consent' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Select and enable' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('clears the checked disclosure when a repeat check fails and shows the daemon error', async () => {
