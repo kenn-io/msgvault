@@ -624,6 +624,11 @@ func (r *Runner) generateAndValidateResolved(
 	if err := r.requireSharedOffer(ctx, profile); err != nil {
 		return StructuredResponse{}, err
 	}
+	if profile.PresetID == PresetShared && !prepared.synthetic {
+		if err := r.requireVerifiedAndConsented(ctx, profile.Fingerprint); err != nil {
+			return StructuredResponse{}, err
+		}
+	}
 	driverResponse, err := r.driver.GeneratePrepared(ctx, cloneProviderProfile(profile), credential,
 		clonePreparedStructuredRequest(prepared))
 	if err != nil {
