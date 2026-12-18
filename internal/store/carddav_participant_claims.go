@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -172,41 +173,78 @@ func cardDAVParticipantAddresses(body []byte) (map[cardDAVParticipantAddress]str
 	return addresses, true, incomplete
 }
 
-func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants WHERE email_address IS NOT NULL
- UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
- UNION ALL SELECT participant_id, identifier_type, identifier_value FROM participant_identifiers
- WHERE scope_kind IS NULL AND scope_value IS NULL
- AND identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
+var cardDAVIMessageCloudID = regexp.MustCompile(`^@_[a-z0-9][a-z0-9.-]*_imessagecloud_(\+[1-9][0-9]*):beeper\.com$`)
+
+// The embedded number is a fallback for participants without an explicit
+// phone. The scalar subquery returns one verified user per bridge ID.
+func (s *Store) cardDAVIMessageCloudUserSQL() string {
+	user, match := beeperIdentifierOriginSQL("pi", "o", "src", "origin", s.IsPostgreSQL())
+	return `CASE WHEN pi.identifier_type = 'beeper' AND pi.identifier_value LIKE 'beeper:%imessagecloud%'
+ AND NOT EXISTS (SELECT 1 FROM participants ph
+   WHERE ph.id = pi.participant_id AND ph.phone_number IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM participant_identifiers px
+   WHERE px.participant_id = pi.participant_id AND px.identifier_type = 'phone'
+   AND px.scope_kind IS NULL AND px.scope_value IS NULL) THEN (
+ SELECT ` + user + ` FROM participant_contact_observations o
+ JOIN communication_services service ON service.id = o.service_id AND service.slug = 'imessage'
+ JOIN sources src ON src.id = o.source_id
+ JOIN sources origin ON ` + match + `
+ WHERE origin.identifier <> '' AND o.source = 'archive_observation'
+ AND ` + fullIdentifierObservationWhere("pi", "o", s.IsPostgreSQL()) + ` LIMIT 1) END`
+}
+
+func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address, NULL FROM participants WHERE email_address IS NOT NULL
+ UNION ALL SELECT id, 'phone', phone_number, NULL FROM participants WHERE phone_number IS NOT NULL
+ UNION ALL SELECT pi.participant_id, pi.identifier_type, pi.identifier_value, `+s.cardDAVIMessageCloudUserSQL()+`
+ FROM participant_identifiers pi
+ WHERE pi.scope_kind IS NULL AND pi.scope_value IS NULL
+ AND pi.identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var candidates, disputedCandidates, commonCandidates []cardDAVAddressMatch
 	participantKinds := map[int64]cardDAVUncertainKinds{}
+	seenBridgePhones := map[cardDAVAddressMatch]struct{}{}
 	for rows.Next() {
 		var id int64
 		var kind, value string
-		if err := rows.Scan(&id, &kind, &value); err != nil {
+		var user *string
+		if err := rows.Scan(&id, &kind, &value, &user); err != nil {
 			return nil, nil, nil, nil, nil, err
+		}
+		if user != nil {
+			match := cardDAVIMessageCloudID.FindStringSubmatch(*user)
+			if match == nil {
+				continue
+			}
+			value = match[1]
 		}
 		key, ok := cardDAVParticipantAddressFromIdentifier(kind, value)
 		if !ok {
 			continue
 		}
-		addressKind := key.kind
 		if participantKinds[id] == nil {
 			participantKinds[id] = cardDAVUncertainKinds{}
 		}
-		participantKinds[id][addressKind] = true
+		participantKinds[id][key.kind] = true
+		candidate := cardDAVAddressMatch{id, key}
+		if user != nil {
+			// Multiple bridge IDs can supply the same phone after a participant merge.
+			if _, seen := seenBridgePhones[candidate]; seen {
+				continue
+			}
+			seenBridgePhones[candidate] = struct{}{}
+		}
 		if len(claims[key]) > 0 {
-			candidates = append(candidates, cardDAVAddressMatch{id, key})
+			candidates = append(candidates, candidate)
 		}
 		if len(conflicted[key]) > 0 {
-			disputedCandidates = append(disputedCandidates, cardDAVAddressMatch{id, key})
+			disputedCandidates = append(disputedCandidates, candidate)
 		}
 		if len(common[key]) > 0 {
-			commonCandidates = append(commonCandidates, cardDAVAddressMatch{id, key})
+			commonCandidates = append(commonCandidates, candidate)
 		}
 	}
 	if err := rows.Err(); err != nil {
