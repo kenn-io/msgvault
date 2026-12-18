@@ -62,6 +62,10 @@ archives have these native runtime requirements on both AMD64 and ARM64:
 | Linux | glibc with `GLIBC_2.34`, plus system `libstdc++.so.6` with `GLIBCXX_3.4.30` and `CXXABI_1.3.13`, `libgcc_s.so.1`, and `libm.so.6`. Debian 12 (bookworm) supplies these. Alpine/musl does not supply the required glibc loader. |
 | Windows | Windows system DLLs and the Universal C Runtime supplied by current Windows installations. The executables do not import separate DuckDB, MinGW, or MSVC C++ runtime DLLs. |
 
+Windows AMD64 executables also need a CPU with AVX, AVX2, FMA, BMI1, BMI2,
+LZCNT, and MOVBE, because the bundled DuckDB library uses them throughout. On
+a CPU without them, msgvault prints the missing features and exits.
+
 These are inspected loader requirements rather than a claim that every OS
 version has been tested. We also ran v0.23.0 with a fresh home on macOS ARM64
 and in stock Debian 12 ARM64 with networking disabled, importing one synthetic
