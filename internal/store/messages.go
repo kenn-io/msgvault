@@ -1226,7 +1226,7 @@ func (s *Store) setMessageMetadataContext(ctx context.Context, messageID int64, 
 			return err
 		}
 		if reactions != nil {
-			if _, err := s.replaceReactionsWith(ctx, tx, messageID, *reactions); err != nil {
+			if _, err := s.replaceReactionsWith(ctx, tx, messageID, 0, *reactions); err != nil {
 				return err
 			}
 		}
