@@ -1189,9 +1189,31 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
 	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
-	values := embeddingsEdit(t, lane)
-	assert.Equal(t, "passage: ", values["document_prefix"])
-	assert.Equal(t, "query: ", values["query_prefix"])
+	assert.Equal(t, planActionSkip, lane.Action)
+	assert.Contains(t, lane.Reason, "select Nemotron explicitly")
+	assert.Empty(t, lane.edits)
+
+	nemotron := func(url string) *vector.Config {
+		t.Helper()
+		plan := planSetupProviders(f.cfg, setupDetection{}, setupProvidersOptions{embeddingServer: url, embeddingModel: embedlocal.Nemotron35Embed8BModel, embeddingDimensions: 4096}, time.Now())
+		require.Len(t, plan.Lanes, 1)
+		assert.Equal(t, planActionEnable, plan.Lanes[0].Action)
+		assert.Empty(t, plan.Lanes[0].edits)
+		edit := serverRecipeEdit(nemotronRecipe(f.cfg.Vector.Embeddings, plan.server))
+		values := edit.Values
+		assert.Equal(t, 4096, values["dimension"])
+		assert.Equal(t, "passage: ", values["document_prefix"])
+		assert.Equal(t, "query: ", values["query_prefix"])
+		candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{edit})
+		require.NoError(t, err)
+		next, err := f.cfg.ReloadConfigFile(candidate)
+		require.NoError(t, err)
+		return &next.Vector
+	}
+	first := nemotron("http://127.0.0.1:4600")
+	assert.Equal(t, "http://127.0.0.1:4600/v1", first.Embeddings.Endpoint)
+	assert.Equal(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4600/v1").GenerationFingerprint())
+	assert.NotEqual(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {

@@ -67,7 +67,8 @@ func TestNemotronSetup(t *testing.T) {
 			content: shared + "api_key_env = \"TEST_EMBED_KEY\"\n", keyEnv: "TEST_EMBED_KEY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newSetupProvidersFixture(t, setupProvidersMinimalConfig+tc.content)
+			f := newSetupProvidersFixture(t, setupProvidersMinimalConfig+tc.content+serverSetupVoyagePhotos)
+			visual := f.load(t).Vector.Multimodal
 			if tc.stored {
 				putTextCredential(t, f.load(t), tc.server)
 			}
@@ -83,6 +84,7 @@ func TestNemotronSetup(t *testing.T) {
 			assert.NotContains(t, output, "unavailable until")
 			saved := f.load(t)
 			assert.True(t, saved.Vector.Enabled)
+			assert.Equal(t, visual, saved.Vector.Multimodal)
 			e := saved.Vector.Embeddings
 			assert.Equal(t, tc.endpoint, e.Endpoint)
 			assert.Equal(t, tc.keyEnv, e.APIKeyEnv)
