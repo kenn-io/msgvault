@@ -201,7 +201,7 @@ jobs:
       # Registering a binfmt_misc handler needs a privileged container.
       options: --privileged
     steps:
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
 
       - uses: actions/download-artifact@v8.0.2
         with:
