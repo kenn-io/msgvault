@@ -1,6 +1,4 @@
 // Adapted from unstaticlabs/msgvault (Elio, commit 60e8b26ac7c862e178311a33f5c0c59e989d727f).
-// Copyright (c) 2025-2026 Wes McKinney
-// MIT License: see draft_rich_LICENSE for permission and warranty terms.
 
 package imap
 
