@@ -732,12 +732,21 @@ The importer skips service messages, unsupported entries, and polls, locations,
 or contacts that have no text or media, and counts missing media in the import
 summary.
 
-A later or overlapping export adds new messages and fills media slots that
-still lack bytes, while archived messages keep their original text, sender,
-timestamp, and edit flag. Media you already stored does not change. Replies
-link once their parent arrives in a later export. Telegram export users link to
-Beeper users who share the same numeric Telegram user ID; for Beeper users
-already in your archive, the link appears when a sync revisits their chat
+A later export adds new messages and fills in missing media. For messages
+marked as edited, msgvault updates the archived text and search results.
+If the archive and the incoming message both have a positive `edited_unixtime`,
+msgvault ignores older edits, including their media. Original senders, sent
+times, stored media, and messages missing from the export stay in the archive.
+
+Messages archived before msgvault supported Telegram edits have no stored
+edit time. Start with your newest export. The first time an export marks
+one of these messages as edited, msgvault saves its JSON and counts it as
+updated even if the text is unchanged. An older export can overwrite newer
+text on that first import. Re-import the newer export to restore it.
+
+Replies link once their parent arrives in a later export. Telegram export users
+link to Beeper users who share the same numeric Telegram user ID. For Beeper
+users already in your archive, the link appears when a sync revisits their chat
 (`sync-beeper --full` covers quiet chats).
 
 To download new messages from your account without an export, use

@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -69,15 +70,20 @@ func TestExportReaderChatsBeforeLeftChats(t *testing.T) {
 	assert.Equal(t, []string{"user1", "user2"}, peers)
 }
 
-func TestExportReaderLegacyTextArray(t *testing.T) {
+func TestExportReaderLegacyTextArrayAndRawPayload(t *testing.T) {
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "result.json", []byte(`{"id":5,"name":"Example chat","type":"personal_chat","messages":[{"id":1,"type":"message","date_unixtime":"1","text":["see ",{"type":"bold","text":"example"}," today"]}]}`))
+	const raw = `{"id":1, "type":"message","date_unixtime":"1","text":["see ",{"type":"bold","text":"example"}," today"],"extra":true}`
+	writeChatExport(t, root, raw)
 	reader, err := OpenExport(t.Context(), root)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, reader.Close()) }()
 	require.NoError(t, reader.Chats(t.Context(), func(chat *Chat) error {
 		require.Len(t, chat.Messages, 1)
 		assert.Equal(t, "see example today", chat.Messages[0].Text)
+		if !bytes.Equal([]byte(raw), chat.Messages[0].RawPayload) {
+			t.Errorf("RawPayload = %q, want %q", chat.Messages[0].RawPayload, raw)
+		}
+		assert.Equal(t, exportRawFormat, chat.Messages[0].RawFormat)
 		return nil
 	}))
 }
