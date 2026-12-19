@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/textimport"
@@ -112,12 +113,17 @@ func extractAttributedBodyTextWithStatus(data []byte) (string, bool) {
 // extractStreamtypedText extracts text from NSArchiver streamtyped format.
 // The format embeds an NSString with the text content. We scan for the
 // NSString class marker, read the byte length that follows it, and extract
-// exactly that many UTF-8 bytes.
+// exactly that many bytes as UTF-8 or BOM-marked UTF-16.
 //
 // The length after the marker (\x84\x01+) uses typedstream integer encoding:
 //   - 0x00-0x7F: the byte itself is the length
 //   - 0x81: a 2-byte little-endian length follows
 //   - 0x82: a 4-byte little-endian length follows
+//   - 0x87: an 8-byte little-endian length follows
+//
+// Typedstream reserves 0x83 for floats. For imsgcrawl compatibility we also
+// accept it as an eight-byte length only here, after the NSString marker.
+// This form is unverified in producer data. Eight zero bytes mean empty text.
 func extractStreamtypedText(data []byte) (string, bool) {
 	marker := []byte("\x84\x01+")
 	idx := bytes.Index(data, marker)
@@ -129,29 +135,65 @@ func extractStreamtypedText(data []byte) (string, bool) {
 		return "", false
 	}
 
-	var textLen int
+	var textLen uint64
 	switch b := data[pos]; {
 	case b&0x80 == 0:
-		textLen = int(b)
+		textLen = uint64(b)
 		pos++
 	case b == 0x81 && len(data)-pos > 2:
-		textLen = int(binary.LittleEndian.Uint16(data[pos+1:]))
+		textLen = uint64(binary.LittleEndian.Uint16(data[pos+1:]))
 		pos += 3
 	case b == 0x82 && len(data)-pos > 4:
-		textLen = int(binary.LittleEndian.Uint32(data[pos+1:]))
+		textLen = uint64(binary.LittleEndian.Uint32(data[pos+1:]))
 		pos += 5
+	case (b == 0x87 || b == 0x83) && len(data)-pos > 8:
+		textLen = binary.LittleEndian.Uint64(data[pos+1:])
+		pos += 9
 	default:
 		return "", false
 	}
 
-	if textLen > len(data)-pos {
+	payload := data[pos:]
+	if textLen > uint64(len(payload)) {
 		return "", false
 	}
-	text := string(data[pos : pos+textLen])
-	if !utf8.ValidString(text) {
+	payload = payload[:textLen]
+	// Without a BOM, interpret the payload only as UTF-8. Never guess UTF-16.
+	if text, ok := bytes.CutPrefix(payload, []byte("\xff\xfe")); ok {
+		return decodeUTF16Text(text, binary.LittleEndian)
+	}
+	if text, ok := bytes.CutPrefix(payload, []byte("\xfe\xff")); ok {
+		return decodeUTF16Text(text, binary.BigEndian)
+	}
+	if !utf8.Valid(payload) {
 		return "", false
 	}
-	return text, true
+	return string(payload), true
+}
+
+// decodeUTF16Text rejects the entire body on an odd byte count or unpaired surrogate.
+func decodeUTF16Text(data []byte, order binary.ByteOrder) (string, bool) {
+	if len(data)%2 != 0 {
+		return "", false
+	}
+	var text strings.Builder
+	for len(data) > 0 {
+		r := rune(order.Uint16(data))
+		data = data[2:]
+		if utf16.IsSurrogate(r) {
+			if len(data) == 0 {
+				return "", false
+			}
+			// Only a failed pair is an error. A literal U+FFFD is valid text.
+			r = utf16.DecodeRune(r, rune(order.Uint16(data)))
+			if r == utf8.RuneError {
+				return "", false
+			}
+			data = data[2:]
+		}
+		text.WriteRune(r)
+	}
+	return text.String(), true
 }
 
 // extractKeyedArchiverText extracts text from NSKeyedArchiver binary plist.
