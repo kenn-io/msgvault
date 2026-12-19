@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-16"
 title: Discord
 description: Import personal Discord data packages or archive guild channels through a read-only bot.
 ---
@@ -124,7 +124,7 @@ remains ambiguous, msgvault fails instead of guessing.
 
 Discord settings in `config.toml` are optional. By default, msgvault downloads
 attachments up to 50 MiB from channels with at most 20 members, and re-scans
-the trailing seven days for edits, deletions, and changed reaction counts:
+the trailing seven days for edits, deletions, and reaction changes.
 
 ```toml
 [discord]
@@ -281,18 +281,24 @@ is non-voice. Before interpreting that value, run
 `discord_json`. Repair reads the archive and updates derived message and
 attachment metadata only; it doesn't download or rewrite media.
 
-Reaction metadata is stored as stable summaries such as `👍 12`, including
-custom emoji name, ID, animation state, and count. Version 1 doesn't fetch
-reactor identities or populate normalized reaction rows, so reaction-detail
-views and reaction analytics show no Discord reactions. The summaries stay in
-stable message metadata for future provider-aware consumers, and the current
-generic CLI and API message-detail models don't expose them.
+With a bot token, Discord's `me=true` identifies only the authenticated bot,
+so msgvault stores that bot's reactions and keeps every other reaction as a count.
+Super reactions with `me_burst=true` alone count toward totals but get no row.
+You can query the bot's reactions in the `reactions` table. Custom emoji use
+`name:id` so two emoji with the same name stay distinct. Message metadata
+still includes counts for all reactions and the name, ID, and animation state
+of custom emoji. The generic CLI and API message details omit these summaries.
+Sync never fetches lists of reactors.
+
+For previously archived messages, the next sync fills in the bot's reactions
+within the edit-rescan window. Run `msgvault sync-discord --full` to include
+older messages. Switching bots leaves the previous bot's reactions intact.
 
 ## Edit and deletion consistency
 
 New messages are collected incrementally. On each normal sync, every channel
 and thread independently re-fetches its trailing `edit_rescan_window` of seven
-days by default, refreshing edits, reaction-count changes, and upstream
+days by default, refreshing edits, bot reactions, reaction counts, and upstream
 deletions inside that window. For changes older than the window, run
 `sync-discord --full`.
 

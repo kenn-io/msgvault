@@ -105,6 +105,7 @@ type ContainerIssue struct {
 type Importer struct {
 	store    *store.Store
 	api      API
+	botID    string // Set only on the scoped copy for this import.
 	pageSize int
 	now      func() time.Time
 	// resumeLoaded is a test hook run after resume state loads and before
@@ -237,6 +238,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if guild.ID != "" && guild.ID != opts.GuildID {
 		return summary, fmt.Errorf("discover Discord guild %s: response identified guild %s", opts.GuildID, guild.ID)
 	}
+	me, err := imp.api.Me(ctx)
+	if err != nil {
+		return summary, fmt.Errorf("identify Discord bot: %w", err)
+	}
+	if !me.ValidBot() {
+		return summary, errors.New("identify Discord bot: expected a bot with a valid user ID")
+	}
+	imp.botID = me.ID
 	if guild.Name != "" {
 		if err := imp.store.UpdateSourceDisplayNameContext(ctx, source.ID, guild.Name); err != nil {
 			if !errors.Is(err, store.ErrSourceSettingsInvalid) {
@@ -1471,9 +1480,9 @@ func mergeCatalogMetadata(
 }
 
 // filterChangedReconcileMessages skips messages that are already archived with
-// the exact same raw payload, no attachments on either side, no source
-// tombstone, and no unlinked reply reference. Callers still stage every remote
-// ID so unchanged messages are never tombstoned.
+// the same raw payload and bot reactions, no attachments on either side,
+// no source tombstone, and no unlinked reply reference. Callers still stage
+// every remote ID so unchanged messages are never tombstoned.
 func (imp *Importer) filterChangedReconcileMessages(
 	ctx context.Context, sourceID, conversationID int64, eligible []Message,
 ) ([]Message, error) {
@@ -1488,7 +1497,8 @@ func (imp *Importer) filterChangedReconcileMessages(
 	if err != nil {
 		return nil, fmt.Errorf("load archived Discord messages for repair: %w", err)
 	}
-	changed := make([]Message, 0, len(eligible))
+	unchanged := make([]bool, len(eligible))
+	candidates := ids[:0]
 	for i := range eligible {
 		message := &eligible[i]
 		prior, ok := archived[message.ID]
@@ -1498,7 +1508,6 @@ func (imp *Importer) filterChangedReconcileMessages(
 			len(message.Attachments) > 0 ||
 			prior.HasAttachments ||
 			(message.MessageReference != nil && message.MessageReference.MessageID != "" && !prior.ReplyToMessageID.Valid) {
-			changed = append(changed, *message)
 			continue
 		}
 		raw := message.Raw
@@ -1509,8 +1518,30 @@ func (imp *Importer) filterChangedReconcileMessages(
 			}
 			raw = marshaled
 		}
-		if !sameJSON(prior.Raw, raw) {
-			changed = append(changed, *message)
+		if sameJSON(prior.Raw, raw) {
+			unchanged[i] = true
+			candidates = append(candidates, message.ID)
+		}
+	}
+	// The raw "me" flag doesn't identify the credential that saw it. A
+	// different bot (or an older importer) may have archived identical JSON.
+	var stored map[string][]string
+	if len(candidates) > 0 {
+		participantID, err := imp.reactionParticipant(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		if participantID != 0 {
+			stored, err = imp.store.ParticipantReactionValuesContext(ctx, sourceID, participantID, candidates)
+			if err != nil {
+				return nil, fmt.Errorf("load Discord bot reactions: %w", err)
+			}
+		}
+	}
+	changed := make([]Message, 0, len(eligible))
+	for i := range eligible {
+		if !unchanged[i] || !slices.Equal(stored[eligible[i].ID], ownReactionValues(&eligible[i])) {
+			changed = append(changed, eligible[i])
 		}
 	}
 	return changed, nil
@@ -1759,6 +1790,8 @@ func (imp *Importer) persistPage(
 	}
 	ids := make([]string, 0, len(page))
 	mapped := make([]mappedMessage, len(page))
+	own := make([][]string, len(page))
+	hasReactions := false
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
@@ -1766,8 +1799,14 @@ func (imp *Importer) persistPage(
 		if err != nil {
 			return err
 		}
+		own[i] = ownReactionValues(&page[i])
+		hasReactions = hasReactions || len(own[i]) > 0
 	}
 	participants, err := imp.ensurePageParticipants(ctx, conversationID, mapped)
+	if err != nil {
+		return err
+	}
+	botParticipant, err := imp.reactionParticipant(ctx, hasReactions)
 	if err != nil {
 		return err
 	}
@@ -1784,6 +1823,13 @@ func (imp *Importer) persistPage(
 		existing, err = imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
 		if err != nil {
 			return fmt.Errorf("load existing Discord messages: %w", err)
+		}
+		var stored map[string][]string
+		if botParticipant != 0 && len(existing) > 0 {
+			stored, err = imp.store.ParticipantReactionValuesContext(ctx, sourceID, botParticipant, ids)
+			if err != nil {
+				return fmt.Errorf("load Discord bot reactions: %w", err)
+			}
 		}
 		// Ensure every unique participant observed on this page once before
 		// persisting messages, so media policy sees the final conversation
@@ -1810,10 +1856,9 @@ func (imp *Importer) persistPage(
 		for i := range page {
 			message := &page[i]
 			current := &mapped[i]
-			_, alreadyProcessed := summary.processedMessageIDs[message.ID]
-			if _, ok := seen[message.ID]; ok {
-				alreadyProcessed = true
-			}
+			_, seenEarlier := summary.processedMessageIDs[message.ID]
+			_, seenOnPage := seen[message.ID]
+			alreadyProcessed := seenEarlier || seenOnPage
 			seen[message.ID] = struct{}{}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
@@ -1835,6 +1880,17 @@ func (imp *Importer) persistPage(
 			})
 			if err != nil {
 				return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
+			}
+			// The snapshot includes earlier pages but predates writes on this page.
+			if botParticipant != 0 && (seenOnPage || !slices.Equal(stored[message.ID], own[i])) {
+				// Full message listings omit reactions after the last removal.
+				refs := make([]store.ReactionRef, len(own[i]))
+				for j, value := range own[i] {
+					refs[j] = store.ReactionRef{ParticipantID: botParticipant, Type: "emoji", Value: value}
+				}
+				if err := imp.store.ReplaceParticipantReactionsContext(ctx, messageID, botParticipant, refs); err != nil {
+					return fmt.Errorf("persist Discord message %s bot reactions: %w", message.ID, err)
+				}
 			}
 			if existed {
 				if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, message.ID); err != nil {
@@ -1948,6 +2004,23 @@ func (imp *Importer) persistPage(
 	// messages under the exclusive policy lock. If the import stops early,
 	// the activity hints these writes left are drained by the next refresh.
 	return nil
+}
+
+// Resolve per page so a participant merge cannot leave a cached ID stale.
+// A removal needs only a lookup and never creates a new participant.
+func (imp *Importer) reactionParticipant(ctx context.Context, create bool) (int64, error) {
+	if !create {
+		id, _, err := imp.store.ParticipantByIdentifierContext(ctx, discordUserIdentifier, imp.botID)
+		if err != nil {
+			return 0, fmt.Errorf("look up Discord bot participant: %w", err)
+		}
+		return id, nil
+	}
+	id, err := imp.store.EnsureParticipantByIdentifierContext(ctx, discordUserIdentifier, imp.botID, "")
+	if err != nil {
+		return 0, fmt.Errorf("resolve Discord bot participant: %w", err)
+	}
+	return id, nil
 }
 
 // ensurePageParticipants resolves every participant a page observes, in the
