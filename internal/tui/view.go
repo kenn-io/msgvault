@@ -1239,7 +1239,7 @@ func (m Model) renderInfoLine(content string, loading bool) string {
 	contentWidth := max(m.width-2, 1)
 
 	if content == "" && !loading {
-		return m.styles.stats.Render(strings.Repeat(" ", contentWidth))
+		return m.styles.normalRow.Render(strings.Repeat(" ", m.width))
 	}
 	if loading {
 		indicator := m.spinnerIndicator()

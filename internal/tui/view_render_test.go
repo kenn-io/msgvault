@@ -1169,3 +1169,10 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 		assert.Contains(t, lines, "Linked message: 9")
 	}
 }
+
+func TestRenderInfoLineIdleEmitsUnstyledSpaces(t *testing.T) {
+	model := NewBuilder().WithSize(80, 24).Build()
+	model.styles = newStyles(true)
+	got := model.renderInfoLine("", false)
+	assert.Equal(t, strings.Repeat(" ", 80), got)
+}

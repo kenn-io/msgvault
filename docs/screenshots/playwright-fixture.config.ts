@@ -12,6 +12,16 @@ const config = {
     locale: 'en-US',
     timezoneId: 'UTC',
     contextOptions: { reducedMotion: 'reduce' },
+    // Single-threaded software rasterization without partial raster avoids
+    // GPU/SwiftShader +/-1 subpixel rounding variance on rounded borders.
+    launchOptions: {
+      args: [
+        '--disable-gpu',
+        '--disable-gpu-compositing',
+        '--disable-partial-raster',
+        '--num-raster-threads=1'
+      ]
+    },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure'
