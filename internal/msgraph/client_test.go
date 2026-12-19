@@ -116,6 +116,7 @@ func TestGetGraphErrorClassification(t *testing.T) {
 		{"gone", http.StatusGone, "expired", ErrGone},
 		{"missing", http.StatusNotFound, `{"error":{"code":"ErrorItemNotFound","message":"syncStateNotFound is not the error code"}}`, ErrNotFound},
 		{"unauthorized", http.StatusUnauthorized, `{"error":{"code":"InvalidAuthenticationToken"}}`, ErrUnauthorized},
+		{"forbidden", http.StatusForbidden, `{"error":{"code":"ErrorAccessDenied","message":"Access is denied."}}`, ErrForbidden},
 		{"stale_etag", http.StatusPreconditionFailed, `{"error":{"code":"ErrorIrresolvableConflict"}}`, ErrPreconditionFailed},
 		{"bad_change_key", http.StatusBadRequest, `{"error":{"code":"ErrorInvalidChangeKey"}}`, ErrPreconditionFailed},
 	} {
@@ -130,6 +131,38 @@ func TestGetGraphErrorClassification(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
+}
+
+func TestGetGraphAPIErrorDetails(t *testing.T) {
+	t.Run("json_forbidden", func(t *testing.T) {
+		body := `{"error":{"code":"ErrorAccessDenied","message":"Access is denied. Check credentials and try again., The store ID provided isn't an ID of an item."}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(body))
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
+		_, err := c.GetRaw(t.Context(), "/message")
+		require.ErrorIs(t, err, ErrForbidden)
+		apiErr, ok := errors.AsType[*APIError](err)
+		require.True(t, ok)
+		assert.Equal(t, http.StatusForbidden, apiErr.StatusCode)
+		assert.Equal(t, "ErrorAccessDenied", apiErr.Code)
+		assert.Equal(t, "Access is denied. Check credentials and try again., The store ID provided isn't an ID of an item.", apiErr.Message)
+	})
+
+	t.Run("plain_forbidden_has_no_api_error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("forbidden"))
+		}))
+		defer srv.Close()
+		c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000)
+		_, err := c.GetRaw(t.Context(), "/message")
+		require.ErrorIs(t, err, ErrForbidden)
+		_, ok := errors.AsType[*APIError](err)
+		assert.False(t, ok)
+	})
 }
 
 // A POST retries a 429 after Retry-After, resends the same JSON body, and
