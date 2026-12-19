@@ -1301,7 +1301,11 @@ func TestRestoreCacheWaitsForFirstPublication(t *testing.T) {
 			lease, err = coordinator.AcquireRestoreTarget(t.Context(), root)
 		}()
 		synctest.Wait()
-		assert.Nil(t, lease, "restore must wait for staging outside analytics")
+		select {
+		case <-done:
+			require.FailNow(t, "restore must wait for staging outside analytics")
+		default:
+		}
 
 		writeSyncState(t, analytics, 2)
 		require.NoError(t, builder.Unlock())
