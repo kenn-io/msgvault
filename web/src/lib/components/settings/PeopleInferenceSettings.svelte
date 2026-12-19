@@ -15,6 +15,12 @@
   let trackedFields = $state<TrackedFieldsList>();
   export function refreshFields(saved?: { slug: string; sensitive: boolean }): void { trackedFields?.refresh(saved); }
   let provider = $state<PeopleInferencePresetCreateRequest['preset_id']>('openai');
+  const sharedLabel = $derived(controller.status?.shared_label);
+  const sharedModel = $derived(controller.status?.shared_model ?? '');
+  const providerOptions = $derived([
+    { value: 'openai', label: 'OpenAI Platform' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'venice', label: 'Venice' },
+    ...(sharedLabel ? [{ value: 'shared', label: `Provider set in ${sharedLabel}` }] : []),
+  ]);
   let name = $state('');
   let model = $state('');
   let key = $state('');
@@ -42,17 +48,19 @@
       controller.error = 'Enter a valid profile name using letters, digits, dots, underscores, colons, or hyphens.';
       return;
     }
-    if (!model.trim() || !key || allowedSources.length === 0 || !sourceSince ||
+    const shared = provider === 'shared';
+    if (!shared && (!model.trim() || !key) || allowedSources.length === 0 || !sourceSince ||
       !retentionPosture.trim() || !trainingPosture.trim() || !sensitiveChoice) {
-      controller.error = 'Complete the model, key, and archive disclosure policy before creating a profile.';
+      controller.error = shared ? 'Complete the archive disclosure policy before creating a profile.'
+        : 'Complete the model, key, and archive disclosure policy before creating a profile.';
       return;
     }
     await controller.create(stableName, {
-      preset_id: provider, model: model.trim(), allowed_sources: allowedSources,
+      preset_id: provider, model: shared ? sharedModel : model.trim(), allowed_sources: allowedSources,
       source_since: sourceSince, source_until: sourceUntil || undefined,
       allow_sensitive: sensitiveChoice === 'allow',
       retention_posture: retentionPosture.trim(), training_posture: trainingPosture.trim(),
-    }, key);
+    }, shared ? '' : key);
     key = '';
     if (controller.status?.profiles.some((profile) => profile.name === stableName)) {
       name = '';
@@ -103,11 +111,15 @@
     <form class="form" onsubmit={(event) => { event.preventDefault(); void createProfile(); }}>
       <h3>Add a profile</h3>
       <SelectDropdown title="Provider" value={provider} disabled={busy}
-        options={[{ value: 'openai', label: 'OpenAI Platform' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'venice', label: 'Venice' }]}
+        options={providerOptions}
         onchange={(value) => { provider = value as typeof provider; key = ''; }} />
       <label>Profile name<TextInput bind:value={name} required autocomplete="off" disabled={busy} block /></label>
-      <label>Model ID<TextInput bind:value={model} required autocomplete="off" block /></label>
-      <label>API key<TextInput type="password" bind:value={key} autocomplete="new-password" required block /></label>
+      {#if provider === 'shared'}
+        <p class="note">Model {sharedModel}, set by {sharedLabel}</p>
+      {:else}
+        <label>Model ID<TextInput bind:value={model} required autocomplete="off" block /></label>
+        <label>API key<TextInput type="password" bind:value={key} autocomplete="new-password" required block /></label>
+      {/if}
       <fieldset>
         <legend>Archive source classes</legend>
         <Checkbox label="Conversation text" checked={allowedSources.includes('conversation_text')} onchange={(checked) => setSource('conversation_text', checked)} />
@@ -135,13 +147,13 @@
         {#if controller.selectedProfile}
           {@const profile = controller.selectedProfile}
           <dl>
-            <div><dt>Provider</dt><dd>{profile.preset_id || profile.protocol}</dd></div>
+            <div><dt>Provider</dt><dd>{profile.preset_id === 'shared' ? `Provider set in ${profile.supplier_label}` : profile.preset_id || profile.protocol}</dd></div>
             <div><dt>Model</dt><dd>{profile.model || 'Not configured'}</dd></div>
             <div><dt>Credential</dt><dd>{credentialStatus(profile)}</dd></div>
             <div><dt>Last check</dt><dd>{profile.checked ? 'Checked for this profile' : 'Not checked'}</dd></div>
             <div><dt>Consent</dt><dd>{profile.consent_active ? 'Granted for this profile' : 'Not granted'}</dd></div>
           </dl>
-          {#if profile.protocol !== 'codex_app_server' && profile.credential_source !== 'env'}
+          {#if profile.protocol !== 'codex_app_server' && profile.credential_source === 'stored'}
             <form class="replacement-key" onsubmit={(event) => { event.preventDefault(); void saveReplacementKey(); }}>
               <label>Replacement API key<TextInput type="password" bind:value={replacementKey} autocomplete="new-password" required block /></label>
               <Button type="submit" disabled={busy} label="Save API key" />
@@ -178,7 +190,11 @@
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
-              <p>Provider endpoint: {disclosure.endpoint}</p>
+              {#if disclosure.preset_id === 'shared'}
+                <p>Provider: the provider set in {disclosure.supplier_label}</p>
+              {:else}
+                <p>Provider endpoint: {disclosure.endpoint}</p>
+              {/if}
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>
               <Checkbox bind:checked={controller.disclosureConfirmed} label="I confirm this exact disclosure" />

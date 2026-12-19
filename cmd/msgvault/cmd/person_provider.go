@@ -197,6 +197,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 			deps.setup.codexAuthHome = ""
 			if currentCfg != nil {
 				deps.setup.codexAuthHome = filepath.Join(currentCfg.TokensDir(), "people-codex")
+				deps.setup.sharedOffer = config.SharedOfferReader(currentCfg.ConfigFilePath())
 			}
 			deps.config = func() peoplesweep.Config {
 				if currentCfg == nil {
@@ -294,6 +295,7 @@ func defaultPersonProviderCommandDeps(contexts ...context.Context) personProvide
 				st,
 				registry,
 				peoplesweep.NewCredentialResolver(credentialStore, os.LookupEnv),
+				peoplesweep.WithSharedOffer(setup.sharedOffer),
 			)
 		},
 		newCodexClient: func(config peoplesweep.Config, setup personProviderSetupDeps) (personProviderCodexClient, error) {
@@ -2255,6 +2257,8 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	switch profile.Credential {
 	case peoplesweep.CredentialEnv:
 		authentication = "environment variable " + profile.CredentialRef
+	case peoplesweep.CredentialFile:
+		authentication = "credential file " + profile.CredentialRef
 	case peoplesweep.CredentialStored:
 		authentication = "stored credential (" + string(profile.Auth) + ")"
 	case peoplesweep.CredentialNone:
@@ -2270,7 +2274,11 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 	}
 	_, _ = fmt.Fprintln(w, "People inference provider disclosure:")
 	_, _ = fmt.Fprintf(w, "Fingerprint: %s\n", profile.Fingerprint)
-	_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	if profile.PresetID == peoplesweep.PresetShared {
+		_, _ = fmt.Fprintf(w, "Provider: the provider set in %s\n", profile.SupplierLabel)
+	} else {
+		_, _ = fmt.Fprintf(w, "Destination: %s\n", profile.Endpoint)
+	}
 	_, _ = fmt.Fprintf(w, "Model: %s\n", profile.Model)
 	_, _ = fmt.Fprintf(w, "Authentication: %s\n", authentication)
 	_, _ = fmt.Fprintf(w, "Provider assertions: retention=%s, training=%s\n",

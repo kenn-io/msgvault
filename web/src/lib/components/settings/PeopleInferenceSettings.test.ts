@@ -137,6 +137,7 @@ describe('PeopleInferenceSettings', () => {
     render(PeopleInferenceSettings, { client, controller });
     await screen.findByLabelText('Profile name');
     await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
+    expect(screen.queryByRole('option', { name: /^Provider set in/ })).toBeNull();
     await fireEvent.click(screen.getByRole('option', { name: 'OpenRouter' }));
     await fireEvent.input(screen.getByLabelText('Profile name'), { target: { value: 'routed' } });
     await fireEvent.input(screen.getByLabelText('Model ID'), { target: { value: 'model-one' } });
@@ -152,6 +153,57 @@ describe('PeopleInferenceSettings', () => {
     await expect(writes[0]!.json()).resolves.toEqual(preset);
     await expect(writes[1]!.json()).resolves.toEqual({ value: 'synthetic-secret' });
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('');
+  });
+
+  it('creates a shared provider profile without a model or key', async () => {
+    const shared = fixture({ ...status, profiles: [], shared_label: 'Partner', shared_model: 'shared-model' });
+    const sharedController = new PeopleInferenceController(shared.client);
+    await sharedController.load();
+    render(PeopleInferenceSettings, { client: shared.client, controller: sharedController });
+    await screen.findByLabelText('Profile name');
+    await fireEvent.click(screen.getByRole('combobox', { name: /^Provider:/ }));
+    await fireEvent.click(screen.getByRole('option', { name: 'Provider set in Partner' }));
+    expect(screen.queryByLabelText('Model ID')).toBeNull();
+    expect(screen.queryByLabelText('API key')).toBeNull();
+    expect(screen.getByText('Model shared-model, set by Partner')).toBeDefined();
+    await fireEvent.input(screen.getByLabelText('Profile name'), { target: { value: 'routed' } });
+    await fireEvent.click(screen.getByLabelText('Conversation text'));
+    await fireEvent.input(screen.getByLabelText('Archive data since (YYYY-MM-DD)'), { target: { value: '2025-01-01' } });
+    await fireEvent.input(screen.getByLabelText('Retention statement'), { target: { value: 'No retention' } });
+    await fireEvent.input(screen.getByLabelText('Training statement'), { target: { value: 'No training' } });
+    await fireEvent.click(screen.getByLabelText('Allow sensitive content'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Create profile' }));
+    await waitFor(() => expect(shared.requests.some((request) => request.method === 'PUT')).toBe(true));
+    await waitFor(() => expect(sharedController.busy).toBe(false));
+    const writes = shared.requests.filter((request) => request.method !== 'GET');
+    expect(writes).toHaveLength(1);
+    await expect(writes[0]!.json()).resolves.toEqual({ ...preset, preset_id: 'shared', model: 'shared-model' });
+  });
+
+  it('shows file credential status without a replacement form', async () => {
+    const { client } = fixture({ ...status, profiles: [{ ...profile, credential_source: 'file', credential_configured: true }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText('Key file ready');
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
+  });
+
+  it('shows the saved destination when the shared offer has changed', async () => {
+    const { client } = fixture({ ...status, shared_label: 'New partner', shared_model: 'model-two',
+      profiles: [{ ...profile, preset_id: 'shared', supplier_label: 'Partner', credential_source: 'none',
+        endpoint: 'http://127.0.0.1:8080/v1' }] });
+    const controller = new PeopleInferenceController(client);
+    await controller.load();
+    render(PeopleInferenceSettings, { client, controller });
+    await screen.findByText('Provider set in Partner');
+    expect(screen.queryByText('http://127.0.0.1:8080/v1')).toBeNull();
+    expect(screen.getByText('No key needed')).toBeDefined();
+    expect(screen.queryByLabelText('Replacement API key')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Check provider' }));
+    await screen.findByText('Provider: the provider set in Partner');
+    expect(screen.queryByText('Provider endpoint: http://127.0.0.1:8080/v1')).toBeNull();
+    expect(screen.queryByText('Provider: the provider set in New partner')).toBeNull();
   });
 
   it('clears the checked disclosure when a repeat check fails and shows the daemon error', async () => {

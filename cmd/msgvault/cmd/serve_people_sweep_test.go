@@ -3,6 +3,9 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -309,4 +312,44 @@ func TestPersonBriefManualRunResultReportsThePersonsAttempt(t *testing.T) {
 			assert.Equal(t, test.want, personBriefRunResult(7, test.result))
 		})
 	}
+}
+
+func TestProductionSharedRunnerReadsCurrentOffer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := "[people.sweep.shared]\nlabel='App'\nendpoint='" + server.URL + "/v1'\nmodel='model'\n"
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	full, err := configpkg.Load(path, t.TempDir())
+	require.NoError(t, err)
+	offer := full.People.Sweep.Shared
+	config := personProviderTestConfig()
+	mutateConfiguredPersonProvider(&config, func(p *peoplesweep.ProviderConfig) {
+		supplied := offer.ProviderConfig()
+		p.PresetID, p.SupplierLabel, p.Endpoint, p.Model = supplied.PresetID, supplied.SupplierLabel, supplied.Endpoint, supplied.Model
+		p.Auth, p.Credential, p.CredentialEnv = supplied.Auth, supplied.Credential, ""
+	})
+	full.People.Sweep = config
+	st := testutil.NewTestStore(t)
+	runner, err := newProductionStructuredRunner(full, st)
+	require.NoError(t, err)
+	_, err = runner.Check(t.Context())
+	require.NoError(t, err)
+	deps := defaultPersonProviderCommandDeps()
+	checker, err := deps.newChecker(config, st, personProviderSetupDeps{sharedOffer: configpkg.SharedOfferReader(path)})
+	require.NoError(t, err)
+	_, err = checker.Check(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	_, err = checker.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	_, err = runner.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
+	restarted, err := newProductionStructuredRunner(full, st)
+	require.NoError(t, err)
+	_, err = restarted.Check(t.Context())
+	require.ErrorIs(t, err, peoplesweep.ErrSharedOfferUnavailable)
 }

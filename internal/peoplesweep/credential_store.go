@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
@@ -391,9 +392,27 @@ func (r *credentialResolver) Resolve(profileName string, profile ProviderProfile
 			return Credential{}, fmt.Errorf("people provider credential environment variable %s is not set", profile.CredentialRef)
 		}
 		return NewCredential(profile.Auth, value), nil
+	case CredentialFile:
+		value, err := ReadFileCredential(profile.CredentialRef)
+		if err != nil {
+			return Credential{}, err
+		}
+		return NewCredential(profile.Auth, value), nil
 	case CredentialNone:
 		return NewCredential(AuthNone, ""), nil
 	default:
 		return Credential{}, errors.New("people provider profile has an invalid credential source")
 	}
+}
+
+// ReadFileCredential reads and validates a shared provider's token.
+func ReadFileCredential(path string) (string, error) {
+	value, err := providercredentials.ReadSecretFile(path)
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsAny(value, "\r\n") {
+		return "", errors.New("invalid people provider credential file")
+	}
+	return value, nil
 }

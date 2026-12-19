@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -649,4 +650,217 @@ source_since = "2025-01-01"
 request_timeout = "45s"
 `, "ENABLED", status)
 	return strings.ReplaceAll(content, "MODEL", model)
+}
+
+func TestPeopleInferenceCredentialNoneForNonSharedProvider(t *testing.T) {
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	provider := srv.cfg.People.Sweep.Providers["primary"]
+	provider.Credential = peoplesweep.CredentialNone
+	srv.cfg.People.Sweep.Providers["primary"] = provider
+	response, err := srv.buildPeopleInferenceSettingsResponse(t.Context(), srv.cfg)
+	require.NoError(t, err)
+	require.Len(t, response.Profiles, 1)
+	assert.False(t, response.Profiles[0].CredentialConfigured)
+}
+
+func TestPeopleInferenceSharedProvider(t *testing.T) {
+	var calls atomic.Int32
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(providerServer.Close)
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\n"
+	srv, path := newSettingsTestServer(t, initial)
+	st := testutil.NewTestStore(t)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: st, Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
+	changed := []byte(strings.Replace(string(request), `"model":"model"`, `"model":"old"`, 1))
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", changed, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code)
+	assert.Contains(t, resp.Body.String(), "shared_provider_changed")
+	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	var body PeopleInferenceSettingsResponse
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+	assert.Equal(t, "Local app", body.SharedLabel)
+	require.Len(t, body.Profiles, 1)
+	assert.Equal(t, "none", body.Profiles[0].CredentialSource)
+	assert.True(t, body.Profiles[0].CredentialConfigured)
+	cfg, err := config.Load(path, "")
+	require.NoError(t, err)
+	saved := cfg.People.Sweep.Providers["shared"]
+	assert.Equal(t, "shared", saved.PresetID)
+	assert.Equal(t, "Local app", saved.SupplierLabel)
+	assert.Equal(t, providerServer.URL+"/v1", saved.Endpoint)
+	assert.Equal(t, "model", saved.Model)
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	var checked PeopleInferenceCheckResponse
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	assert.True(t, checked.OK)
+	consent := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/consent", []byte(`{"fingerprint":"`+checked.Fingerprint+`","confirmed":true}`), resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, consent.Code, consent.Body.String())
+	assert.EqualValues(t, 1, calls.Load())
+
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	relabeled := strings.Replace(string(content), "\nlabel = 'Local app'", "\nlabel = 'New app'", 1)
+	require.NoError(t, os.WriteFile(path, []byte(relabeled), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	body = PeopleInferenceSettingsResponse{}
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &body))
+	assert.Equal(t, "New app", body.SharedLabel)
+	assert.Equal(t, "Local app", body.Profiles[0].SupplierLabel)
+
+	withdrawn := strings.Replace(relabeled, "\nlabel = 'New app'", "\nlabel = ''", 1)
+	require.NoError(t, os.WriteFile(path, []byte(withdrawn), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, read.Code, read.Body.String())
+	assert.NotContains(t, read.Body.String(), "shared_label")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.NotEqual(t, http.StatusOK, check.Code)
+	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	verified, err := st.HasSuccessfulPersonInferenceCheck(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, verified)
+	assert.EqualValues(t, 1, calls.Load())
+	resp = performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/again", request, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	removed := performSettingsRequest(t, srv, http.MethodDelete, peopleInferenceSettingsPath+"/providers/shared", nil, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, removed.Code, removed.Body.String())
+	require.NoError(t, os.WriteFile(path, content, 0o600))
+	active, err = st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+	verified, err = st.HasSuccessfulPersonInferenceCheck(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, verified)
+}
+
+func TestPeopleInferenceSharedProviderEnvironmentCredential(t *testing.T) {
+	t.Setenv("MSGVAULT_SHARED_TEST_KEY", "synthetic-token")
+	var calls atomic.Int32
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "Bearer synthetic-token", r.Header.Get("Authorization"))
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(providerServer.Close)
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\nkey_env = 'MSGVAULT_SHARED_TEST_KEY'\n"
+	srv, _ := newSettingsTestServer(t, initial)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	var checked PeopleInferenceCheckResponse
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	assert.True(t, checked.OK)
+	assert.EqualValues(t, 1, calls.Load())
+
+	t.Setenv("MSGVAULT_SHARED_TEST_KEY", "")
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.NotContains(t, check.Body.String(), "withdrawn")
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
+	assert.EqualValues(t, 1, calls.Load())
+}
+
+func TestPeopleInferenceSharedProviderFileCredential(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "key")
+	require.NoError(t, err)
+	_, err = file.WriteString("synthetic-token\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	require.NoError(t, fileutil.SecureChmod(file.Name(), 0o600))
+	var calls atomic.Int32
+	providerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "Bearer synthetic-token", r.Header.Get("Authorization"))
+		_, err := io.WriteString(w, `{"model":"model","choices":[{"message":{"content":"{\"ok\":true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3}}`)
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(providerServer.Close)
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = '" + providerServer.URL + "/v1'\nmodel = 'model'\nkey_file = '" + file.Name() + "'\n"
+	srv, configPath := newSettingsTestServer(t, initial)
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01","allow_sensitive":false}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	var settings PeopleInferenceSettingsResponse
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	require.Len(t, settings.Profiles, 1)
+	assert.True(t, settings.Profiles[0].CredentialConfigured)
+	assert.NotContains(t, read.Body.String(), file.Name())
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, resp.Header().Get("ETag"), "")
+	require.Equal(t, http.StatusOK, check.Code, check.Body.String())
+	var checked PeopleInferenceCheckResponse
+	require.NoError(t, json.Unmarshal(check.Body.Bytes(), &checked))
+	assert.True(t, checked.OK)
+	st, ok := srv.store.(peopleInferenceConsentStore)
+	require.True(t, ok)
+	_, _, err = st.GrantPersonInferenceConsent(t.Context(), checked.Fingerprint, "web")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, calls.Load())
+
+	require.NoError(t, os.WriteFile(file.Name(), []byte("one\ntwo\n"), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	assert.False(t, settings.Profiles[0].CredentialConfigured)
+
+	require.NoError(t, os.Remove(file.Name()))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	require.NoError(t, json.Unmarshal(read.Body.Bytes(), &settings))
+	assert.False(t, settings.Profiles[0].CredentialConfigured)
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.NotContains(t, check.Body.String(), "withdrawn")
+	assert.Equal(t, http.StatusBadGateway, check.Code)
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
+	assert.EqualValues(t, 1, calls.Load())
+	require.NoError(t, os.WriteFile(file.Name(), []byte("valid-key"), 0o600))
+	require.NoError(t, fileutil.SecureChmod(file.Name(), 0o600))
+	contents, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(configPath, []byte(strings.Replace(string(contents), "label = 'Local app'", "label = ''", 1)), 0o600))
+	read = performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check = performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/shared/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, check.Code, check.Body.String())
+	active, err := st.HasActivePersonInferenceConsent(t.Context(), checked.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+}
+
+func TestSharedProviderRejectsInvalidEnvironmentOffer(t *testing.T) {
+	initial := "[people.sweep.shared]\nlabel = 'Local app'\nendpoint = 'http://127.0.0.1:8080/v1'\nmodel = 'model'\nkey_env = 'bad name'\n"
+	srv, _ := newSettingsTestServer(t, initial)
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	request := []byte(`{"preset_id":"shared","model":"model","retention_posture":"operator-confirmed","training_posture":"operator-confirmed","allowed_sources":["conversation_text"],"source_since":"2025-01-01"}`)
+	resp := performSettingsRequest(t, srv, http.MethodPut, peopleInferenceSettingsPath+"/providers/shared", request, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "shared_provider_unavailable")
+}
+
+func TestPeopleInferenceExistingProviderMissingEnvironmentCheck(t *testing.T) {
+	t.Setenv("TEST_KEY_ENV_NAME", "")
+	srv, _ := newSettingsTestServer(t, peopleInferenceSettingsConfig("model", true))
+	srv = NewServerWithOptions(ServerOptions{Config: srv.cfg, Store: testutil.NewTestStore(t), Logger: srv.logger})
+	read := performSettingsRequest(t, srv, http.MethodGet, peopleInferenceSettingsPath, nil, "", "")
+	check := performSettingsRequest(t, srv, http.MethodPost, peopleInferenceSettingsPath+"/providers/primary/check", nil, read.Header().Get("ETag"), "")
+	assert.Equal(t, http.StatusBadGateway, check.Code, check.Body.String())
+	assert.Contains(t, check.Body.String(), "provider_check_failed")
 }

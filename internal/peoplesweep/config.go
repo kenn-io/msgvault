@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 )
 
 const (
+	PresetShared                           = "shared"
 	ProtocolOpenAIChat            Protocol = "openai_chat"
 	ProtocolOpenAIResponses       Protocol = "openai_responses"
 	ProtocolAnthropicMessages     Protocol = "anthropic_messages"
@@ -39,6 +41,7 @@ const (
 
 	CredentialStored CredentialSource = "stored"
 	CredentialEnv    CredentialSource = "env"
+	CredentialFile   CredentialSource = "file"
 	CredentialNone   CredentialSource = "none"
 
 	CodexExecutionBoundaryV1     = "codex-app-server-packet-only-v1"
@@ -117,6 +120,43 @@ type Config struct {
 	Brief                     BriefConfig               `toml:"brief"`
 	Provider                  ProviderSelection         `toml:"provider"`
 	Providers                 map[string]ProviderConfig `toml:"providers"`
+	Shared                    *SharedProvider           `toml:"shared"`
+}
+
+// SharedProvider describes a provider supplied by another local app.
+type SharedProvider struct {
+	Label    string `toml:"label"`
+	Endpoint string `toml:"endpoint"`
+	Model    string `toml:"model"`
+	KeyEnv   string `toml:"key_env"`
+	KeyFile  string `toml:"key_file"`
+}
+
+func (s *SharedProvider) Available() bool {
+	if s == nil ||
+		(s.KeyEnv != "" && !environmentNamePattern.MatchString(s.KeyEnv)) ||
+		(s.KeyEnv != "" && s.KeyFile != "") ||
+		(s.KeyFile != "" && !filepath.IsAbs(s.KeyFile)) ||
+		strings.TrimSpace(s.Label) == "" || strings.TrimSpace(s.Model) == "" {
+		return false
+	}
+	_, loopback, err := validateEndpoint(s.Endpoint)
+	return err == nil && loopback
+}
+
+func (s *SharedProvider) ProviderConfig() ProviderConfig {
+	provider := ProviderConfig{PresetID: PresetShared, SupplierLabel: s.Label, Protocol: ProtocolOpenAIChat, Endpoint: s.Endpoint, Model: s.Model, Auth: AuthNone, Credential: CredentialNone, OutputMode: OutputModeNativeJSONSchema, TokenLimitParameter: "max_completion_tokens"}
+	if s.KeyEnv != "" {
+		provider.Auth = AuthBearer
+		provider.Credential = CredentialEnv
+		provider.CredentialEnv = s.KeyEnv
+	}
+	if s.KeyFile != "" {
+		provider.Auth = AuthBearer
+		provider.Credential = CredentialFile
+		provider.CredentialFile = s.KeyFile
+	}
+	return provider
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the
@@ -161,11 +201,13 @@ type BudgetConfig struct {
 // that must be consented before use.
 type ProviderConfig struct {
 	PresetID            string           `toml:"preset_id,omitempty"`
+	SupplierLabel       string           `toml:"supplier_label,omitempty"`
 	Protocol            Protocol         `toml:"protocol"`
 	Endpoint            string           `toml:"endpoint,omitempty"`
 	Model               string           `toml:"model"`
 	Auth                AuthScheme       `toml:"auth"`
 	Credential          CredentialSource `toml:"credential"`
+	CredentialFile      string           `toml:"credential_file,omitempty"`
 	CredentialEnv       string           `toml:"credential_env,omitempty"`
 	OutputMode          OutputMode       `toml:"output_mode"`
 	TokenLimitParameter string           `toml:"token_limit_parameter,omitempty"`
@@ -216,6 +258,7 @@ func ProviderTOMLValues(provider ProviderConfig) map[string]any {
 type ProviderProfile struct {
 	Fingerprint           string           `json:"fingerprint"`
 	PresetID              string           `json:"preset_id,omitempty"`
+	SupplierLabel         string           `json:"supplier_label,omitempty"`
 	Protocol              Protocol         `json:"protocol"`
 	Endpoint              string           `json:"endpoint"`
 	Model                 string           `json:"model"`
@@ -340,6 +383,15 @@ func presetEndpoint(id string) (string, bool) {
 
 func validateProviderPreset(provider ProviderConfig) error {
 	if provider.PresetID == "" {
+		return nil
+	}
+	if provider.PresetID == PresetShared {
+		_, loopback, err := validateEndpoint(provider.Endpoint)
+		if strings.TrimSpace(provider.SupplierLabel) == "" || err != nil || !loopback ||
+			(provider.Auth != AuthNone || provider.Credential != CredentialNone) &&
+				(provider.Auth != AuthBearer || (provider.Credential != CredentialEnv && provider.Credential != CredentialFile)) {
+			return errors.New("shared people provider must be loopback with no auth or a bearer credential")
+		}
 		return nil
 	}
 	endpoint, ok := presetEndpoint(provider.PresetID)
@@ -552,8 +604,15 @@ func (c Config) validateHTTPProvider(provider ProviderConfig, capability Protoco
 	if err := capability.validateHTTP(provider); err != nil {
 		return err
 	}
-	if !slices.Contains([]CredentialSource{CredentialStored, CredentialEnv, CredentialNone}, provider.Credential) {
+	if !slices.Contains([]CredentialSource{CredentialStored, CredentialEnv, CredentialFile, CredentialNone}, provider.Credential) {
 		return fmt.Errorf("invalid [people.sweep.provider] credential %q", provider.Credential)
+	}
+	if provider.Credential == CredentialFile {
+		if provider.PresetID != PresetShared || !filepath.IsAbs(provider.CredentialFile) {
+			return errors.New("invalid shared credential file")
+		}
+	} else if provider.CredentialFile != "" {
+		return errors.New("credential_file requires credential=file")
 	}
 	if provider.Credential == CredentialEnv {
 		if !environmentNamePattern.MatchString(provider.CredentialEnv) {
@@ -627,6 +686,8 @@ func (c Config) Profile() (ProviderProfile, error) {
 	switch provider.Credential {
 	case CredentialEnv:
 		credentialRef = provider.CredentialEnv
+	case CredentialFile:
+		credentialRef = provider.CredentialFile
 	case CredentialStored:
 		credentialRef = name
 	case CredentialNone:
@@ -635,7 +696,7 @@ func (c Config) Profile() (ProviderProfile, error) {
 	sources := slices.Clone(provider.AllowedSources)
 	slices.Sort(sources)
 	profile := ProviderProfile{
-		PresetID: provider.PresetID,
+		PresetID: provider.PresetID, SupplierLabel: provider.SupplierLabel,
 		Protocol: provider.Protocol, Model: strings.TrimSpace(provider.Model),
 		Auth: provider.Auth, Credential: provider.Credential, CredentialRef: credentialRef,
 		OutputMode: provider.OutputMode, TokenLimitParameter: provider.TokenLimitParameter,
@@ -691,7 +752,7 @@ func CanonicalStoredProviderProfile(p ProviderProfile) (ProviderProfile, error) 
 		return ProviderProfile{}, err
 	}
 	switch p.Credential {
-	case CredentialEnv:
+	case CredentialEnv, CredentialFile:
 	case CredentialStored:
 		if err := ValidateProviderProfileName(p.CredentialRef); err != nil {
 			return ProviderProfile{}, err
@@ -744,6 +805,8 @@ func CanonicalProviderProfile(p ProviderProfile) (ProviderProfile, error) {
 	switch p.Credential {
 	case CredentialEnv:
 		provider.CredentialEnv = p.CredentialRef
+	case CredentialFile:
+		provider.CredentialFile = p.CredentialRef
 	case CredentialStored:
 		name = p.CredentialRef
 	case CredentialNone:
@@ -759,7 +822,7 @@ func CanonicalProviderProfile(p ProviderProfile) (ProviderProfile, error) {
 
 func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 	provider := ProviderConfig{
-		PresetID: p.PresetID,
+		PresetID: p.PresetID, SupplierLabel: p.SupplierLabel,
 		Protocol: p.Protocol, Endpoint: p.Endpoint, Model: p.Model, Auth: p.Auth,
 		Credential: p.Credential, OutputMode: p.OutputMode,
 		TokenLimitParameter: p.TokenLimitParameter, ReasoningEffort: p.ReasoningEffort,
@@ -769,8 +832,12 @@ func providerConfigForProfile(p ProviderProfile) ProviderConfig {
 		SourceUntil: p.SourceUntil, AllowSensitive: p.AllowSensitive,
 		ExecutionBoundary: p.ExecutionBoundary, RequestTimeout: time.Second,
 	}
-	if p.Credential == CredentialEnv {
+	switch p.Credential {
+	case CredentialEnv:
 		provider.CredentialEnv = p.CredentialRef
+	case CredentialFile:
+		provider.CredentialFile = p.CredentialRef
+	case CredentialStored, CredentialNone:
 	}
 	return provider
 }
