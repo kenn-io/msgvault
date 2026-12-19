@@ -1,0 +1,304 @@
+package imap
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	msgmime "go.kenn.io/msgvault/internal/mime"
+)
+
+func TestClientMultipartDraftReplacement(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nSubject: Example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello world\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello <b>world</b></p>\r\n--alt--\r\n")
+	draft, err := BuildIMAPDraftReplacement(raw, "Hello friend", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), "<new@example.com>")
+	require.NoError(t, err)
+	require.Contains(t, draft.Parsed.BodyText, "Hello friend")
+	require.Contains(t, draft.Parsed.BodyHTML, "<b>friend</b>")
+}
+
+func TestClientRichDraftPartsAndSafety(t *testing.T) {
+	alternative := "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello world\r\n--a\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello <b>world</b><img src=\"cid:pic\"></p>\r\n--r\r\nContent-Type: image/png\r\nContent-ID: <pic>\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJj\r\n--r--\r\n--a--\r\n"
+	headers := "From: sender@example.com\r\nTo: recipient@example.com\r\nReply-To: reply@example.com\r\nIn-Reply-To: <parent@example.com>\r\nX-Custom: retained\r\nMIME-Version: 1.0\r\n"
+	mixed := headers + "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\n" + alternative + "--m\r\nContent-Type: application/octet-stream; name=file.bin\r\nContent-Disposition: attachment; filename=file.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nMTIzNA==\r\n--m--\r\n"
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	got, err := BuildIMAPDraftReplacement([]byte(mixed), "Hello friend", now, "new@example.com")
+	require.NoError(t, err)
+	require.Contains(t, got.Parsed.BodyHTML, `<b>friend</b><img src="cid:pic">`)
+	require.Contains(t, string(got.Raw), "\r\nYWJj\r\n")
+	require.Contains(t, string(got.Raw), "\r\nMTIzNA==\r\n")
+	require.Contains(t, string(got.Raw), "X-Custom: retained\r\n")
+	require.Contains(t, string(got.Raw), "In-Reply-To: <parent@example.com>\r\n")
+	defaultAttachment := strings.Replace(mixed, "Content-Type: application/octet-stream; name=file.bin\r\n", "", 1)
+	retained, err := BuildIMAPDraftReplacement([]byte(defaultAttachment), "Hello friend", now, "new@example.com")
+	require.NoError(t, err)
+	require.Contains(t, string(retained.Raw), "MTIzNA==")
+	require.Len(t, retained.Parsed.Attachments, 1)
+	require.Equal(t, "file.bin", retained.Parsed.Attachments[0].Filename)
+	require.Equal(t, []byte("1234"), retained.Parsed.Attachments[0].Content)
+	ambiguousDefault := strings.Replace(defaultAttachment, "Content-Disposition: attachment; filename=file.bin\r\n", "", 1)
+	_, err = BuildIMAPDraftReplacement([]byte(ambiguousDefault), "Hello friend", now, "new@example.com")
+	require.ErrorContains(t, err, "ambiguous draft body part")
+	// Both alternatives have two children; the related root contains a second
+	// explicit plain body alongside real HTML.
+	duplicate := headers + "Content-Type: multipart/alternative; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n--rel\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--inner\r\nContent-Type: text/html\r\n\r\n<p>Hello world</p>\r\n--inner--\r\n--rel\r\nContent-Type: image/png\r\nContent-ID: <pic>\r\n\r\nimage\r\n--rel--\r\n--outer--\r\n"
+	_, err = BuildIMAPDraftReplacement([]byte(duplicate), "Hello friend", now, "new@example.com")
+	require.ErrorContains(t, err, "multiple plain-text draft alternatives")
+	for name, raw := range map[string]string{
+		"mismatched alternatives": strings.Replace(mixed, "Hello world\r\n--a", "Different world\r\n--a", 1),
+		"body is a file":          strings.Replace(mixed, "Content-Type: text/plain; charset=utf-8", "Content-Type: text/plain; charset=utf-8; name=body.txt", 1),
+		"unknown alternative":     strings.Replace(mixed, "Content-Type: multipart/related; boundary=r", "Content-Type: multipart/signed; boundary=r", 1),
+		"ambiguous sibling":       strings.Replace(mixed, "--m--", "--m\r\nContent-Type: text/html\r\n\r\n<p>stale</p>\r\n--m--", 1),
+		"top-level file":          strings.Replace(mixed, "MIME-Version: 1.0", "Content-Disposition: attachment; filename=message.eml\r\nMIME-Version: 1.0", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := BuildIMAPDraftReplacement([]byte(raw), "Hello friend", now, "new@example.com")
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestClientRichDraftTextEdits(t *testing.T) {
+	for _, tc := range []struct{ name, plain, html, edit, want string }{
+		{"unicode and entities", "Héllo & team", "<div>Héllo &amp; <b>team</b></div>", "Héllo & friends", "<b>friends</b>"},
+		{"line breaks", "First\nSecond", "<div>First<br>Second</div>", "First\nThird", "<div>First<br>Third</div>"},
+		{"joined paragraphs", "First\nSecond", "<p>First</p><p>Second</p>", "First Second", "<p>First Second</p>"},
+		{"indented paragraphs", "First\nSecond", "<p>First</p>\n  <p>Second</p>", "First Second", "<p>First Second</p>"},
+		{"insert markup as text", "Hello", "<b>Hello</b>", "Hello <team>", "<b>Hello &lt;team&gt;</b>"},
+		{"empty replacement", "Hello", "<b>Hello</b>", "", "<b></b>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + tc.plain + "\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + tc.html + "\r\n--a--\r\n"
+			got, err := BuildIMAPDraftReplacement([]byte(raw), tc.edit, time.Time{}, "new@example.com")
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(got.Raw)
+			require.NoError(t, err)
+			require.Equal(t, parsed.BodyText, got.Parsed.BodyText)
+			if tc.edit != "" {
+				require.Equal(t, tc.edit, strings.TrimSpace(strings.ReplaceAll(got.Parsed.BodyText, "\r\n", "\n")))
+			}
+			require.Contains(t, got.Parsed.BodyHTML, tc.want)
+		})
+	}
+}
+
+func TestClientRichDraftEmptyThenEdit(t *testing.T) {
+	for _, markup := range []string{"<b>Hello</b>", "Hello"} {
+		t.Run(markup, func(t *testing.T) {
+			raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + markup + "\r\n--a--\r\n")
+			empty, err := BuildIMAPDraftReplacement(raw, "", time.Time{}, "first@example.com")
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(empty.Raw)
+			require.NoError(t, err)
+			require.Equal(t, parsed.BodyText, empty.Parsed.BodyText)
+			edited, err := BuildIMAPDraftReplacement(empty.Raw, "Again", time.Time{}, "second@example.com")
+			require.NoError(t, err)
+			require.Equal(t, "Again", edited.Parsed.BodyText)
+			if markup == "Hello" {
+				require.Contains(t, edited.Parsed.BodyHTML, "<div>Again</div>")
+			} else {
+				require.Contains(t, edited.Parsed.BodyHTML, "<b>Again</b>")
+			}
+		})
+	}
+}
+
+func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
+	for _, tc := range []struct{ name, plain, markup, edit, want string }{
+		{"leading indentation", "Hello world", "\n  <p>Hello world</p>", "Hello friend", "<p>Hello friend</p>"},
+		{"inline space", "Hello world", "<p><b>Hello</b> <i>world</i></p>", "Hello friend", "<i>friend</i>"},
+		{"wrapped", "Hello\nworld", "<p>Hello world</p>", "Hello\nfriend", "<p>Hello friend</p>"},
+		{"html whitespace", "Hello world", "<p>Hello  world</p>", "Hello friend", "<p>Hello  friend</p>"},
+		{"insert spaces", "Hello world", "<p>Hello world</p>", "Hello  world", "Hello &#160;world"},
+		{"leading spaces", "Hello", "<p>Hello</p>", "  Hello", "&#160;&#160;Hello"},
+		{"link and quote", "Hello link <https://example.test>\n> quoted", "<p>Hello <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>", "Hi link <https://example.test>\n> quoted", "<p>Hi <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>"},
+		{"trailing newline", "Hello\n", "<p>Hello</p>", "Hello\n\n", "Hello<br>"},
+		{"removed terminal newline", "Hello\n", "<p>Hello</p>", "Hello", "<p>Hello</p>"},
+		{"removed explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hello", "<p>Hello</p>"},
+		{"retained explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hi\n", "<p>Hi<br></p>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+			require.NoError(t, err)
+			require.Contains(t, got, tc.want)
+		})
+	}
+	_, err := editDraftHTML("<p>Hello<br><br></p>", "Hello\n", "Hello")
+	require.ErrorContains(t, err, "ambiguous terminal HTML breaks")
+	_, err = editDraftHTML("<p>Hello <a>link</a></p>", "Hello link <https://example.test>", "Hello link <https://other.test>")
+	require.Error(t, err)
+}
+
+func TestClientRichDraftFlowedBecomesFixed(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; format=flowed; delsp=yes\r\n\r\nHello world\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Hello world</p>\r\n--a--\r\n")
+	draft, err := BuildIMAPDraftReplacement(raw, "Hello friend", time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	require.NotContains(t, string(draft.Raw), "format=flowed")
+	require.NotContains(t, string(draft.Raw), "delsp=yes")
+	require.Contains(t, string(draft.Raw), "MIME-Version: 1.0")
+}
+
+func TestRichDraftReplacementValidationAndParsedBody(t *testing.T) {
+	raw := "From: sender@example.com\r\nTo: recipient@example.com\r\nX-Custom: retained\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n--a--\r\n"
+	for _, body := range []string{"", "Hello\n", "  Hello  "} {
+		draft, err := BuildIMAPDraftReplacement([]byte(raw), body, time.Time{}, "new@example.com")
+		require.NoError(t, err)
+		parsed, err := msgmime.Parse(draft.Raw)
+		require.NoError(t, err)
+		require.Equal(t, parsed.BodyText, draft.Parsed.BodyText)
+	}
+	for _, header := range []string{"X-Custom: good\rbad", "X-Custom: bad\x00value", "X-Msgvault-Forward: 1"} {
+		_, err := BuildIMAPDraftReplacement([]byte(strings.Replace(raw, "X-Custom: retained", header, 1)), "Hi", time.Time{}, "new@example.com")
+		require.Error(t, err, header)
+	}
+}
+
+func TestRichDraftReplacementDropsStaleAuthenticationAndTraceHeaders(t *testing.T) {
+	raw := "From: sender@example.com\r\nTo: recipient@example.com\r\n" +
+		"dKiM-Signature: stale\r\n\tfolded-dkim\r\n" +
+		"ARC-Seal: stale\r\nARC-Message-Signature: stale\r\nARC-Authentication-Results: stale\r\n arc-folded\r\n" +
+		"Received: from example.test\r\n by example.test\r\n" +
+		"Authentication-Results: stale\r\n folded-auth\r\nX-Google-DKIM-Signature: stale\r\nDomainKey-Signature: stale\r\nReturn-Path: <sender@example.com>\r\nDelivered-To: recipient@example.com\r\n" +
+		"X-Custom: keep\r\n folded-custom\r\nX-ARC-Seal: keep\r\nX-Authentication-Results: keep\r\n" +
+		"Content-Type: multipart/alternative; boundary=a\r\n\r\n" +
+		"--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n" +
+		"--a\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n--a--\r\n"
+	draft, err := BuildIMAPDraftReplacement([]byte(raw), "Hi", time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	for _, removed := range []string{"dKiM-Signature:", "\tfolded-dkim", "ARC-Seal:", "ARC-Message-Signature:", "ARC-Authentication-Results:", " arc-folded", "Received:", " by example.test", "Authentication-Results:", " folded-auth", "X-Google-DKIM-Signature:", "DomainKey-Signature:", "Return-Path:", "Delivered-To:"} {
+		require.NotContains(t, string(draft.Raw), "\r\n"+removed)
+	}
+	require.Contains(t, string(draft.Raw), "X-Custom: keep\r\n folded-custom\r\n")
+	require.Contains(t, string(draft.Raw), "X-ARC-Seal: keep\r\n")
+	require.Contains(t, string(draft.Raw), "X-Authentication-Results: keep\r\n")
+	require.Equal(t, "Hi", draft.Parsed.BodyText)
+}
+
+func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
+	for _, markup := range []string{
+		`<p class="one">First</p><p class="two">Second</p>`,
+		`<div class="one"><p>First</p></div><div class="two"><p>Second</p></div>`,
+		`<p class="one">First</p><br><p class="two">Second</p>`,
+	} {
+		_, err := editDraftHTML(markup, "First\nSecond", "First Second")
+		require.Error(t, err, markup)
+	}
+}
+
+func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
+	matchDraftText := func(plain, value string) (int, []int) {
+		matcher := newDraftTextMatcher(plain)
+		return matcher.match(0, value)
+	}
+	repeated := strings.Repeat("a", 16000)
+	start, positions := matchDraftText(repeated+"b", repeated+"c")
+	require.Equal(t, -1, start)
+	require.Nil(t, positions)
+	start, positions = matchDraftText(repeated+"b end", repeated+"c end")
+	require.Equal(t, -1, start)
+	require.Nil(t, positions)
+
+	start, positions = matchDraftText(repeated+"b \tend", repeated+"b end")
+	require.Equal(t, 0, start)
+	require.Equal(t, -1, positions[len(repeated)+2])
+	require.Equal(t, len(repeated)+2, positions[len(repeated)+3])
+
+	start, positions = matchDraftText("prefix\t  Hello\nworld!", " Hello world")
+	require.Equal(t, len("prefix"), start)
+	require.Equal(t, []int{0, -1, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, positions)
+	matcher := newDraftTextMatcher("a   Hello world")
+	start, positions = matcher.match(2, " Hello world")
+	require.Equal(t, 0, start)
+	require.Len(t, positions, len("  Hello world")+1)
+	_, err := editDraftHTML("<p>a b</p>", "a  b", "a b")
+	require.ErrorContains(t, err, "ambiguous whitespace")
+}
+
+func TestRichDraftRejectsAmbiguousEdgeBreaks(t *testing.T) {
+	for _, markup := range []string{
+		"<p>First </p><p>Second</p>",
+		"<p>First</p><p> Second</p>",
+		"<p>First <br>Second</p>",
+		"<p>First<br> Second</p>",
+	} {
+		t.Run(markup, func(t *testing.T) {
+			_, err := editDraftHTML(markup, "First\nSecond", "First Second")
+			require.Error(t, err)
+			got, err := editDraftHTML(markup, "First\nSecond", "First\nThird")
+			require.NoError(t, err)
+			require.Contains(t, got, "Third")
+		})
+	}
+	got, err := editDraftHTML("<p>Hello world</p>", "Hello\nworld", "Hello friend")
+	require.NoError(t, err)
+	require.Equal(t, "<p>Hello friend</p>", got)
+}
+
+func TestRichDraftLinkAddressEdits(t *testing.T) {
+	for _, markup := range []string{
+		`<a href="https://example.test/old">https://example.test/old</a>`,
+		`<a href="https://example.test/old"><b>https://example.test/</b><span>old</span></a>`,
+	} {
+		t.Run(markup, func(t *testing.T) {
+			_, err := editDraftHTML(markup, "https://example.test/old", "https://example.test/new")
+			require.ErrorContains(t, err, "link address")
+		})
+	}
+	for _, tc := range []struct{ markup, plain, edit string }{
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "https://example.test/path"},
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "prefixhttps://example.test"},
+		{`<p>See <a href="https://example.test">https://example.test</a></p>`, "See https://example.test", "See prefixhttps://example.test"},
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "https://example.test more"},
+	} {
+		_, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		require.ErrorContains(t, err, "link address", tc.edit)
+	}
+	markup := `<p>Hello <a href="https://example.test/old"><b>read</b> this</a></p>`
+	got, err := editDraftHTML(markup, "Hello read this <https://example.test/old>", "Hi read that <https://example.test/old>")
+	require.NoError(t, err)
+	require.Equal(t, `<p>Hi <a href="https://example.test/old"><b>read</b> that</a></p>`, got)
+	markup = `<p>Hello <a href="https://example.test/old"><b>https://example.test/</b><span>old</span></a></p>`
+	got, err = editDraftHTML(markup, "Hello https://example.test/old", "Hi https://example.test/old")
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(markup, "Hello", "Hi", 1), got)
+}
+
+func TestRichDraftManyWhitespaceSpans(t *testing.T) {
+	plain := strings.Repeat("one  two ", 8) + "end"
+	markup := strings.Repeat("<span>one two </span>", 8) + "<b>end</b>"
+	got, err := editDraftHTML(markup, plain, strings.TrimSuffix(plain, "end")+"finish")
+	require.NoError(t, err)
+	require.Equal(t, strings.TrimSuffix(markup, "end</b>")+"finish</b>", got)
+}
+
+func TestRichDraftInsertAtParagraphBoundary(t *testing.T) {
+	for _, tc := range []struct{ markup, want string }{
+		{"<p>First</p><p>Second</p>", "<p>First</p><p>Extra Second</p>"},
+		{"<p><span>First</span></p><p><span>Second</span></p>", "<p><span>First</span></p><p><span>Extra Second</span></p>"},
+		{"<p>First<br>Second</p>", "<p>First<br>Extra Second</p>"},
+	} {
+		got, err := editDraftHTML(tc.markup, "First\nSecond", "First\nExtra Second")
+		require.NoError(t, err, tc.markup)
+		require.Equal(t, tc.want, got)
+	}
+	got, err := editDraftHTML("<p><b>First</b><i>Second</i></p>", "FirstSecond", "FirstExtra Second")
+	require.NoError(t, err)
+	require.Equal(t, "<p><b>FirstExtra&#160;</b><i>Second</i></p>", got)
+}
+
+func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
+	for _, n := range []int{1000, 4000} {
+		b.Run(fmt.Sprintf("spans=%d", n), func(b *testing.B) {
+			plain := strings.Repeat("one  two ", n) + "end"
+			markup := strings.Repeat("<span>one two </span>", n) + "<b>end</b>"
+			edited := strings.TrimSuffix(plain, "end") + "finish"
+			b.ResetTimer()
+			for range b.N {
+				if _, err := editDraftHTML(markup, plain, edited); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
