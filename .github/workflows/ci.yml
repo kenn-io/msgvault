@@ -166,7 +166,7 @@ jobs:
       matrix:
         goarch: *linux-smoke-architectures
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     container:
       image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
@@ -186,6 +186,23 @@ jobs:
           done
           tar -xf standalone.tar
           sh scripts/smoke-standalone.sh "$PWD/msgvault"
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+        if: matrix.goarch == 'amd64'
+
+      # Older x86-64 CPUs must keep running the Linux build. QEMU's Penryn
+      # model is a Core 2 without SSE4.2, AVX, or AVX2, and it raises SIGILL
+      # on any instruction that model lacks. DuckDB 2.0's own builds need
+      # x86-64-v3, so a DuckDB library update can break this without notice.
+      - name: Exercise the executable on an emulated Core 2 CPU
+        if: matrix.goarch == 'amd64'
+        timeout-minutes: 5
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
+          kit-retry 3 5 apt-get install -y --no-install-recommends qemu-user
+          MSGVAULT_SMOKE_EMULATOR="qemu-x86_64 -cpu Penryn" sh scripts/smoke-standalone.sh "$PWD/msgvault"
 
   checks:
     env:
@@ -724,6 +741,38 @@ jobs:
         run: go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 
       - *stable-mtimes
+
+      # The bundled Windows DuckDB library runs x86-64-v3 instructions from
+      # C++ constructors, before Go starts. internal/cpucheck must name the
+      # missing features and exit instead of crashing. Intel SDE emulates a
+      # Core 2 (no AVX) and a Sandy Bridge (AVX without AVX2).
+      - name: Check the unsupported-CPU message under emulation
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          sde_dir="$(cygpath -u "$RUNNER_TEMP")/sde"
+          mkdir -p "$sde_dir"
+          # workflowretry: allow Cap each attempt so a slow transfer leaves time to retry.
+          kit-retry 6 1 curl -fsSL --connect-timeout 30 --max-time 300 -o "$sde_dir/sde.tar.xz" \
+            https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-win.tar.xz
+          echo "3d1e79e3c3506664eedcddd7d7c107a6806beb25ed5d21ec10a389af19f25c487cabd1d722dfeafac0741578b28a94dd7af178fe5bc837363cf4ada29b17104f  $sde_dir/sde.tar.xz" | sha512sum -c -
+          /c/msys64/usr/bin/xz.exe -dc "$sde_dir/sde.tar.xz" | tar -xf - -C "$sde_dir"
+          sde="$sde_dir/sde-external-10.17.0-2026-12-02-win/sde.exe"
+          check() {
+            chip="$1"
+            want="$2"
+            code=0
+            "$sde" "-$chip" -- ./msgvault.exe --help > "$sde_dir/$chip.out" 2> "$sde_dir/$chip.err" || code=$?
+            got="$(tr -d '\r' < "$sde_dir/$chip.err")"
+            if [ "$code" -ne 1 ] || [ "$got" != "$want" ]; then
+              echo "::error::sde -$chip: exit $code, stderr: $got"
+              cat "$sde_dir/$chip.out"
+              exit 1
+            fi
+            echo "sde -$chip: $got"
+          }
+          check pnr "msgvault: this CPU is not supported. Missing: AVX, AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
+          check snb "msgvault: this CPU is not supported. Missing: AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
 
       - name: Test
         shell: pwsh

@@ -64,7 +64,9 @@ archives have these native runtime requirements on both AMD64 and ARM64:
 
 Windows AMD64 executables also need a CPU with AVX, AVX2, FMA, BMI1, BMI2,
 LZCNT, and MOVBE, because the bundled DuckDB library uses them throughout. On
-a CPU without them, msgvault prints the missing features and exits.
+a CPU without them, msgvault prints the missing features and exits. Linux
+AMD64 executables do not need these features; CI runs the Linux build on an
+emulated Core 2 CPU.
 
 These are inspected loader requirements rather than a claim that every OS
 version has been tested. We also ran v0.23.0 with a fresh home on macOS ARM64

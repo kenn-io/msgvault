@@ -183,6 +183,21 @@ its AMD64 and ARM64 executables to separate stock bookworm runtime jobs. Those
 jobs install no build tools or DuckDB. They complement the Docker-image smoke
 above, which checks a different build and its packaged runtime. They do not
 publish release assets.
+
+The AMD64 runtime job then runs the same check on an emulated Core 2 CPU, so a
+dependency that starts requiring AVX or AVX2 fails CI instead of crashing on
+older hardware. Set `MSGVAULT_SMOKE_EMULATOR` to run each command through an
+emulator:
+
+```bash
+MSGVAULT_SMOKE_EMULATOR="qemu-x86_64 -cpu Penryn" \
+  sh scripts/smoke-standalone.sh /absolute/path/to/msgvault
+```
+
+The Windows CI job runs the built `msgvault.exe` under Intel SDE as a Core 2
+and as a Sandy Bridge CPU. The bundled Windows DuckDB library needs
+x86-64-v3 instructions, so the job checks that msgvault names the missing
+features and exits instead of crashing.
 See [runtime requirements](setup.md#runtime-requirements) for the inspected
 v0.23.0 requirements; a passing check on one host does not certify other OS
 versions or architectures.
