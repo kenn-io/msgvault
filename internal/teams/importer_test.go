@@ -57,7 +57,7 @@ func selfChatAbsent(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
+func fakeChatGraph(t *testing.T, updated *atomic.Bool) *httptest.Server {
 	t.Helper()
 
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,12 +71,14 @@ func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
+			times := `"lastModifiedDateTime":"2025-01-01T00:00:01Z"`
 			added := ""
-			if addMessage != nil && addMessage.Load() {
+			if updated != nil && updated.Load() {
+				times = `"lastModifiedDateTime":"2025-01-02T00:00:01Z","lastEditedDateTime":"2025-01-02T00:00:01Z"`
 				added = `,{"id":"m2","createdDateTime":"2025-01-02T00:00:00Z","lastModifiedDateTime":"2025-01-02T00:00:00Z","body":{"contentType":"text","content":"second"}}`
 			}
 			_, _ = w.Write([]byte(`{"value":[
-			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
+			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z",` + times + `,
 			   "from":{"user":{"id":"alice@outlook.com","displayName":"Alice","userIdentityType":"emailUser"}},
 			   "body":{"contentType":"text","content":"hello world"}}` + added + `
 			]}`))
@@ -1303,6 +1305,39 @@ func TestImportChannelsEndToEnd(t *testing.T) {
 	assert.Contains(state.ChannelDelta("team1/chanA"), "token=next")
 }
 
+func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_teams_edit BEFORE UPDATE OF is_edited ON messages
+		BEGIN SELECT RAISE(ABORT, 'edit write blocked'); END`)
+	require.NoError(t, err)
+	var updated atomic.Bool
+	srv := fakeChatGraph(t, &updated)
+	t.Cleanup(srv.Close)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	opts := ImportOptions{Email: "me@example.test"}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+	msgID := messageIDBySourceMessageID(t, st, chatSourceMessageID("19:x@thread.v2", "m1"))
+	var edited bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_edited FROM messages WHERE id = ?`, msgID).Scan(&edited))
+	assert.False(t, edited)
+
+	updated.Store(true)
+	opts.Full = true
+	sum, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "edit write blocked")
+	assert.Zero(t, sum.MessagesAdded)
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_edit`)
+	require.NoError(t, err)
+	opts.Full = false
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_edited FROM messages WHERE id = ?`, msgID).Scan(&edited))
+	assert.True(t, edited)
+}
+
 func TestFullSyncCountsOnlyNewMessages(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -2032,7 +2067,7 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 		case strings.Contains(r.URL.Path, "/replies"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.HasSuffix(r.URL.Path, "/messages/delta"):
-			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:02Z","body":{"contentType":"text","content":"edited root"}}],"@odata.deltaLink":"` + serverURL + `/delta?token=next"}`))
+			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:02Z","lastEditedDateTime":"2025-02-01T00:00:02Z","body":{"contentType":"text","content":"edited root"}}],"@odata.deltaLink":"` + serverURL + `/delta?token=next"}`))
 		case strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[{"id":"root","createdDateTime":"2025-02-01T00:00:00Z","lastModifiedDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"original root"}}]}`))
 		default:
@@ -2048,13 +2083,15 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 	require.NoError(err)
 
 	var bodyText string
+	var edited bool
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT mb.body_text
+		SELECT mb.body_text, m.is_edited
 		FROM message_bodies mb
 		JOIN messages m ON m.id = mb.message_id
 		WHERE m.source_message_id = ?
-	`), channelSourceMessageID("team1", "chanA", "root")).Scan(&bodyText))
+	`), channelSourceMessageID("team1", "chanA", "root")).Scan(&bodyText, &edited))
 	assert.Equal("edited root", bodyText)
+	assert.True(edited)
 }
 
 // TestReplyBeforeRoot verifies that channel reply threading is preserved even
@@ -2553,13 +2590,14 @@ func TestTeamsReimportReplacesRemovedChildCollections(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[{"id":"mem1","userId":"aad-bob","email":"bob@example.com","displayName":"Bob"}]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
-			children := ""
+			children := `,"lastEditedDateTime":null`
 			if includeChildren {
-				children = `,"attachments":[{"id":"a1","contentType":"reference","contentUrl":"https://sp/file.docx","name":"file.docx"}]` +
+				children = `,"lastEditedDateTime":"2025-01-01T00:00:01Z"` +
+					`,"attachments":[{"id":"a1","contentType":"reference","contentUrl":"https://sp/file.docx","name":"file.docx"}]` +
 					`,"mentions":[{"id":0,"mentionText":"Bob","mentioned":{"user":{"id":"aad-bob","displayName":"Bob","userIdentityType":"aadUser"}}}]` +
 					`,"reactions":[{"reactionType":"like","createdDateTime":"2025-01-01T00:00:01Z","user":{"user":{"id":"aad-bob","displayName":"Bob","userIdentityType":"aadUser"}}}]`
 			}
-			_, _ = w.Write([]byte(`{"value":[{"id":"msg1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","from":{"user":{"id":"alice@example.com","displayName":"Alice","userIdentityType":"emailUser"}},"body":{"contentType":"text","content":"hello"}` + children + `}]}`))
+			_, _ = w.Write([]byte(`{"value":[{"id":"msg1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:02Z","from":{"user":{"id":"alice@example.com","displayName":"Alice","userIdentityType":"emailUser"}},"body":{"contentType":"text","content":"hello"}` + children + `}]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
 		}
@@ -2570,16 +2608,18 @@ func TestTeamsReimportReplacesRemovedChildCollections(t *testing.T) {
 
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false, Full: true})
 	require.NoError(err)
+	msgID := messageIDBySourceMessageID(t, st, chatSourceMessageID("19:child@thread.v2", "msg1"))
+	var edited bool
+	editQuery := st.Rebind(`SELECT is_edited FROM messages WHERE id = ?`)
+	require.NoError(st.DB().QueryRowContext(t.Context(), editQuery, msgID).Scan(&edited))
+	assert.True(edited)
+
 	includeChildren = false
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false, Full: true})
 	require.NoError(err)
 
-	var msgID int64
-	require.NoError(st.DB().QueryRowContext(
-		t.Context(),
-		st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`),
-		chatSourceMessageID("19:child@thread.v2", "msg1"),
-	).Scan(&msgID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), editQuery, msgID).Scan(&edited))
+	assert.False(edited)
 	for table, query := range map[string]string{
 		"mentions":    `SELECT COUNT(*) FROM message_recipients WHERE message_id = ? AND recipient_type = 'mention'`,
 		"reactions":   `SELECT COUNT(*) FROM reactions WHERE message_id = ?`,
