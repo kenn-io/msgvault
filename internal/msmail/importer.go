@@ -489,6 +489,37 @@ func (s *syncer) record(ctx context.Context, id, status, kind string) error {
 	return nil
 }
 
+// hiddenItemStoreIDMessage is Exchange Online's error text when an immutable
+// message ID resolves to an item in a hidden Recoverable Items folder (such as
+// Purges) that delegated Mail.Read cannot open.
+const hiddenItemStoreIDMessage = "The store ID provided isn't an ID of an item"
+
+// isHiddenItemForbidden reports whether Graph refused a single message lookup
+// because Exchange moved the item into a hidden Recoverable Items folder.
+// Genuine permission failures (for example, a revoked Mail.Read scope) return
+// ErrorAccessDenied without this store-ID detail and stay fatal.
+func isHiddenItemForbidden(err error) bool {
+	if !errors.Is(err, msgraph.ErrForbidden) {
+		return false
+	}
+	apiErr, ok := errors.AsType[*msgraph.APIError](err)
+	if !ok {
+		return false
+	}
+	return apiErr.Code == "ErrorAccessDenied" &&
+		strings.Contains(apiErr.Message, hiddenItemStoreIDMessage)
+}
+
+// messageGone reports whether a LookupMessage result means the message is no
+// longer in an accessible mail folder: Graph returned 404, found it in
+// Recoverable Items, or refused its store ID because Exchange moved it to a
+// hidden Recoverable Items folder.
+func (s *syncer) messageGone(info MessageInfo, err error) bool {
+	return errors.Is(err, msgraph.ErrNotFound) ||
+		isHiddenItemForbidden(err) ||
+		(err == nil && s.deletions != "" && info.ParentFolderID == s.deletions)
+}
+
 // retryMessages retries failed message downloads and incomplete attachments. A message that is gone is marked deleted.
 func (s *syncer) retryMessages(ctx context.Context) error {
 	var ids []string
@@ -513,8 +544,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			return err
 		}
 		info, err := s.c.LookupMessage(ctx, id)
-		parent := info.ParentFolderID
-		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
+		if s.messageGone(info, err) {
 			// An archived message keeps an attachment failure after the provider removes it.
 			if known[id] != 0 {
 				if err := s.st.MarkMessagesDeletedBatch(ctx, s.sourceID, []string{id}); err != nil {
@@ -535,6 +565,7 @@ func (s *syncer) retryMessages(ctx context.Context) error {
 			s.sum.Errors++
 			continue
 		}
+		parent := info.ParentFolderID
 		if _, ok := s.labels[parent]; !ok {
 			s.cursors[key] = parent // a folder this run did not list
 			continue
@@ -586,19 +617,20 @@ func (s *syncer) reconcileWalk(ctx context.Context, folderLabel int64, seen map[
 
 // relocate finds where known messages went: source message ID -> message ID.
 // A message that Graph still finds in a mail folder moved, and one it cannot
-// find, or finds in Recoverable Items, is marked deleted.
+// find, finds in Recoverable Items, or refuses because Exchange moved it to a
+// hidden Recoverable Items folder, is marked deleted.
 func (s *syncer) relocate(ctx context.Context, msgs map[string]int64) error {
 	var gone []string
 	for id, msgID := range msgs {
 		info, err := s.c.LookupMessage(ctx, id)
-		parent := info.ParentFolderID
-		if errors.Is(err, msgraph.ErrNotFound) || (err == nil && s.deletions != "" && parent == s.deletions) {
+		if s.messageGone(info, err) {
 			gone = append(gone, id)
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("look up removed message: %w", err)
 		}
+		parent := info.ParentFolderID
 		s.observe(id, parent, info.IsRead)
 		// A folder this run did not list is picked up on the next sync.
 		if label, ok := s.labels[parent]; ok {
@@ -686,7 +718,7 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		retried := s.cursors[retryPrefix+r.msg.ID] != ""
-		if errors.Is(r.err, msgraph.ErrNotFound) {
+		if errors.Is(r.err, msgraph.ErrNotFound) || isHiddenItemForbidden(r.err) {
 			// An archived message keeps an attachment failure after the provider removes it.
 			if (retried || s.unresolved[r.msg.ID]) && r.msg.archiveID == 0 {
 				if err := s.record(ctx, r.msg.ID, store.SyncRunItemStatusSkipped, "message_gone"); err != nil {

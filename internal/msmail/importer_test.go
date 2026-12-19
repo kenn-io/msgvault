@@ -46,16 +46,17 @@ type fakeGraph struct {
 	// before isRead was selected do.
 	omitReadInDelta bool
 
-	withAttachment map[string]bool   // message IDs whose MIME carries a file
-	shifted        map[string]bool   // message IDs whose file moves to another part
-	attachmentBody map[string]string // message ID -> base64 file content
-	broken         map[string]bool   // message IDs whose MIME does not parse
-	goneOnValue    map[string]bool   // message IDs deleted just before their $value
-	badLookup      map[string]bool   // message IDs whose metadata lookup answers 400
-	badValue       map[string]bool   // message IDs whose $value answers 400
-	attachDir      string            // attachments directory; a fresh one when empty
-	throttle       bool              // answer the next $value with 429 once
-	denied         bool              // answer move and permanentDelete with 403
+	withAttachment map[string]bool      // message IDs whose MIME carries a file
+	shifted        map[string]bool      // message IDs whose file moves to another part
+	attachmentBody map[string]string    // message ID -> base64 file content
+	broken         map[string]bool      // message IDs whose MIME does not parse
+	goneOnValue    map[string]bool      // message IDs deleted just before their $value
+	badLookup      map[string]bool      // message IDs whose metadata lookup answers 400
+	lookupErr      map[string]httpError // message IDs whose metadata lookup returns a custom error
+	badValue       map[string]bool      // message IDs whose $value answers 400
+	attachDir      string               // attachments directory; a fresh one when empty
+	throttle       bool                 // answer the next $value with 429 once
+	denied         bool                 // answer move and permanentDelete with 403
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -69,6 +70,11 @@ type fakeGraph struct {
 
 // change records a message and the folder it was in before the change.
 type change struct{ id, from string }
+
+type httpError struct {
+	status int
+	body   string
+}
 
 func newFakeGraph(t *testing.T) *fakeGraph {
 	t.Helper()
@@ -188,6 +194,11 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, r)
 	case strings.HasPrefix(p, "/me/messages/"):
 		id := strings.TrimPrefix(p, "/me/messages/")
+		if herr, ok := f.lookupErr[id]; ok {
+			w.WriteHeader(herr.status)
+			_, _ = w.Write([]byte(herr.body))
+			return
+		}
 		if f.badLookup[id] {
 			http.Error(w, "bad lookup", http.StatusBadRequest)
 			return
@@ -1403,4 +1414,149 @@ func unresolvedTotal(t *testing.T, st *store.Store) int64 {
 		total += group.Count
 	}
 	return total
+}
+
+const hiddenRecoverableItem403Body = `{"error":{"code":"ErrorAccessDenied","message":"Access is denied. Check credentials and try again., The store ID provided isn't an ID of an item.","innerError":{"type":"Microsoft.Mapi.MapiExceptionNoAccess"}}}`
+
+// When Outlook purges a message into a hidden Recoverable Items folder that
+// delegated Mail.Read cannot open, Graph returns 403 ErrorAccessDenied with
+// "The store ID provided isn't an ID of an item." during reconcileWalk. The
+// message must be marked deleted, the folder's delta link saved, and later
+// folders synced.
+func TestImportReconcileWalkTreatsHiddenRecoverableItem403AsDeleted(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.folders = []string{"inbox", "deleteditems", "sentitems"}
+	f.put("m1", "deleteditems")
+	f.put("m2", "deleteditems")
+	f.put("s1", "sentitems")
+	_, err := f.sync(t, st)
+	require.NoError(err)
+
+	// m2 leaves Deleted Items for a hidden Recoverable Items folder while the
+	// folder's delta token expires, and a new message arrives in Sent Items.
+	f.remove("m2")
+	f.lookupErr = map[string]httpError{
+		"m2": {status: http.StatusForbidden, body: hiddenRecoverableItem403Body},
+	}
+	f.expired["deleteditems"] = true
+	f.put("s2", "sentitems")
+
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+	assert.Equal(1, sum.Deleted)
+	assert.Equal(1, sum.Added)
+	assert.Equal(map[string]string{
+		"m1": "Deleteditems",
+		"m2": "deleted",
+		"s1": "Sentitems",
+		"s2": "Sentitems",
+	}, state(t, st))
+
+	// Deleted Items must have saved its new delta link instead of walking again.
+	f.walkStarts.Store(0)
+	_, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Zero(f.walkStarts.Load())
+}
+
+// Incremental @removed lookups and retryMessages treat a hidden Recoverable
+// Items 403 the same way as a 404.
+func TestImportHiddenRecoverableItem403InDeltaAndRetry(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	f := newFakeGraph(t)
+	f.put("m1", "inbox")
+	f.put("retry1", "inbox")
+	f.badValue["retry1"] = true
+	sum, err := f.sync(t, st)
+	require.NoError(err)
+	require.Equal(1, sum.Errors)
+	require.Equal(int64(1), unresolvedTotal(t, st))
+
+	f.remove("m1")
+	f.remove("retry1")
+	f.lookupErr = map[string]httpError{
+		"m1":     {status: http.StatusForbidden, body: hiddenRecoverableItem403Body},
+		"retry1": {status: http.StatusForbidden, body: hiddenRecoverableItem403Body},
+	}
+	sum, err = f.sync(t, st)
+	require.NoError(err)
+	assert.Zero(sum.Errors)
+	assert.Equal(1, sum.Deleted)
+	assert.Zero(unresolvedTotal(t, st))
+	assert.Equal(map[string]string{"m1": "deleted"}, state(t, st))
+}
+
+// Genuine permission 403s (such as a revoked Mail.Read scope or mailbox-wide
+// access denial) and non-403 errors must still abort sync and leave the
+// message unmarked.
+func TestImportGenuinePermission403FailsSync(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		body      string
+		wantError error
+	}{
+		{
+			name:      "revoked_mail_read",
+			status:    http.StatusForbidden,
+			body:      `{"error":{"code":"ErrorAccessDenied","message":"Access is denied. Check credentials and try again."}}`,
+			wantError: msgraph.ErrForbidden,
+		},
+		{
+			name:      "mailbox_mapi_no_access",
+			status:    http.StatusForbidden,
+			body:      `{"error":{"code":"ErrorAccessDenied","message":"Access is denied. Check credentials and try again., Unable to open message store.","innerError":{"type":"Microsoft.Mapi.MapiExceptionNoAccess"}}}`,
+			wantError: msgraph.ErrForbidden,
+		},
+		{
+			name:      "authorization_request_denied",
+			status:    http.StatusForbidden,
+			body:      `{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}`,
+			wantError: msgraph.ErrForbidden,
+		},
+		{
+			name:      "empty_403",
+			status:    http.StatusForbidden,
+			body:      "",
+			wantError: msgraph.ErrForbidden,
+		},
+		{
+			name:   "store_id_message_on_400",
+			status: http.StatusBadRequest,
+			body:   hiddenRecoverableItem403Body,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"inbox", "sentitems"}
+			f.put("m1", "inbox")
+			f.put("m2", "inbox")
+			_, err := f.sync(t, st)
+			require.NoError(err)
+
+			f.remove("m2")
+			f.expired["inbox"] = true
+			f.lookupErr = map[string]httpError{
+				"m2": {status: tc.status, body: tc.body},
+			}
+			f.put("s1", "sentitems")
+
+			_, err = f.sync(t, st)
+			require.Error(err)
+			if tc.wantError != nil {
+				require.ErrorIs(err, tc.wantError)
+			}
+			got := state(t, st)
+			assert.Equal("Inbox", got["m2"], "message must not be marked deleted on a permission failure")
+			assert.NotContains(got, "s1", "sync must abort before advancing to later folders")
+		})
+	}
 }

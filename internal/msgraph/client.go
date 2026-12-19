@@ -57,6 +57,29 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("graph status %d", e.StatusCode)
 }
 
+// APIError carries the code and message parsed from a Graph JSON error
+// response while preserving its sentinel classification through Unwrap.
+type APIError struct {
+	StatusCode int
+	Code       string
+	Message    string
+	Err        error
+}
+
+func (e *APIError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Code != "" {
+		return fmt.Sprintf("graph status %d: %s", e.StatusCode, e.Code)
+	}
+	return fmt.Sprintf("graph status %d", e.StatusCode)
+}
+
+func (e *APIError) Unwrap() error {
+	return e.Err
+}
+
 // ErrPreconditionFailed classifies a write that failed its If-Match check: a
 // 412, or a 400 ErrorInvalidChangeKey for a malformed change key.
 var ErrPreconditionFailed = errors.New("graph precondition failed")
@@ -220,6 +243,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 		}
 		type errorNode struct {
 			Code       string     `json:"code"`
+			Message    string     `json:"message"`
 			InnerError *errorNode `json:"innererror,case:ignore"`
 		}
 		var graphError struct {
@@ -235,6 +259,18 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 				break
 			}
 		}
+		wrapErr := func(sentinel error) error {
+			err := sentinel
+			if graphError.Error.Code != "" || graphError.Error.Message != "" {
+				err = &APIError{
+					StatusCode: resp.StatusCode,
+					Code:       graphError.Error.Code,
+					Message:    graphError.Error.Message,
+					Err:        sentinel,
+				}
+			}
+			return fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), err)
+		}
 		switch {
 		case ok(resp.StatusCode):
 			if maxBytes > 0 && int64(len(body)) > maxBytes {
@@ -242,15 +278,15 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			return body, nil
 		case resp.StatusCode == http.StatusGone || expired:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrGone)
+			return nil, wrapErr(ErrGone)
 		case resp.StatusCode == http.StatusNotFound:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrNotFound)
+			return nil, wrapErr(ErrNotFound)
 		case resp.StatusCode == http.StatusPreconditionFailed || graphError.Error.Code == "ErrorInvalidChangeKey":
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrPreconditionFailed)
+			return nil, wrapErr(ErrPreconditionFailed)
 		case resp.StatusCode == http.StatusUnauthorized:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrUnauthorized)
+			return nil, wrapErr(ErrUnauthorized)
 		case resp.StatusCode == http.StatusForbidden:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), ErrForbidden)
+			return nil, wrapErr(ErrForbidden)
 		case resp.StatusCode >= 500 && once:
 			return nil, fmt.Errorf("graph %s %s: status %d: %s", method, reqURL, resp.StatusCode, string(body))
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
@@ -266,7 +302,7 @@ func (c *Client) do(ctx context.Context, method, rawURL string, reqBody []byte, 
 			}
 			continue
 		default:
-			return nil, fmt.Errorf("graph %s %s: status %d: %s: %w", method, reqURL, resp.StatusCode, string(body), &StatusError{StatusCode: resp.StatusCode})
+			return nil, wrapErr(&StatusError{StatusCode: resp.StatusCode})
 		}
 	}
 	return nil, fmt.Errorf("graph %s %s: exhausted %d retries: %w", method, reqURL, maxRetries, lastErr)
