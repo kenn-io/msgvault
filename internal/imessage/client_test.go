@@ -334,6 +334,80 @@ func TestImportPreservesArchivedBodyWhenAttributedBodyCannotBeDecoded(t *testing
 	assert.Contains(logs.String(), `level=WARN msg="failed to decode attributed body" rowid=1 archived_text_kept=true`)
 }
 
+func TestArchivedMessageBodyKeepsStoredTextOnMismatch(t *testing.T) {
+	const stored = "A\ufffdB"
+	assert.Equal(t, stored, archivedMessageBody([]byte(`{"body":"A\u0000C"}`), stored))
+	assert.Equal(t, stored, archivedMessageBody([]byte(`{"body":"A\u0000B"`), stored))
+}
+
+func TestImportUTF16AttributedBody(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	withNUL := makeStreamtypedBlob("\xfe\xff\x00A\x00\x00\x00B\x00 \x00a\x00m\x00b\x00e\x00r")
+	invalid := makeStreamtypedBlob("\xfe\xff\xdc\x00")
+	// Synthetic 0x83 length includes the BOM and the surrogate pair in "Orbit🚀".
+	repaired := []byte(streamtypedPrefix + "\x83\x10\x00\x00\x00\x00\x00\x00\x00" +
+		"\xff\xfeO\x00r\x00b\x00i\x00t\x00\x3d\xd8\x80\xde\x86")
+	_, err := db.ExecContext(ctx, `INSERT INTO message (date, service, attributedBody)
+		VALUES (725760000, 'iMessage', ?)`, withNUL)
+	require.NoError(err)
+	client, err := NewClient(ctx, path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(err)
+
+	checkImport := func(blob []byte, original, projected, term string, unreadable, updated int) {
+		t.Helper()
+		summary, err := client.Import(ctx, st, src.ID)
+		require.NoError(err)
+		assert.Equal(1, summary.MessagesImported)
+		assert.Equal(updated, summary.MessagesUpdated)
+		assert.Equal(unreadable, summary.BodiesUndecoded)
+		assert.Equal(unreadable, summary.Errors())
+		require.Len(summary.Unreadable, unreadable)
+		if unreadable > 0 {
+			assert.Equal(int64(1), summary.Unreadable[0].RowID)
+		}
+
+		stored, err := st.StoredMessagesContext(ctx, src.ID, rawFormatIMessage, []string{"1"})
+		require.NoError(err)
+		msg := stored["1"]
+		body, err := st.GetMessageBodyText(ctx, msg.ID)
+		require.NoError(err)
+		assert.Equal(projected, body)
+		assert.Equal(projected, msg.Snippet.String)
+		assert.Equal(int64(len(projected)), msg.SizeEstimate)
+		var raw struct {
+			Body           string `json:"body"`
+			AttributedBody []byte `json:"attributed_body"`
+		}
+		require.NoError(json.Unmarshal(msg.Raw, &raw))
+		assert.Equal(original, raw.Body)
+		assert.Equal(blob, raw.AttributedBody)
+		ids, _, err := st.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{term}}, 10)
+		require.NoError(err)
+		assert.Equal([]int64{msg.ID}, ids)
+	}
+
+	const original, projected = "A\x00B amber", "A\ufffdB amber"
+	checkImport(withNUL, original, projected, "amber", 0, 0)
+	checkImport(withNUL, original, projected, "amber", 0, 0)
+	_, err = db.ExecContext(ctx, `UPDATE message SET attributedBody = ? WHERE ROWID = 1`, invalid)
+	require.NoError(err)
+	checkImport(invalid, original, projected, "amber", 1, 1)
+	checkImport(invalid, original, projected, "amber", 1, 0)
+	_, err = db.ExecContext(ctx, `UPDATE message SET attributedBody = ? WHERE ROWID = 1`, repaired)
+	require.NoError(err)
+	checkImport(repaired, "Orbit🚀", "Orbit🚀", "orbit", 0, 1)
+	checkImport(repaired, "Orbit🚀", "Orbit🚀", "orbit", 0, 0)
+	ids, _, err := st.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{"amber"}}, 10)
+	require.NoError(err)
+	assert.Empty(ids)
+}
+
 func TestImportRepairsTruncatedLongAttributedBody(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()

@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const defaultPageSize = 500
@@ -585,13 +586,14 @@ func (c *Client) importMessage(
 		sentAt = sql.NullTime{Time: msgDate, Valid: true}
 	}
 	sourceMessageID := strconv.FormatInt(msg.ROWID, 10)
+	existing, exists := stored[sourceMessageID]
 	if !decoded {
-		existing, archived := stored[sourceMessageID]
-		if archived {
+		if exists {
 			body, err = s.GetMessageBodyText(ctx, existing.ID)
 			if err != nil {
 				return fmt.Errorf("read archived body: %w", err)
 			}
+			body = archivedMessageBody(existing.Raw, body)
 		}
 		summary.BodiesUndecoded++
 		if len(summary.Unreadable) < store.SyncRunItemErrorDisplayLimit {
@@ -613,8 +615,10 @@ func (c *Client) importMessage(
 			warning = "could not determine current message text"
 		}
 		c.logger.Log(ctx, level, warning,
-			"rowid", msg.ROWID, "archived_text_kept", archived)
+			"rowid", msg.ROWID, "archived_text_kept", exists)
 	}
+	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
+	bodyText := textutil.ReplaceNUL(body)
 	message := &store.Message{
 		SourceID:        sourceID,
 		SourceMessageID: sourceMessageID,
@@ -625,10 +629,10 @@ func (c *Client) importMessage(
 		SenderID:        senderID,
 		IsFromMe:        msg.IsFromMe != 0,
 		Snippet: sql.NullString{
-			String: snippet(body, 100),
-			Valid:  body != "",
+			String: snippet(bodyText, 100),
+			Valid:  bodyText != "",
 		},
-		SizeEstimate:            int64(len(body)),
+		SizeEstimate:            int64(len(bodyText)),
 		HasAttachments:          msg.HasAttachments != 0,
 		PreserveAttachmentStats: true,
 	}
@@ -640,7 +644,6 @@ func (c *Client) importMessage(
 	if err != nil {
 		return fmt.Errorf("resolve message recipients: %w", err)
 	}
-	existing, exists := stored[sourceMessageID]
 	labelID := imessageLabelID
 	if msgType == "sms" {
 		labelID = smsLabelID
@@ -655,7 +658,7 @@ func (c *Client) importMessage(
 		if err != nil {
 			return fmt.Errorf("compare message recipients: %w", err)
 		}
-		if matches && storedBody == body {
+		if matches && storedBody == bodyText {
 			if err := s.IndexStoredMessageContext(ctx, existing.ID); err != nil {
 				c.logger.Warn("failed to index message for search", "message_id", existing.ID, "error", err)
 			}
@@ -667,7 +670,7 @@ func (c *Client) importMessage(
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
 		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: body, Valid: true},
+		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})
@@ -812,6 +815,17 @@ func (c *Client) getChatParticipantIDs(
 		return nil, nil, fmt.Errorf("iterate chat participants: %w", err)
 	}
 	return pids, emails, nil
+}
+
+// Recover NULs only when the raw body still matches the archived text.
+func archivedMessageBody(raw []byte, storedText string) string {
+	var payload struct {
+		Body string `json:"body"`
+	}
+	if json.Unmarshal(raw, &payload) == nil && textutil.ReplaceNUL(payload.Body) == storedText {
+		return payload.Body
+	}
+	return storedText
 }
 
 // marshalMessageRaw serializes the source message for comparison and storage.
