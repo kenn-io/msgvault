@@ -668,6 +668,7 @@ export * from "./messageImportResponseStatus";
 export * from "./messageImportSender";
 export * from "./messageImportSource";
 export * from "./messageListResponse";
+export * from "./messageRawVersion";
 export * from "./messageRecord";
 export * from "./messageRecording";
 export * from "./messageRecordingsResponse";

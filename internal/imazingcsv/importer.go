@@ -705,7 +705,7 @@ func persistMessages(
 		if err != nil {
 			return added, updated, fmt.Errorf("%s record %d: %w", plan.row.File, plan.row.Record, err)
 		}
-		raw, err := json.Marshal(plan.row.Raw)
+		raw, err := json.Marshal(plan.row.Raw, json.Deterministic(true))
 		if err != nil {
 			return added, updated, fmt.Errorf("%s record %d: marshal raw row: %w", plan.row.File, plan.row.Record, err)
 		}

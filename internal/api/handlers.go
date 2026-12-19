@@ -413,6 +413,7 @@ type MessageDetail struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
@@ -697,6 +698,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	return MessageDetail{
 		ImportedRecords:   qMsg.ImportedRecords,
 		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
+		RawVersions:       qMsg.RawVersions,
 		RelatedMessageID:  qMsg.RelatedMessageID,
 		ConversationTitle: qMsg.ConversationTitle,
 		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
@@ -908,9 +910,14 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if engine := s.queryEngineForContext(r.Context()); engine != nil {
-		qMsg, err := engine.GetMessage(r.Context(), id)
+		qMsg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*query.MessageDetail, error) {
+			return engine.GetMessage(ctx, id)
+		})
 		switch {
 		case err != nil && !isEngineUnsupported(err):
+			if s.writeIfContextError(w, err) {
+				return
+			}
 			s.logger.Error("failed to get message via engine", "id", id, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 			return
@@ -940,7 +947,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := s.getMessage(r.Context(), id)
+	msg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*APIMessage, error) {
+		return s.getMessage(ctx, id)
+	})
 	if errors.Is(err, store.ErrMessageNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
@@ -962,6 +971,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail := MessageDetail{
 		ImportedRecords:   msg.ImportedRecords,
 		LinkedMessageIDs:  msg.LinkedMessageIDs,
+		RawVersions:       msg.RawVersions,
 		RelatedMessageID:  msg.RelatedMessageID,
 		MessageSummary:    toMessageSummary(*msg),
 		ConversationTitle: msg.ConversationTitle,

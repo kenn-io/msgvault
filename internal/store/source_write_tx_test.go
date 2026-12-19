@@ -394,6 +394,16 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 			FTS:            &store.FTSDoc{Body: "fifth freshword", FromAddr: "Other"},
 		},
 	}
+	// Re-encode b-1 from a legacy uncompressed row and relabel b-3.
+	// Both still have the same decoded bytes, only b-2 should enter history.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?`), initial[0].RawMIME, ids[0])
+	require.NoError(t, err)
+	initial[2].RawFormat = "chat_json"
+	mixed = append(mixed, initial[2])
+	if st.IsPostgreSQL() {
+		require.True(t, st.CanBatchPersistMessages(mixed))
+	}
 	ids2, err := st.PersistMessagesContext(t.Context(), mixed)
 	require.NoError(t, err)
 	assert.Equal(t, ids[0], ids2[0])
@@ -401,6 +411,48 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 	assert.NotZero(t, ids2[2])
 	assert.NotZero(t, ids2[3])
 	assert.Equal(t, int64(1), mixed[1].ReactionsAdded)
+	var historyCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&historyCount))
+	assert.Equal(t, 1, historyCount)
+	updated, err := st.GetMessageContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	require.Len(t, updated.RawVersions, 1)
+	assert.Equal(t, "slack_json", updated.RawVersions[0].RawFormat)
+	raw2, err = st.GetMessageRawContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ts":"2","v":2}`, string(raw2))
+
+	// Revert b-2 in a transaction that is already open, then abort the import.
+	// The new version and the raw overwrite must roll back together.
+	abort := errors.New("abort import")
+	err = st.WithSourceWriteTxContext(t.Context(), source.ID, func(ctx context.Context) error {
+		db := store.ReadDBContext(ctx, st.DB())
+		var beforeWrite time.Time
+		if st.IsPostgreSQL() {
+			if err := db.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&beforeWrite); err != nil {
+				return err
+			}
+		}
+		if _, err := st.PersistMessagesContext(ctx, initial[:2]); err != nil {
+			return err
+		}
+		versions, err := store.MessageRawVersionsContext(ctx, db, st.Rebind, "", ids[1])
+		if err != nil {
+			return err
+		}
+		require.Len(t, versions, 2)
+		if st.IsPostgreSQL() {
+			assert.GreaterOrEqual(t, versions[1].ReplacedAt, beforeWrite)
+		}
+		return abort
+	})
+	require.ErrorIs(t, err, abort)
+	updated, err = st.GetMessageContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Len(t, updated.RawVersions, 1)
+	raw2, err = st.GetMessageRawContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, mixed[1].RawMIME, raw2)
 
 	// b-2 must preserve is_edited=true, bump embedding_revision to 2, clear hidden_text_present, update FTS + reactions + mentions.
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
