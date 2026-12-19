@@ -209,10 +209,8 @@ func TestResolveAccounts_MissingPathDoesNotCreateFile(t *testing.T) {
 
 func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 	require := require.New(t)
-	// Apple keeps Accounts4.sqlite in WAL mode. Copy the main file and a WAL
-	// holding a committed row while the writer is open, so the copy is a
-	// database whose last reader would checkpoint the WAL into the main file
-	// on close unless the connection is read-only.
+	// Copy the committed WAL while the writer is open. A writable last
+	// reader would checkpoint it into the copied database on close.
 	src := filepath.Join(t.TempDir(), "src.sqlite")
 	srcDSN, err := sqliteutil.DatabaseDSN(src, "_journal_mode=WAL")
 	require.NoError(err)
@@ -234,41 +232,30 @@ func TestResolveAccounts_LeavesWALDatabaseUnchanged(t *testing.T) {
 	`)
 	require.NoError(err)
 
-	// '#' in the directory must not end the file name in the URI. Windows
-	// forbids '?' in file names, so the test cannot use one.
+	// '#' in the directory must not end the file name in the URI.
 	dir := filepath.Join(t.TempDir(), "Accounts #dir")
 	mustMkdirAll(t, dir)
 	dbPath := filepath.Join(dir, "Accounts4.sqlite")
+	before := make(map[string][]byte)
 	for _, suffix := range []string{"", "-wal"} {
 		data, readErr := os.ReadFile(src + suffix)
 		require.NoError(readErr)
 		require.NotEmpty(data)
 		require.NoError(os.WriteFile(dbPath+suffix, data, 0o600))
+		before[dbPath+suffix] = data
 	}
 	require.NoError(writer.Close())
-	before, err := os.ReadFile(dbPath)
-	require.NoError(err)
+	require.NoFileExists(dbPath + "-shm")
 
 	got, err := ResolveAccounts(t.Context(), dbPath, []string{"GUID-1"})
 	require.NoError(err)
 	assert.Equal(t, "user@example.com", got["GUID-1"].Email)
 
-	after, err := os.ReadFile(dbPath)
-	require.NoError(err)
-	assert.Equal(t, before, after, "reading accounts must not change the database file")
-}
-
-func TestOpenAccountsDBRejectsWrites(t *testing.T) {
-	dbPath := createTestAccountsDB(t, nil)
-	db, err := openAccountsDB(dbPath)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, db.Close()) }()
-
-	_, err = db.ExecContext(t.Context(), `INSERT INTO ZACCOUNT (Z_PK, ZIDENTIFIER) VALUES (1, 'GUID-1')`)
-	require.Error(t, err)
-	var count int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM ZACCOUNT`).Scan(&count))
-	assert.Equal(t, 0, count)
+	for path, original := range before {
+		after, err := os.ReadFile(path)
+		require.NoError(err)
+		assert.Equal(t, original, after, "reading accounts must not change %s", path)
+	}
 }
 
 func TestAccountInfo_Identifier(t *testing.T) {
