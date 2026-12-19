@@ -17,6 +17,7 @@ import (
 )
 
 var (
+	newBeeperClient            = beeper.NewClient
 	addBeeperTokenFile         string
 	noDefaultIdentityAddBeeper bool
 )
@@ -146,7 +147,7 @@ Examples:
 // rate limit with a static token.
 func beeperClient(cfg *config.Config, token string) *beeper.Client {
 	// An empty URL selects the client's loopback default.
-	return beeper.NewClient(cfg.Beeper.URL,
+	return newBeeperClient(cfg.Beeper.URL,
 		func(context.Context) (string, error) { return token, nil },
 		cfg.Beeper.RateLimitQPS)
 }
