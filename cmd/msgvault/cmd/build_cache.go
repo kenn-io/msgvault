@@ -2226,10 +2226,12 @@ func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string)
 	// Windows and macOS always use, so drift between the COPY queries and the
 	// CSV views fails on every platform instead of only on Windows CI.
 	if cacheSnapshotGOOS != "windows" && cacheSnapshotGOOS != "darwin" &&
-		os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT") == "" {
+		os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT") == "" &&
+		duckdbutil.DownloadedExtensionsSupported() {
 		// Try sqlite_scanner; fall back to CSV when the extension is unavailable
-		// (for example in an air-gapped installation). Keep every scan on the
-		// attached read transaction. sqlite_query converts unprotected SQLite
+		// (for example in an air-gapped installation or on a CPU that cannot
+		// run it). Keep every scan on the attached read transaction.
+		// sqlite_query converts unprotected SQLite
 		// values to text, so separate DuckDB pipelines must also run serially.
 		if _, err := duckDB.ExecContext(ctx, "INSTALL sqlite; LOAD sqlite;"); err != nil {
 			fmt.Fprintf(os.Stderr, "  sqlite_scanner unavailable, using CSV fallback: %v\n", err)

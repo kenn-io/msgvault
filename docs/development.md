@@ -183,9 +183,24 @@ its AMD64 and ARM64 executables to separate stock bookworm runtime jobs. Those
 jobs install no build tools or DuckDB. They complement the Docker-image smoke
 above, which checks a different build and its packaged runtime. They do not
 publish release assets.
+
 See [runtime requirements](setup.md#runtime-requirements) for the inspected
 v0.23.0 requirements; a passing check on one host does not certify other OS
 versions or architectures.
+
+The default builds link prebuilt go.duckdb.org DuckDB libraries, which need
+x86-64-v3 instructions (AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE) on Windows and
+Linux AMD64. `internal/cpucheck` stops msgvault with a message on CPUs without
+them. Two CI jobs check this under emulation:
+
+- The Windows job runs the built `msgvault.exe` under Intel SDE as a Core 2
+  and as a Sandy Bridge CPU, and checks the message and exit code.
+- A Linux job runs the AMD64 executable under QEMU as a Core 2 (Penryn) and
+  as a Sandy Bridge, and checks the same. It then runs the standalone check
+  above on an emulated Haswell, so a dependency that needs more than
+  x86-64-v3 fails CI. The daemon and its import and cache workers
+  re-execute msgvault, so the job uses binfmt_misc to start every copy of
+  that binary under QEMU, not only the CLI.
 
 ## Test
 

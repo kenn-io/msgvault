@@ -253,9 +253,11 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string
 	// On Windows, the sqlite_scanner extension is not available for MinGW
 	// builds — all detail queries route through sqliteEngine instead.
 	// DisableSQLiteScanner forces the same fallback on any platform (for testing).
+	// CPUs that cannot run the downloaded extension use the fallback too.
 	// On other platforms, try to load but fall back gracefully (e.g. no internet).
 	var hasSQLiteScanner bool
-	if sqlitePath != "" && runtime.GOOS != "windows" && !opt.DisableSQLiteScanner {
+	if sqlitePath != "" && runtime.GOOS != "windows" && !opt.DisableSQLiteScanner &&
+		duckdbutil.DownloadedExtensionsSupported() {
 		if _, err := db.ExecContext(ctx, "INSTALL sqlite; LOAD sqlite;"); err != nil {
 			log.Printf("[warn] sqlite_scanner extension unavailable, falling back to direct SQLite: %v", err)
 		} else {

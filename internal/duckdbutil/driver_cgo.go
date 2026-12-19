@@ -6,6 +6,9 @@ import (
 	"errors"
 
 	"github.com/duckdb/duckdb-go/v2"
+
+	// Exit with a message instead of crashing on CPUs DuckDB cannot run on.
+	_ "go.kenn.io/msgvault/internal/cpucheck"
 )
 
 // Available reports whether this build includes the DuckDB driver.
