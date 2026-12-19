@@ -862,18 +862,10 @@ func (r *run) writeMessage(
 	m := p.row
 	st := r.imp.store
 	if m.RemoteDeleted != 0 {
-		err := st.WithSourceWriteTxContext(ctx, r.sourceID, func(ctx context.Context) error {
-			if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
-				return fmt.Errorf("mark Signal message deleted: %w", err)
-			}
-			// Keep the raw record, attachments, reactions and reply metadata.
-			if err := st.RepairMessageBodyContext(ctx, archivedID, sql.NullString{}, sql.NullString{}); err != nil {
-				return fmt.Errorf("clear unsent Signal message text: %w", err)
-			}
-			return st.SetMessageSizeEstimate(ctx, archivedID, 0)
-		})
-		if err != nil {
-			return 0, err
+		// Keep the archived text, as the unsend row has none. The body can be
+		// the only copy of a long message: the raw record holds just a preview.
+		if err := st.MarkMessageDeletedContext(ctx, r.sourceID, p.id); err != nil {
+			return 0, fmt.Errorf("mark Signal message deleted: %w", err)
 		}
 		return archivedID, nil
 	}

@@ -248,11 +248,10 @@ The message summary separates new messages from those already archived, includin
 The unresolved reply count covers messages written in that run.
 
 If a backup marks an archived message as deleted for everyone, msgvault marks
-it as deleted from Signal and clears its displayed body and text preview.
-The archive keeps the original raw record, which can still contain the text,
-along with attachments, reactions, and reply links. If an older backup contains
-the original message, msgvault restores its text and clears the deletion mark
-only when it can match both the conversation and the message in the archive.
+it as deleted from Signal and keeps its earlier archived text, attachments,
+reactions, and reply links. If you later import a backup that still has the
+original message, msgvault clears the deletion mark only when it can match both
+the conversation and the message in the archive.
 msgvault never marks a message as deleted just because it is missing from a backup.
 
 ### Format limits
