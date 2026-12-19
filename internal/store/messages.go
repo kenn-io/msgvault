@@ -2500,12 +2500,14 @@ func OwnerParticipantIDsSQL() string {
 // email identifiers only when it has no primary email. Placeholder
 // expressions bind sender, source, sender, source.
 func senderOwnerFallback(senderExpr, sourceExpr string) string {
+	// Concatenation keeps SQLite from scanning the email index for every
+	// participant with an address instead of looking this one up by ID.
 	return `EXISTS (
 	  SELECT 1
 	  FROM account_identities ai
 	  JOIN participants p ON p.id = ` + senderExpr + `
 	  WHERE ai.source_id = ` + sourceExpr + `
-	    AND ` + ownerEmailMatch("p.email_address", "ai.address") + `
+	    AND ` + ownerEmailMatch("(p.email_address || '')", "ai.address") + `
 	)
 	OR EXISTS (
 	  SELECT 1
