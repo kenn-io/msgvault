@@ -63,10 +63,11 @@ archives have these native runtime requirements on both AMD64 and ARM64:
 | Windows | Windows system DLLs and the Universal C Runtime supplied by current Windows installations. The executables do not import separate DuckDB, MinGW, or MSVC C++ runtime DLLs. |
 
 Windows AMD64 executables also need a CPU with AVX, AVX2, FMA, BMI1, BMI2,
-LZCNT, and MOVBE, because the bundled DuckDB library uses them throughout. On
-a CPU without them, msgvault prints the missing features and exits. Linux
-AMD64 executables do not need these features; CI runs the Linux build on an
-emulated Core 2 CPU.
+LZCNT, and MOVBE, because the bundled DuckDB library uses them throughout. So
+do Linux AMD64 builds from source, including the Dockerfile, which link the
+same kind of prebuilt DuckDB library. On a CPU without them, msgvault prints
+the missing features and exits. The v0.27.0 Linux AMD64 release archive links
+a different DuckDB library and starts on older CPUs.
 
 These are inspected loader requirements rather than a claim that every OS
 version has been tested. We also ran v0.23.0 with a fresh home on macOS ARM64
@@ -79,7 +80,8 @@ compatibility with an older OS.
 DuckDB may try to download its optional SQLite scanner extension. When that
 download is unavailable, including offline, msgvault falls back to its built-in
 SQLite/CSV path. The Parquet cache and DuckDB queries do not require that
-download.
+download. DuckDB builds the extension for x86-64-v3 (AVX2-class) CPUs, so on
+older x86-64 CPUs msgvault skips it and uses the same fallback.
 
 Homebrew and Conda builds manage their own dependencies. In particular,
 `make homebrew` links Homebrew's DuckDB on purpose; the direct-download

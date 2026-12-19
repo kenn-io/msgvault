@@ -166,7 +166,7 @@ jobs:
       matrix:
         goarch: *linux-smoke-architectures
     runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 5
     container:
       image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
     steps:
@@ -187,22 +187,58 @@ jobs:
           tar -xf standalone.tar
           sh scripts/smoke-standalone.sh "$PWD/msgvault"
 
+  # The prebuilt go.duckdb.org DuckDB library needs x86-64-v3 (AVX2, FMA,
+  # BMI1, BMI2, LZCNT, MOVBE). On an older CPU, internal/cpucheck must name
+  # the missing features and exit instead of crashing; on a CPU that has
+  # them, everything must run. QEMU raises SIGILL on any instruction the
+  # emulated model lacks.
+  old-cpu-linux-runtime:
+    needs: release-linux-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container:
+      image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+      # Registering a binfmt_misc handler needs a privileged container.
+      options: --privileged
+    steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
-        if: matrix.goarch == 'amd64'
 
-      # Older x86-64 CPUs must keep running the Linux build. QEMU's Penryn
-      # model is a Core 2 without SSE4.2, AVX, or AVX2, and it raises SIGILL
-      # on any instruction that model lacks. DuckDB 2.0's own builds need
-      # x86-64-v3, so a DuckDB library update can break this without notice.
-      - name: Exercise the executable on an emulated Core 2 CPU
-        if: matrix.goarch == 'amd64'
-        timeout-minutes: 5
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: standalone-linux-amd64
+
+      - name: Check the CPU requirement on emulated CPUs
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
           kit-retry 3 5 apt-get install -y --no-install-recommends qemu-user
-          MSGVAULT_SMOKE_EMULATOR="qemu-x86_64 -cpu Penryn" sh scripts/smoke-standalone.sh "$PWD/msgvault"
+          tar -xf standalone.tar
+          check() {
+            code=0
+            qemu-x86_64 -cpu "$1" ./msgvault --help > out.txt 2> err.txt || code=$?
+            # QEMU warns about model features its emulator cannot provide.
+            got="$(grep -v '^qemu-x86_64: warning:' err.txt || true)"
+            if [ "$code" -ne 1 ] || [ "$got" != "$2" ]; then
+              echo "::error::qemu -cpu $1: exit $code, stderr: $got"
+              exit 1
+            fi
+            echo "qemu -cpu $1: $got"
+          }
+          check Penryn "msgvault: this CPU is not supported. Missing: AVX, AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
+          check SandyBridge "msgvault: this CPU is not supported. Missing: AVX2, FMA, BMI1, BMI2, LZCNT, MOVBE."
+          # The daemon and its import and cache workers re-execute msgvault,
+          # and qemu-user does not follow exec. Route every start of this
+          # binary through QEMU with binfmt_misc. Byte 15 of the ELF header
+          # is unused padding; marking it keeps sh and QEMU itself native.
+          cp msgvault msgvault-haswell
+          printf 'H' | dd of=msgvault-haswell bs=1 seek=15 conv=notrunc status=none
+          printf '#!/bin/sh\nexec /usr/bin/qemu-x86_64 -cpu Haswell "$@"\n' > /usr/local/bin/qemu-haswell
+          chmod 755 /usr/local/bin/qemu-haswell
+          [ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+          printf '%s' ':msgvault-haswell:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x48::/usr/local/bin/qemu-haswell:' > /proc/sys/fs/binfmt_misc/register
+          trap 'echo -1 > /proc/sys/fs/binfmt_misc/msgvault-haswell' EXIT
+          sh scripts/smoke-standalone.sh "$PWD/msgvault-haswell"
 
   checks:
     env:

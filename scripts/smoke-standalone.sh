@@ -2,30 +2,24 @@
 # Exercise a built/downloaded executable without build tools or user state.
 # Run inside a stock runtime image for a clean-host check; PATH alone cannot
 # hide shared libraries installed on a developer's machine.
-#
-# Set MSGVAULT_SMOKE_EMULATOR to run each command through an emulator, for
-# example "qemu-x86_64 -cpu Penryn" to check an older CPU.
 set -eu
 
 if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
   echo "usage: sh scripts/smoke-standalone.sh /path/to/msgvault" >&2
   exit 2
 fi
-emulator="${MSGVAULT_SMOKE_EMULATOR:-}"
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/msgvault-standalone.XXXXXX")"
 binary="$scratch/relocated bin/msgvault"
 archive="$scratch/archive"
 
 run() {
-  # The emulator command is split into words on purpose.
-  # shellcheck disable=SC2086
   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME="$scratch/os-home" \
     XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache" \
     XDG_DATA_HOME="$scratch/data" \
     MSGVAULT_HOME="$archive" MSGVAULT_TELEMETRY_ENABLED=0 \
-    $emulator "$binary" --home "$archive" --local --no-log-file "$@"
+    "$binary" --home "$archive" --local --no-log-file "$@"
 }
 
 cleanup() {
