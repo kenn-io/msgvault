@@ -434,8 +434,9 @@ func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]str
 	return tokens, nil
 }
 
-// recipientAliases only follows a PNI back to an ACI for a PNI-only group
-// author. A phone number can belong to a different participant.
+// recipientAliases follows a PNI-only group author back to their uniquely
+// matched ACI and its known author tokens. A phone number alone can belong to
+// a different participant.
 func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]string, error) {
 	if recipient.ACI != "" {
 		return r.authorTokenAliases(ctx, recipient.ACI)
@@ -454,18 +455,25 @@ func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]s
 	if err != nil {
 		return nil, fmt.Errorf("read Signal PNI identity: %w", err)
 	}
-	var acis []string
+	var aci string
 	for _, identifier := range identity.Identifiers {
 		if identifier.Type != ACIIdentifierType {
 			continue
 		}
-		aci := normalizeACI(identifier.Value)
-		if aci == "" || len(acis) != 0 {
+		norm := normalizeACI(identifier.Value)
+		if norm == "" || aci != "" {
 			return nil, nil // no unambiguous archived ACI
 		}
-		acis = append(acis, aci)
+		aci = norm
 	}
-	return acis, nil
+	if aci == "" {
+		return nil, nil
+	}
+	aliases, err := r.authorTokenAliases(ctx, aci)
+	if err != nil {
+		return nil, err
+	}
+	return append([]string{aci}, aliases...), nil
 }
 
 func (r *run) directChatTitle(recipientID int64) string {
@@ -769,14 +777,17 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, p *pendingMessage) (int64, bool) {
 	preferredID := p.id
 	archivedID, isExisting := keepArchivedID(existing, p)
-	if !isExisting || p.id == preferredID {
-		return archivedID, isExisting
+	if !isExisting {
+		return 0, false
 	}
 	if p.row.RemoteDeleted != 0 {
 		// A former group member may appear only on the unsend. Bind their
-		// identifiers for ACI-only reruns, keeping the key for older backups.
-		// A failure is already counted; the unsend itself still applies.
+		// identifiers for later ACI-only or PNI-only reruns while keeping the
+		// archived key. A failure is already counted; the unsend still applies.
 		_, _, _ = r.participant(ctx, p.senderID)
+		return archivedID, true
+	}
+	if p.id == preferredID {
 		return archivedID, true
 	}
 	_, token, _, ok := parseGroupMessageID(p.id)
