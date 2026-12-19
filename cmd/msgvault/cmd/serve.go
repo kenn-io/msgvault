@@ -2567,6 +2567,7 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 }
 
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
+var _ api.MessageTypeInventory = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
 var _ api.PersonFactStore = (*storeAPIAdapter)(nil)
@@ -2969,6 +2970,12 @@ func (a *storeAPIAdapter) SearchMessagesQuery(q *search.Query, offset, limit int
 
 func (a *storeAPIAdapter) SearchMessagesContext(ctx context.Context, query string, offset, limit int) ([]api.APIMessage, int64, error) {
 	return a.store.SearchMessagesContext(ctx, query, offset, limit)
+}
+
+// PresentMessageTypesContext backs the loud message_type validation: the
+// archive's own distinct types are the truth a search checks against.
+func (a *storeAPIAdapter) PresentMessageTypesContext(ctx context.Context) ([]string, error) {
+	return a.store.PresentMessageTypesContext(ctx)
 }
 
 func (a *storeAPIAdapter) SearchMessagesQueryContext(ctx context.Context, q *search.Query, offset, limit int) ([]api.APIMessage, int64, error) {

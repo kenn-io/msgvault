@@ -1005,7 +1005,7 @@ func findSimilarMessagesDefinition(_ *handlers) toolDefinition {
 			toolArgMessageID: safeIDSchema("Seed message ID; its embedding is used as the query vector"),
 			toolArgLimit:     nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
 			toolArgAccount:   accountProperty(),
-			"message_type":   stringSchema("Restrict results to one message type, such as email, sms, mms, fbmessenger, or calendar_event"),
+			"message_type":   stringSchema("Restrict results to one message type, e.g. email, sms, imessage, or calendar_event; a type with no messages in this archive fails and names the types present"),
 			toolArgAfter:     afterProperty(),
 			toolArgBefore:    beforeProperty(),
 			"has_attachment": booleanSchema("Only messages with attachments"),

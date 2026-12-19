@@ -2462,6 +2462,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A message_type filter naming a type this archive never held fails
+	// loudly here, instead of returning an empty page that reads as "no
+	// matches". The error carries the archive's real types, so an agent
+	// learns the vocabulary instead of concluding "he has nothing".
+	if err := s.messageTypesValidationError(r.Context(), parsed.MessageTypes); err != nil {
+		s.writeMessageTypesError(w, err)
+		return
+	}
 
 	var scope cliScope
 	admitted, scoped := r.Context().Value(agentReadScopeKey{}).(agentReadScope)

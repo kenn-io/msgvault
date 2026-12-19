@@ -73,6 +73,15 @@ type MessageIdentityStore interface {
 	MatchMessageIdentitiesContext(ctx context.Context, messageIDs []int64) (map[int64]store.MessageIdentityMatch, error)
 }
 
+// MessageTypeInventory is the optional message-type extension behind the
+// loud message_type validation: a query filtering on a type the archive
+// never held fails and lists the types present, instead of returning an
+// empty page indistinguishable from "no matches". Production stores
+// implement it; lightweight test doubles without it skip the check.
+type MessageTypeInventory interface {
+	PresentMessageTypesContext(ctx context.Context) ([]string, error)
+}
+
 type TaskLinkOperations interface {
 	Create(ctx context.Context, key string, create taskclient.TaskCreate, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)
 	Link(ctx context.Context, taskID string, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error)

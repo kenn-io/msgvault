@@ -269,6 +269,11 @@ func (b *MessageBuilder) WithSourceMessageID(id string) *MessageBuilder {
 	return b
 }
 
+func (b *MessageBuilder) WithMessageType(t string) *MessageBuilder {
+	b.msg.MessageType = t
+	return b
+}
+
 func (b *MessageBuilder) WithSubject(s string) *MessageBuilder {
 	b.msg.Subject = sql.NullString{String: s, Valid: true}
 	return b

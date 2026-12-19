@@ -77,7 +77,7 @@ Supported operators:
   newer_than:  Relative date
   larger:      Size filter (5M, 100K)
   smaller:     Size filter
-  message_type: Message type filter (sms, mms, whatsapp, teams, email, meeting_transcript)
+  message_type: Message type filter, e.g. email, sms, imessage, beeper, calendar_event; a type with no messages in this archive fails and names the types present
   received:    Exact confirmed address that received the mail
   account:     Exact confirmed address that received or sent the mail, or owns the calendar event
 

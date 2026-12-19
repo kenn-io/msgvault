@@ -920,7 +920,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryIntegerParam("offset", "Zero-based row offset"),
-			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
+			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values; a type with no messages in this archive errors and names the types present", false),
 			queryStringParam("deletion_scope", "Source deletion scope: active (default), deleted, or any", false),
 		}, scopeParams()...)
 	case "searchMedia":
@@ -1071,7 +1071,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
 			queryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			queryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
-			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
+			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values; a type with no messages in this archive errors and names the types present", false),
 		}, scopeParams(), semanticMessageFilterParams())
 	case "getAggregates":
 		return append([]*huma.Param{
@@ -1113,7 +1113,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryStringParam("account", "Account email or configured source identifier", false),
 			queryStringParam("account_scopes", "JSON list of account scopes that intersect, for structured clients", false),
-			queryStringParam("message_type", "Message type filter", false),
+			queryStringParam("message_type", "Message type filter; a type with no messages in this archive errors and names the types present", false),
 			queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 			queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
 			queryBooleanParam("has_attachment", "Only include messages with attachments"),
@@ -1254,7 +1254,7 @@ func messageFilterScopeParams() []*huma.Param {
 		queryStringParam("domain", "Domain filter", false),
 		queryStringParam("label", "Label filter", false),
 		queryStringParam("list_id", "Exact case-insensitive RFC 2919 List-Id filter", false),
-		queryStringParam("message_type", "Message type filter", false),
+		queryStringParam("message_type", "Message type filter; a type with no messages in this archive errors and names the types present", false),
 		queryStringParam("time_period", "Named time period", false),
 		queryStringParam("time_granularity", "Time bucket granularity", false),
 		queryIntegerParam("conversation_id", "Conversation ID"),

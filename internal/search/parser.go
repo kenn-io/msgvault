@@ -39,7 +39,7 @@ type Query struct {
 	SmallerThan     *int64     // smaller: filter (bytes)
 	AccountIDs      []int64    // in: account filter (one or more source IDs)
 	ConversationIDs []int64    // conversation_id: local conversation filter
-	MessageTypes    []string   // message_type filter (e.g. sms, mms, whatsapp, teams)
+	MessageTypes    []string   // message_type filter; validated against the archive's present types at search time
 	HideDeleted     bool       // exclude messages where deleted_from_source_at IS NOT NULL
 
 	// Exclude holds negated criteria from leading '-' tokens (e.g. -label:SPAM,
