@@ -747,15 +747,26 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 // reversed — those changes are additive enrichment that leaves
 // survivors strictly better off.
 func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
-	result, err := s.db.ExecContext(ctx, `
-		UPDATE messages
-		SET deleted_at = NULL, delete_batch_id = NULL
-		WHERE delete_batch_id = ?
-	`, batchID)
+	var count int64
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL WHERE delete_batch_id=?`, batchID)
+		if err != nil {
+			return err
+		}
+		count, err = result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE messages SET delete_batch_id=NULL WHERE delete_batch_id=?`, batchID)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("undo dedup: %w", err)
 	}
-	return result.RowsAffected()
+	return count, nil
 }
 
 // DeleteDedupedBatch permanently deletes all hidden rows associated with a

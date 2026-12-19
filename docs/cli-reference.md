@@ -5577,11 +5577,22 @@ opt in to cross-source deduplication.
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
 | `--content-hash` | Also detect duplicates by normalized raw MIME content |
+| `--across-conversations` | Preview or hide reviewed archive-only Beeper chat duplicates within one account |
+| `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
 | `--undo <batch-id>` | Restore rows hidden by a previous dedup run; repeatable |
 | `--delete-dups-from-source-server` | Stage same-source pruned duplicates for remote deletion |
 | `--no-backup` | Skip the database backup before merging |
 | `-y`, `--yes` | Skip confirmation prompt |
+
+Chat mode requires one Beeper `--account` and `--dry-run` or `--yes`. Apply requires
+at least one token from a dry run. Tokens bind the rows to hide and their match
+evidence; changes to either fail the batch atomically. Renames and new unmatched
+messages do not invalidate a token. Possible overlaps needing review are not
+necessarily duplicates. Ambiguous copies and unique historical evidence remain
+visible. Undo restores visibility;
+`delete-deduped` permanently purges selected hidden rows. See
+[Deduplication](usage/deduplication.md) for details.
 
 ---
 
