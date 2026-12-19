@@ -194,6 +194,9 @@ jobs:
   # emulated model lacks.
   old-cpu-linux-runtime:
     needs: release-linux-smoke
+    # Run whenever the build did. The default success() also requires the
+    # PR-only changes job, which manual and main-branch runs skip.
+    if: ${{ !cancelled() && needs.release-linux-smoke.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
