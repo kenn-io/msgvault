@@ -19226,6 +19226,58 @@ func (t TimelinePersonHeader) Validate() error {
 	return errors
 }
 
+type TimelineReplyContext struct {
+	Channel        string                 `json:"channel" validate:"required"`
+	ConversationID int64                  `json:"conversation_id"`
+	Examples       []TimelineReplyExample `json:"examples" validate:"required"`
+	ExamplesReason *string                `json:"examples_reason,omitzero"`
+	HistoryReason  *string                `json:"history_reason,omitzero"`
+	Key            *string                `json:"key,omitzero"`
+}
+
+func (t TimelineReplyContext) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Channel, "required"); err != nil {
+		errors = errors.Append("Channel", err)
+	}
+	if err := typesValidator.Var(t.Examples, "required"); err != nil {
+		errors = errors.Append("Examples", err)
+	}
+	for i, item := range t.Examples {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Examples[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type TimelineReplyExample struct {
+	ConversationID int64                 `json:"conversation_id"`
+	Date           string                `json:"date" validate:"required"`
+	UntrustedText  TimelineUntrustedText `json:"untrusted_text"`
+}
+
+func (t TimelineReplyExample) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if v, ok := any(t.UntrustedText).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("UntrustedText", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type TimelineResult struct {
 	ActivityPending         *bool                     `json:"activity_pending,omitempty"`
 	ActivityUninitialized   *bool                     `json:"activity_uninitialized,omitempty"`
@@ -19240,6 +19292,7 @@ type TimelineResult struct {
 	OmittedSections         []string                  `json:"omitted_sections,omitempty"`
 	OpenLoops               []TimelineEntry           `json:"open_loops,omitempty"`
 	Person                  *TimelinePersonHeader     `json:"person,omitempty"`
+	Reply                   *TimelineReplyContext     `json:"reply,omitempty"`
 	Timezone                string                    `json:"timezone" validate:"required"`
 	TimezoneIsDefault       bool                      `json:"timezone_is_default"`
 	Truncated               *bool                     `json:"truncated,omitempty"`
@@ -19294,6 +19347,13 @@ func (t TimelineResult) Validate() error {
 		if v, ok := any(t.Person).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Person", err)
+			}
+		}
+	}
+	if t.Reply != nil {
+		if v, ok := any(t.Reply).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Reply", err)
 			}
 		}
 	}

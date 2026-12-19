@@ -336,6 +336,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_person_relationship` | read | — | owner-only |
 | `get_person_relationship_record` | read | — | owner-only |
 | `get_relationship_type` | read | — | owner-only |
+| `get_reply_context` | read | — | owner-only |
 | `get_saved_view` | read | — | owner-only |
 | `get_slack_sync_policy` | read | — | owner-only |
 | `get_source_identities` | read | — | owner-only |

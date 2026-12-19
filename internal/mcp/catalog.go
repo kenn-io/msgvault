@@ -272,6 +272,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 	definitions := []toolDefinition{
 		listCalendarEventsDefinition(),
 		timelineDefinition(),
+		replyContextDefinition(),
 		aggregateDefinition(nil),
 		listMessageCollectionsDefinition(),
 		createSavedViewDefinition(nil),

@@ -237,7 +237,7 @@ func (m Model) timelineStepBase(back bool) (string, bool) {
 			return timeline.EntryLocalDate(*entry, loc), true
 		}
 		return edge, true
-	case timeline.ModeDay:
+	case timeline.ModeDay, timeline.ModeReply:
 		return edge, true
 	}
 	return edge, true

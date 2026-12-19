@@ -19268,6 +19268,44 @@ components:
       required:
         - name
       type: object
+    TimelineReplyContext:
+      additionalProperties: true
+      properties:
+        channel:
+          type: string
+        conversation_id:
+          format: int64
+          type: integer
+        examples:
+          items:
+            $ref: "#/components/schemas/TimelineReplyExample"
+          type: array
+        examples_reason:
+          type: string
+        history_reason:
+          type: string
+        key:
+          type: string
+      required:
+        - conversation_id
+        - channel
+        - examples
+      type: object
+    TimelineReplyExample:
+      additionalProperties: true
+      properties:
+        conversation_id:
+          format: int64
+          type: integer
+        date:
+          type: string
+        untrusted_text:
+          $ref: "#/components/schemas/TimelineUntrustedText"
+      required:
+        - conversation_id
+        - date
+        - untrusted_text
+      type: object
     TimelineResult:
       additionalProperties: true
       properties:
@@ -19309,6 +19347,8 @@ components:
           type: array
         person:
           $ref: "#/components/schemas/TimelinePersonHeader"
+        reply:
+          $ref: "#/components/schemas/TimelineReplyContext"
         timezone:
           type: string
         timezone_is_default:
@@ -19849,7 +19889,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.113.0
+  version: 5.131.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -39083,7 +39123,7 @@ paths:
     get:
       operationId: getTimeline
       parameters:
-        - description: "View: day, relationship, or anchor; inferred from with or around when omitted"
+        - description: "View: day, relationship, anchor, or owner-only reply (requires around=conv:<id> and JSON). Defaults from with or around"
           in: query
           name: mode
           schema:
@@ -39159,6 +39199,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
           description: Error
         "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
           content:
             application/json:
               schema:

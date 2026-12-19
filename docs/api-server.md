@@ -29,12 +29,32 @@ Connect AI assistants through the [native MCP endpoints](usage/chat.md#native-da
 
 ### Timeline
 
+API schema `5.131.0` adds the owner-only query
+`GET /api/v1/timeline?mode=reply&around=conv:<id>`. It returns JSON with up to
+10 other conversations in `history` and up to three past replies in
+`reply.examples`. Direct exchanges follow the saved person across sources
+or use the exact participant when unbound. Examples stay in the same register
+(email or chat). Groups require the same verified participants; a channel or a
+group with an incomplete roster stays within its own conversation. History
+excludes the current conversation; examples may include its past replies,
+including its latest eligible message when that is a reply. Examples from other
+conversations may be newer than that message.
+
+The scan examines at most 50 candidate conversations and the 10 newest eligible
+messages in each for history, and 50 eligible replies for examples. Audience
+matching and body filtering can reduce the results. The database ranks eligible
+metadata before applying these limits; body reads are bounded by the limits.
+`candidate_limit` in `reply.history_reason` or `reply.examples_reason` means a
+limit was reached and older usable material may exist; other reasons describe
+the inspected candidates. A pending projection uses channel `unknown` while
+eligible messages in the current conversation await indexing.
+
 API schema `5.98.0` adds `GET /api/v1/timeline` (`operationId: getTimeline`) for
 bounded day, relationship, and anchor reads over archived messages, meetings,
 linked transcripts, open loops, briefs, and daily notes.
 
-- **Query parameters**: `mode` (`day`, `relationship`, or `anchor`; inferred
-  from `with` or `around`), `date`, `from` + `to` (max 31 days), `days`
+- **Query parameters**: `mode` (`day`, `relationship`, `anchor`, or `reply`;
+  inferred from `with` or `around`), `date`, `from` + `to` (max 31 days), `days`
   (1–31, default 2), `with`, `around` (`msg:<id>`, `conv:<id>`,
   `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339), `before`/`after` (0–50,
   default 5), and `format` (`json` default, or `markdown`).
@@ -42,10 +62,10 @@ linked transcripts, open loops, briefs, and daily notes.
   endpoint returns `409 Conflict` (`ambiguous_reference`) with bounded
   `candidates`.
 - **Authorization**: delegated agent tokens require `message.read` on granted
-  sources, cannot use `with` / relationship mode or incoming-sender-restricted
-  grants, and omit calendar meetings, upcoming events, `evt:` anchors, and
-  `get_meeting_record` open targets unless the grant also holds
-  `calendar.event.read`.
+  sources, cannot use `with` / relationship mode / reply mode or
+  incoming-sender-restricted grants, and omit calendar meetings, upcoming
+  events, `evt:` anchors, and `get_meeting_record` open targets unless the grant
+  also holds `calendar.event.read`.
 
 ### Person fact decisions
 

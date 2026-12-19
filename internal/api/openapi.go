@@ -504,7 +504,8 @@ import (
 // 5.111.0 adds run IDs and cancellation for CLI runs and reports interrupted mail imports.
 // 5.112.0 adds the built-in visual search provider to settings.
 // 5.113.0 lets entry exploration and Saved Views sort oldest first (occurred_at asc).
-const APISchemaVersion = "5.113.0"
+// 5.131.0 adds owner-only reply context to GET /api/v1/timeline.
+const APISchemaVersion = "5.131.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
