@@ -58,16 +58,14 @@ type appleChatAggregate struct {
 // group members its rows join. It reports false when the database has no
 // Z_OPT columns, so every chat is read.
 func fetchAppleChatAggregates(
-	ctx context.Context, db *sql.DB,
+	ctx context.Context, tx *sql.Tx,
 ) (map[int64]appleChatAggregate, bool, error) {
 	for _, table := range []string{"ZWAMESSAGE", "ZWAGROUPMEMBER"} {
-		var columns int
-		if err := db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'Z_OPT'`, table,
-		).Scan(&columns); err != nil {
-			return nil, false, fmt.Errorf("inspect %s columns: %w", table, err)
+		hasOpt, err := appleHasColumn(ctx, tx, table, "Z_OPT")
+		if err != nil {
+			return nil, false, err
 		}
-		if columns == 0 {
+		if !hasOpt {
 			return nil, false, nil
 		}
 	}
@@ -75,7 +73,7 @@ func fetchAppleChatAggregates(
 	// mix scrambles Z_PK with a multiply, an xor-shift (SQLite has no xor
 	// operator) and a second multiply, so sums of it share no algebra with
 	// sums of Z_PK.
-	rows, err := db.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		WITH scrambled AS (
 			SELECT ZCHATSESSION, Z_PK, Z_OPT, ZGROUPMEMBER, ZMESSAGEDATE,
 			       (Z_PK * 2654435761) % 4294967291 AS x
@@ -126,18 +124,16 @@ func fetchAppleChatAggregates(
 // fetchAppleStoreIdentity returns the Core Data store UUID from Z_METADATA,
 // which stays with a ChatStorage.sqlite across saves and differs between
 // stores. It returns "" when the database carries none.
-func fetchAppleStoreIdentity(ctx context.Context, db *sql.DB) (string, error) {
-	var columns int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM pragma_table_info('Z_METADATA') WHERE name = 'Z_UUID'`,
-	).Scan(&columns); err != nil {
-		return "", fmt.Errorf("inspect Z_METADATA columns: %w", err)
+func fetchAppleStoreIdentity(ctx context.Context, tx *sql.Tx) (string, error) {
+	hasUUID, err := appleHasColumn(ctx, tx, "Z_METADATA", "Z_UUID")
+	if err != nil {
+		return "", err
 	}
-	if columns == 0 {
+	if !hasUUID {
 		return "", nil
 	}
 	var identity sql.NullString
-	err := db.QueryRowContext(ctx, `SELECT Z_UUID FROM Z_METADATA LIMIT 1`).Scan(&identity)
+	err = tx.QueryRowContext(ctx, `SELECT Z_UUID FROM Z_METADATA LIMIT 1`).Scan(&identity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

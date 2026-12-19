@@ -97,6 +97,46 @@ func appleTestOptions() ImportOptions {
 	return ImportOptions{Phone: "+15555550100", DisplayName: "Test Owner", BatchSize: 2}
 }
 
+type afterFirstAppleMessage struct {
+	NullProgress
+
+	write func()
+}
+
+func (p afterFirstAppleMessage) OnProgress(processed, _, _ int64) {
+	if processed == 1 {
+		p.write()
+	}
+}
+
+func TestImportAppleWALSnapshot(t *testing.T) {
+	chatDBPath := createAppleMarkerFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	// Read the direct chat first, with direct-in and direct-out on separate pages.
+	execAppleFixture(t, chatDBPath, `PRAGMA journal_mode=WAL; `+appleDirectChatFirst)
+	opts := appleTestOptions()
+	opts.BatchSize = 1
+	st := testutil.NewTestStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	progress := afterFirstAppleMessage{write: func() {
+		execAppleFixture(t, chatDBPath, `
+			UPDATE ZWAMESSAGE SET ZTEXT = 'edited between pages', Z_OPT = Z_OPT + 1
+			WHERE ZSTANZAID = 'direct-out';
+		`)
+	}}
+	_, err := NewImporter(st, progress).Import(ctx, chatDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, "outbound prototype text", appleBodyText(t, st, "direct-out"))
+
+	// The saved marker must leave the concurrent edit for the next import.
+	second, err := NewImporter(st, nil).Import(ctx, chatDBPath, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), second.MessagesUpdated)
+	assert.Equal(t, "edited between pages", appleBodyText(t, st, "direct-out"))
+}
+
 func TestImportAppleRerunSkipsUnchangedMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

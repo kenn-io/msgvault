@@ -44,6 +44,21 @@ func TestAppleQuotedStanza(t *testing.T) {
 	}
 }
 
+func TestImportAppleReplySchemaError(t *testing.T) {
+	path := createAppleChatFixture(t)
+	// A broken view makes SQLite fail column inspection instead of returning no columns.
+	execAppleFixture(t, path, `CREATE VIEW ZWAMEDIAITEM AS SELECT * FROM missing_media`)
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, nil)
+	_, err := importer.Import(t.Context(), path, appleTestOptions())
+	require.NoError(t, err)
+	assert.Equal(t, "direct prototype text", appleBodyText(t, st, "direct-in"))
+
+	execAppleFixture(t, path, `ALTER TABLE ZWAMESSAGE ADD COLUMN ZMEDIAITEM INTEGER`)
+	_, err = importer.Import(t.Context(), path, appleTestOptions())
+	assert.ErrorContains(t, err, "inspect ZWAMEDIAITEM columns")
+}
+
 func TestImportAppleReplyLinks(t *testing.T) {
 	path := createAppleMarkerFixture(t)
 	execAppleFixture(t, path, appleReplySchema+`
