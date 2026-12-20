@@ -460,10 +460,11 @@ func (s *ServerConfig) ValidateSecure() error {
 
 // AccountSchedule defines sync settings for a single account.
 type AccountSchedule struct {
-	Email              string `toml:"email"`    // Account identifier, display name, or alias
-	Schedule           string `toml:"schedule"` // Cron expression (e.g., "0 2 * * *" for 2am daily)
-	Enabled            bool   `toml:"enabled"`  // Whether scheduled sync is active
-	GmailSkipSpamTrash bool   `toml:"gmail_skip_spam_trash"`
+	Email                     string `toml:"email"`    // Account identifier, display name, or alias
+	Schedule                  string `toml:"schedule"` // Cron expression (e.g., "0 2 * * *" for 2am daily)
+	Enabled                   bool   `toml:"enabled"`  // Whether scheduled sync is active
+	GmailSkipSpamTrash        bool   `toml:"gmail_skip_spam_trash"`
+	GmailStopOnExpiredHistory bool   `toml:"gmail_stop_on_expired_history"`
 }
 
 // CardDAVConfig contains non-secret connection settings for the external

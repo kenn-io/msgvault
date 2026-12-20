@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	syncer "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
 )
 
@@ -60,6 +61,8 @@ func emailPushFailure(sourceID int64, reason string, cause error) error {
 			if credential != nil && credential.Remediation() != "" {
 				reason += ": " + credential.Remediation()
 			}
+		} else if stopped, ok := errors.AsType[*syncer.HistoryRecoveryStoppedError](cause); ok && stopped != nil {
+			reason += ": " + stopped.Remediation()
 		} else if errors.Is(cause, context.Canceled) {
 			reason += ": canceled"
 		} else if errors.Is(cause, context.DeadlineExceeded) {

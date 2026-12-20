@@ -13,8 +13,12 @@ import (
 // src sets gmail_skip_spam_trash. Entries resolve the way scheduled sync
 // resolves them: by identifier, display name, or alias, ignoring case.
 func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store, src *store.Source) (bool, error) {
+	return gmailAccountSetting(ctx, cfg, s, src, func(account config.AccountSchedule) bool { return account.GmailSkipSpamTrash })
+}
+
+func gmailAccountSetting(ctx context.Context, cfg *config.Config, s *store.Store, src *store.Source, enabled func(config.AccountSchedule) bool) (bool, error) {
 	for _, account := range cfg.Accounts {
-		if !account.GmailSkipSpamTrash {
+		if !enabled(account) {
 			continue
 		}
 		matches, _, err := findScheduledSyncSources(ctx, s, account.Email)
@@ -26,4 +30,8 @@ func gmailSkipsSpamTrash(ctx context.Context, cfg *config.Config, s *store.Store
 		}
 	}
 	return false, nil
+}
+
+func gmailStopsOnExpiredHistory(ctx context.Context, cfg *config.Config, s *store.Store, src *store.Source) (bool, error) {
+	return gmailAccountSetting(ctx, cfg, s, src, func(account config.AccountSchedule) bool { return account.GmailStopOnExpiredHistory })
 }

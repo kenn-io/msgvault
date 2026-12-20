@@ -5371,6 +5371,10 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	if err != nil {
 		return nil, err
 	}
+	opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
+	if err != nil {
+		return nil, err
+	}
 	opts.AttachmentsDir = cfg.AttachmentsDir()
 
 	syncer := newMessageSyncer(client, s, opts, state).WithLogger(logger)

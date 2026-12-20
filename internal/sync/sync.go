@@ -32,6 +32,19 @@ import (
 // ErrHistoryExpired indicates that the Gmail history ID is too old and requires History recovery.
 var ErrHistoryExpired = errors.New("gmail history expired; retry sync")
 
+type HistoryRecoveryStoppedError struct {
+	SourceID   int64
+	Identifier string
+}
+
+func (e *HistoryRecoveryStoppedError) Remediation() string {
+	return fmt.Sprintf("gmail history expired and automatic recovery is off for this account; run msgvault sync --source-id %d to rebuild it", e.SourceID)
+}
+
+func (e *HistoryRecoveryStoppedError) Error() string {
+	return fmt.Sprintf("gmail history for %s expired and automatic recovery is off for this account; run msgvault sync --source-id %d to rebuild it", e.Identifier, e.SourceID)
+}
+
 const (
 	labelTypeSystem               = "system"
 	labelIDChat                   = "CHAT"
@@ -53,6 +66,9 @@ type Options struct {
 
 	// GmailSkipSpamTrash excludes new acquisitions from Spam and Trash.
 	GmailSkipSpamTrash bool
+
+	// GmailStopOnExpiredHistory stops automatic recovery; a manual sync can recover.
+	GmailStopOnExpiredHistory bool
 
 	// NoResume forces a fresh sync even if a checkpoint exists
 	NoResume bool
@@ -1528,6 +1544,9 @@ func (s *Syncer) incrementalWithHistoryRecovery(
 		return nil, fmt.Errorf("source %d sync %d: %w", source.ID, prior.ID, store.ErrSyncAlreadyActive)
 	}
 	if isPinnedHistoryRecovery(prior) {
+		if s.opts.GmailStopOnExpiredHistory {
+			return nil, &HistoryRecoveryStoppedError{SourceID: source.ID, Identifier: source.Identifier}
+		}
 		if onRecovery != nil {
 			onRecovery(true)
 		}
@@ -1537,6 +1556,9 @@ func (s *Syncer) incrementalWithHistoryRecovery(
 	summary, err := s.incremental(ctx, source, execution)
 	if !errors.Is(err, ErrHistoryExpired) {
 		return summary, err
+	}
+	if s.opts.GmailStopOnExpiredHistory {
+		return nil, &HistoryRecoveryStoppedError{SourceID: source.ID, Identifier: source.Identifier}
 	}
 	if onRecovery != nil {
 		onRecovery(false)

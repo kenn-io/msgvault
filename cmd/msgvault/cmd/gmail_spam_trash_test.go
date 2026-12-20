@@ -96,3 +96,25 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 		})
 	}
 }
+
+func TestGmailAccountSettingResolvesIndependently(t *testing.T) {
+	s := testutil.NewSQLiteTestStore(t)
+	src, err := s.GetOrCreateSource(sourceTypeGmail, "user@example.com")
+	require.NoError(t, err)
+	require.NoError(t, s.UpdateSourceDisplayName(src.ID, "Work Mail"))
+	cfg := &config.Config{Accounts: []config.AccountSchedule{{Email: "work mail", GmailStopOnExpiredHistory: true}}}
+	stop, err := gmailStopsOnExpiredHistory(t.Context(), cfg, s, src)
+	require.NoError(t, err)
+	assert.True(t, stop)
+	skip, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
+	require.NoError(t, err)
+	assert.False(t, skip)
+	cfg.Accounts[0].GmailStopOnExpiredHistory = false
+	cfg.Accounts[0].GmailSkipSpamTrash = true
+	stop, err = gmailStopsOnExpiredHistory(t.Context(), cfg, s, src)
+	require.NoError(t, err)
+	assert.False(t, stop)
+	skip, err = gmailSkipsSpamTrash(t.Context(), cfg, s, src)
+	require.NoError(t, err)
+	assert.True(t, skip)
+}

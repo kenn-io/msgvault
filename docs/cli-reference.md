@@ -1300,7 +1300,9 @@ those messages as deleted from the source. If saving a label change or
 source-deletion marker fails, the sync returns an error and keeps its previous
 History position. The next sync retries those changes.
 
-If Gmail reports that the saved history cursor has expired, msgvault runs a full
+With `gmail_stop_on_expired_history = true`, daemon syncs stop when Gmail History expires; run `msgvault sync --source-id <id>` by hand to recover.
+
+By default, if Gmail reports that the saved history cursor has expired, msgvault runs a full
 sync, checks which messages are still in the complete mailbox, then applies
 changes made during recovery. The presence check always includes Spam and Trash.
 msgvault marks missing messages as source-deleted only after the presence check
