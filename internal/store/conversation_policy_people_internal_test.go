@@ -326,8 +326,38 @@ func TestConversationPolicyPeopleSourceMergeIntoColdRoom(t *testing.T) {
 	assert.Empty(t, policyFactValues(t, s, person))
 }
 
+func TestConversationPolicyPeopleChainedSourceMergeIntoColdRoom(t *testing.T) {
+	s, person, a, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, a)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, a)
+	require.NoError(t, err)
+	var rooms [2]int64
+	for i, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+		source, err := s.GetOrCreateSource("beeper", fmt.Sprintf("policy-destination-%d", i))
+		require.NoError(t, err)
+		rooms[i] = source.ID
+		_, err = s.EnsureConversation(t.Context(), source.ID, shared, "Shared Room")
+		require.NoError(t, err)
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, tier))
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	// A merges into B, whose room is Full, so the fact stays. B then merges
+	// into C, whose room is Cold, and carries A's messages along.
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: a, IntoSourceID: rooms[0]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: rooms[0], IntoSourceID: rooms[1]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
 func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
-	s, _, _, message, _ := policyFactFixture(t)
+	s, person, _, message, _ := policyFactFixture(t)
 	// An archive from before room policy has no policy rows and has not run
 	// either migration. Its Full room must not look cold to the second.
 	_, err := s.db.Exec(`DELETE FROM conversation_policy`)
@@ -341,6 +371,7 @@ func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
 	var queued int
 	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&queued))
 	assert.Zero(t, queued)
+	assert.Len(t, policyFactValues(t, s, person), 1)
 }
 
 func TestBackfillQueuesPeopleOfMessagesMovedBeforeUpgrade(t *testing.T) {
