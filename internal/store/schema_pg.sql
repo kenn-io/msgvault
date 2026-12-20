@@ -800,6 +800,8 @@ CREATE TABLE IF NOT EXISTS person_fact_evidence (
     authority         TEXT NOT NULL
                            CHECK (authority IN ('authoritative', 'ordinary', 'aggregator')),
     source_ref        TEXT NOT NULL DEFAULT '',
+    -- The archive message source_ref cites, so a message move finds its people.
+    cited_message_id  BIGINT,
     source_url        TEXT NOT NULL DEFAULT '',
     subject_person_id BIGINT,
     subject_ref       TEXT NOT NULL DEFAULT '',

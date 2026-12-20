@@ -94,6 +94,24 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 	for _, item := range pending {
 		var people []int64
 		err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			// A moved message can support a person who is not in the destination
+			// roster, so its evidence is matched to the room by cited message.
+			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT e.person_id FROM person_fact_evidence e
+				JOIN messages m ON m.id = e.cited_message_id WHERE m.conversation_id = ?`, item.room)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var person int64
+				if err := rows.Scan(&person); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				people = append(people, person)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
 			participants, err := s.conversationPolicyRoomParticipantsTx(ctx, tx, []int64{item.room})
 			if err != nil {
 				return err

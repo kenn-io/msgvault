@@ -2117,6 +2117,12 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 	if err := s.runOnceMigration(
+		ctx, migrationPersonFactEvidenceCitedMessage, 1, false,
+		s.backfillPersonFactEvidenceCitedMessage,
+	); err != nil {
+		return fmt.Errorf("index person fact evidence by cited message: %w", err)
+	}
+	if err := s.runOnceMigration(
 		ctx, migrationParticipantObservationIdentity, 1, false,
 		s.ensureParticipantObservationIdentityIndex,
 	); err != nil {

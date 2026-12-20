@@ -104,6 +104,59 @@ func TestConversationPolicyPeopleMixedEvidenceRetraction(t *testing.T) {
 	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Empty(policyFactValues(t, s, person))
 }
+
+func TestConversationPolicyPeopleMessageMovedToColdRoom(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	room, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+	full, err := s.EnsureConversation(t.Context(), source, "policy-room", "Policy Room")
+	require.NoError(t, err)
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: full, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Len(t, policyFactValues(t, s, person), 1)
+}
+func TestConversationPolicyPeopleMessageMoveFencesEnrichmentAndFindsEvidenceByIndex(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	room, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	_, err = s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
+		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+	require.NoError(t, err)
+	var cited sql.NullInt64
+	require.NoError(t, s.db.QueryRow(`SELECT cited_message_id FROM person_fact_evidence WHERE person_id=?`, person).Scan(&cited))
+	assert.Equal(t, message, cited.Int64)
+	var before int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&before))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	_, err = s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	var after int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&after))
+	assert.Greater(t, after, before)
+}
+
+func TestBackfillPersonFactEvidenceCitedMessage(t *testing.T) {
+	s, person, _, message, _ := policyFactFixture(t)
+	_, err := s.db.Exec(`UPDATE person_fact_evidence SET cited_message_id=NULL`)
+	require.NoError(t, err)
+	require.NoError(t, s.backfillPersonFactEvidenceCitedMessage(t.Context()))
+	var cited int64
+	require.NoError(t, s.db.QueryRow(`SELECT cited_message_id FROM person_fact_evidence WHERE person_id=?`, person).Scan(&cited))
+	assert.Equal(t, message, cited)
+}
+
 func TestConversationPolicyPeoplePromotionReplaysEvidence(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
