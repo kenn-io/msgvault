@@ -589,6 +589,27 @@ func TestConversationPolicySlackOwnerIdentifierReassignment(t *testing.T) {
 	}
 }
 
+func TestConversationPolicyUnrelatedIdentifierDoesNotTriggerRefresh(t *testing.T) {
+	f := newActivityFixture(t)
+	settings := conversationpolicy.RecommendedSettings()
+	_, err := f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	require.NoError(t, err)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+	require.NoError(t, err)
+	var before string
+	require.NoError(t, f.s.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='identity_revision'`).Scan(&before))
+	require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.other, "slack", "team:other"))
+	var after string
+	require.NoError(t, f.s.DB().QueryRowContext(t.Context(), `SELECT value FROM archive_metadata WHERE key='identity_revision'`).Scan(&after))
+	assert.Equal(t, before, after)
+	for range 3 {
+		due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+		require.NoError(t, err)
+		assert.False(t, due)
+		f.refreshIfNeeded(t)
+	}
+}
+
 func TestConversationPolicyActivityBootstrapUsesEachSourceSelf(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

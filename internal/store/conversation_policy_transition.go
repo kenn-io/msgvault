@@ -314,10 +314,10 @@ func (s *Store) ConversationPolicyRefreshDue(ctx context.Context, settings conve
 	return due, err
 }
 
-const conversationPolicyAttributionSQL = `COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='participant_identifier_revision' THEN value END),'0')`
+const conversationPolicyAttributionSQL = `COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0')`
 
 func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time) (bool, error) {
-	// Configuration recomputes self attribution when an identity or participant identifier revision
+	// Configuration recomputes self attribution when an identity revision
 	// moved since the last pass, or when no fingerprint was recorded yet.
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
