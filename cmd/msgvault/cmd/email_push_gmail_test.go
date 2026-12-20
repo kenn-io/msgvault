@@ -425,7 +425,7 @@ func TestGmailStopOnExpiredAndRecoversAfterStop(t *testing.T) {
 	state.cfg.Accounts = []config.AccountSchedule{{Email: source.Identifier, GmailStopOnExpiredHistory: true}}
 	state.cfg.Analytics.AutoBuildCache = false
 	getManager := func(context.Context, string) (*oauth.Manager, error) { return manager, nil }
-	command := fmt.Sprintf("msgvault sync --source-id %d", source.ID)
+	command := fmt.Sprintf("msgvault sync --recover-expired-history --source-id %d", source.ID)
 	_, err = runScheduledGmailSyncWithOptions(t.Context(), source.Identifier, source, st, getManager, state, false)
 	var stopped *syncer.HistoryRecoveryStoppedError
 	require.ErrorAs(t, err, &stopped)
@@ -435,7 +435,9 @@ func TestGmailStopOnExpiredAndRecoversAfterStop(t *testing.T) {
 	assert.NotContains(t, err.Error(), source.Identifier)
 	current, err := st.GetSourceByID(source.ID)
 	require.NoError(t, err)
-	require.NoError(t, runIncrementalSync(t.Context(), st, getManager, current, state))
+	err = runIncrementalSync(t.Context(), st, getManager, current, state, false)
+	require.ErrorAs(t, err, &stopped)
+	require.NoError(t, runIncrementalSync(t.Context(), st, getManager, current, state, true))
 	current, err = st.GetSourceByID(source.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "2000", current.SyncCursor.String)

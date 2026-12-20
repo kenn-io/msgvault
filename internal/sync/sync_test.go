@@ -6515,7 +6515,7 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 				called := false
 				_, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, func(bool) { called = true })
 				require.Error(t, err)
-				assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --source-id %d", source.ID))
+				assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --recover-expired-history --source-id %d", source.ID))
 				assert.Contains(t, err.Error(), source.Identifier)
 				assert.NotContains(t, err.Error(), "retry sync")
 				assert.False(t, called)

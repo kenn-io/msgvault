@@ -26,12 +26,13 @@ func runSyncIncrementalHTTP(cmd *cobra.Command, args []string) error {
 		return usageErr(cmd, err)
 	}
 	req := daemonclient.CLISyncRequest{
-		BuildCache:   force,
-		NoBuildCache: skip,
-		Folders:      parseFolderFilter(syncFolders),
-		SkipFolders:  parseFolderFilter(syncSkipFolders),
-		SourceID:     selector.SourceID,
-		SourceIDSet:  selector.SourceIDSet,
+		RecoverExpiredHistory: syncRecoverExpiredHistory,
+		BuildCache:            force,
+		NoBuildCache:          skip,
+		Folders:               parseFolderFilter(syncFolders),
+		SkipFolders:           parseFolderFilter(syncSkipFolders),
+		SourceID:              selector.SourceID,
+		SourceIDSet:           selector.SourceIDSet,
 	}
 	if len(args) == 1 {
 		req.Email = selector.Account

@@ -46,3 +46,15 @@ func TestRunCLISyncLabelRefresh(t *testing.T) {
 		})
 	}
 }
+
+func TestRunCLISyncRecoverExpiredHistory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/cli/sync", r.URL.Path)
+		assert.Equal(t, "true", r.URL.Query().Get("recover_expired_history"))
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte("{\"type\":\"complete\"}\n"))
+	}))
+	t.Cleanup(srv.Close)
+	client := newTestStore(srv, "")
+	require.NoError(t, client.RunCLISync(t.Context(), CLISyncRequest{RecoverExpiredHistory: true}, nil))
+}

@@ -1613,7 +1613,7 @@ or collide.
 | `gmail_stop_on_expired_history` | `false` | Stop automatic recovery when Gmail History expires |
 | `gmail_skip_spam_trash` | `false` | Skip acquiring messages in Gmail Spam or Trash during full, incremental, and History recovery syncs |
 
-Set `gmail_stop_on_expired_history = true` on a Gmail account to stop the daemon’s scheduled, push, and sync-now runs when its History cursor expires. Run `msgvault sync --source-id <id>` by hand to recover the account. A hand-run `sync-full` can still resume an interrupted recovery.
+Set `gmail_stop_on_expired_history = true` on a Gmail account to stop scheduled, push, sync-now, and CLI sync runs when its History cursor expires. Run `msgvault sync --recover-expired-history --source-id <id>` by hand to recover the account. A hand-run `sync-full` can still resume an interrupted recovery.
 
 To exclude Spam and Trash for a Gmail account, set the key on its entry. As
 with schedules, `email` matches the account's identifier, display name, or

@@ -38,11 +38,11 @@ type HistoryRecoveryStoppedError struct {
 }
 
 func (e *HistoryRecoveryStoppedError) Remediation() string {
-	return fmt.Sprintf("gmail history expired and automatic recovery is off for this account; run msgvault sync --source-id %d to rebuild it", e.SourceID)
+	return fmt.Sprintf("gmail history expired and automatic recovery is off for this account; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.SourceID)
 }
 
 func (e *HistoryRecoveryStoppedError) Error() string {
-	return fmt.Sprintf("gmail history for %s expired and automatic recovery is off for this account; run msgvault sync --source-id %d to rebuild it", e.Identifier, e.SourceID)
+	return fmt.Sprintf("gmail history for %s expired and automatic recovery is off for this account; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.Identifier, e.SourceID)
 }
 
 const (
@@ -67,7 +67,7 @@ type Options struct {
 	// GmailSkipSpamTrash excludes new acquisitions from Spam and Trash.
 	GmailSkipSpamTrash bool
 
-	// GmailStopOnExpiredHistory stops automatic recovery; a manual sync can recover.
+	// GmailStopOnExpiredHistory stops automatic recovery; explicit recovery can proceed.
 	GmailStopOnExpiredHistory bool
 
 	// NoResume forces a fresh sync even if a checkpoint exists

@@ -33,6 +33,7 @@ func TestSyncUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
 		assert.Equal(http.MethodPost, r.Method, "method")
 		assert.Equal("/api/v1/cli/sync", r.URL.Path, "path")
 		assert.Equal("alice@example.com", r.URL.Query().Get("email"), "email query")
+		assert.Equal("true", r.URL.Query().Get("recover_expired_history"))
 		assert.ElementsMatch([]string{"INBOX", "Archive"}, r.URL.Query()["folder"], "folder query")
 		assert.Equal([]string{"Trash"}, r.URL.Query()["skip-folder"], "skip-folder query")
 		requests.Add(1)
@@ -51,10 +52,12 @@ func TestSyncUsesConfiguredRemoteHTTPAndPreservesOutput(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd := &cobra.Command{Use: syncIncrementalCmd.Use, Args: syncIncrementalCmd.Args, RunE: syncIncrementalCmd.RunE}
 	cmd.SetContext(testCtx)
+	cmd.Flags().BoolVar(&syncRecoverExpiredHistory, "recover-expired-history", false, "Recover expired History")
 	cmd.Flags().StringArrayVar(&syncFolders, "folder", []string{}, "IMAP folders to include")
 	cmd.Flags().StringArrayVar(&syncSkipFolders, "skip-folder", []string{}, "IMAP folders to exclude")
 	cmd.SetArgs([]string{
 		"alice@example.com",
+		"--recover-expired-history",
 		"--folder", "INBOX",
 		"--folder", "Archive",
 		"--skip-folder", "Trash",
@@ -563,6 +566,8 @@ func TestPreflightReauth_NoMatch(t *testing.T) {
 func resetSyncFullFlagsForTest(t *testing.T) {
 	t.Helper()
 
+	oldRecover := syncRecoverExpiredHistory
+	syncRecoverExpiredHistory = false
 	oldQuery := syncQuery
 	oldNoResume := syncNoResume
 	oldRefreshLabels := syncRefreshLabels
@@ -580,6 +585,7 @@ func resetSyncFullFlagsForTest(t *testing.T) {
 	syncFolders = []string{}
 	syncSkipFolders = []string{}
 	t.Cleanup(func() {
+		syncRecoverExpiredHistory = oldRecover
 		syncQuery = oldQuery
 		syncNoResume = oldNoResume
 		syncRefreshLabels = oldRefreshLabels
