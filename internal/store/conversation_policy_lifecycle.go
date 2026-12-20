@@ -187,8 +187,8 @@ func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *lo
 // names participants, and which of their names and addresses it may show
 // changes when another room changes tier. Older blocks name no one, so their
 // vectors stay current. A room's newest block starts at its newest live Full
-// Beeper message with a body, as ContextWorker selects it, or at its newest
-// such message when none has a body yet.
+// Beeper message with a body, as ContextWorker selects it. A room with no
+// bodied message has no block.
 func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, tx *loggedTx, participantIDs []int64) error {
 	participantIDs = sortedInt64Set(mapInt64Set(participantIDs))
 	if len(participantIDs) == 0 {
@@ -243,7 +243,7 @@ func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, t
 		),
 		newest_blocks AS (
 			SELECT conversation_id,
-			       ((COALESCE(MAX(bodied_id), MAX(id)) - 1) / `+block+`) * `+block+` + 1 AS block_start
+			       ((MAX(bodied_id) - 1) / `+block+`) * `+block+` + 1 AS block_start
 			FROM candidates
 			GROUP BY conversation_id
 		)

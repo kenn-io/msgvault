@@ -76,6 +76,31 @@ func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
 	assert.False(t, generation.Valid, "the previous context must be invalidated")
 }
 
+func TestRecipientEnvelopeKeepsBodylessRoomStamped(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	require.NoError(t, s.EnableEmbeddingChangeJournal(t.Context()))
+	source, err := s.GetOrCreateSource("beeper", "recipient-bodyless")
+	require.NoError(t, err)
+	changed, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Changed")
+	require.NoError(t, err)
+	target, err := s.EnsureConversation(t.Context(), source.ID, "target", "Target")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "target", conversationpolicy.Full))
+	participant, err := s.EnsureParticipant("shared@example.test", "Shared", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, s.EnsureConversationParticipantContext(t.Context(), target, participant, "member"))
+	message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: target, SourceMessageID: "target", MessageType: "beeper"})
+	require.NoError(t, err)
+	require.NoError(t, s.SetEmbedGen(t.Context(), []int64{message}, 37))
+	envelope, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "envelope", MessageType: "beeper"})
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), envelope, "to", []int64{participant}, []string{"Shared"}))
+	var generation sql.NullInt64
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
+	assert.True(t, generation.Valid, "a room with no bodied message has no context block for the worker to rebuild")
+}
+
 func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
