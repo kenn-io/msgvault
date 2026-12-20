@@ -733,7 +733,7 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		`DROP TRIGGER IF EXISTS trg_embedding_changes_message_insert`,
 		`DROP TRIGGER IF EXISTS trg_embedding_changes_message_update`,
 		`CREATE TRIGGER trg_embedding_changes_message_update
-		    AFTER UPDATE OF source_id, message_type, conversation_id, subject, sent_at, received_at, internal_date, sender_id, deleted_at, deleted_from_source_at, embed_gen, embedding_revision
+		    AFTER UPDATE OF source_id, message_type, conversation_id, subject, sent_at, received_at, internal_date, sender_id, deleted_at, deleted_from_source_at, embed_gen
 		    ON messages FOR EACH ROW
 		    WHEN (EXISTS (
 		        SELECT 1 FROM message_bodies WHERE message_id = NEW.id
@@ -788,11 +788,6 @@ func (d *SQLiteDialect) EnsureTriggers(q querier) error {
 		            OLD.deleted_at IS NOT NEW.deleted_at
 		            OR OLD.deleted_from_source_at IS NOT NEW.deleted_from_source_at
 		        )
-		    ) OR (
-		        NEW.message_type = 'beeper'
-		        AND NEW.deleted_at IS NULL AND NEW.deleted_from_source_at IS NULL
-		        AND NEW.embed_gen IS NULL
-		        AND OLD.embedding_revision IS NOT NEW.embedding_revision
 		    ) OR (
 		        OLD.embed_gen IS NOT NULL
 		        AND NEW.embed_gen IS NULL

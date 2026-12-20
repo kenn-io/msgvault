@@ -77,6 +77,9 @@ func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t
 	})
 	requirements.NoError(err)
 	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), messageID, sql.NullString{String: "Synthetic text", Valid: true}, sql.NullString{}))
+	secondID, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: targetRoom, SourceMessageID: "second-context-message", MessageType: "beeper"})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertMessageBodyContext(t.Context(), secondID, sql.NullString{String: "More synthetic text", Valid: true}, sql.NullString{}))
 	requirements.NoError(s.SetEmbedGen(t.Context(), []int64{messageID}, 37))
 	var before sql.NullInt64
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&before))
@@ -89,8 +92,15 @@ func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Cold))
 	changes := embeddingChangesAfter(t, s, beforeSequence)
 	assertions.True(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
-		return change.MessageID.Valid && change.MessageID.Int64 == messageID && change.NewConversationID.Int64 == targetRoom
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == targetRoom
 	}), "the context worker must revisit the other room")
+	count := 0
+	for _, change := range changes {
+		if change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == targetRoom {
+			count++
+		}
+	}
+	assertions.Equal(1, count, "one journal entry covers the room")
 	var after sql.NullInt64
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&after))
 	assertions.False(after.Valid, "a Full message with changed roster context must be re-embedded")
@@ -101,7 +111,7 @@ func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
 	changes = embeddingChangesAfter(t, s, beforeSequence)
 	assertions.True(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
-		return change.MessageID.Valid && change.MessageID.Int64 == messageID && change.NewConversationID.Int64 == targetRoom
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == targetRoom
 	}), "a second invalidation before rebuilding must also be journaled")
 	ids, err := s.ScanForEmbedding(t.Context(), 37, 0, 10)
 	requirements.NoError(err)

@@ -1070,11 +1070,6 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		             OR OLD.deleted_from_source_at IS DISTINCT FROM NEW.deleted_from_source_at
 		         )
 		     ) OR (
-		         NEW.message_type = 'beeper'
-		         AND NEW.deleted_at IS NULL AND NEW.deleted_from_source_at IS NULL
-		         AND NEW.embed_gen IS NULL
-		         AND OLD.embedding_revision IS DISTINCT FROM NEW.embedding_revision
-		     ) OR (
 		         OLD.embed_gen IS NOT NULL
 		         AND NEW.embed_gen IS NULL
 		         AND COALESCE(NEW.message_type, '') NOT IN ('beeper', 'meeting_transcript')
