@@ -1507,20 +1507,40 @@ func (b *Backend) pruneIneligibleBatch(ctx context.Context, resetProgress bool) 
 		return 0, 0, fmt.Errorf("iterate locked generations: %w", err)
 	}
 
-	released, err := b.prunePolicyLedgerBatch(ctx, tx)
-	if err != nil {
-		return 0, 0, err
+	var hasMembers, hasDocuments, hasWatermark, hasProgress, hasJournalCursor bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		to_regclass('embedding_document_members') IS NOT NULL,
+		to_regclass('embedding_documents') IS NOT NULL,
+		to_regclass('embed_watermark') IS NOT NULL,
+		to_regclass('embedding_document_progress') IS NOT NULL,
+		EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('embedding_document_progress') AND attname = 'journal_cursor' AND NOT attisdropped)`).Scan(&hasMembers, &hasDocuments, &hasWatermark, &hasProgress, &hasJournalCursor); err != nil {
+		return 0, 0, fmt.Errorf("inspect vector cleanup tables: %w", err)
+	}
+	var released []policyMember
+	if hasMembers || hasDocuments {
+		released, err = b.prunePolicyLedgerBatch(ctx, tx)
+		if err != nil {
+			return 0, 0, err
+		}
 	}
 	ledger = int64(len(released))
 	if where := releasedMemberWhere("e", released); where != "" {
 		orphanWhere = "(" + orphanWhere + " OR " + where + ")"
 	}
 	if resetProgress {
-		if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
-			return 0, 0, err
+		if hasWatermark {
+			if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
+				return 0, 0, err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
-			return 0, 0, err
+		if hasProgress {
+			query := `UPDATE embedding_document_progress SET reconcile_cursor='' WHERE reconcile_cursor<>''`
+			if hasJournalCursor {
+				query = `UPDATE embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`
+			}
+			if _, err := tx.ExecContext(ctx, query); err != nil {
+				return 0, 0, err
+			}
 		}
 		// Work captured before this reset must not write progress over it.
 		if err := b.policyStore.InvalidateConversationPolicyWorkTx(ctx, tx); err != nil {

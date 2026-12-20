@@ -374,3 +374,48 @@ func TestColdPolicyWorkerStartedBeforeCleanupCannotUndoReset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, watermark, "discovery restarts from the reset watermark")
 }
+
+func TestPostgresPolicyCleanupHistoricalVectorSchemas(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		drop string
+	}{
+		{"no optional lanes", `DROP TABLE embedding_document_members, embedding_documents, embedding_document_progress, embed_watermark CASCADE`},
+		{"old document progress", `ALTER TABLE embedding_document_progress DROP COLUMN journal_cursor`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, st, sourceID, coldID, gen, ctx := newPolicyBackend(t)
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "room", conversationpolicy.Full))
+			room, err := st.EnsureConversation(ctx, sourceID, "full-room", "Full")
+			require.NoError(t, err)
+			fullID, err := st.UpsertMessage(&store.Message{SourceID: sourceID, ConversationID: room, SourceMessageID: "full-message", MessageType: "beeper"})
+			require.NoError(t, err)
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "full-room", conversationpolicy.Full))
+			require.NoError(t, b.Upsert(ctx, gen, []vector.Chunk{policyChunk(t, st, coldID, []float32{1, 0, 0, 0}), policyChunk(t, st, fullID, []float32{0, 1, 0, 0})}))
+			_, err = st.DB().ExecContext(ctx, tc.drop)
+			require.NoError(t, err)
+			require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "room", conversationpolicy.Cold))
+			target, pending, err := st.ConversationPolicyCleanupPending(ctx)
+			require.NoError(t, err)
+			require.True(t, pending)
+			n, err := b.PruneIneligibleEmbeddings(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), n)
+			var cold, full int
+			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE message_id=$1), count(*) FILTER (WHERE message_id=$2) FROM embeddings`, coldID, fullID).Scan(&cold, &full))
+			assert.Zero(t, cold)
+			assert.Equal(t, 1, full)
+			ack, err := st.AcknowledgeConversationPolicyCleanup(ctx, target)
+			require.NoError(t, err)
+			assert.True(t, ack)
+			_, pending, err = st.ConversationPolicyCleanupPending(ctx)
+			require.NoError(t, err)
+			assert.False(t, pending)
+			if tc.name == "no optional lanes" {
+				for _, table := range []string{"embedding_document_members", "embedding_documents", "embedding_document_progress", "embed_watermark"} {
+					assert.False(t, pgRegclassExists(t, st.DB(), table))
+				}
+			}
+		})
+	}
+}
