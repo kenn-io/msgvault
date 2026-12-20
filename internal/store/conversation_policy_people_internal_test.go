@@ -320,10 +320,25 @@ func TestConversationPolicyPeopleSourceMergeIntoColdRoom(t *testing.T) {
 	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), into.ID, shared, conversationpolicy.Cold))
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	require.Len(t, policyFactValues(t, s, person), 1)
+	authorizePersonEnrichment(t, s, person)
+	var before, after int64
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&before))
 	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.ID})
 	require.NoError(t, err)
+	// A pending enrichment lookup built from the old room must not publish.
+	require.NoError(t, s.db.QueryRow(`SELECT revision FROM persons WHERE id=?`, person).Scan(&after))
+	assert.Greater(t, after, before)
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func authorizePersonEnrichment(t *testing.T, s *Store, person int64) {
+	t.Helper()
+	_, err := s.db.Exec(`INSERT INTO person_tracking(person_id) VALUES (?) ON CONFLICT DO NOTHING`, person)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO provider_consents(purpose,id,fingerprint,granted_by) VALUES (?,1,?,'test')`,
+		string(ConsentPersonEnrichment), strings.Repeat("a", 64))
+	require.NoError(t, err)
 }
 
 func TestConversationPolicyPeopleChainedSourceMergeIntoColdRoom(t *testing.T) {
@@ -351,6 +366,44 @@ func TestConversationPolicyPeopleChainedSourceMergeIntoColdRoom(t *testing.T) {
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	require.Len(t, policyFactValues(t, s, person), 1)
 	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: rooms[0], IntoSourceID: rooms[1]})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *testing.T) {
+	s, person, a, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, a)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, a)
+	require.NoError(t, err)
+	var sources [2]int64
+	for i, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+		source, err := s.GetOrCreateSource("beeper", fmt.Sprintf("policy-destination-%d", i))
+		require.NoError(t, err)
+		sources[i] = source.ID
+		_, err = s.EnsureConversation(t.Context(), source.ID, shared, "Shared Room")
+		require.NoError(t, err)
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, tier))
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: a, IntoSourceID: sources[0]})
+	require.NoError(t, err)
+	// Evidence recorded while the message lived in the intermediate source cites
+	// that source, which is neither its original nor its final one.
+	var id int64
+	var ref string
+	require.NoError(t, s.db.QueryRow(`SELECT id, source_ref FROM person_fact_evidence WHERE person_id=?`, person).Scan(&id, &ref))
+	decoded, err := peoplesweep.DecodePersonSweepEvidenceRef(ref)
+	require.NoError(t, err)
+	decoded.SourceID = sources[0]
+	ref, err = peoplesweep.EncodePersonSweepEvidenceRef(decoded)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE person_fact_evidence SET source_ref=? WHERE id=?`, ref, id)
+	require.NoError(t, err)
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: sources[0], IntoSourceID: sources[1]})
 	require.NoError(t, err)
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	assert.Empty(t, policyFactValues(t, s, person))
