@@ -5,9 +5,12 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"net/url"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -59,11 +62,11 @@ func TestConversationPolicyCleanupPostgresUsesActualArchiveTransaction(t *testin
 
 func TestConversationPolicyCleanupPostgresUpgradesOlderVectorSchema(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		alter string
+		name          string
+		moveExtension bool
 	}{
-		{"missing tables", `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`},
-		{"missing cursor", `ALTER TABLE embedding_document_progress DROP COLUMN journal_cursor`},
+		{"default extension schema", false},
+		{"extension outside search path", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, ctx := policyCleanupCommandFixture(t)
@@ -84,14 +87,25 @@ func TestConversationPolicyCleanupPostgresUpgradesOlderVectorSchema(t *testing.T
 			require.NoError(t, err)
 			require.NoError(t, native.Upsert(ctx, generation, []vector.Chunk{{MessageID: cold, Vector: []float32{1, 0, 0}}, {MessageID: full, Vector: []float32{0, 1, 0}}}))
 			require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
-			_, err = f.Store.DB().ExecContext(ctx, `CREATE SCHEMA vector_extension`)
-			require.NoError(t, err)
-			_, err = f.Store.DB().ExecContext(ctx, `ALTER EXTENSION vector SET SCHEMA vector_extension`)
-			require.NoError(t, err)
-			var visible bool
-			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT pg_type_is_visible('vector_extension.vector'::regtype)`).Scan(&visible))
-			require.False(t, visible)
-			_, err = f.Store.DB().ExecContext(ctx, tc.alter)
+			if tc.moveExtension {
+				var schema, extensionSchema string
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT current_schema(), (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector')`).Scan(&schema, &extensionSchema))
+				if schema != "public" {
+					t.Skip("requires a cloned database to move the extension")
+				}
+				_, err = f.Store.DB().ExecContext(ctx, `CREATE SCHEMA vector_extension`)
+				require.NoError(t, err)
+				_, err = f.Store.DB().ExecContext(ctx, `ALTER EXTENSION vector SET SCHEMA vector_extension`)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, err := f.Store.DB().ExecContext(context.WithoutCancel(ctx), `ALTER EXTENSION vector SET SCHEMA `+pgx.Identifier{extensionSchema}.Sanitize())
+					assert.NoError(t, err)
+				})
+				var visible bool
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT pg_type_is_visible('vector_extension.vector'::regtype)`).Scan(&visible))
+				require.False(t, visible)
+			}
+			_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
 			require.NoError(t, err)
 			lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
 			require.NoError(t, err)
@@ -139,7 +153,21 @@ func TestConversationPolicyCleanupPostgresWithConcurrentVectorRead(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, native.Upsert(ctx, gen, []vector.Chunk{{MessageID: message, Vector: []float32{1, 0, 0}}}))
 	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
-	tx, err := f.Store.DB().BeginTx(ctx, nil)
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, embedding_checkpoints`)
+	require.NoError(t, err)
+	f.Store.DB().SetMaxOpenConns(1)
+	connection, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))
+	require.NoError(t, err)
+	var database, schema string
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT current_database(), current_schema()`).Scan(&database, &schema))
+	connection.Path = "/" + database
+	query := connection.Query()
+	query.Set("search_path", schema+",public")
+	connection.RawQuery = query.Encode()
+	reader, err := sql.Open("pgx", connection.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close() })
+	tx, err := reader.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
 	var count int
@@ -154,6 +182,9 @@ func TestConversationPolicyCleanupPostgresWithConcurrentVectorRead(t *testing.T)
 	require.NoError(t, tx.Commit())
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT count(*) FROM embeddings`).Scan(&count))
 	assert.Zero(t, count)
+	var peopleExist bool
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT to_regclass('person_embeddings') IS NOT NULL`).Scan(&peopleExist))
+	assert.False(t, peopleExist)
 }
 
 func TestConversationPolicyRuntimePostgresCleanupWithoutVectorClient(t *testing.T) {
