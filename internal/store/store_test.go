@@ -2263,18 +2263,20 @@ func TestStore_ScopedStatsCoveringIndex(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.InitSchemaUnlessCurrentContext(t.Context()))
 	for _, count := range []string{"COUNT(*)", "COUNT(DISTINCT conversation_id)"} {
-		rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN SELECT "+count+" FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND source_id IN (?, ?)", 1, 2)
-		require.NoError(t, err)
-		var details []string
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			details = append(details, detail)
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
-		assert.Contains(t, details, "SEARCH messages USING COVERING INDEX idx_messages_scoped_stats (source_id=? AND deleted_from_source_at=? AND deleted_at=?)")
+		t.Run(count, func(t *testing.T) {
+			rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN SELECT "+count+" FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND source_id IN (?, ?)", 1, 2)
+			require.NoError(t, err)
+			defer rows.Close() //nolint:errcheck // read-only cursor
+			var details []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+				details = append(details, detail)
+			}
+			require.NoError(t, rows.Err())
+			assert.Contains(t, details, "SEARCH messages USING COVERING INDEX idx_messages_scoped_stats (source_id=? AND deleted_from_source_at=? AND deleted_at=?)")
+		})
 	}
 }
 
