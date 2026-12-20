@@ -74,6 +74,17 @@ func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
 	var generation sql.NullInt64
 	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
 	assert.False(t, generation.Valid, "the previous context must be invalidated")
+	require.NoError(t, s.SetEmbedGen(t.Context(), []int64{message}, 37))
+	duplicate, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "duplicate-envelope", MessageType: "beeper"})
+	require.NoError(t, err)
+	sequence = latestEmbeddingChangeSequence(t, s)
+	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), duplicate, "to", []int64{participant}, []string{"Shared"}))
+	changes = embeddingChangesAfter(t, s, sequence)
+	assert.False(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
+	}), "duplicate support should not schedule a rebuild")
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
+	assert.True(t, generation.Valid, "duplicate support should not invalidate context")
 }
 
 func TestRecipientEnvelopeKeepsBodylessRoomStamped(t *testing.T) {
@@ -95,7 +106,12 @@ func TestRecipientEnvelopeKeepsBodylessRoomStamped(t *testing.T) {
 	require.NoError(t, s.SetEmbedGen(t.Context(), []int64{message}, 37))
 	envelope, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "envelope", MessageType: "beeper"})
 	require.NoError(t, err)
+	sequence := latestEmbeddingChangeSequence(t, s)
 	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), envelope, "to", []int64{participant}, []string{"Shared"}))
+	changes := embeddingChangesAfter(t, s, sequence)
+	assert.False(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
+	}), "a room with no context block should not be queued")
 	var generation sql.NullInt64
 	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
 	assert.True(t, generation.Valid, "a room with no bodied message has no context block for the worker to rebuild")

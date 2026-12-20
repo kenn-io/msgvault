@@ -209,7 +209,7 @@ func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, t
 		SELECT m.conversation_id FROM messages m
 		WHERE m.conversation_id IN (SELECT conversation_id FROM rooms)
 		  AND m.message_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-		  AND `+FullMessageWhere("m")+`
+		  AND `+FullMessageWhere("m")+` AND EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id=m.id)
 		GROUP BY m.conversation_id`, func(rows *loggedRows) error {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
