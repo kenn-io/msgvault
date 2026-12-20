@@ -315,7 +315,7 @@ func (s *Store) ConversationPolicyRefreshDue(ctx context.Context, settings conve
 }
 
 func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx, settings conversationpolicy.Settings, raw string, now time.Time) (bool, error) {
-	// Configuration recomputes self attribution when either identity revision
+	// Configuration recomputes self attribution when an identity or participant identifier revision
 	// moved since the last pass, or when no fingerprint was recorded yet.
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
@@ -323,7 +323,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	var fingerprinted, hasDirty, backfilled, hasSupportedSources, hasPolicyRows bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
-		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
+		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='participant_identifier_revision' THEN value END),'0'),
 		COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 		COUNT(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN 1 END) > 0,
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
@@ -483,7 +483,7 @@ func (s *Store) conversationPolicyTierHintRoomsTx(ctx context.Context, tx *logge
 
 func (s *Store) readPolicyAttributionMetaWith(ctx context.Context, q contextStatementQuerier) (attribution, previous, previousFingerprint string, err error) {
 	err = q.QueryRowContext(ctx, `SELECT
-		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
+		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='participant_identifier_revision' THEN value END),'0'),
 		COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN value END),'')
 		FROM archive_metadata`).Scan(&attribution, &previous, &previousFingerprint)
@@ -871,7 +871,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 		idStr := strconv.FormatInt(roomIDs[0], 10)
 		err := q.QueryRowContext(ctx, s.Rebind(`SELECT
 			COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
-			COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
+			COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='participant_identifier_revision' THEN value END),'0'),
 			COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 			COALESCE(MAX(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN value END),''),
 			COALESCE(MAX(CASE WHEN key='`+conversationPolicyRevisionKey+`' THEN CAST(value AS BIGINT) END),0),
@@ -887,7 +887,7 @@ func (s *Store) conversationPolicyRefreshNeededWith(ctx context.Context, q accou
 	} else {
 		err := q.QueryRowContext(ctx, `SELECT
 			COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
-			COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
+			COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='participant_identifier_revision' THEN value END),'0'),
 			COALESCE(MAX(CASE WHEN key='conversation_policy_attribution_revision' THEN value END),''),
 			COALESCE(MAX(CASE WHEN key='conversation_policy_self_attribution_fingerprint' THEN value END),''),
 			COALESCE(MAX(CASE WHEN key='`+conversationPolicyRevisionKey+`' THEN CAST(value AS BIGINT) END),0)

@@ -553,6 +553,38 @@ func TestConversationPolicySelfRevisionResolvesNewParticipantMapping(t *testing.
 	assertions.Equal(conversationpolicy.Full, f.tier(t))
 }
 
+func TestConversationPolicySlackOwnerIdentifierReassignment(t *testing.T) {
+	for _, allRooms := range []bool{false, true} {
+		t.Run(strconv.FormatBool(allRooms), func(t *testing.T) {
+			f := newActivityFixture(t)
+			require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.self, "slack", "team:self"))
+			_, err := f.s.RemoveAccountIdentity(f.source, "self@example.test")
+			require.NoError(t, err)
+			id := f.message(t, "mention", activityNow.Add(-time.Hour), false)
+			require.NoError(t, f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, nil))
+			settings := conversationpolicy.RecommendedSettings()
+			_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+			require.NoError(t, err)
+			_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+			require.NoError(t, err)
+			require.Equal(t, conversationpolicy.Full, f.tier(t))
+			require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.other, "slack", "team:self"))
+			due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+			require.NoError(t, err)
+			require.True(t, due)
+			ids := []int64{f.room}
+			if allRooms {
+				room, err := f.s.EnsureConversation(t.Context(), f.source, "other-room", "Other room")
+				require.NoError(t, err)
+				ids = append(ids, room)
+			}
+			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), ids, activityNow)
+			require.NoError(t, err)
+			assert.Equal(t, conversationpolicy.Cold, f.tier(t))
+		})
+	}
+}
+
 func TestConversationPolicyActivityBootstrapUsesEachSourceSelf(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
