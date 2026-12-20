@@ -1161,7 +1161,6 @@ msgvault sync-full [account] [flags]
 | `--folder NAME` | Scan this IMAP folder (repeatable) |
 | `--skip-folder NAME` | Skip this IMAP folder (repeatable) |
 | `--source-id ID` | Sync exactly one source by numeric ID; mutually exclusive with the account argument |
-| `--recover-expired-history` | Allow Gmail History recovery for this sync |
 | `--build-cache` | Queue a cache refresh after the sync, even inside `min_rebuild_interval` |
 | `--no-build-cache` | Skip the post-sync cache refresh |
 | `--verbose` | Detailed progress output |
@@ -1278,6 +1277,7 @@ msgvault sync [account] [flags]
 
 | Flag | Description |
 |---|---|
+| `--recover-expired-history` | Allow Gmail History recovery for this sync |
 | `--folder NAME` | Scan this IMAP folder (repeatable) |
 | `--skip-folder NAME` | Skip this IMAP folder (repeatable) |
 | `--source-id ID` | Sync exactly one source by numeric ID; mutually exclusive with the account argument |
