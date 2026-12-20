@@ -376,7 +376,7 @@ func TestColdPolicyWorkerStartedBeforeCleanupCannotUndoReset(t *testing.T) {
 }
 
 func TestPostgresCleanupRejectsPartialDocumentLedger(t *testing.T) {
-	b, st, _, _, _, ctx := newPolicyBackend(t)
+	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // These tests only need the backend, store, and context.
 	_, err := st.DB().ExecContext(ctx, `DROP TABLE embedding_document_members`)
 	require.NoError(t, err)
 	_, err = b.PruneIneligibleEmbeddings(ctx)
@@ -384,7 +384,7 @@ func TestPostgresCleanupRejectsPartialDocumentLedger(t *testing.T) {
 }
 
 func TestPostgresCleanupWithoutWatermarkOrEmbeddings(t *testing.T) {
-	b, st, _, _, _, ctx := newPolicyBackend(t)
+	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // These tests only need the backend, store, and context.
 	_, err := st.DB().ExecContext(ctx, `DROP TABLE embed_watermark`)
 	require.NoError(t, err)
 	n, err := b.PruneIneligibleEmbeddings(ctx)
