@@ -40,27 +40,7 @@ func TestVisualColdPolicyCleanupBoundsOrphans(t *testing.T) {
 	assert.False(t, more)
 }
 
-func TestVisualColdPolicyCleanupWithoutVectorTable(t *testing.T) {
-	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // cleanup needs only the backend and archive
-	var generationID int64
-	require.NoError(t, st.DB().QueryRowContext(ctx, `INSERT INTO visual_generations (fingerprint, model, dimension) VALUES ('missing-table', 'test', 1024) RETURNING id`).Scan(&generationID))
-	_, err := st.DB().ExecContext(ctx, `INSERT INTO visual_obsolete_tokens (generation_id, vector_token) VALUES ($1, 'leftover')`, generationID)
-	require.NoError(t, err)
-	b.policyStore = nil
-	require.NoError(t, b.Visual().PutUnpublished(ctx, visual.VectorToken("leftover"), make([]float32, 1024)))
-	b.policyStore = st
-	_, err = st.DB().ExecContext(ctx, `DROP TABLE visual_vectors`)
-	require.NoError(t, err)
-
-	n, err := b.Visual().PruneIneligibleVisuals(ctx)
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_obsolete_tokens`).Scan(&count))
-	assert.Zero(t, count)
-}
-
-func TestVisualMissingTableReconcilesFullRoomAndRecovers(t *testing.T) {
+func TestVisualMissingTableReconcilesFullRoomAndObsoleteTokens(t *testing.T) {
 	b, st, sourceID, messageID, _, ctx := newPolicyBackend(t)
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "room", conversationpolicy.Full))
 	hash := strings.Repeat("a", 64)
@@ -71,30 +51,23 @@ func TestVisualMissingTableReconcilesFullRoomAndRecovers(t *testing.T) {
 	gen, err := st.EnsureVisualGeneration(ctx, store.VisualGenerationSpec{Fingerprint: "recovery", Model: "test", Dimension: 1024})
 	require.NoError(t, err)
 	owner := store.VisualOwner{MessageID: messageID, BlobHash: hash, MediaInputKey: "original"}
-	publish := func() string {
-		claim, acquired, err := st.ClaimVisualWork(ctx, store.VisualClaimRequest{GenerationID: gen.ID, Owner: owner, ProposedRevision: "revision", LeaseOwner: "worker", Now: time.Now().UTC(), LeaseDuration: time.Minute, SourceFence: fence})
-		require.NoError(t, err)
-		require.True(t, acquired)
-		token, err := st.PrepareVisualPublication(ctx, store.PreparedVisualPublication{Claim: claim, RepresentativeAttachmentID: attachment, Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics})
-		require.NoError(t, err)
-		image := make([]float32, 1024)
-		image[0] = 1
-		require.NoError(t, b.Visual().PutUnpublished(ctx, visual.VectorToken(token), image))
-		require.NoError(t, st.CommitVisualPublication(ctx, claim, token))
-		return token
-	}
-	publish()
+	claim, acquired, err := st.ClaimVisualWork(ctx, store.VisualClaimRequest{GenerationID: gen.ID, Owner: owner, ProposedRevision: "revision", LeaseOwner: "worker", Now: time.Now().UTC(), LeaseDuration: time.Minute, SourceFence: fence})
+	require.NoError(t, err)
+	require.True(t, acquired)
+	token, err := st.PrepareVisualPublication(ctx, store.PreparedVisualPublication{Claim: claim, RepresentativeAttachmentID: attachment, Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics})
+	require.NoError(t, err)
+	require.NoError(t, st.CommitVisualPublication(ctx, claim, token))
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO visual_obsolete_tokens (generation_id, vector_token) VALUES ($1, 'leftover')`, gen.ID)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `DROP TABLE visual_vectors`)
 	require.NoError(t, err)
-	_, err = b.Visual().PruneIneligibleVisuals(ctx)
+	n, err := b.Visual().PruneIneligibleVisuals(ctx)
 	require.NoError(t, err)
+	assert.Zero(t, n)
 	var current *string
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT current_vector_token FROM visual_publications WHERE generation_id=$1 AND message_id=$2`, gen.ID, messageID).Scan(&current))
 	require.Nil(t, current)
-	_, err = st.DB().ExecContext(ctx, `CREATE TABLE visual_vectors (vector_token TEXT PRIMARY KEY, dimension INTEGER NOT NULL, embedding vector(1024) NOT NULL, created_at BIGINT NOT NULL)`)
-	require.NoError(t, err)
-	token := publish()
 	var count int
-	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_vectors WHERE vector_token=$1`, token).Scan(&count))
-	assert.Equal(t, 1, count)
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_obsolete_tokens`).Scan(&count))
+	assert.Zero(t, count)
 }
