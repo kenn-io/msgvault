@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// QueryOnlyDSN resolves dsn like ResolveDSN and returns a DSN that rejects
-// write SQL. It uses _query_only instead of mode=ro because WAL databases may
-// need to create -wal/-shm sidecars on open, which SQLITE_OPEN_READONLY forbids.
+// QueryOnlyDSN resolves dsn like ResolveDSN and blocks SQL writes on a
+// connection to msgvault's own writable archive. Use OpenReadOnlyDatabase
+// to open another application's database in read-only mode.
 func QueryOnlyDSN(dsn string) (queryDSN, filesystemPath string, err error) {
 	normalized, path, err := ResolveDSN(dsn)
 	if err != nil {

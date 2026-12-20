@@ -4,7 +4,9 @@ package sqliteutil
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 
@@ -13,6 +15,13 @@ import (
 
 // Available reports whether this build includes the SQLite driver.
 const Available = true
+
+// IsSQLitePermissionError checks the system errno that go-sqlite3 stores
+// on its errors without exposing it through Unwrap.
+func IsSQLitePermissionError(err error) bool {
+	sqliteErr, ok := errors.AsType[sqlite3.Error](err)
+	return ok && (sqliteErr.Code == sqlite3.ErrPerm || errors.Is(sqliteErr.SystemErrno, os.ErrPermission))
+}
 
 // DefaultJournalSizeLimit bounds how large SQLite keeps a reset WAL file on
 // disk after a checkpoint returns to frame 0. 64 MiB leaves headroom for

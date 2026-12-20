@@ -10,19 +10,18 @@ import (
 	"strings"
 )
 
-// OpenReadOnlyDatabase opens an existing SQLite database for importer queries.
-func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
+// OpenReadOnlyDatabase opens an existing SQLite database for importer queries
+// and checks that each required table exists.
+func OpenReadOnlyDatabase(ctx context.Context, path string, requiredTables ...string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("stat database: %w", err)
 	}
 
-	dsn, err := DatabaseDSN(path, "")
+	// mode=ro prevents checkpointing the source on close. Unlike immutable=1,
+	// it still reads committed rows in the WAL. query_only also blocks SQL writes.
+	dsn, err := DatabaseDSN(path, "mode=ro&_query_only=1")
 	if err != nil {
 		return nil, fmt.Errorf("resolve database path: %w", err)
-	}
-	dsn, _, err = QueryOnlyDSN(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("resolve database options: %w", err)
 	}
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
@@ -33,6 +32,20 @@ func OpenReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	for _, table := range requiredTables {
+		var found bool
+		err := db.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ? COLLATE NOCASE)
+		`, table).Scan(&found)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("check table %q: %w", table, err)
+		}
+		if !found {
+			_ = db.Close()
+			return nil, fmt.Errorf("missing required table %q", table)
+		}
 	}
 	return db, nil
 }
