@@ -596,3 +596,21 @@ func resetSyncFullFlagsForTest(t *testing.T) {
 		syncSkipFolders = oldSkipFolders
 	})
 }
+
+func TestSyncRecoveryRequiresOneSource(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte("{\"type\":\"complete\"}\n"))
+	}))
+	t.Cleanup(server.Close)
+	ctx := configureRemoteSyncTest(t, server.URL)
+	resetSyncFullFlagsForTest(t)
+	cmd := &cobra.Command{Use: syncIncrementalCmd.Use, Args: syncIncrementalCmd.Args, RunE: syncIncrementalCmd.RunE}
+	cmd.SetContext(ctx)
+	cmd.Flags().BoolVar(&syncRecoverExpiredHistory, "recover-expired-history", false, "Recover expired History")
+	cmd.SetArgs([]string{"--recover-expired-history"})
+	require.Error(t, cmd.Execute())
+	assert.Zero(t, calls.Load())
+}
