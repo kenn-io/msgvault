@@ -67,6 +67,9 @@ func TestVisualMissingTableReconcilesFullRoomAndObsoleteTokens(t *testing.T) {
 	var current *string
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT current_vector_token FROM visual_publications WHERE generation_id=$1 AND message_id=$2`, gen.ID, messageID).Scan(&current))
 	require.Nil(t, current)
+	ids, err := st.ListStaleVisualMessageIDs(ctx, gen.ID, 100)
+	require.NoError(t, err)
+	assert.Contains(t, ids, messageID, "eligible publication must be retried after storage returns")
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_obsolete_tokens`).Scan(&count))
 	assert.Zero(t, count)

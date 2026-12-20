@@ -119,8 +119,12 @@ func (s *Store) revokeVisualPolicyTokens(ctx context.Context, tx *sql.Tx, after 
 			page.Tokens = append(page.Tokens, VisualPolicyToken{GenerationID: row.cursor.GenerationID, Token: token})
 		}
 		if missing || !row.eligible {
+			state := "tombstoned"
+			if missing && row.eligible {
+				state = "stale"
+			}
 			args := []any{row.cursor.GenerationID, row.cursor.Owner.MessageID, row.cursor.Owner.BlobHash, row.cursor.Owner.MediaInputKey}
-			if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE visual_publications SET state='tombstoned',outcome_kind=NULL,outcome_reason=NULL WHERE generation_id=? AND message_id=? AND blob_hash=? AND media_input_key=?`), args...); err != nil {
+			if _, err := tx.ExecContext(ctx, s.Rebind(`UPDATE visual_publications SET state=?,outcome_kind=NULL,outcome_reason=NULL WHERE generation_id=? AND message_id=? AND blob_hash=? AND media_input_key=?`), append([]any{state}, args...)...); err != nil {
 				return page, err
 			}
 			if _, err := tx.ExecContext(ctx, s.Rebind(`DELETE FROM visual_work_claims WHERE generation_id=? AND message_id=? AND blob_hash=? AND media_input_key=?`), args...); err != nil {

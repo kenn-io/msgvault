@@ -1507,10 +1507,15 @@ func (b *Backend) pruneIneligibleBatch(ctx context.Context, resetProgress bool) 
 		return 0, 0, fmt.Errorf("iterate locked generations: %w", err)
 	}
 
-	var hasDocuments, hasWatermark bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('embedding_document_members') IS NOT NULL, to_regclass('embed_watermark') IS NOT NULL`).Scan(&hasDocuments, &hasWatermark); err != nil {
+	var documentTables int
+	var hasWatermark bool
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM unnest(ARRAY['embedding_documents', 'embedding_document_scopes', 'embedding_document_members', 'embedding_document_progress']) AS name WHERE to_regclass(name) IS NOT NULL), to_regclass('embed_watermark') IS NOT NULL`).Scan(&documentTables, &hasWatermark); err != nil {
 		return 0, 0, fmt.Errorf("inspect vector cleanup tables: %w", err)
 	}
+	if documentTables != 0 && documentTables != 4 {
+		return 0, 0, errors.New("partial document ledger in vector cleanup")
+	}
+	hasDocuments := documentTables == 4
 	var released []policyMember
 	if hasDocuments {
 		released, err = b.prunePolicyLedgerBatch(ctx, tx)
