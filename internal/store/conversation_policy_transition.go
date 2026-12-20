@@ -572,6 +572,11 @@ func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (Co
 	if err != nil {
 		return result, err
 	}
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB && !snapshot.writable {
+		// A caller's read snapshot may predate writes that expiry left dirty.
+		// Reconfiguration must wait for a fresh snapshot.
+		return result, nil
+	}
 	// Expiry can discover an older Slack owner reassignment. Apply it before
 	// callers treat the policy as ready, using the latest saved settings.
 	configured, err := s.reconfigureConversationPolicy(ctx, now)
