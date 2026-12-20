@@ -26,8 +26,8 @@ func TestConfigureConversationPolicyBatchesLargeRoomInvalidation(t *testing.T) {
 	source, err := st.GetOrCreateSource("slack", "large-policy-bootstrap")
 	require.NoError(err)
 	require.NoError(st.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
-		var attribution string
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0') FROM archive_metadata`).Scan(&attribution); err != nil {
+		attribution, _, _, err := st.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
 			return err
 		}
 		fingerprint, err := st.conversationPolicySelfFingerprintWith(ctx, tx)

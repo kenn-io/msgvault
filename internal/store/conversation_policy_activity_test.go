@@ -554,8 +554,8 @@ func TestConversationPolicySelfRevisionResolvesNewParticipantMapping(t *testing.
 }
 
 func TestConversationPolicySlackOwnerIdentifierReassignment(t *testing.T) {
-	for _, allRooms := range []bool{false, true} {
-		t.Run(strconv.FormatBool(allRooms), func(t *testing.T) {
+	for _, mode := range []string{"one room", "multiple rooms", "configure"} {
+		t.Run(mode, func(t *testing.T) {
 			f := newActivityFixture(t)
 			require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.self, "slack", "team:self"))
 			_, err := f.s.RemoveAccountIdentity(f.source, "self@example.test")
@@ -573,12 +573,16 @@ func TestConversationPolicySlackOwnerIdentifierReassignment(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, due)
 			ids := []int64{f.room}
-			if allRooms {
+			if mode == "multiple rooms" {
 				room, err := f.s.EnsureConversation(t.Context(), f.source, "other-room", "Other room")
 				require.NoError(t, err)
 				ids = append(ids, room)
 			}
-			_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), ids, activityNow)
+			if mode == "configure" {
+				_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+			} else {
+				_, err = f.s.RefreshConversationPolicyIfNeeded(t.Context(), ids, activityNow)
+			}
 			require.NoError(t, err)
 			assert.Equal(t, conversationpolicy.Cold, f.tier(t))
 		})
@@ -754,6 +758,11 @@ func TestConversationPolicyRefreshDueWithoutAutomaticSources(t *testing.T) {
 	due, err := s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(time.Minute))
 	requirements.NoError(err)
 	assertions.False(due, "an unchanged mail-only archive with no policy rows needs no refresh")
+	_, err = s.EnsureParticipant("new@example.test", "New", "example.test")
+	requirements.NoError(err)
+	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(time.Minute))
+	requirements.NoError(err)
+	assertions.False(due, "a mail participant does not affect chat attribution")
 
 	due, err = s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow.Add(-time.Minute))
 	requirements.NoError(err)
