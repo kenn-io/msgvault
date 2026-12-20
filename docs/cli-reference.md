@@ -137,7 +137,7 @@ at the root:
 | `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
 | `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
 | `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
-| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped`, `deletion mark-missing` |
 | `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment verify`, `attachment purge-excluded`, `attachment archive-remote-images` |
 | `cache <action>` | `cache build`, `cache stats` |
 | `database <action>` | `database init`, `database migrate`, `database version` |
@@ -7339,6 +7339,29 @@ database and not attachment files deleted afterward; take a full
 [backup](usage/backup.md) first if you need to restore attachments. After
 purging, rebuild each enabled cache with `msgvault cache build --full-rebuild`
 and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
+
+## deletion mark-missing
+
+Mark messages of a file-imported mail source (Maildir, mbox, EML) deleted at
+the source when their Message-ID is no longer in the mail store. Pass a file
+listing every Message-ID the source still holds, one per line; angle brackets
+and a notmuch `id:` prefix are accepted. Marked messages leave search, and
+`msgvault gc` purges them later. A marked message whose Message-ID is listed
+again is unmarked. Messages without a Message-ID are never marked.
+
+The run refuses to mark more than `--max-fraction` of the source's live
+messages, so a truncated listing cannot mark everything.
+
+```bash
+notmuch search --output=messages '*' > present.txt
+msgvault deletion mark-missing present.txt --source-id 1 --dry-run
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--source-id` | (required) | Source to reconcile (see `msgvault account list`) |
+| `--dry-run` | `false` | Report counts without changing anything |
+| `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages |
 
 ## gc
 

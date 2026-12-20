@@ -767,6 +767,7 @@ var cliRunCommandGroups = map[string]bool{
 	"embeddings": true,
 	"backup":     true,
 	"doctor":     true,
+	"deletion":   true,
 }
 
 // cliRunCommandWords extracts the command path while consuming supported flags and their values.
