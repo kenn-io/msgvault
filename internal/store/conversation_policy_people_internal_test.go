@@ -205,6 +205,47 @@ func TestConversationPolicyPeopleMovedGroupEvidenceOfNonParticipant(t *testing.T
 	assert.Empty(t, policyFactValues(t, s, person))
 }
 
+func TestConversationPolicyPeopleMoveColdThenColdBeforeRefresh(t *testing.T) {
+	s, person, source, message, _ := policyFactFixture(t)
+	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
+	require.NoError(t, err)
+	second, err := s.EnsureConversation(t.Context(), source, "cold-two", "Cold Two")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-one", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "cold-two", conversationpolicy.Cold))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	for _, room := range []int64{first, second} {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestConversationPolicyPeopleMoveToFullWakesCleanup(t *testing.T) {
+	s, _, source, message, _ := policyFactFixture(t)
+	cold, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "cold-room", conversationpolicy.Cold))
+	var sender, full int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id, conversation_id FROM messages WHERE id=?`, message).Scan(&sender, &full))
+	move := func(room int64) {
+		_, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "fact-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+		require.NoError(t, err)
+	}
+	move(cold)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	target, _, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	_, err = s.AcknowledgeConversationPolicyCleanup(t.Context(), target)
+	require.NoError(t, err)
+	move(full)
+	_, pending, err := s.ConversationPolicyCleanupPending(t.Context())
+	require.NoError(t, err)
+	assert.True(t, pending)
+}
+
 func TestBackfillPersonFactEvidenceCitedMessage(t *testing.T) {
 	s, person, _, message, _ := policyFactFixture(t)
 	_, err := s.db.Exec(`UPDATE person_fact_evidence SET cited_message_id=NULL`)

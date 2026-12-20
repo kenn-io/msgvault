@@ -581,9 +581,9 @@ func scheduleConversationPolicyMoveCleanupWith(
 	// A move between rooms of the same tier changes no one's eligibility, so
 	// only a tier crossing refreshes people and fences enrichment.
 	if leftFull || enteredFull {
-		if _, err := q.Exec(`INSERT INTO conversation_policy_people_refresh(conversation_id, policy_revision)
+		if _, err := q.Exec(`INSERT INTO conversation_policy_people_refresh_messages(message_id, policy_revision)
 			SELECT ?, CAST(value AS BIGINT) FROM archive_metadata WHERE key=?
-			ON CONFLICT(conversation_id) DO UPDATE SET policy_revision=excluded.policy_revision`, to, conversationPolicyRevisionKey); err != nil {
+			ON CONFLICT(message_id) DO UPDATE SET policy_revision=excluded.policy_revision`, id, conversationPolicyRevisionKey); err != nil {
 			return fmt.Errorf("queue moved message people refresh: %w", err)
 		}
 		// Fence in-flight enrichment lookups built from the message's old room,
@@ -594,9 +594,6 @@ func scheduleConversationPolicyMoveCleanupWith(
 			AND `+personEnrichmentAuthorizedSQL("persons.id"), id); err != nil {
 			return fmt.Errorf("fence person enrichment for moved message: %w", err)
 		}
-	}
-	if !leftFull && invalidated == 0 {
-		return nil
 	}
 	if _, err := q.Exec(advanceConversationPolicyCleanupSQL); err != nil {
 		return fmt.Errorf("schedule cleanup for moved message: %w", err)

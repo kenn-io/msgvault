@@ -94,24 +94,6 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 	for _, item := range pending {
 		var people []int64
 		err := s.withTxContext(ctx, func(tx *loggedTx) error {
-			// A moved message can support a person who is not in the destination
-			// roster, so its evidence is matched to the room by cited message.
-			rows, err := tx.QueryContext(ctx, `SELECT DISTINCT e.person_id FROM person_fact_evidence e
-				JOIN messages m ON m.id = e.cited_message_id WHERE m.conversation_id = ?`, item.room)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var person int64
-				if err := rows.Scan(&person); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				people = append(people, person)
-			}
-			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-				return err
-			}
 			participants, err := s.conversationPolicyRoomParticipantsTx(ctx, tx, []int64{item.room})
 			if err != nil {
 				return err
@@ -136,6 +118,59 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh WHERE conversation_id = ? AND policy_revision = ?`,
 			item.room, item.revision); err != nil {
 			return fmt.Errorf("finish policy people refresh: %w", err)
+		}
+	}
+	return s.refreshConversationPolicyMovedMessagePeople(ctx)
+}
+
+// refreshConversationPolicyMovedMessagePeople rebuilds the people a moved
+// message supports in the room it is in now, which may differ from the room it
+// moved to if it moved again before this ran. A message moved again after
+// being read stays queued at its newer revision.
+func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context) error {
+	type queued struct{ message, room, revision int64 }
+	var pending []queued
+	rows, err := s.db.QueryContext(ctx, `SELECT q.message_id, m.conversation_id, q.policy_revision
+		FROM conversation_policy_people_refresh_messages q JOIN messages m ON m.id = q.message_id ORDER BY q.message_id`)
+	if err != nil {
+		return fmt.Errorf("list moved message people refresh queue: %w", err)
+	}
+	for rows.Next() {
+		var item queued
+		if err := rows.Scan(&item.message, &item.room, &item.revision); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan moved message people refresh queue: %w", err)
+		}
+		pending = append(pending, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("read moved message people refresh queue: %w", err)
+	}
+	for _, item := range pending {
+		var people []int64
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT person_id FROM person_fact_evidence WHERE cited_message_id = ?`, item.message)
+		if err != nil {
+			return fmt.Errorf("find people citing moved message: %w", err)
+		}
+		for rows.Next() {
+			var person int64
+			if err := rows.Scan(&person); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			people = append(people, person)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("read people citing moved message: %w", err)
+		}
+		for _, person := range people {
+			if err := s.refreshConversationPolicyPersonContext(ctx, person, item.room, item.revision); err != nil {
+				return err
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh_messages WHERE message_id = ? AND policy_revision = ?`,
+			item.message, item.revision); err != nil {
+			return fmt.Errorf("finish moved message people refresh: %w", err)
 		}
 	}
 	return nil
