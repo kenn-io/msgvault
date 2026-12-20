@@ -459,15 +459,19 @@ func (s *Store) invalidatePersonEnrichmentIdentitiesWithRevisionTx(
 	return s.publishPersonIdentityEnrichmentTx(ctx, tx, personIDs...)
 }
 
+// personEnrichmentAuthorizedSQL is true for a person who is tracked while an
+// enrichment consent is active; personID is a column or placeholder.
+func personEnrichmentAuthorizedSQL(personID string) string {
+	return `EXISTS (SELECT 1 FROM person_tracking tracked
+		CROSS JOIN ` + activeConsentsSQL(ConsentPersonEnrichment) + ` consent
+		WHERE tracked.person_id = ` + personID + `)`
+}
+
 func (s *Store) personEnrichmentAuthorizedTx(
 	ctx context.Context, tx *loggedTx, personID int64,
 ) (bool, error) {
 	var authorized bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM person_tracking tracked
-		CROSS JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` consent
-		WHERE tracked.person_id = ?
-	)`, personID).Scan(&authorized); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+personEnrichmentAuthorizedSQL("?"), personID).Scan(&authorized); err != nil {
 		return false, fmt.Errorf("read person enrichment authorization: %w", err)
 	}
 	return authorized, nil

@@ -215,52 +215,29 @@ func (s *Store) refreshPersonFactsForEvidenceContext(ctx context.Context, person
 }
 
 // personFactEvidenceCitingRoomsTx returns the archive evidence of one person
-// whose cited message is in one of the rooms. Evidence references are
-// encoded, so they are decoded here and matched against the messages table.
+// whose cited message is in one of the rooms.
 func (s *Store) personFactEvidenceCitingRoomsTx(ctx context.Context, tx *loggedTx, person int64, rooms []int64) ([]int64, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, source_ref FROM person_fact_evidence
-		WHERE person_id=? AND source_class='archive' ORDER BY id`, person)
-	if err != nil {
-		return nil, fmt.Errorf("list archive fact evidence: %w", err)
-	}
-	byMessage := make(map[int64][]int64)
-	for rows.Next() {
-		var id int64
-		var sourceRef string
-		if err := rows.Scan(&id, &sourceRef); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan archive fact evidence: %w", err)
-		}
-		if ref, decodeErr := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef); decodeErr == nil {
-			byMessage[ref.MessageID] = append(byMessage[ref.MessageID], id)
-		}
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, fmt.Errorf("read archive fact evidence: %w", err)
-	}
-	if len(byMessage) == 0 {
-		return nil, nil
-	}
-	messages := make([]int64, 0, len(byMessage))
-	for id := range byMessage {
-		messages = append(messages, id)
-	}
 	roomMarks, roomArgs := sortedIDPlaceholders(rooms)
-	var evidence []int64
-	err = queryInChunksContext(ctx, tx, sortedInt64Set(mapInt64Set(messages)), roomArgs,
-		`SELECT id FROM messages WHERE conversation_id IN (`+roomMarks+`) AND id IN (%s)`,
-		func(rows *loggedRows) error {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return err
-			}
-			evidence = append(evidence, byMessage[id]...)
-			return nil
-		})
+	rows, err := tx.QueryContext(ctx, `SELECT e.id FROM person_fact_evidence e
+		JOIN messages m ON m.id = e.cited_message_id
+		WHERE e.person_id = ? AND m.conversation_id IN (`+roomMarks+`) ORDER BY e.id`,
+		append([]any{person}, roomArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("match fact evidence to policy rooms: %w", err)
 	}
-	return sortedInt64Set(mapInt64Set(evidence)), nil
+	var evidence []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan fact evidence: %w", err)
+		}
+		evidence = append(evidence, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("read fact evidence: %w", err)
+	}
+	return evidence, nil
 }
 
 // resolvePolicyFactTargetsTx resolves again every fact target with a claim

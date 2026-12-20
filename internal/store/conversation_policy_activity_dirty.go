@@ -559,14 +559,14 @@ func scheduleConversationPolicyMoveCleanupWith(
 			return fmt.Errorf("count invalidated moved message context: %w", err)
 		}
 	}
-	var restrictedMove bool
+	var leftFull, enteredFull bool
 	if movedConversation {
 		full := `EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND ` + FullConversationWhere("c") + `)`
-		if err := q.QueryRow(`SELECT NOT (`+full+` AND `+full+`)`, from, to).Scan(&restrictedMove); err != nil {
+		if err := q.QueryRow(`SELECT `+full+` AND NOT `+full+`, NOT `+full+` AND `+full, from, to, from, to).Scan(&leftFull, &enteredFull); err != nil {
 			return fmt.Errorf("check moved message eligibility: %w", err)
 		}
 	}
-	if !restrictedMove && invalidated == 0 {
+	if !leftFull && !enteredFull && invalidated == 0 {
 		return nil
 	}
 	// Advance the policy revision too. Cleanup resets discovery watermarks and
@@ -578,7 +578,9 @@ func scheduleConversationPolicyMoveCleanupWith(
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
 		return fmt.Errorf("advance policy revision for moved message: %w", err)
 	}
-	if restrictedMove {
+	// A move between rooms of the same tier changes no one's eligibility, so
+	// only a tier crossing refreshes people and fences enrichment.
+	if leftFull || enteredFull {
 		if _, err := q.Exec(`INSERT INTO conversation_policy_people_refresh(conversation_id, policy_revision)
 			SELECT ?, CAST(value AS BIGINT) FROM archive_metadata WHERE key=?
 			ON CONFLICT(conversation_id) DO UPDATE SET policy_revision=excluded.policy_revision`, to, conversationPolicyRevisionKey); err != nil {
@@ -589,11 +591,12 @@ func scheduleConversationPolicyMoveCleanupWith(
 		// and at result commit.
 		if _, err := q.Exec(`UPDATE persons SET revision = revision + 1, updated_at = `+d.Now()+`
 			WHERE id IN (SELECT person_id FROM person_fact_evidence WHERE cited_message_id = ?)
-			AND EXISTS (SELECT 1 FROM person_tracking tracked
-				CROSS JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` consent
-				WHERE tracked.person_id = persons.id)`, id); err != nil {
+			AND `+personEnrichmentAuthorizedSQL("persons.id"), id); err != nil {
 			return fmt.Errorf("fence person enrichment for moved message: %w", err)
 		}
+	}
+	if !leftFull && invalidated == 0 {
+		return nil
 	}
 	if _, err := q.Exec(advanceConversationPolicyCleanupSQL); err != nil {
 		return fmt.Errorf("schedule cleanup for moved message: %w", err)
