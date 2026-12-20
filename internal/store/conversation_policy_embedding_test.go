@@ -45,6 +45,44 @@ func TestConversationPolicyEmbeddingScanCoverageAndHydration(t *testing.T) {
 	assertions.Equal([]int64{id}, ids)
 }
 
+func TestPostgresBatchRecipientInvalidatesSharedContext(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	if !s.IsPostgreSQL() {
+		t.Skip("PostgreSQL batch persistence")
+	}
+	require.NoError(t, s.EnableEmbeddingChangeJournal(t.Context()))
+	source, err := s.GetOrCreateSource("beeper", "batch-recipient-context")
+	require.NoError(t, err)
+	changed, err := s.EnsureConversation(t.Context(), source.ID, "batch-changed", "Changed")
+	require.NoError(t, err)
+	target, err := s.EnsureConversation(t.Context(), source.ID, "batch-target", "Target")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "batch-changed", conversationpolicy.Full))
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "batch-target", conversationpolicy.Full))
+	participant, err := s.EnsureParticipant("shared@example.test", "Shared", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, s.EnsureConversationParticipantContext(t.Context(), target, participant, "member"))
+	message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: target, SourceMessageID: "target", MessageType: "beeper"})
+	require.NoError(t, err)
+	require.NoError(t, s.UpsertMessageBodyContext(t.Context(), message, sql.NullString{String: "Text", Valid: true}, sql.NullString{}))
+	require.NoError(t, s.SetEmbedGen(t.Context(), []int64{message}, 37))
+	batch := []*store.MessagePersistData{
+		{Message: &store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "first", MessageType: "beeper"}, PreserveLabels: true, Recipients: []store.RecipientSet{{Type: "mention", ParticipantIDs: []int64{participant}, DisplayNames: []string{"Shared"}}}},
+		{Message: &store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "second", MessageType: "beeper"}, PreserveLabels: true},
+	}
+	require.True(t, s.CanBatchPersistMessages(batch))
+	sequence := latestEmbeddingChangeSequence(t, s)
+	_, err = s.PersistMessagesContext(t.Context(), batch)
+	require.NoError(t, err)
+	changes := embeddingChangesAfter(t, s, sequence)
+	assert.True(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
+	}), "batch recipient support must schedule the shared room")
+	var generation sql.NullInt64
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
+	assert.False(t, generation.Valid, "batch recipient support must invalidate the old context")
+}
+
 func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
 	s := testutil.NewTestStore(t)
 	require.NoError(t, s.EnableEmbeddingChangeJournal(t.Context()))
