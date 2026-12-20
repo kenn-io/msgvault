@@ -268,8 +268,19 @@ func ImportSlackdump(
 			return summary, err
 		}
 		if !wasFull && isFull {
-			if _, _, err = ensureSlackdumpMembership(ctx, scopedStore, importer.res, conversationID, conversation, me.ID, opts.MediaPolicy); err != nil {
-				return summary, err
+			userIDs := conversation.Members
+			if conversation.IsIM {
+				userIDs = []string{conversation.User, me.ID}
+			}
+			seen := make(map[string]bool, len(userIDs))
+			for _, id := range userIDs {
+				if id == "" || seen[id] {
+					continue
+				}
+				seen[id] = true
+				if _, err = importer.res.resolveID(ctx, id, conversationID); err != nil {
+					return summary, err
+				}
 			}
 		}
 		summary.ConversationsProcessed++

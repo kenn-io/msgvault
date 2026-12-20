@@ -136,7 +136,7 @@ type Importer struct {
 
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
-	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval}
+	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval, rosters: make(map[int64][]string)}
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -676,14 +676,12 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now()); err != nil {
 		return nil, 0, err
 	}
-	if imp.rosters != nil {
-		full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
-		if err != nil {
-			return nil, 0, err
-		}
-		if !full {
-			imp.rosters[convID] = userIDs
-		}
+	full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !full {
+		imp.rosters[convID] = userIDs
 	}
 	var members []store.ConversationParticipantRef
 	directRecipients := make([]messageRecipient, 0)
