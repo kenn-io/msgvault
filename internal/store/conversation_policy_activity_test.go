@@ -635,6 +635,8 @@ func TestConversationPolicyRechecksSlackOwnerAfterUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
 	require.NoError(t, err)
+	_, err = f.s.ReconfigureConversationPolicy(t.Context(), activityNow)
+	require.NoError(t, err)
 	assert.Equal(t, conversationpolicy.Cold, f.tier(t))
 	due, err = f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
 	require.NoError(t, err)

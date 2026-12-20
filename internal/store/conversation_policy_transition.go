@@ -101,11 +101,11 @@ func (s *Store) ConfigureConversationPolicy(ctx context.Context, settings conver
 	return s.configureConversationPolicyTwoPhase(ctx, &settings, now)
 }
 
-// reconfigureConversationPolicy reruns configuration with the saved settings.
+// ReconfigureConversationPolicy reruns configuration with the saved settings.
 // A sync that sees the owner's identities change must not write back settings
 // it read earlier: the daemon may have saved reloaded ones since. The commit
 // therefore applies the settings saved when it holds the exclusive lock.
-func (s *Store) reconfigureConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
+func (s *Store) ReconfigureConversationPolicy(ctx context.Context, now time.Time) (ConversationPolicyRefresh, error) {
 	if writableSnapshot(ctx, s.db.DB) != nil {
 		var result ConversationPolicyRefresh
 		err := s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
@@ -568,19 +568,7 @@ func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (Co
 	if now.IsZero() {
 		return ConversationPolicyRefresh{}, errors.New("policy time must be set")
 	}
-	result, err := s.refreshConversationPolicyRooms(ctx, nil, now, nil)
-	if err != nil {
-		return result, err
-	}
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB && !snapshot.writable {
-		// A caller's read snapshot may predate writes that expiry left dirty.
-		// Reconfiguration must wait for a fresh snapshot.
-		return result, nil
-	}
-	// Expiry can discover an older Slack owner reassignment. Apply it before
-	// callers treat the policy as ready, using the latest saved settings.
-	configured, err := s.reconfigureConversationPolicy(ctx, now)
-	return mergeConversationPolicyRefresh(result, configured), err
+	return s.refreshConversationPolicyRooms(ctx, nil, now, nil)
 }
 
 // Recheck owner mappings that older versions could reassign without advancing
@@ -905,7 +893,7 @@ func (s *Store) RefreshConversationPolicyIfNeeded(ctx context.Context, ids []int
 		return ConversationPolicyRefresh{}, err
 	}
 	if need.selfDrifted {
-		return s.reconfigureConversationPolicy(ctx, now)
+		return s.ReconfigureConversationPolicy(ctx, now)
 	}
 	if len(need.ids) == 0 {
 		return ConversationPolicyRefresh{Revision: need.revision}, nil
