@@ -4,6 +4,10 @@
 
 export type SyncCLIParams = {
   /**
+   * Allow recovery when Gmail History expires
+   */
+  recover_expired_history?: boolean;
+  /**
    * Build the analytics cache after sync even inside the interval
    */
   "build-cache"?: boolean;
