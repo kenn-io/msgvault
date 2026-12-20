@@ -73,9 +73,9 @@ func openConversationPolicyCleanupLanes(ctx context.Context, st *store.Store) (c
 		if !present {
 			return conversationPolicyCleanupLanes{nativeMissing: true}, closeNothing, nil
 		}
-		// These existing flags skip initialization/backfill; the borrowed Store.DB
-		// remains writable and each deletion uses its actual transaction.
-		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipMigrate: true, ReadOnly: true})
+		// Upgrade existing storage with the migration's idempotent steps, without
+		// creating a generation or running the embed_gen backfill.
+		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipExtension: true, ReadOnly: true})
 		if err != nil {
 			return conversationPolicyCleanupLanes{}, nil, err
 		}
