@@ -84,6 +84,13 @@ func TestConversationPolicyCleanupPostgresUpgradesOlderVectorSchema(t *testing.T
 			require.NoError(t, err)
 			require.NoError(t, native.Upsert(ctx, generation, []vector.Chunk{{MessageID: cold, Vector: []float32{1, 0, 0}}, {MessageID: full, Vector: []float32{0, 1, 0}}}))
 			require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
+			_, err = f.Store.DB().ExecContext(ctx, `CREATE SCHEMA vector_extension`)
+			require.NoError(t, err)
+			_, err = f.Store.DB().ExecContext(ctx, `ALTER EXTENSION vector SET SCHEMA vector_extension`)
+			require.NoError(t, err)
+			var visible bool
+			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT pg_type_is_visible('vector_extension.vector'::regtype)`).Scan(&visible))
+			require.False(t, visible)
 			_, err = f.Store.DB().ExecContext(ctx, tc.alter)
 			require.NoError(t, err)
 			lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
@@ -117,6 +124,36 @@ func TestConversationPolicyCleanupPostgresRejectsDamagedVectorSchema(t *testing.
 	require.NoError(t, err)
 	_, _, err = openConversationPolicyCleanupLanes(ctx, f.Store)
 	require.ErrorContains(t, err, "native vector schema is incomplete")
+}
+
+func TestConversationPolicyCleanupPostgresWithConcurrentVectorRead(t *testing.T) {
+	f, ctx := policyCleanupCommandFixture(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("requires scratch PostgreSQL")
+	}
+	native, err := pgvector.Open(ctx, pgvector.Options{DB: f.Store.DB(), PolicyStore: f.Store, Dimension: 3})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = native.Close() })
+	message := f.CreateMessage("cold")
+	gen, err := native.CreateGeneration(ctx, "synthetic", 3, "")
+	require.NoError(t, err)
+	require.NoError(t, native.Upsert(ctx, gen, []vector.Chunk{{MessageID: message, Vector: []float32{1, 0, 0}}}))
+	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
+	tx, err := f.Store.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM embeddings`).Scan(&count))
+	require.Equal(t, 1, count)
+	cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	lanes, closeLanes, err := openConversationPolicyCleanupLanes(cleanupCtx, f.Store)
+	require.NoError(t, err)
+	defer func() { _ = closeLanes() }()
+	require.NoError(t, reconcileConversationPolicyCleanup(cleanupCtx, f.Store, lanes))
+	require.NoError(t, tx.Commit())
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT count(*) FROM embeddings`).Scan(&count))
+	assert.Zero(t, count)
 }
 
 func TestConversationPolicyRuntimePostgresCleanupWithoutVectorClient(t *testing.T) {

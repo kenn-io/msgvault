@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -73,9 +74,23 @@ func openConversationPolicyCleanupLanes(ctx context.Context, st *store.Store) (c
 		if !present {
 			return conversationPolicyCleanupLanes{nativeMissing: true}, closeNothing, nil
 		}
-		// Upgrade existing storage with the migration's idempotent steps, without
-		// creating a generation or running the embed_gen backfill.
-		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipExtension: true, ReadOnly: true})
+		// Only upgrade older storage; applying DDL on every cleanup blocks readers.
+		var current bool
+		err = st.DB().QueryRowContext(ctx, `SELECT
+			to_regclass('person_embeddings') IS NOT NULL AND to_regclass('visual_vectors') IS NOT NULL AND
+			to_regclass('embed_runs') IS NOT NULL AND to_regclass('embed_watermark') IS NOT NULL AND
+			to_regclass('embedding_documents') IS NOT NULL AND to_regclass('embedding_document_scopes') IS NOT NULL AND
+			to_regclass('embedding_document_members') IS NOT NULL AND to_regclass('embedding_checkpoints') IS NOT NULL AND
+			EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('embedding_document_progress') AND attname = 'journal_cursor' AND NOT attisdropped) AND
+			(SELECT count(*) = 2 FROM pg_attribute WHERE attrelid = to_regclass('embeddings') AND attname IN ('source_basis', 'embedding_revision') AND NOT attisdropped)`).Scan(&current)
+		if err != nil {
+			return conversationPolicyCleanupLanes{}, nil, err
+		}
+		var extensionSchema string
+		if err := st.DB().QueryRowContext(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`).Scan(&extensionSchema); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return conversationPolicyCleanupLanes{}, nil, fmt.Errorf("find pgvector schema: %w", err)
+		}
+		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipExtension: true, ExtensionSchema: extensionSchema, SkipMigrate: current, ReadOnly: true})
 		if err != nil {
 			return conversationPolicyCleanupLanes{}, nil, err
 		}
