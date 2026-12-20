@@ -1295,6 +1295,40 @@ func TestContextWorker_IdleRunSkipsOrdinaryDiscovery(t *testing.T) {
 	assert.Equal(beforeCalls, f.client.Calls())
 }
 
+func TestContextWorker_DiscordLocalTerminalDeleteRetiresVectors(t *testing.T) {
+	f := newContextWorkerFixture(t, nil)
+	source, err := f.store.GetOrCreateSource("discord_local", "700")
+	require.NoError(t, err)
+	room, err := f.store.EnsureConversationWithType(source.ID, "800", "channel", "Synthetic")
+	require.NoError(t, err)
+	id := f.seedForSource(source.ID, "discord", room, time.Now().UTC(), "synthetic local observation")
+	_, err = f.run()
+	require.NoError(t, err)
+	key := fmt.Sprintf("message:%d", id)
+	doc, err := f.backend.GetDocument(t.Context(), f.gen, key)
+	require.NoError(t, err)
+	assert.Equal(t, vector.DocumentCurrent, doc.State)
+	hits, err := f.backend.Search(t.Context(), f.gen, []float32{1, 1, 3, 4}, 10, vector.Filter{})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, id, hits[0].MessageID)
+
+	require.NoError(t, f.store.MarkDiscordLocalDeleted(t.Context(), source.ID, "discord-1"))
+	hits, err = f.backend.Search(t.Context(), f.gen, []float32{1, 1, 3, 4}, 10, vector.Filter{})
+	require.NoError(t, err)
+	assert.Empty(t, hits, "terminal delete must hide the old vector before worker reconciliation")
+	result, err := f.run()
+	require.NoError(t, err)
+	require.NotNil(t, result.Contextual)
+	assert.True(t, result.Contextual.Converged)
+	doc, err = f.backend.GetDocument(t.Context(), f.gen, key)
+	require.NoError(t, err)
+	assert.Equal(t, vector.DocumentTombstoned, doc.State)
+	hits, err = f.backend.Search(t.Context(), f.gen, []float32{1, 1, 3, 4}, 10, vector.Filter{})
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+}
+
 func TestContextWorker_OrdinaryBodyEditReembedsOnNextNormalRun(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

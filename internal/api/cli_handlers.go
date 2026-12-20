@@ -1861,6 +1861,7 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-ics",
 		"import-eml",
 		"import-emlx",
+		"import-discord-observations",
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",

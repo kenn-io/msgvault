@@ -75,6 +75,7 @@ var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition 
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {
+	allowWrites = allowWrites && !opts.ReadOnly
 	if opts.Operations == nil {
 		return nil
 	}

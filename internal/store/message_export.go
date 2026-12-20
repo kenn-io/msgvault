@@ -478,7 +478,7 @@ func messageExportInClause[T any](column string, values []T) (string, []any) {
 func normalizeMessageExportConversation(
 	sourceType, rawType, rawMetadata string,
 ) (MessageExportConversationType, *string, error) {
-	if sourceType == "discord" {
+	if sourceType == "discord" || sourceType == "discord_local" {
 		var metadata messageExportConversationMetadata
 		if err := json.Unmarshal([]byte(rawMetadata), &metadata); err != nil {
 			return "", nil, fmt.Errorf("decode metadata: %w", err)
@@ -521,7 +521,7 @@ func normalizeMessageExportAuthor(
 	if displayName == "" {
 		displayName = strings.TrimSpace(row.recipientDisplayName)
 	}
-	if row.sourceType == "discord" && displayName == "" {
+	if (row.sourceType == "discord" || row.sourceType == "discord_local") && displayName == "" {
 		var metadata messageExportMessageMetadata
 		if err := json.Unmarshal([]byte(row.metadata), &metadata); err != nil {
 			return nil, fmt.Errorf("decode metadata: %w", err)

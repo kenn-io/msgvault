@@ -471,6 +471,65 @@ func TestRebuildCacheAfterWriteRefreshesWithCancelledContext(t *testing.T) {
 		"the refresh must publish committed rows despite the cancelled context")
 }
 
+func TestRebuildCacheAfterDiscordLocalTerminalDelete(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "msgvault.db")
+	conf := &config.Config{HomeDir: dir, Data: config.DataConfig{DataDir: dir}}
+	ctx := testInvocationContext(t.Context(), conf, invocationOptions{})
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("discord_local", "700")
+	require.NoError(err)
+	room, err := st.EnsureConversationWithType(source.ID, "800", "channel", "Synthetic")
+	require.NoError(err)
+	sentAt := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	id, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: room, SourceMessageID: "900", MessageType: "discord",
+		SentAt:  sql.NullTime{Time: sentAt, Valid: true},
+		Snippet: sql.NullString{String: "synthetic-cache-canary", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.UpsertMessageBody(id, sql.NullString{String: "synthetic-cache-canary", Valid: true}, sql.NullString{}))
+	require.NoError(st.Close())
+	_, err = buildCache(t.Context(), dbPath, conf.AnalyticsDir(), true)
+	require.NoError(err)
+	readCached := func() (string, bool) {
+		t.Helper()
+		engine, err := query.NewDuckDBEngine(t.Context(), conf.AnalyticsDir(), "", nil)
+		require.NoError(err)
+		defer func() { require.NoError(engine.Close()) }()
+		result, err := engine.QuerySQL(t.Context(), "SELECT COALESCE(snippet, ''), deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = '900'")
+		require.NoError(err)
+		require.Len(result.Rows, 1)
+		return fmt.Sprint(result.Rows[0][0]), result.Rows[0][1] == true
+	}
+	before, deleted := readCached()
+	assert.Equal("synthetic-cache-canary", before)
+	assert.False(deleted)
+	st, err = store.Open(dbPath)
+	require.NoError(err)
+	require.NoError(st.MarkDiscordLocalDeleted(t.Context(), source.ID, "900"))
+	var deletedAt string
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT CAST(deleted_from_source_at AS TEXT) FROM messages WHERE id=?", id).Scan(&deletedAt))
+	deletionTime, err := time.Parse("2006-01-02 15:04:05", deletedAt)
+	require.NoError(err, "local delete uses the native SQLite cache clock")
+	require.NoError(st.Close())
+	stale := cacheNeedsBuild(dbPath, conf.AnalyticsDir())
+	require.True(stale.NeedsBuild)
+	assert.True(stale.HasDerivedDataDrift)
+	assert.True(stale.FullRebuild)
+	// Native cache watermarks are second-resolution and conservatively include
+	// same-second deletions. Wait for the next distinct watermark.
+	require.Eventually(func() bool { return time.Now().UTC().Truncate(time.Second).After(deletionTime) }, 2*time.Second, 20*time.Millisecond)
+	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(ctx)))
+	after, deleted := readCached()
+	assert.Empty(after)
+	assert.True(deleted)
+	afterStale := cacheNeedsBuild(dbPath, conf.AnalyticsDir())
+	assert.False(afterStale.NeedsBuild, afterStale.Reason)
+}
+
 func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	cfg := testConfigValue()
 

@@ -100,6 +100,7 @@ type MessageDeliveryEvidence struct {
 // MessagePersistData bundles everything needed to atomically
 // persist a message and its related rows in a single transaction.
 type MessagePersistData struct {
+	DiscordLocalVersion *DiscordLocalVersion
 	// Edited records a source edit atomically with the message.
 	Edited bool
 	// Reactions replaces the provider reaction snapshot when non-nil.
@@ -3118,6 +3119,11 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
+	if data.DiscordLocalVersion != nil {
+		if err := s.recordDiscordLocalVersion(q, data); err != nil {
+			return 0, err
+		}
+	}
 	messageID, inserted, priorType, err := upsertMessageWith(q, s.dialect, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)

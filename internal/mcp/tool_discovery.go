@@ -56,6 +56,7 @@ type toolDiscovery struct {
 }
 
 func authorizedOperationCatalog(opts ServeOptions, allowWrites bool) []toolDefinition {
+	allowWrites = allowWrites && !opts.ReadOnly
 	return slices.DeleteFunc(operationCatalog(opts, nil), func(d toolDefinition) bool {
 		return !toolClassAllowed(d.security, opts, allowWrites)
 	})
