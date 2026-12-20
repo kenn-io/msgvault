@@ -568,7 +568,14 @@ func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (Co
 	if now.IsZero() {
 		return ConversationPolicyRefresh{}, errors.New("policy time must be set")
 	}
-	return s.refreshConversationPolicyRooms(ctx, nil, now, nil)
+	result, err := s.refreshConversationPolicyRooms(ctx, nil, now, nil)
+	if err != nil {
+		return result, err
+	}
+	// Expiry can discover an older Slack owner reassignment. Apply it before
+	// callers treat the policy as ready, using the latest saved settings.
+	configured, err := s.reconfigureConversationPolicy(ctx, now)
+	return mergeConversationPolicyRefresh(result, configured), err
 }
 
 // Recheck owner mappings that older versions could reassign without advancing
