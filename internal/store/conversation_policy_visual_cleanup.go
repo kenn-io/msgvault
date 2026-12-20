@@ -50,6 +50,11 @@ func (s *Store) RevokeIneligibleVisualTokens(ctx context.Context, tx *sql.Tx, af
 	return s.revokeVisualPolicyTokens(ctx, tx, after, false)
 }
 
+// RevokeMissingVisualTokens revokes claims when no native visual storage exists.
+func (s *Store) RevokeMissingVisualTokens(ctx context.Context, tx *sql.Tx, after VisualPolicyCleanupCursor) (VisualPolicyCleanupPage, error) {
+	return s.revokeVisualPolicyTokens(ctx, tx, after, true)
+}
+
 func (s *Store) revokeVisualPolicyTokens(ctx context.Context, tx *sql.Tx, after VisualPolicyCleanupCursor, missing bool) (VisualPolicyCleanupPage, error) {
 	if tx == nil {
 		var page VisualPolicyCleanupPage
