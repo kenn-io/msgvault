@@ -21,7 +21,7 @@ func runSyncIncrementalHTTP(cmd *cobra.Command, args []string) error {
 	if flagErr != nil {
 		return usageErr(cmd, flagErr)
 	}
-	selector, _, err := syncSourceSelector(cmd, args)
+	selector, _, err := incrementalSyncSelector(cmd, args)
 	if err != nil {
 		return usageErr(cmd, err)
 	}

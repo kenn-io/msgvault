@@ -70,7 +70,7 @@ func runSyncIncrementalLocal(cmd *cobra.Command, args []string) error {
 	}
 	cfg := state.cfg
 	logger := state.logger
-	selector, selectorSet, err := syncSourceSelector(cmd, args)
+	selector, selectorSet, err := incrementalSyncSelector(cmd, args)
 	if err != nil {
 		return usageErr(cmd, err)
 	}

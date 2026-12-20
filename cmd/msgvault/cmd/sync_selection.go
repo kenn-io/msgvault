@@ -35,6 +35,16 @@ func syncSourceSelector(cmd *cobra.Command, args []string) (sourceops.Selector, 
 	}
 }
 
+// incrementalSyncSelector resolves the account for an incremental sync and
+// rejects --recover-expired-history unless it names one account or source.
+func incrementalSyncSelector(cmd *cobra.Command, args []string) (sourceops.Selector, bool, error) {
+	selector, selectorSet, err := syncSourceSelector(cmd, args)
+	if err == nil && syncRecoverExpiredHistory && !selectorSet {
+		err = errors.New("--recover-expired-history requires one explicit Gmail account or --source-id")
+	}
+	return selector, selectorSet, err
+}
+
 func resolveSyncSources(
 	st sourceops.Store,
 	selector sourceops.Selector,
