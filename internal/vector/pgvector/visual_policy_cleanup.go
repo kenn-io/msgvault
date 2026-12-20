@@ -56,7 +56,13 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 	var selected, tokens []store.VisualPolicyToken
 	switch phase {
 	case 0:
-		page, err := b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
+		var page store.VisualPolicyCleanupPage
+		var err error
+		if hasVisual {
+			page, err = b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
+		} else {
+			page, err = b.backend.policyStore.RevokeMissingVisualTokens(ctx, tx, cursor.publication)
+		}
 		if err != nil {
 			return 0, cursor, false, err
 		}

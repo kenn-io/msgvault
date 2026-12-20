@@ -4,7 +4,12 @@ package pgvector
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
+
+	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/store"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,4 +58,43 @@ func TestVisualColdPolicyCleanupWithoutVectorTable(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_obsolete_tokens`).Scan(&count))
 	assert.Zero(t, count)
+}
+
+func TestVisualMissingTableReconcilesFullRoomAndRecovers(t *testing.T) {
+	b, st, sourceID, messageID, _, ctx := newPolicyBackend(t)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "room", conversationpolicy.Full))
+	hash := strings.Repeat("a", 64)
+	require.NoError(t, st.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{Filename: "image.png", MIMEType: "image/png", StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: 10, Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:1"}))
+	var attachment, fence int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM attachments WHERE message_id=$1`, messageID).Scan(&attachment))
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence),0) FROM attachment_change_log`).Scan(&fence))
+	gen, err := st.EnsureVisualGeneration(ctx, store.VisualGenerationSpec{Fingerprint: "recovery", Model: "test", Dimension: 1024})
+	require.NoError(t, err)
+	owner := store.VisualOwner{MessageID: messageID, BlobHash: hash, MediaInputKey: "original"}
+	publish := func() string {
+		claim, acquired, err := st.ClaimVisualWork(ctx, store.VisualClaimRequest{GenerationID: gen.ID, Owner: owner, ProposedRevision: "revision", LeaseOwner: "worker", Now: time.Now().UTC(), LeaseDuration: time.Minute, SourceFence: fence})
+		require.NoError(t, err)
+		require.True(t, acquired)
+		token, err := st.PrepareVisualPublication(ctx, store.PreparedVisualPublication{Claim: claim, RepresentativeAttachmentID: attachment, Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics})
+		require.NoError(t, err)
+		image := make([]float32, 1024)
+		image[0] = 1
+		require.NoError(t, b.Visual().PutUnpublished(ctx, visual.VectorToken(token), image))
+		require.NoError(t, st.CommitVisualPublication(ctx, claim, token))
+		return token
+	}
+	publish()
+	_, err = st.DB().ExecContext(ctx, `DROP TABLE visual_vectors`)
+	require.NoError(t, err)
+	_, err = b.Visual().PruneIneligibleVisuals(ctx)
+	require.NoError(t, err)
+	var current *string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT current_vector_token FROM visual_publications WHERE generation_id=$1 AND message_id=$2`, gen.ID, messageID).Scan(&current))
+	require.Nil(t, current)
+	_, err = st.DB().ExecContext(ctx, `CREATE TABLE visual_vectors (vector_token TEXT PRIMARY KEY, dimension INTEGER NOT NULL, embedding vector(1024) NOT NULL, created_at BIGINT NOT NULL)`)
+	require.NoError(t, err)
+	token := publish()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_vectors WHERE vector_token=$1`, token).Scan(&count))
+	assert.Equal(t, 1, count)
 }
