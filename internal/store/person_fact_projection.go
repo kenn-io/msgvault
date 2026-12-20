@@ -1940,8 +1940,24 @@ func (p *personFactEmploymentProjector) retireExpired(
 		validUntil  time.Time
 	}
 	claimByKey := make(map[string]personfacts.ResolvedClaim, len(claims))
+	supported := make(map[string]bool)
 	for _, claim := range claims {
 		claimByKey[claim.ClaimKey] = claim
+		if claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport {
+			continue
+		}
+		identity, _, err := personFactEmploymentStableIdentity(claim)
+		if err != nil {
+			return nil, false, err
+		}
+		if _, exists := supported[identity]; !exists {
+			supported[identity] = false
+		}
+		for _, evidence := range claim.Evidence {
+			if evidence.Supported && !evidence.PolicyExcluded {
+				supported[identity] = true
+			}
+		}
 	}
 	live := make(map[string]struct{})
 	expired := make(map[string]expiry)
@@ -1956,7 +1972,6 @@ func (p *personFactEmploymentProjector) retireExpired(
 			return nil, false, err
 		}
 		if decision.Reason == personfacts.ReasonEvidenceUnsupported {
-			live[identity] = struct{}{}
 			continue
 		}
 		if decision.Reason != personfacts.ReasonOutsideValidity {
@@ -1982,6 +1997,26 @@ func (p *personFactEmploymentProjector) retireExpired(
 		}
 	}
 
+	type decisionClaim struct {
+		key      string
+		claimKey string
+	}
+	decisionClaims := make(map[string][]decisionClaim)
+	for _, decision := range decisions {
+		claim, ok := claimByKey[decision.ClaimKey]
+		if !ok || claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport || decision.Projection != nil {
+			continue
+		}
+		identity, _, err := personFactEmploymentStableIdentity(claim)
+		if err != nil {
+			return nil, false, err
+		}
+		decisionClaims[identity] = append(decisionClaims[identity], decisionClaim{key: decision.DecisionKey, claimKey: decision.ClaimKey})
+	}
+	for identity := range decisionClaims {
+		sort.Slice(decisionClaims[identity], func(i, j int) bool { return decisionClaims[identity][i].key < decisionClaims[identity][j].key })
+	}
+	changed := false
 	retired := make([]personFactRetiredProjection, 0)
 	for _, item := range current {
 		if item.Declared {
@@ -1998,8 +2033,10 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if _, exists := live[identity]; exists {
 			continue
 		}
-		candidate, exists := expired[identity]
-		if !exists {
+		candidate, expires := expired[identity]
+		hasEvidence, hasClaims := supported[identity]
+		withdrawn := hasClaims && !hasEvidence
+		if !expires && !withdrawn {
 			continue
 		}
 		owned, err := ownsPersonFactProjectionTx(ctx, p.tx, personID, item.Ref)
@@ -2016,6 +2053,18 @@ func (p *personFactEmploymentProjector) retireExpired(
 		}
 		if employment.PersonID != personID {
 			return nil, false, ErrEmploymentRevisionConflict
+		}
+		if withdrawn {
+			ref, err := retractEmploymentProjectionTx(ctx, p.tx, employment)
+			if err != nil {
+				return nil, false, err
+			}
+			changed = true
+			if keys := decisionClaims[identity]; len(keys) > 0 {
+				retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: keys[0].claimKey})
+				decisionClaims[identity] = keys[1:]
+			}
+			continue
 		}
 		if !employment.IsCurrent {
 			continue
@@ -2044,7 +2093,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 			ClaimKey: candidate.claim.ClaimKey,
 		})
 	}
-	return retired, len(retired) > 0, nil
+	return retired, changed || len(retired) > 0, nil
 }
 
 func (p *personFactEmploymentProjector) project(
@@ -2060,6 +2109,18 @@ func (p *personFactEmploymentProjector) project(
 		p.consumed[ref.RowID] = struct{}{}
 	}
 	return ref, ref != nil, err
+}
+
+func retractEmploymentProjectionTx(ctx context.Context, tx *loggedTx, employment *Employment) (*personfacts.ProjectionRef, error) {
+	var deletedID int64
+	err := tx.QueryRowContext(ctx, `DELETE FROM employments WHERE id = ? AND revision = ? RETURNING id`, employment.ID, employment.Revision).Scan(&deletedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrEmploymentRevisionConflict
+	}
+	if err != nil {
+		return nil, fmt.Errorf("retract employment projection: %w", err)
+	}
+	return &personfacts.ProjectionRef{Kind: personFactProjectionKindEmployment, RowID: deletedID}, nil
 }
 
 func (s *Store) projectEmploymentFactTx(
@@ -2110,19 +2171,7 @@ func (s *Store) projectEmploymentFactTx(
 			if !owned {
 				return nil, ErrEmploymentRevisionConflict
 			}
-			var deletedID int64
-			deleteErr := tx.QueryRowContext(ctx,
-				`DELETE FROM employments WHERE id = ? AND revision = ? RETURNING id`,
-				current.ID, current.Revision).Scan(&deletedID)
-			if errors.Is(deleteErr, sql.ErrNoRows) {
-				return nil, ErrEmploymentRevisionConflict
-			}
-			if deleteErr != nil {
-				return nil, fmt.Errorf("retract historical employment projection: %w", deleteErr)
-			}
-			return &personfacts.ProjectionRef{
-				Kind: personFactProjectionKindEmployment, RowID: deletedID,
-			}, nil
+			return retractEmploymentProjectionTx(ctx, tx, current)
 		}
 		endDate := PartialDate{
 			Year: new(plan.ActiveFrom.Year()), Month: new(int(plan.ActiveFrom.Month())),

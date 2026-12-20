@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +130,23 @@ func TestConversationPolicyReimportCannotReactivateColdEvidence(t *testing.T) {
 	assertions.Len(policyFactValues(t, s, person), 1)
 }
 
+func TestConversationPolicyPeopleEmploymentFollowsTier(t *testing.T) {
+	s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Policy Company","domain":"policy.example"},"title":"Engineer"}`, nil)
+	jobs := func() []Employment {
+		t.Helper()
+		rows, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+		require.NoError(t, err)
+		return rows
+	}
+	require.Len(t, jobs(), 1)
+	require.NoError(t, setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
+	assert.Empty(t, jobs())
+	require.NoError(t, setPolicyTier(t, s, source, "policy-room", conversationpolicy.Full))
+	current := jobs()
+	require.Len(t, current, 1)
+	assert.True(t, current[0].IsCurrent)
+}
+
 func TestConversationPolicyPeoplePreservesContactsAndManualDecisions(t *testing.T) {
 	s, person, source, _, claim := policyFactFixture(t)
 	independent := personFactProjectionClaim(person, claim.Target, `"chat"`, "independent-public-contact")
@@ -193,6 +212,40 @@ func TestConversationPolicyPeoplePreservesIndependentFullEvidence(t *testing.T) 
 	assertions.Empty(policyFactValues(t, s, person))
 }
 
+func TestConversationPolicyPeopleEmploymentPreservesIndependentFullEvidence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	s, person, source, message, claim := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Independent Company","domain":"independent.example"},"title":"Engineer"}`, nil)
+	room, err := s.EnsureConversation(t.Context(), source, "independent-full", "Independent Full")
+	requirements.NoError(err)
+	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Full))
+	var sender int64
+	requirements.NoError(s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
+	id, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "independent-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
+	requirements.NoError(err)
+	_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "I work independently.")
+	requirements.NoError(err)
+	seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
+	requirements.NoError(err)
+	requirements.Len(seeds, 1)
+	evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
+	requirements.NoError(err)
+	claim.Evidence = []personfacts.EvidenceInput{evidence}
+	input := personFactProjectionInput(person, "independent-full", []personfacts.ProposedClaim{claim}, nil)
+	input.ResolvedAt = time.Now().UTC()
+	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
+	requirements.NoError(err)
+	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
+	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	requirements.NoError(err)
+	assertions.Len(jobs, 1)
+	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Cold))
+	jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	requirements.NoError(err)
+	assertions.Empty(jobs)
+}
+
 // A sensitive fact keeps its run's permission when its room changes tier.
 // The ledger does not store that permission, so the rebuild recovers it from
 // the sweep profile; without it the Cold room's value would stay projected.
@@ -228,4 +281,70 @@ func setPolicyTier(t *testing.T, s *Store, source int64, key string, tier conver
 		return err
 	}
 	return s.RefreshConversationPolicyPeopleContext(t.Context())
+}
+
+func TestConversationPolicyPeopleEmploymentLockOrderPostgres(t *testing.T) {
+	if !IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		t.Skip("PostgreSQL table and row locks are required")
+	}
+	gate := newPersonFactEmploymentLockOrderGate(personFactEmploymentStageOrganization)
+	t.Cleanup(gate.release)
+	s := newPersonFactEmploymentPostgresGateStore(t, gate)
+	person, target, org := newPersonFactEmploymentLockOrderFixture(t, s, "policy-lock")
+	participant, err := s.EnsureParticipant("employment-lock-order-policy-lock@example.invalid", "Lock Order Person", "example.invalid")
+	require.NoError(t, err)
+	source, err := s.GetOrCreateSource("slack", "policy-lock")
+	require.NoError(t, err)
+	room, err := s.EnsureConversation(t.Context(), source.ID, "policy-lock", "Policy Lock")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "policy-lock", conversationpolicy.Full))
+	message, err := s.UpsertMessage(&Message{SourceID: source.ID, SourceMessageID: "policy-lock", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: participant, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, message, "I worked at the company.")
+	require.NoError(t, err)
+	seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{message}, 0)
+	require.NoError(t, err)
+	require.Len(t, seeds, 1)
+	evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
+	require.NoError(t, err)
+	claim := personFactProjectionClaim(person, target, `{"organization":{"name":"Lock Order Company","domain":"lock-order.example"},"title":"Engineer"}`, "policy-lock")
+	claim.Evidence = []personfacts.EvidenceInput{evidence}
+	until := time.Now().UTC().Add(-time.Hour)
+	claim.ValidUntil = &until
+	input := personFactProjectionInput(person, "policy-lock", []personfacts.ProposedClaim{claim}, nil)
+	input.ResolvedAt = time.Now().UTC()
+	result, err := s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
+	require.NoError(t, err)
+	require.Empty(t, result.Projections)
+	require.NoError(t, s.withTxContext(t.Context(), func(tx *loggedTx) error {
+		refs, err := s.loadPersonFactEmploymentOrganizationReferencesTx(t.Context(), tx, person, map[string]struct{}{target.Key: {}})
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		assert.Nil(t, refs[0].ID)
+		return nil
+	}))
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "policy-lock", conversationpolicy.Cold))
+	var before int64
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`).Scan(&before))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	declaredCtx := context.WithValue(ctx, personFactEmploymentLockActorKey{}, personFactEmploymentActorDeclared)
+	automaticCtx := context.WithValue(ctx, personFactEmploymentLockActorKey{}, personFactEmploymentActorAutomatic)
+	declared := make(chan error, 1)
+	go func() {
+		_, err := s.AddEmploymentContext(declaredCtx, EmploymentInput{PersonID: person, OrganizationID: org.ID, Title: new("Advisor"), Source: ProvenanceUser, IsPrimary: new(false)})
+		declared <- err
+	}()
+	waitPersonFactEmploymentLockSignal(t, gate.declaredPaused, "declared mutation did not reach organization")
+	automatic := make(chan error, 1)
+	go func() { automatic <- s.RefreshConversationPolicyPeopleContext(automaticCtx) }()
+	first := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
+	gate.release()
+	require.NoError(t, waitPersonFactEmploymentLockResult(t, declared, "declared mutation"))
+	require.NoError(t, waitPersonFactEmploymentLockResult(t, automatic, "policy refresh"))
+	assert.Equal(t, personFactEmploymentStagePerson, first)
+	require.Eventually(t, func() bool {
+		var after int64
+		return s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`).Scan(&after) == nil && after > before
+	}, 5*time.Second, 10*time.Millisecond)
 }

@@ -102,11 +102,10 @@ func TestPersonFactEmploymentHistoricalMergedOrganizationReplaysAsSurvivor(t *te
 	requirements.Len(later.Decisions, 1)
 	assertions.Equal(personfacts.DecisionRetained, later.Decisions[0].Action)
 	assertions.Equal(personfacts.ReasonEvidenceUnsupported, later.Decisions[0].Reason)
-	assertions.Empty(later.Projections)
+	assertions.Equal(seed.Projections, later.Projections)
 
-	employment, err := st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
-	requirements.NoError(err)
-	assertions.Equal(terminal.ID, employment.OrganizationID)
+	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
+	requirements.ErrorIs(err, ErrEmploymentNotFound)
 	assertions.Equal(int64(2), personFactProjectionRowCount(t, st, "person_fact_generations"))
 }
 

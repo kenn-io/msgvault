@@ -120,7 +120,7 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 // refreshConversationPolicyPersonContext rebuilds one person's data for one
 // room. It takes the shared policy lock and the maintenance gate, then the
 // person's fact-generation lock and the attribute definition lock, and only
-// then writes person rows, the order fact commits and definition changes use.
+// then the organization table and person rows, in fact commit order.
 func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, person, room, revision int64) error {
 	_, err := retryContendedWrite(ctx, s, "refresh policy person", func() (*struct{}, error) {
 		return nil, s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
@@ -221,17 +221,22 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 			return err
 		}
 	}
-	// Employment keeps its projection when its evidence is withdrawn, as it
-	// does after source deletion, so a tier change leaves it as it is.
-	for key, target := range targets {
-		if target.Kind == personfacts.TargetEmployment {
-			delete(targets, key)
-		}
-	}
 	if len(targets) == 0 {
 		return nil
 	}
 	// The caller holds this person's generation lock and the definition lock.
+	organizationRefs, employmentTouched, err := s.personFactGenerationEmploymentOrganizationReferencesTx(ctx, tx, person, sortedPersonFactTouchedTargets(targets), nil)
+	if err != nil {
+		return err
+	}
+	if employmentTouched {
+		if err := s.lockPersonFactOrganizationTableForReferencesTx(ctx, tx, organizationRefs); err != nil {
+			return err
+		}
+		if err := s.lockEmploymentPeopleTx(ctx, tx, person); err != nil {
+			return err
+		}
+	}
 	catalog, err := s.buildPersonFactCatalogContext(ctx, tx, false)
 	if err != nil {
 		return err
@@ -256,6 +261,13 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 	if err != nil || replay {
 		// A replay means this policy revision already resolved the person.
 		return err
+	}
+	var organizationLocks *personFactOrganizationLockSet
+	if employmentTouched {
+		organizationLocks, err = s.lockPersonFactOrganizationReferencesTx(ctx, tx, organizationRefs)
+		if err != nil {
+			return err
+		}
 	}
 	inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, person)
 	if err != nil {
@@ -283,8 +295,8 @@ func (s *Store) resolvePolicyFactTargetsTx(ctx context.Context, tx *loggedTx, pe
 		if err != nil {
 			return err
 		}
-		targetChanged, err := s.resolvePersonFactTargetTx(
-			ctx, tx, generation, descriptor, eligibility, policy, nil, resolvedAt, systemRetirements)
+		targetChanged, err := s.resolvePersonFactTargetWithOrganizationLocksTx(
+			ctx, tx, generation, descriptor, eligibility, policy, nil, organizationLocks, resolvedAt, systemRetirements)
 		if err != nil {
 			return err
 		}
