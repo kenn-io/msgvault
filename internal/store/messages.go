@@ -3554,7 +3554,7 @@ func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, me
 	if rs.Type == recipientTypeFrom || rs.Type == "mention" {
 		change = recipientActivityChangeOf(existing, recipients)
 	}
-	if err := s.invalidateRecipientEvidenceTx(ctx, tx, existing, recipients); err != nil {
+	if err := s.invalidateMessageRecipientEvidenceTx(ctx, tx, messageID, existing, recipients); err != nil {
 		return recipientActivityUnchanged, err
 	}
 
@@ -3567,6 +3567,42 @@ func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, me
 		}
 	}
 	return change, insertMessageRecipientRowsTx(q, messageID, rs.Type, recipients)
+}
+
+// invalidateMessageRecipientEvidenceTx skips the check for a message that is
+// not live and Full, since no context can show its recipient rows.
+func (s *Store) invalidateMessageRecipientEvidenceTx(ctx context.Context, tx *loggedTx, messageID int64, before, after []messageRecipientRow) error {
+	visible, err := s.liveFullMessageIDs(ctx, tx, []int64{messageID})
+	if err != nil || len(visible) == 0 {
+		return err
+	}
+	return s.invalidateRecipientEvidenceTx(ctx, tx, before, after)
+}
+
+// liveFullMessageIDs returns the given messages that are live and Full.
+func (s *Store) liveFullMessageIDs(ctx context.Context, tx *loggedTx, ids []int64) (map[int64]struct{}, error) {
+	where := `FROM messages m WHERE ` + FullMessageWhere("m") + ` AND ` + LiveMessagesWhere("m", true) + ` AND m.id `
+	query, args := where+`= ANY(?::bigint[])`, []any{ids}
+	if !s.IsPostgreSQL() {
+		query, args = where+`IN (`+sqlPlaceholders(len(ids))+`)`, make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.id `+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	visible := make(map[int64]struct{}, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = struct{}{}
+	}
+	return visible, rows.Err()
 }
 
 // invalidateRecipientEvidenceTx rebuilds the contexts a recipient change can

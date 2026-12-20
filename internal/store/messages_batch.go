@@ -681,31 +681,41 @@ func (c *batchRecipientColumns) add(msgID int64, recType string, rows []messageR
 }
 
 // invalidateAddedRecipientEvidence runs the recipient-support check for rows
-// the batch adds. It must run before the batch writes, while the new support
-// is still absent. It returns the rows the batch removes, for the same check
+// the batch adds to live Full messages. It must run before the batch writes,
+// while the new support is still absent. It returns the rows the batch removes, for the same check
 // after the batch's deletes land.
 func (s *Store) invalidateAddedRecipientEvidence(
 	ctx context.Context, tx *loggedTx, batch []*MessagePersistData, ids []int64,
 	existing func(msgID int64, recType string) []messageRecipientRow,
 ) ([]messageRecipientRow, error) {
-	added := make(map[messageRecipientRow]struct{})
-	removed := make(map[messageRecipientRow]struct{})
+	visible, err := s.liveFullMessageIDs(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	added, removed := make(map[messageRecipientRow]struct{}), make(map[messageRecipientRow]struct{})
 	for i, d := range batch {
+		if _, ok := visible[ids[i]]; !ok {
+			continue
+		}
 		for _, rs := range d.Recipients {
-			have, want := recipientRowSet(existing(ids[i], rs.Type)), recipientRowSet(normalizedMessageRecipients(rs))
-			for row := range want {
-				if _, ok := have[row]; !ok {
-					added[row] = struct{}{}
-				}
-			}
-			for row := range have {
-				if _, ok := want[row]; !ok {
-					removed[row] = struct{}{}
-				}
-			}
+			diffRecipientRows(recipientRowSet(existing(ids[i], rs.Type)), recipientRowSet(normalizedMessageRecipients(rs)), added, removed)
 		}
 	}
 	return slices.Collect(maps.Keys(removed)), s.invalidateRecipientEvidenceTx(ctx, tx, nil, slices.Collect(maps.Keys(added)))
+}
+
+// diffRecipientRows adds the rows only in want to added and those only in have to removed.
+func diffRecipientRows(have, want, added, removed map[messageRecipientRow]struct{}) {
+	for row := range want {
+		if _, ok := have[row]; !ok {
+			added[row] = struct{}{}
+		}
+	}
+	for row := range have {
+		if _, ok := want[row]; !ok {
+			removed[row] = struct{}{}
+		}
+	}
 }
 
 // recipientRowSet keys rows by what a context shows, ignoring the relay flag.
