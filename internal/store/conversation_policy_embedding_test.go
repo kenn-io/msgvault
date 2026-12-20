@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -49,6 +50,7 @@ func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t
 	assertions := assert.New(t)
 
 	s := testutil.NewTestStore(t)
+	requirements.NoError(s.EnableEmbeddingChangeJournal(t.Context()))
 	source, err := s.GetOrCreateSource("beeper", "contextual-embedding-policy")
 	requirements.NoError(err)
 	changedRoom, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Synthetic changed room")
@@ -83,13 +85,24 @@ func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t
 	var beforeRevision int64
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&beforeRevision))
 
+	beforeSequence := latestEmbeddingChangeSequence(t, s)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Cold))
+	changes := embeddingChangesAfter(t, s, beforeSequence)
+	assertions.True(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.MessageID.Valid && change.MessageID.Int64 == messageID && change.NewConversationID.Int64 == targetRoom
+	}), "the context worker must revisit the other room")
 	var after sql.NullInt64
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), messageID).Scan(&after))
 	assertions.False(after.Valid, "a Full message with changed roster context must be re-embedded")
 	var afterRevision int64
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), messageID).Scan(&afterRevision))
 	assertions.Greater(afterRevision, beforeRevision, "a stale contextual vector must fail the publication revision check")
+	beforeSequence = latestEmbeddingChangeSequence(t, s)
+	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
+	changes = embeddingChangesAfter(t, s, beforeSequence)
+	assertions.True(slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.MessageID.Valid && change.MessageID.Int64 == messageID && change.NewConversationID.Int64 == targetRoom
+	}), "a second invalidation before rebuilding must also be journaled")
 	ids, err := s.ScanForEmbedding(t.Context(), 37, 0, 10)
 	requirements.NoError(err)
 	assertions.Contains(ids, messageID, "the invalidated message must be discoverable by the embed worker")
