@@ -48,21 +48,11 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 	if err := b.backend.policyStore.LockPostgresConversationPolicyTx(ctx, tx, store.ConversationPolicyExclusive); err != nil {
 		return 0, cursor, false, err
 	}
-	var hasVisual bool
-	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('visual_vectors') IS NOT NULL`).Scan(&hasVisual); err != nil {
-		return 0, cursor, false, err
-	}
 	next, more := cursor, false
 	var selected, tokens []store.VisualPolicyToken
 	switch phase {
 	case 0:
-		var page store.VisualPolicyCleanupPage
-		var err error
-		if hasVisual {
-			page, err = b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
-		} else {
-			page, err = b.backend.policyStore.RevokeMissingVisualTokens(ctx, tx, cursor.publication)
-		}
+		page, err := b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
 		if err != nil {
 			return 0, cursor, false, err
 		}
@@ -78,9 +68,6 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 			next.obsolete = selected[len(selected)-1]
 		}
 	case 2:
-		if !hasVisual {
-			break
-		}
 		rows, err := tx.QueryContext(ctx, b.backend.policyStore.Rebind(`SELECT vector_token FROM visual_vectors WHERE vector_token>? ORDER BY vector_token LIMIT 500`), cursor.native)
 		if err != nil {
 			return 0, cursor, false, err
@@ -112,9 +99,6 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 	}
 	var count int64
 	for _, token := range tokens {
-		if !hasVisual {
-			continue
-		}
 		result, err := tx.ExecContext(ctx, b.backend.policyStore.Rebind(`DELETE FROM visual_vectors WHERE vector_token=?`), token.Token)
 		if err != nil {
 			return 0, cursor, false, err

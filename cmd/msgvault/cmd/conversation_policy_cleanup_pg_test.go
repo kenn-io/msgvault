@@ -5,11 +5,10 @@ package cmd
 import (
 	"context"
 	"database/sql"
-	"net/url"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -80,6 +79,20 @@ func TestConversationPolicyCleanupPostgresOlderVectorSchema(t *testing.T) {
 	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
 	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
 	require.NoError(t, err)
+	var schema string
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema))
+	if schema == "public" {
+		var original string
+		require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'`).Scan(&original))
+		_, err = f.Store.DB().ExecContext(ctx, `CREATE SCHEMA cleanup_vector_extension`)
+		require.NoError(t, err)
+		_, err = f.Store.DB().ExecContext(ctx, `ALTER EXTENSION vector SET SCHEMA cleanup_vector_extension`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := f.Store.DB().ExecContext(context.WithoutCancel(ctx), `ALTER EXTENSION vector SET SCHEMA `+pgx.Identifier{original}.Sanitize())
+			assert.NoError(t, err)
+		})
+	}
 	lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
 	require.NoError(t, err)
 	defer func() { _ = closeLanes() }()
@@ -91,7 +104,7 @@ func TestConversationPolicyCleanupPostgresOlderVectorSchema(t *testing.T) {
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM index_generations`).Scan(&generationCount))
 	assert.Equal(t, 1, generationCount)
 	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM (VALUES (to_regclass('person_embeddings')), (to_regclass('visual_vectors')), (to_regclass('embedding_checkpoints'))) AS native(name) WHERE name IS NOT NULL`).Scan(&tables))
-	assert.Zero(t, tables)
+	assert.Equal(t, 3, tables)
 	_, pending, err := f.Store.ConversationPolicyCleanupPending(ctx)
 	require.NoError(t, err)
 	assert.False(t, pending)
@@ -102,9 +115,18 @@ func TestConversationPolicyCleanupPostgresRejectsDamagedVectorSchema(t *testing.
 	if !f.Store.IsPostgreSQL() {
 		t.Skip("requires scratch PostgreSQL")
 	}
+	present, err := f.Store.ConversationPolicyNativeVectorsPresent(ctx)
+	require.NoError(t, err)
+	assert.False(t, present)
 	native, err := pgvector.Open(ctx, pgvector.Options{DB: f.Store.DB(), PolicyStore: f.Store, Dimension: 3})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = native.Close() })
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors`)
+	require.NoError(t, err)
+	present, err = f.Store.ConversationPolicyNativeVectorsPresent(ctx)
+	require.NoError(t, err)
+	assert.True(t, present)
+	require.ErrorContains(t, f.Store.ReconcileConversationPolicyMissingVectors(ctx, ""), "native vectors appeared during cleanup")
 	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE embeddings`)
 	require.NoError(t, err)
 	_, _, err = openConversationPolicyCleanupLanes(ctx, f.Store)
@@ -124,21 +146,10 @@ func TestConversationPolicyCleanupPostgresWithConcurrentVectorRead(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, native.Upsert(ctx, gen, []vector.Chunk{{MessageID: message, Vector: []float32{1, 0, 0}}}))
 	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
-	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, embedding_checkpoints`)
 	require.NoError(t, err)
-	f.Store.DB().SetMaxOpenConns(1)
-	connection, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))
-	require.NoError(t, err)
-	var database, schema string
-	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT current_database(), current_schema()`).Scan(&database, &schema))
-	connection.Path = "/" + database
-	query := connection.Query()
-	query.Set("search_path", schema+",public")
-	connection.RawQuery = query.Encode()
-	reader, err := sql.Open("pgx", connection.String())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = reader.Close() })
-	tx, err := reader.BeginTx(ctx, nil)
+	f.Store.DB().SetMaxOpenConns(2)
+	tx, err := f.Store.DB().BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
 	var count int

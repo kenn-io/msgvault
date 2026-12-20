@@ -73,9 +73,16 @@ func openConversationPolicyCleanupLanes(ctx context.Context, st *store.Store) (c
 		if !present {
 			return conversationPolicyCleanupLanes{nativeMissing: true}, closeNothing, nil
 		}
-		// These existing flags skip initialization/backfill; the borrowed Store.DB
-		// remains writable and each deletion uses its actual transaction.
-		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipMigrate: true, ReadOnly: true})
+		var hasVisual bool
+		var extensionSchema string
+		err = st.DB().QueryRowContext(ctx, `SELECT to_regclass('visual_vectors') IS NOT NULL, COALESCE((SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'), '')`).Scan(&hasVisual, &extensionSchema)
+		if err != nil {
+			return conversationPolicyCleanupLanes{}, nil, err
+		}
+		// visual_vectors marks a schema current for cleanup. Move this marker if
+		// cleanup needs newer objects. Older schemas get the idempotent migration
+		// without generation, embedding backfill, or provider calls.
+		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipExtension: true, ExtensionSchema: extensionSchema, SkipMigrate: hasVisual, ReadOnly: true})
 		if err != nil {
 			return conversationPolicyCleanupLanes{}, nil, err
 		}
