@@ -2252,6 +2252,32 @@ func readEmbedGen(t *testing.T, st *store.Store, msgID int64) sql.NullInt64 {
 
 // --- GetStatsForScope tests ---
 
+func TestStore_ScopedStatsCoveringIndex(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite query plan")
+	}
+	_, err := st.DB().ExecContext(t.Context(), "DROP INDEX idx_messages_scoped_stats")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE archive_metadata SET value = '71' WHERE key = 'schema_version'")
+	require.NoError(t, err)
+	require.NoError(t, st.InitSchemaUnlessCurrentContext(t.Context()))
+	for _, count := range []string{"COUNT(*)", "COUNT(DISTINCT conversation_id)"} {
+		rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN SELECT "+count+" FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND source_id IN (?, ?)", 1, 2)
+		require.NoError(t, err)
+		var details []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			details = append(details, detail)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+		assert.Contains(t, details, "SEARCH messages USING COVERING INDEX idx_messages_scoped_stats (source_id=? AND deleted_from_source_at=? AND deleted_at=?)")
+	}
+}
+
 // makeSecondSource creates a second source and conversation in the same store as f.
 func makeSecondSource(t *testing.T, f *storetest.Fixture, identifier string) (*store.Source, int64) {
 	t.Helper()
