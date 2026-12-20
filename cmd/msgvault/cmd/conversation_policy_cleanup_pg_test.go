@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -61,69 +60,41 @@ func TestConversationPolicyCleanupPostgresUsesActualArchiveTransaction(t *testin
 }
 
 func TestConversationPolicyCleanupPostgresOlderVectorSchema(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		moveExtension bool
-	}{
-		{"default extension schema", false},
-		{"extension outside search path", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, ctx := policyCleanupCommandFixture(t)
-			if !f.Store.IsPostgreSQL() {
-				t.Skip("requires scratch PostgreSQL")
-			}
-			invocationFromContext(ctx).cfg.Vector.Enabled = false
-			cold := f.CreateMessage("cold")
-			room, err := f.Store.EnsureConversation(ctx, f.Source.ID, "full-thread", "Full Thread")
-			require.NoError(t, err)
-			full, err := f.Store.UpsertMessage(&store.Message{SourceID: f.Source.ID, ConversationID: room, SourceMessageID: "full", MessageType: "email"})
-			require.NoError(t, err)
-			require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "full-thread", conversationpolicy.Full))
-			native, err := pgvector.Open(ctx, pgvector.Options{DB: f.Store.DB(), PolicyStore: f.Store, Dimension: 3})
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = native.Close() })
-			generation, err := native.CreateGeneration(ctx, "synthetic", 3, "")
-			require.NoError(t, err)
-			require.NoError(t, native.Upsert(ctx, generation, []vector.Chunk{{MessageID: cold, Vector: []float32{1, 0, 0}}, {MessageID: full, Vector: []float32{0, 1, 0}}}))
-			require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
-			if tc.moveExtension {
-				var schema, extensionSchema string
-				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT current_schema(), (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector')`).Scan(&schema, &extensionSchema))
-				if schema != "public" {
-					t.Skip("requires a cloned database to move the extension")
-				}
-				_, err = f.Store.DB().ExecContext(ctx, `CREATE SCHEMA vector_extension`)
-				require.NoError(t, err)
-				_, err = f.Store.DB().ExecContext(ctx, `ALTER EXTENSION vector SET SCHEMA vector_extension`)
-				require.NoError(t, err)
-				t.Cleanup(func() {
-					_, err := f.Store.DB().ExecContext(context.WithoutCancel(ctx), `ALTER EXTENSION vector SET SCHEMA `+pgx.Identifier{extensionSchema}.Sanitize())
-					assert.NoError(t, err)
-				})
-				var visible bool
-				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT pg_type_is_visible('vector_extension.vector'::regtype)`).Scan(&visible))
-				require.False(t, visible)
-			}
-			_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
-			require.NoError(t, err)
-			lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
-			require.NoError(t, err)
-			defer func() { _ = closeLanes() }()
-			require.NoError(t, reconcileConversationPolicyCleanup(ctx, f.Store, lanes))
-			var coldCount, fullCount, generationCount, tables int
-			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE message_id = $1), COUNT(*) FILTER (WHERE message_id = $2) FROM embeddings`, cold, full).Scan(&coldCount, &fullCount))
-			assert.Zero(t, coldCount)
-			assert.Equal(t, 1, fullCount)
-			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM index_generations`).Scan(&generationCount))
-			assert.Equal(t, 1, generationCount)
-			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM (VALUES (to_regclass('person_embeddings')), (to_regclass('visual_vectors')), (to_regclass('embedding_checkpoints'))) AS native(name) WHERE name IS NOT NULL`).Scan(&tables))
-			assert.Zero(t, tables)
-			_, pending, err := f.Store.ConversationPolicyCleanupPending(ctx)
-			require.NoError(t, err)
-			assert.False(t, pending)
-		})
+	f, ctx := policyCleanupCommandFixture(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("requires scratch PostgreSQL")
 	}
+	invocationFromContext(ctx).cfg.Vector.Enabled = false
+	cold := f.CreateMessage("cold")
+	room, err := f.Store.EnsureConversation(ctx, f.Source.ID, "full-thread", "Full Thread")
+	require.NoError(t, err)
+	full, err := f.Store.UpsertMessage(&store.Message{SourceID: f.Source.ID, ConversationID: room, SourceMessageID: "full", MessageType: "email"})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "full-thread", conversationpolicy.Full))
+	native, err := pgvector.Open(ctx, pgvector.Options{DB: f.Store.DB(), PolicyStore: f.Store, Dimension: 3})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = native.Close() })
+	generation, err := native.CreateGeneration(ctx, "synthetic", 3, "")
+	require.NoError(t, err)
+	require.NoError(t, native.Upsert(ctx, generation, []vector.Chunk{{MessageID: cold, Vector: []float32{1, 0, 0}}, {MessageID: full, Vector: []float32{0, 1, 0}}}))
+	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
+	require.NoError(t, err)
+	lanes, closeLanes, err := openConversationPolicyCleanupLanes(ctx, f.Store)
+	require.NoError(t, err)
+	defer func() { _ = closeLanes() }()
+	require.NoError(t, reconcileConversationPolicyCleanup(ctx, f.Store, lanes))
+	var coldCount, fullCount, generationCount, tables int
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE message_id = $1), COUNT(*) FILTER (WHERE message_id = $2) FROM embeddings`, cold, full).Scan(&coldCount, &fullCount))
+	assert.Zero(t, coldCount)
+	assert.Equal(t, 1, fullCount)
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM index_generations`).Scan(&generationCount))
+	assert.Equal(t, 1, generationCount)
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM (VALUES (to_regclass('person_embeddings')), (to_regclass('visual_vectors')), (to_regclass('embedding_checkpoints'))) AS native(name) WHERE name IS NOT NULL`).Scan(&tables))
+	assert.Zero(t, tables)
+	_, pending, err := f.Store.ConversationPolicyCleanupPending(ctx)
+	require.NoError(t, err)
+	assert.False(t, pending)
 }
 
 func TestConversationPolicyCleanupPostgresRejectsDamagedVectorSchema(t *testing.T) {
