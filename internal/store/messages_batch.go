@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -433,6 +435,12 @@ func (s *Store) persistMessagesBatchPG(
 	// Wave 3: pipeline bodies, changed-body embedding bumps, raw payloads,
 	// recipients, reactions, activity queue, and chat-members markers.
 	var recActivities []recActivity
+	removedRecipients, err := s.invalidateAddedRecipientEvidence(ctx, tx, batch, ids, func(id int64, recType string) []messageRecipientRow {
+		return existingRecs[recKey{msgID: id, recType: recType}]
+	})
+	if err != nil {
+		return nil, true, err
+	}
 	if err := tx.withPGXConn(func(conn *pgx.Conn) error {
 		var b pgx.Batch
 		var execCount int
@@ -442,10 +450,7 @@ func (s *Store) persistMessagesBatchPG(
 		var bodyTexts, bodyHTMLs []sql.NullString
 		var rawDatas [][]byte
 		var rawFormats []string
-		var recMsgIDs, recPartIDs []int64
-		var recTypes, recNames []string
-		var recEmails []sql.NullString
-		var recRelayed []bool
+		var recCols batchRecipientColumns
 
 		var compressed bytes.Buffer
 		var zw *zlib.Writer
@@ -506,14 +511,7 @@ func (s *Store) persistMessagesBatchPG(
 						})
 					}
 				}
-				for _, r := range desired {
-					recMsgIDs = append(recMsgIDs, id)
-					recPartIDs = append(recPartIDs, r.participantID)
-					recTypes = append(recTypes, rs.Type)
-					recNames = append(recNames, r.displayName)
-					recEmails = append(recEmails, sql.NullString{String: r.email, Valid: r.email != ""})
-					recRelayed = append(recRelayed, r.isRelayed)
-				}
+				recCols.add(id, rs.Type, desired)
 			}
 			if d.Reactions != nil {
 				if !prior.found {
@@ -566,13 +564,13 @@ func (s *Store) persistMessagesBatchPG(
 			)
 			execCount++
 		}
-		if len(recMsgIDs) > 0 {
+		if len(recCols.msgIDs) > 0 {
 			b.Queue(
 				`INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address, is_relayed)
 				 SELECT u.message_id, u.participant_id, u.recipient_type, u.display_name, u.email_address, u.is_relayed
 				 FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::text[], $5::text[], $6::boolean[])
 				 AS u(message_id, participant_id, recipient_type, display_name, email_address, is_relayed)`,
-				recMsgIDs, recPartIDs, recTypes, recNames, recEmails, recRelayed,
+				recCols.msgIDs, recCols.partIDs, recCols.types, recCols.names, recCols.emails, recCols.relayed,
 			)
 			execCount++
 		}
@@ -612,6 +610,10 @@ func (s *Store) persistMessagesBatchPG(
 		}
 		return nil
 	}); err != nil {
+		return nil, true, err
+	}
+
+	if err := s.invalidateRecipientEvidenceTx(ctx, tx, removedRecipients, nil); err != nil {
 		return nil, true, err
 	}
 
@@ -657,6 +659,63 @@ func (s *Store) persistMessagesBatchPG(
 		}
 	}
 	return ids, true, nil
+}
+
+// batchRecipientColumns holds the parallel UNNEST columns of one recipient insert.
+type batchRecipientColumns struct {
+	msgIDs, partIDs []int64
+	types, names    []string
+	emails          []sql.NullString
+	relayed         []bool
+}
+
+func (c *batchRecipientColumns) add(msgID int64, recType string, rows []messageRecipientRow) {
+	for _, r := range rows {
+		c.msgIDs = append(c.msgIDs, msgID)
+		c.partIDs = append(c.partIDs, r.participantID)
+		c.types = append(c.types, recType)
+		c.names = append(c.names, r.displayName)
+		c.emails = append(c.emails, sql.NullString{String: r.email, Valid: r.email != ""})
+		c.relayed = append(c.relayed, r.isRelayed)
+	}
+}
+
+// invalidateAddedRecipientEvidence runs the recipient-support check for rows
+// the batch adds. It must run before the batch writes, while the new support
+// is still absent. It returns the rows the batch removes, for the same check
+// after the batch's deletes land.
+func (s *Store) invalidateAddedRecipientEvidence(
+	ctx context.Context, tx *loggedTx, batch []*MessagePersistData, ids []int64,
+	existing func(msgID int64, recType string) []messageRecipientRow,
+) ([]messageRecipientRow, error) {
+	added := make(map[messageRecipientRow]struct{})
+	removed := make(map[messageRecipientRow]struct{})
+	for i, d := range batch {
+		for _, rs := range d.Recipients {
+			have, want := recipientRowSet(existing(ids[i], rs.Type)), recipientRowSet(normalizedMessageRecipients(rs))
+			for row := range want {
+				if _, ok := have[row]; !ok {
+					added[row] = struct{}{}
+				}
+			}
+			for row := range have {
+				if _, ok := want[row]; !ok {
+					removed[row] = struct{}{}
+				}
+			}
+		}
+	}
+	return slices.Collect(maps.Keys(removed)), s.invalidateRecipientEvidenceTx(ctx, tx, nil, slices.Collect(maps.Keys(added)))
+}
+
+// recipientRowSet keys rows by what a context shows, ignoring the relay flag.
+func recipientRowSet(rows []messageRecipientRow) map[messageRecipientRow]struct{} {
+	set := make(map[messageRecipientRow]struct{}, len(rows))
+	for _, r := range rows {
+		r.isRelayed = false
+		set[r] = struct{}{}
+	}
+	return set
 }
 
 func scanPGXRows(br pgx.BatchResults, scan func(pgx.Rows) error) error {
