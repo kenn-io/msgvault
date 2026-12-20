@@ -1385,6 +1385,9 @@ func TestInitSchema_MigratesOAuthAppColumn(t *testing.T) {
 
 	// Run InitSchema — this should migrate the table by adding oauth_app.
 	require.NoError(st.InitSchema(), "InitSchema on legacy DB")
+	var indexCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_scoped_stats'`).Scan(&indexCount))
+	assert.Equal(t, 1, indexCount)
 
 	// Verify GetSourcesByIdentifier works (reads oauth_app column).
 	sources, err := st.GetSourcesByIdentifier("legacy@example.com")
