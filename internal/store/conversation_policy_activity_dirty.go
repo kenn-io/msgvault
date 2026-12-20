@@ -566,6 +566,18 @@ func scheduleConversationPolicyMoveCleanupWith(
 			return fmt.Errorf("check moved message eligibility: %w", err)
 		}
 	}
+	// A queued message that moves again wakes the cleanup consumer, which may
+	// have read its room before the move.
+	var queuedMessage bool
+	if movedConversation {
+		if err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversation_policy_people_refresh_messages WHERE message_id=?)`, id).Scan(&queuedMessage); err != nil {
+			return fmt.Errorf("check queued moved message: %w", err)
+		}
+	}
+	if queuedMessage && !leftFull && !enteredFull && invalidated == 0 {
+		_, err := q.Exec(advanceConversationPolicyCleanupSQL)
+		return err
+	}
 	if !leftFull && !enteredFull && invalidated == 0 {
 		return nil
 	}

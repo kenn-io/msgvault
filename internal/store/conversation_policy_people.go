@@ -124,9 +124,9 @@ func (s *Store) RefreshConversationPolicyPeopleContext(ctx context.Context) erro
 }
 
 // refreshConversationPolicyMovedMessagePeople rebuilds the people a moved
-// message supports in the room it is in now, which may differ from the room it
-// moved to if it moved again before this ran. A message moved again after
-// being read stays queued at its newer revision.
+// message supports in the room it is in when the pass reads the queue, which
+// may differ from the room it first moved to. A message that moves again
+// during the pass, or crosses the Full boundary again, stays queued.
 func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context) error {
 	type queued struct{ message, room, revision int64 }
 	var pending []queued
@@ -168,8 +168,12 @@ func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context)
 				return err
 			}
 		}
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh_messages WHERE message_id = ? AND policy_revision = ?`,
-			item.message, item.revision); err != nil {
+		// Leave a message that moved again meanwhile: this pass rebuilt its
+		// people against the room it left, and the move woke the next pass.
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM conversation_policy_people_refresh_messages
+			WHERE message_id = ? AND policy_revision = ?
+			AND EXISTS (SELECT 1 FROM messages WHERE id = ? AND conversation_id = ?)`,
+			item.message, item.revision, item.message, item.room); err != nil {
 			return fmt.Errorf("finish moved message people refresh: %w", err)
 		}
 	}

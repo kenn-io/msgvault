@@ -1232,5 +1232,33 @@ func (s *Store) backfillPersonFactEvidenceCitedMessage(ctx context.Context) erro
 		ON person_fact_evidence(cited_message_id)`); err != nil {
 		return fmt.Errorf("index person fact evidence by cited message: %w", err)
 	}
-	return nil
+	return s.queueMessagesMovedBeforeUpgrade(ctx)
+}
+
+// queueMessagesMovedBeforeUpgrade queues the people of evidence whose cited
+// message now sits outside a Full room. Moves before this release left no
+// refresh behind, so a fact can still rest on such a message. It advances the
+// policy revision once, so the refresh is not skipped as a replay of an
+// earlier resolution of the same room.
+func (s *Store) queueMessagesMovedBeforeUpgrade(ctx context.Context) error {
+	staleFrom := `FROM person_fact_evidence e JOIN messages m ON m.id = e.cited_message_id
+		WHERE NOT ` + FullMessageWhere("m")
+	return s.withConversationPolicyWrite(ctx, func(tx *loggedTx) error {
+		var stale bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 `+staleFrom+`)`).Scan(&stale); err != nil || !stale {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES (?,'1')
+			ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
+			return fmt.Errorf("advance policy revision for moved messages: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_policy_people_refresh_messages(message_id, policy_revision)
+			SELECT DISTINCT e.cited_message_id, (SELECT CAST(value AS BIGINT) FROM archive_metadata WHERE key=?)
+			`+staleFrom+`
+			ON CONFLICT(message_id) DO UPDATE SET policy_revision=excluded.policy_revision`, conversationPolicyRevisionKey); err != nil {
+			return fmt.Errorf("queue moved message people refresh: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, advanceConversationPolicyCleanupSQL)
+		return err
+	})
 }
