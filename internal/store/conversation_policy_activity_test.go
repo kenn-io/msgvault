@@ -610,6 +610,37 @@ func TestConversationPolicyUnrelatedIdentifierDoesNotTriggerRefresh(t *testing.T
 	}
 }
 
+func TestConversationPolicyRechecksSlackOwnerAfterUpgrade(t *testing.T) {
+	f := newActivityFixture(t)
+	settings := conversationpolicy.RecommendedSettings()
+	require.NoError(t, f.s.SetParticipantIdentifierContext(t.Context(), f.self, "slack", "team:self"))
+	_, err := f.s.RemoveAccountIdentity(f.source, "self@example.test")
+	require.NoError(t, err)
+	id := f.message(t, "mention", activityNow.Add(-time.Hour), false)
+	require.NoError(t, f.s.ReplaceMessageRecipientsContext(t.Context(), id, "mention", []int64{f.self}, nil))
+	_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	require.NoError(t, err)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+	require.NoError(t, err)
+	require.Equal(t, conversationpolicy.Full, f.tier(t))
+	// Simulate reassignment by an older version, which did not bump identity_revision.
+	_, err = f.s.DB().ExecContext(t.Context(), f.s.Rebind(`UPDATE participant_identifiers SET participant_id=? WHERE identifier_type='slack' AND identifier_value='team:self'`), f.other)
+	require.NoError(t, err)
+	_, err = f.s.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key='conversation_policy_slack_owner_backfilled'`)
+	require.NoError(t, err)
+	due, err := f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	require.NoError(t, err)
+	require.True(t, due)
+	_, err = f.s.ExpireConversationPolicy(t.Context(), activityNow)
+	require.NoError(t, err)
+	_, err = f.s.ConfigureConversationPolicy(t.Context(), settings, activityNow)
+	require.NoError(t, err)
+	assert.Equal(t, conversationpolicy.Cold, f.tier(t))
+	due, err = f.s.ConversationPolicyRefreshDue(t.Context(), settings, activityNow)
+	require.NoError(t, err)
+	assert.False(t, due)
+}
+
 func TestConversationPolicyActivityBootstrapUsesEachSourceSelf(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

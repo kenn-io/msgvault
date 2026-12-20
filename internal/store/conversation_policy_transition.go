@@ -320,7 +320,7 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 	// Read all archive_metadata gates together with source/policy presence so
 	// archives with no managed chat rooms avoid scanning conversations.
 	var stored, attribution, recorded, expiryRaw string
-	var fingerprinted, hasDirty, backfilled, hasSupportedSources, hasPolicyRows bool
+	var fingerprinted, hasDirty, backfilled, slackBackfilled, hasSlackSources, hasSupportedSources, hasPolicyRows bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicySettingsKey+`' THEN value END),''),
 		COALESCE(MAX(CASE WHEN key='identity_revision' THEN value END),'0') || ':' || COALESCE(MAX(CASE WHEN key='account_identity_revision' THEN value END),'0'),
@@ -329,13 +329,18 @@ func (s *Store) conversationPolicyRefreshDueTx(ctx context.Context, tx *loggedTx
 		COALESCE(MAX(CASE WHEN key='`+conversationPolicyActivityExpiryKey+`' THEN value END),''),
 		COUNT(CASE WHEN key LIKE 'conversation_policy_activity_dirty:%' AND NOT `+dirtyIsTierSQL+` THEN 1 END) > 0,
 		COUNT(CASE WHEN key='`+conversationPolicyFutureActivityBackfillKey+`' THEN 1 END) > 0,
+		COUNT(CASE WHEN key='conversation_policy_slack_owner_backfilled' THEN 1 END) > 0,
+		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('slack','slackdump')),
 		EXISTS(SELECT 1 FROM sources WHERE source_type IN ('beeper','slack','slackdump','discord','teams')),
 		EXISTS(SELECT 1 FROM conversation_policy)
-		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &hasSupportedSources, &hasPolicyRows)
+		FROM archive_metadata`).Scan(&stored, &attribution, &recorded, &fingerprinted, &expiryRaw, &hasDirty, &backfilled, &slackBackfilled, &hasSlackSources, &hasSupportedSources, &hasPolicyRows)
 	if err != nil {
 		return true, err
 	}
 	if stored != raw || attribution != recorded || !fingerprinted || expiryRaw == "" || hasDirty {
+		return true, nil
+	}
+	if hasSlackSources && !slackBackfilled {
 		return true, nil
 	}
 	// Expiry records rooms whose activity predates future-activity keys once.
@@ -566,6 +571,41 @@ func (s *Store) ExpireConversationPolicy(ctx context.Context, now time.Time) (Co
 	return s.refreshConversationPolicyRooms(ctx, nil, now, nil)
 }
 
+// Recheck owner mappings that older versions could reassign without advancing
+// the identity revision. Keep the recorded revision current when nothing moved.
+func (s *Store) backfillSlackOwnerRevisionTx(ctx context.Context, tx *loggedTx) error {
+	result, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value)
+		SELECT 'conversation_policy_slack_owner_backfilled','1'
+		WHERE EXISTS (SELECT 1 FROM sources WHERE source_type IN ('slack','slackdump'))
+		ON CONFLICT(key) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil || inserted == 0 {
+		return err
+	}
+	attribution, recorded, previousFingerprint, err := s.readPolicyAttributionMetaWith(ctx, tx)
+	if err != nil {
+		return err
+	}
+	fingerprint, err := s.conversationPolicySelfFingerprintWith(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if _, err = s.bumpIdentityRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	if attribution == recorded && previousFingerprint != "" && fingerprint == previousFingerprint {
+		attribution, _, _, err = s.readPolicyAttributionMetaWith(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return s.setConversationPolicyMetadataTx(ctx, tx, "conversation_policy_attribution_revision", attribution)
+	}
+	return nil
+}
+
 // refreshConversationPolicy refreshes ids, or the whole archive when ids is
 // nil, following each room's pending hints.
 func (s *Store) refreshConversationPolicy(ctx context.Context, ids []int64, now time.Time) (ConversationPolicyRefresh, error) {
@@ -601,6 +641,9 @@ func (s *Store) refreshConversationPolicyRooms(ctx context.Context, ids []int64,
 				if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyFutureActivityBackfillKey, "1"); err != nil {
 					return err
 				}
+			}
+			if err = s.backfillSlackOwnerRevisionTx(ctx, tx); err != nil {
+				return err
 			}
 			return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 		})
@@ -723,6 +766,9 @@ func (s *Store) refreshConversationPolicyPass(ctx context.Context, ids []int64, 
 			if err = s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyFutureActivityBackfillKey, "1"); err != nil {
 				return err
 			}
+		}
+		if err = s.backfillSlackOwnerRevisionTx(ctx, tx); err != nil {
+			return err
 		}
 		return s.setConversationPolicyMetadataTx(ctx, tx, conversationPolicyActivityExpiryKey, now.UTC().Format(time.RFC3339Nano))
 	})
