@@ -6,8 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"testing"
 
@@ -515,12 +515,22 @@ func TestImportAttachmentFilenameFromTransferName(t *testing.T) {
 }
 
 func TestImportCapturesFromDefaultMessagesRoot(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows resolves the home directory from USERPROFILE")
-	}
 	require := require.New(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	// Give TestMain a synthetic caller so a missing fence fails before any I/O.
+	caller := os.Getenv("MSGVAULT_TEST_ISOLATION_CHILD")
+	if caller == "" {
+		caller = t.TempDir()
+		executable, err := os.Executable()
+		require.NoError(err)
+		child := exec.CommandContext(t.Context(), executable, "-test.run=^TestImportCapturesFromDefaultMessagesRoot$")
+		child.Env = append(os.Environ(), "MSGVAULT_TEST_ISOLATION_CHILD="+caller, "HOME="+caller, "USERPROFILE="+caller)
+		output, err := child.CombinedOutput()
+		require.NoError(err, "%s", output)
+		return
+	}
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	require.NotEqual(caller, home)
 	attachments := filepath.Join(home, "Library", "Messages", "Attachments")
 	require.NoError(os.MkdirAll(attachments, 0700))
 	require.NoError(os.WriteFile(filepath.Join(attachments, "voice.caf"), []byte("caffSYNTHETIC"), 0600))
