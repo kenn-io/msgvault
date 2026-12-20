@@ -169,6 +169,10 @@ func ImportSlackdump(
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
 		}
+		wasFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
+		if err != nil {
+			return summary, err
+		}
 		var replyLinks [][2]string
 		before := summary.MessagesProcessed
 		cc := &convScope{
@@ -258,6 +262,15 @@ func ImportSlackdump(
 		}
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
+		}
+		isFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if !wasFull && isFull {
+			if _, _, err = ensureSlackdumpMembership(ctx, scopedStore, importer.res, conversationID, conversation, me.ID, opts.MediaPolicy); err != nil {
+				return summary, err
+			}
 		}
 		summary.ConversationsProcessed++
 		if opts.Progress != nil {

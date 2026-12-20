@@ -233,6 +233,9 @@ func TestSlackdumpColdPolicySameSyncActivityPromotion(t *testing.T) {
 			requirements.NoError(err)
 			assertions.Equal(len(messages), sum.MessagesProcessed)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "ROOM"))
+			var rosterEmail int
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='other@example.test'`).Scan(&rosterEmail))
+			assertions.Equal(1, rosterEmail)
 		})
 	}
 }
