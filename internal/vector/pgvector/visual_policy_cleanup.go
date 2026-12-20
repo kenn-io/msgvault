@@ -56,13 +56,7 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 	var selected, tokens []store.VisualPolicyToken
 	switch phase {
 	case 0:
-		var page store.VisualPolicyCleanupPage
-		var err error
-		if hasVisual {
-			page, err = b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
-		} else {
-			page, err = b.backend.policyStore.RevokeMissingVisualTokens(ctx, tx, cursor.publication)
-		}
+		page, err := b.backend.policyStore.RevokeIneligibleVisualTokens(ctx, tx, cursor.publication)
 		if err != nil {
 			return 0, cursor, false, err
 		}
@@ -112,9 +106,6 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 	}
 	var count int64
 	for _, token := range tokens {
-		if !hasVisual {
-			continue
-		}
 		result, err := tx.ExecContext(ctx, b.backend.policyStore.Rebind(`DELETE FROM visual_vectors WHERE vector_token=?`), token.Token)
 		if err != nil {
 			return 0, cursor, false, err
