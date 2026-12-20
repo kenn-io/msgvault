@@ -137,7 +137,271 @@ func TestCurrentDeletedMessageIsSkipped(t *testing.T) {
 	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id, remote_deleted = 0 WHERE _id = 300`)
 	summary := runImport(t, st, dir, t.TempDir())
 	assert.Equal(t, int64(6), summary.MessagesAdded)
-	assert.Equal(t, 0, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE snippet = 'Carol here'`))
+	assert.Equal(t, int64(4), summary.MessagesSkipped)
+	assert.Equal(t, 6, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Zero(t, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE snippet = 'Carol here' OR source_message_id = ?`,
+		"signal:aci:"+signalfixture.CarolACI+":peer:"+ms(signalfixture.TCarol)))
+}
+
+func assertSignalMessageState(t *testing.T, st *store.Store, id int64, deleted bool, text string) {
+	t.Helper()
+	var marked bool
+	var snippet string
+	var size int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT deleted_from_source_at IS NOT NULL, COALESCE(snippet, ''), size_estimate
+		FROM messages WHERE id = ?`), id).Scan(&marked, &snippet, &size))
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, deleted, marked)
+	assert.Equal(t, text, body)
+	assert.Equal(t, text, snippet)
+	assert.Equal(t, len(text), size)
+}
+
+func TestReimportRemoteDeletedMessage(t *testing.T) {
+	// Only the body keeps long text; the raw record holds Signal's short preview.
+	const longText = "Hi @Alice Example, look archivedsuffix\n\nBeach"
+	for _, tc := range []struct {
+		name    string
+		layout  signalfixture.Layout
+		mark    string
+		aciOnly bool
+	}{
+		{"current", signalfixture.Current, "deleted_by = from_recipient_id", false},
+		{"v215", signalfixture.V215, "remote_deleted = 1", false},
+		{"former member with ACI only", signalfixture.Current, "deleted_by = from_recipient_id", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+			signalfixture.Write(t, dir, tc.layout, 0)
+			changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`,
+				`UPDATE recipient SET aci = NULL, e164 = '+15555550102' WHERE _id = 3`,
+				`INSERT INTO attachment (_id, message_id, content_type) VALUES (503, 200, 'text/x-signal-plain')`)
+			longTextFile := filepath.Join(dir, "Attachment_503_-1.bin")
+			require.NoError(os.WriteFile(longTextFile, []byte("Hi \uFFFC, look archivedsuffix"), 0o600))
+			require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+			var id int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+			_, raw, err := st.GetMessageBodyAndRawContext(t.Context(), id)
+			require.NoError(err)
+			require.NotEmpty(raw)
+			require.NotContains(string(raw), "archivedsuffix")
+			assertSignalMessageState(t, st, id, false, longText)
+
+			// Only the unsend links the former member's phone number to their ACI.
+			unsent := t.TempDir()
+			signalfixture.Write(t, unsent, tc.layout, 0)
+			changeFixture(t, unsent, `DELETE FROM thread WHERE _id <> 11`,
+				`DELETE FROM group_membership WHERE recipient_id = 3`,
+				`UPDATE recipient SET e164 = '+15555550102' WHERE _id = 3`,
+				`UPDATE message SET body = NULL, `+tc.mark+` WHERE _id = 200`,
+				`DELETE FROM reaction`, `DELETE FROM attachment`)
+			for range 2 {
+				summary := runImport(t, st, unsent, storage)
+				assert.Zero(summary.Errors)
+				assert.Zero(summary.MessagesAdded)
+				assert.Equal(int64(1), summary.MessagesUpdated)
+				assertSignalMessageState(t, st, id, true, longText)
+			}
+			_, retained, err := st.GetMessageBodyAndRawContext(t.Context(), id)
+			require.NoError(err)
+			assert.Equal(raw, retained)
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM reactions WHERE message_id = ?`, id))
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM attachments WHERE message_id = ?`, id))
+
+			if tc.aciOnly {
+				changeFixture(t, dir, `DELETE FROM group_membership WHERE recipient_id = 3`,
+					`UPDATE recipient SET aci = '`+signalfixture.BobACI+`', e164 = NULL WHERE _id = 3`)
+			}
+			// Restoring without the long-text file must not fall back to the preview.
+			require.NoError(os.Remove(longTextFile))
+			summary := runImport(t, st, dir, storage)
+			assert.Zero(summary.Errors)
+			assert.Zero(summary.MessagesAdded)
+			assert.Equal(int64(1), summary.MessagesUpdated)
+			assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+			assertSignalMessageState(t, st, id, false, longText)
+		})
+	}
+}
+
+func TestRemoteDeletionMissingDeletedBy(t *testing.T) {
+	require := require.New(t)
+	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+	path := signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 12`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 300`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, "Carol here")
+
+	// V331 still has remote_deleted = 0, but only deleted_by records unsends since V302.
+	changeFixture(t, dir, `ALTER TABLE message DROP COLUMN deleted_by`)
+	opts := DefaultOptions()
+	opts.Phone, opts.AttachmentFilesDir, opts.AttachmentsDir = signalfixture.OwnPhone, dir, storage
+	_, err := NewImporter(st, nil).Import(t.Context(), path, opts)
+	require.ErrorIs(err, ErrUnsupportedDatabase)
+	assertSignalMessageState(t, st, id, true, "Carol here")
+}
+
+// archivedGroupText is the body the fixture's group message is archived with.
+const archivedGroupText = "Hi @Alice Example, look\n\nBeach"
+
+func archivePhoneGroupMessage(t *testing.T, st *store.Store, dir, storage string) (int64, string) {
+	t.Helper()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`,
+		`UPDATE recipient SET aci = NULL, e164 = '+15555550102' WHERE _id = 3`)
+	require.Equal(t, int64(1), runImport(t, st, dir, storage).MessagesAdded)
+	key := "signal:group:" + signalfixture.GroupB64 + ":tel:+15555550102:" + ms(signalfixture.TGroup)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), key).Scan(&id))
+	return id, key
+}
+
+func TestRemoteDeletionAliasBindFailure(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewSQLiteTestStore(t), t.TempDir(), t.TempDir()
+	id, _ := archivePhoneGroupMessage(t, st, dir, storage)
+
+	// Only the unsend identifies the former member. A later message shares its batch.
+	changeFixture(t, dir, `DELETE FROM group_membership WHERE recipient_id = 3`,
+		`UPDATE recipient SET aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`,
+		`UPDATE message SET type = `+ms(signalfixture.TypeOutgoing)+`, body = 'Later message' WHERE _id = 201`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_bind BEFORE INSERT ON participant_identifiers
+		WHEN NEW.identifier_value = '`+signalfixture.BobACI+`' BEGIN SELECT RAISE(ABORT, 'alias bind failure'); END`)
+	require.NoError(err)
+	summary := runImport(t, st, dir, storage)
+	assert.Equal(int64(1), summary.Errors)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE snippet = 'Later message'`))
+}
+
+func TestRemoteDeletionPNIOnlyGroupAuthor(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`,
+		`UPDATE recipient SET pni = 'PNI:`+signalfixture.DanaPNI+`' WHERE _id = 3`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+
+	// The archived PNI belongs to this sender and maps to exactly one ACI.
+	pid, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	require.NotZero(pid)
+	key := "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE sender_id = ? AND source_message_id = ?`), pid, key).Scan(&id))
+
+	changeFixture(t, dir, `UPDATE recipient SET aci = NULL WHERE _id = 3`,
+		`UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`,
+		`DELETE FROM mention`, `DELETE FROM attachment`)
+	assert.Equal(int64(1), runImport(t, st, dir, storage).MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+
+	changeFixture(t, dir, `UPDATE message SET deleted_by = NULL, body = 'Restored' WHERE _id = 200`)
+	assert.Zero(runImport(t, st, dir, storage).MessagesAdded)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE id = ? AND source_message_id = ? AND sender_id = ?`, id, key, pid))
+	assertSignalMessageState(t, st, id, false, "Restored")
+
+	// With two ACIs on the participant, a PNI no longer identifies the author.
+	require.NoError(st.SetParticipantIdentifierContext(t.Context(), pid, ACIIdentifierType, "0f0f0f0f-0000-4000-8000-000000000008"))
+	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`)
+	assert.Zero(runImport(t, st, dir, storage).MessagesUpdated)
+	assertSignalMessageState(t, st, id, false, "Restored")
+}
+
+func TestRemoteDeletionPhoneImportPNIOnlyRestore(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+	id, phoneKey := archivePhoneGroupMessage(t, st, dir, storage)
+
+	// Unsend links the phone-based participant to a single ACI and PNI while
+	// keeping the phone-based message key.
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = '`+signalfixture.BobACI+`', pni = 'PNI:`+signalfixture.DanaPNI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`,
+		`DELETE FROM mention`, `DELETE FROM attachment`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+	require.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE id = ? AND source_message_id = ?`, id, phoneKey))
+
+	// A PNI-only backup restoring the message must match the retained phone-based
+	// message ID through the uniquely matched ACI rather than inserting a duplicate.
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = NULL, e164 = NULL, pni = 'PNI:`+signalfixture.DanaPNI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = NULL, body = 'Restored via PNI' WHERE _id = 200`)
+	summary := runImport(t, st, dir, storage)
+	assert.Zero(summary.MessagesAdded)
+	assert.Equal(int64(1), summary.MessagesUpdated)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assertSignalMessageState(t, st, id, false, "Restored via PNI")
+}
+
+func TestRemoteDeletionPreferredMatchLinksPNIForFormerMember(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewTestStore(t), t.TempDir(), t.TempDir()
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `DELETE FROM thread WHERE _id <> 11`,
+		`UPDATE recipient SET pni = NULL, e164 = NULL WHERE _id = 3`)
+	require.Equal(int64(1), runImport(t, st, dir, storage).MessagesAdded)
+
+	key := "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), key).Scan(&id))
+
+	// Former group member appears only on the deleted message, whose key already
+	// matches preferredID (the ACI key). Deletion must still bind their PNI.
+	changeFixture(t, dir,
+		`DELETE FROM group_membership WHERE recipient_id = 3`,
+		`UPDATE recipient SET pni = 'PNI:`+signalfixture.DanaPNI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`,
+		`DELETE FROM mention`, `DELETE FROM attachment`)
+	assert.Equal(int64(1), runImport(t, st, dir, storage).MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+
+	pniPID, _, err := st.ParticipantByIdentifierContext(t.Context(), PNIIdentifierType, signalfixture.DanaPNI)
+	require.NoError(err)
+	require.NotZero(pniPID)
+
+	// Restoring from a PNI-only backup must update the original message.
+	changeFixture(t, dir,
+		`UPDATE recipient SET aci = NULL, e164 = NULL, pni = 'PNI:`+signalfixture.DanaPNI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = NULL, body = 'Restored former member' WHERE _id = 200`)
+	summary := runImport(t, st, dir, storage)
+	assert.Zero(summary.MessagesAdded)
+	assert.Equal(int64(1), summary.MessagesUpdated)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages`))
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE id = ? AND source_message_id = ?`, id, key))
+	assertSignalMessageState(t, st, id, false, "Restored former member")
+}
+
+func TestRemoteDeletionRestoreRollback(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir, storage := testutil.NewSQLiteTestStore(t), t.TempDir(), t.TempDir()
+	id, phoneKey := archivePhoneGroupMessage(t, st, dir, storage)
+
+	changeFixture(t, dir, `UPDATE message SET deleted_by = from_recipient_id, body = NULL WHERE _id = 200`)
+	require.Zero(runImport(t, st, dir, storage).Errors)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+
+	// A failed restore with a newly learned ACI must keep the archived text and phone key.
+	changeFixture(t, dir, `UPDATE recipient SET aci = '`+signalfixture.BobACI+`' WHERE _id = 3`,
+		`UPDATE message SET deleted_by = NULL, body = 'Restored' WHERE _id = 200`)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_restore BEFORE UPDATE OF deleted_from_source_at ON messages
+		WHEN NEW.deleted_from_source_at IS NULL BEGIN SELECT RAISE(ABORT, 'restore failure'); END`)
+	require.NoError(err)
+	summary := runImport(t, st, dir, storage)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Zero(summary.MessagesUpdated)
+	assertSignalMessageState(t, st, id, true, archivedGroupText)
+	assert.Equal(1, countRows(t, st, `SELECT COUNT(*) FROM messages WHERE id = ? AND source_message_id = ?`, id, phoneKey))
 }
 
 func TestRerunPreservesGroupRecipients(t *testing.T) {
