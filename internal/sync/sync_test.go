@@ -6518,6 +6518,9 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 				assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --recover-expired-history --source-id %d", source.ID))
 				assert.Contains(t, err.Error(), source.Identifier)
 				assert.NotContains(t, err.Error(), "retry sync")
+				if pinned {
+					assert.Contains(t, err.Error(), "history recovery for "+source.Identifier+" is stopped")
+				}
 				assert.False(t, called)
 				assert.Zero(t, env.Mock.ListMessagesCalls)
 				assert.Zero(t, env.Mock.SnapshotListCalls)

@@ -38,11 +38,11 @@ type HistoryRecoveryStoppedError struct {
 }
 
 func (e *HistoryRecoveryStoppedError) Remediation() string {
-	return fmt.Sprintf("gmail history expired and automatic recovery is off for this account; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.SourceID)
+	return fmt.Sprintf("gmail history recovery is stopped for this account; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.SourceID)
 }
 
 func (e *HistoryRecoveryStoppedError) Error() string {
-	return fmt.Sprintf("gmail history for %s expired and automatic recovery is off for this account; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.Identifier, e.SourceID)
+	return fmt.Sprintf("gmail history recovery for %s is stopped; run msgvault sync --recover-expired-history --source-id %d to rebuild it", e.Identifier, e.SourceID)
 }
 
 const (
