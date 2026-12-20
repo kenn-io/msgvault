@@ -131,6 +131,7 @@ type Importer struct {
 	// ownerID is the source owner's Slack user ID, which may differ from
 	// opts.UserID after a credential replacement.
 	ownerID string
+	rosters map[int64][]string
 }
 
 // NewImporter creates an Importer backed by the given store and Slack client.
@@ -146,6 +147,7 @@ func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 		teamID = imp.res.teamID
 	}
 	scoped.res = newParticipantResolver(scoped.store, teamID)
+	scoped.rosters = make(map[int64][]string)
 	return &scoped
 }
 
@@ -521,6 +523,9 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	defer func() {
 		_, refreshErr := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now())
 		retErr = errors.Join(retErr, refreshErr)
+		if refreshErr == nil {
+			retErr = errors.Join(retErr, imp.replayRoster(ctx, convID))
+		}
 	}()
 	toRecipients, participantCount, err := imp.ensureMembership(ctx, syncID, convID, c, opts, sum)
 	if err != nil {
@@ -671,6 +676,15 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, imp.now()); err != nil {
 		return nil, 0, err
 	}
+	if imp.rosters != nil {
+		full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !full {
+			imp.rosters[convID] = userIDs
+		}
+	}
 	var members []store.ConversationParticipantRef
 	directRecipients := make([]messageRecipient, 0)
 	for _, userID := range userIDs {
@@ -696,6 +710,24 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 		return nil, 0, err
 	}
 	return directRecipients, memberCount, nil
+}
+
+func (imp *Importer) replayRoster(ctx context.Context, convID int64) error {
+	roster, ok := imp.rosters[convID]
+	if !ok {
+		return nil
+	}
+	full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+	if err != nil || !full {
+		return err
+	}
+	for _, id := range roster {
+		if _, err := imp.res.resolveID(ctx, id, convID); err != nil {
+			return err
+		}
+	}
+	delete(imp.rosters, convID)
+	return nil
 }
 
 // walkWindow walks one pinned window of the conversation's top-level

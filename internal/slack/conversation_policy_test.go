@@ -106,6 +106,7 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			f.convs = f.convs[:1]
 			c := f.convs[0]
 			c.Members = nil
+			f.users = append(f.users, map[string]any{"id": "U00", "profile": map[string]any{"email": "roster@example.test"}})
 			for i := range 21 {
 				c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
 			}
@@ -133,6 +134,9 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			}
 			assertions.Equal(wantMessages, sum.MessagesProcessed)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
+			var rich int
+			requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='roster@example.test'`).Scan(&rich))
+			assertions.Equal(1, rich)
 		})
 	}
 }
@@ -248,6 +252,7 @@ func TestImporterColdPolicyReplySweepActivityPromotion(t *testing.T) {
 	f.convs = f.convs[:1]
 	c := f.convs[0]
 	c.Members = nil
+	f.users = append(f.users, map[string]any{"id": "U00", "profile": map[string]any{"email": "roster@example.test"}})
 	for i := range 21 {
 		c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
 	}
@@ -268,6 +273,9 @@ func TestImporterColdPolicyReplySweepActivityPromotion(t *testing.T) {
 	requirements.True(inserted)
 	assertions.Equal(2, sum.MessagesAdded)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
+	var rich int
+	requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='roster@example.test'`).Scan(&rich))
+	assertions.Equal(1, rich)
 }
 
 func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {

@@ -146,6 +146,9 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			}
 			assertions.EqualValues(wantMessages, sum.MessagesProcessed)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "cold-chat"))
+			var rich int
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='user-20@example.test'`).Scan(&rich))
+			assertions.Equal(1, rich)
 		})
 	}
 }
@@ -224,6 +227,11 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 				want = conversationpolicy.Full
 			}
 			assertions.Equal(want, coldPolicyTier(t, st, "team/standard"))
+			if signal != "quiet" {
+				var rich int
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='user-20@example.test'`).Scan(&rich))
+				assertions.Equal(1, rich)
+			}
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "team/private"))
 		})
 	}
