@@ -60,7 +60,7 @@ func TestConversationPolicyCleanupPostgresUsesActualArchiveTransaction(t *testin
 	assert.False(t, pending)
 }
 
-func TestConversationPolicyCleanupPostgresUpgradesOlderVectorSchema(t *testing.T) {
+func TestConversationPolicyCleanupPostgresOlderVectorSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		moveExtension bool
@@ -118,7 +118,7 @@ func TestConversationPolicyCleanupPostgresUpgradesOlderVectorSchema(t *testing.T
 			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM index_generations`).Scan(&generationCount))
 			assert.Equal(t, 1, generationCount)
 			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM (VALUES (to_regclass('person_embeddings')), (to_regclass('visual_vectors')), (to_regclass('embedding_checkpoints'))) AS native(name) WHERE name IS NOT NULL`).Scan(&tables))
-			assert.Equal(t, 3, tables)
+			assert.Zero(t, tables)
 			_, pending, err := f.Store.ConversationPolicyCleanupPending(ctx)
 			require.NoError(t, err)
 			assert.False(t, pending)
@@ -153,7 +153,7 @@ func TestConversationPolicyCleanupPostgresWithConcurrentVectorRead(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, native.Upsert(ctx, gen, []vector.Chunk{{MessageID: message, Vector: []float32{1, 0, 0}}}))
 	require.NoError(t, f.Store.SetConversationPolicyOverride(ctx, f.Source.ID, "default-thread", conversationpolicy.Cold))
-	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, embedding_checkpoints`)
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE person_embeddings, visual_vectors, embedding_checkpoints`)
 	require.NoError(t, err)
 	f.Store.DB().SetMaxOpenConns(1)
 	connection, err := url.Parse(os.Getenv("MSGVAULT_TEST_DB"))

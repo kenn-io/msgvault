@@ -73,16 +73,7 @@ func openConversationPolicyCleanupLanes(ctx context.Context, st *store.Store) (c
 		if !present {
 			return conversationPolicyCleanupLanes{nativeMissing: true}, closeNothing, nil
 		}
-		// Visual storage marks the newest schema cleanup uses. Move this marker if cleanup needs newer objects.
-		// Older storage receives the idempotent migration, without generation or embedding backfill.
-		var hasVisual bool
-		var extensionSchema string
-		err = st.DB().QueryRowContext(ctx, `SELECT to_regclass('visual_vectors') IS NOT NULL,
-			COALESCE((SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'), '')`).Scan(&hasVisual, &extensionSchema)
-		if err != nil {
-			return conversationPolicyCleanupLanes{}, nil, err
-		}
-		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipExtension: true, ExtensionSchema: extensionSchema, SkipMigrate: hasVisual, ReadOnly: true})
+		backend, err := pgvector.Open(ctx, pgvector.Options{DB: st.DB(), PolicyStore: st, SkipMigrate: true, ReadOnly: true})
 		if err != nil {
 			return conversationPolicyCleanupLanes{}, nil, err
 		}
