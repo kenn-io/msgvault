@@ -127,6 +127,7 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 // not inherit the current address of a renamed or merged participant.
 const senderRecipientAddress = `LOWER(TRIM(mr.email_address))`
 const senderRecipientAddressPresent = `mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''`
+const senderRequestedEnvelope = senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 
 func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, excluded int64) (string, []any) {
 	values := strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",")
@@ -137,7 +138,6 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 	scope, sourceArgs := senderSourceScope(sources, excluded)
 	// Materialize at most one match per requested address. Each probe can
 	// stop at the first qualifying envelope, even for a frequent recipient.
-	envelope := senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 	query := `WITH requested(address) AS (VALUES ` + values + `),
 		real_matches(address) AS MATERIALIZED (
 			SELECT requested.address FROM requested
@@ -145,7 +145,7 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 				SELECT 1 FROM message_recipients mr
 				JOIN messages m ON m.id=mr.message_id
 				JOIN sources src ON src.id=m.source_id
-				WHERE ` + envelope + `
+				WHERE ` + senderRequestedEnvelope + `
 				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 				AND NOT ` + s.activityUnsentSQL() + scope + `
 			)
@@ -179,7 +179,7 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 				WHERE EXISTS (
 					SELECT 1 FROM message_recipients mr
 					JOIN messages m ON m.id=mr.message_id
-					WHERE ` + envelope + scope + `
+					WHERE ` + senderRequestedEnvelope + scope + `
 				)
 			),
 			participant_uses(address) AS MATERIALIZED (
@@ -321,8 +321,7 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 	chat := senderOneToOneChat
 	query := `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
-		JOIN message_recipients mr ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
+		JOIN message_recipients mr ON ` + senderRequestedEnvelope + `
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id
