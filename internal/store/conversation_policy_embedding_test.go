@@ -45,6 +45,37 @@ func TestConversationPolicyEmbeddingScanCoverageAndHydration(t *testing.T) {
 	assertions.Equal([]int64{id}, ids)
 }
 
+func TestRecipientEnvelopeInvalidatesSharedParticipantContext(t *testing.T) {
+	s := testutil.NewTestStore(t)
+	require.NoError(t, s.EnableEmbeddingChangeJournal(t.Context()))
+	source, err := s.GetOrCreateSource("beeper", "recipient-context")
+	require.NoError(t, err)
+	changed, err := s.EnsureConversation(t.Context(), source.ID, "changed", "Changed")
+	require.NoError(t, err)
+	target, err := s.EnsureConversation(t.Context(), source.ID, "target", "Target")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "changed", conversationpolicy.Full))
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "target", conversationpolicy.Full))
+	participant, err := s.EnsureParticipant("shared@example.test", "Shared", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, s.EnsureConversationParticipantContext(t.Context(), target, participant, "member"))
+	message, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: target, SourceMessageID: "target", MessageType: "beeper"})
+	require.NoError(t, err)
+	require.NoError(t, s.UpsertMessageBodyContext(t.Context(), message, sql.NullString{String: "Text", Valid: true}, sql.NullString{}))
+	require.NoError(t, s.SetEmbedGen(t.Context(), []int64{message}, 37))
+	envelope, err := s.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: changed, SourceMessageID: "envelope", MessageType: "beeper"})
+	require.NoError(t, err)
+	sequence := latestEmbeddingChangeSequence(t, s)
+	require.NoError(t, s.ReplaceMessageRecipientsContext(t.Context(), envelope, "to", []int64{participant}, []string{"Shared"}))
+	changes := embeddingChangesAfter(t, s, sequence)
+	assert.True(t, slices.ContainsFunc(changes, func(change store.EmbeddingChange) bool {
+		return change.Kind == store.EmbeddingChangeConversationParticipant && change.NewConversationID.Valid && change.NewConversationID.Int64 == target
+	}), "the shared room needs a rebuild after its participant's envelope changes")
+	var generation sql.NullInt64
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT embed_gen FROM messages WHERE id=?`), message).Scan(&generation))
+	assert.False(t, generation.Valid, "the previous context must be invalidated")
+}
+
 func TestConversationPolicyChangeInvalidatesSharedParticipantContextEmbeddings(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
