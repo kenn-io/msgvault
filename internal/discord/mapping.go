@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	discordConversationType = "channel"
-	discordMessageType      = "discord"
-	discordRawFormat        = "discord_json"
-	discordVoiceMessageFlag = 1 << 13
+	discordConversationType       = "channel"
+	discordThreadConversationType = "thread"
+	discordMessageType            = "discord"
+	discordRawFormat              = "discord_json"
+	discordVoiceMessageFlag       = 1 << 13
 )
 
 type mappedConversation struct {
@@ -100,6 +101,7 @@ type messageThreadMetadata struct {
 }
 
 type messageMetadata struct {
+	MirrorProvenance    *MirrorProvenance          `json:"mirror_provenance,omitempty"`
 	DiscordMessageType  int                        `json:"discord_message_type"`
 	DiscordMessageFlags int                        `json:"discord_message_flags,omitzero"`
 	AuthorKind          string                     `json:"author_kind,omitempty"`
@@ -186,6 +188,7 @@ func buildMessageMetadata(message *Message) messageMetadata {
 			ID: thread.ID, ParentChannelID: thread.ParentID, Type: thread.Type, Name: thread.Name,
 		}
 	}
+	metadata.MirrorProvenance = message.MirrorProvenance
 	for _, reaction := range message.Reactions {
 		summary := reactionSummary{Emoji: reaction.Emoji.Name, Count: reaction.Count}
 		if reaction.Emoji.ID != "" {

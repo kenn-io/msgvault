@@ -30,6 +30,7 @@ var mcpNoSQLiteScanner bool
 var mcpHTTPAddr string
 var mcpHTTPAllowInsecure bool
 var mcpHTTPAllowWrites bool
+var mcpReadOnly bool
 var mcpConfirmSensitiveDrafts bool
 var mcpAllowProfileWrites bool
 var mcpAllowIdentityDecisions bool
@@ -122,6 +123,7 @@ Add to Claude Desktop config:
 			opts = daemonMCPServeOptions(ctx, st, state)
 		}
 		applyMCPWriteFlags(cmd, "", &opts)
+		applyMCPReadOnly(&opts, mcpReadOnly)
 
 		if httpAddr != "" {
 			return serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
@@ -129,7 +131,7 @@ Add to Claude Desktop config:
 				DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
 				BackendURL:         info.URL,
 				APIKey:             inboundKey,
-				AllowWrites:        mcpHTTPAllowWrites,
+				AllowWrites:        mcpHTTPAllowWrites && !mcpReadOnly,
 			})
 		}
 		return serveMCPStdioWithOptions(ctx, opts)
@@ -465,7 +467,15 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 	}, nil
 }
 
+func applyMCPReadOnly(opts *mcpserver.ServeOptions, readOnly bool) {
+	opts.ReadOnly = readOnly
+	if readOnly {
+		opts.ManifestSaver = nil
+	}
+}
+
 func init() {
+	mcpCmd.Flags().BoolVar(&mcpReadOnly, "read-only", false, "Disable all state-changing MCP tools")
 	mcpCmd.AddCommand(newMCPStatusCommand())
 	rootCmd.AddCommand(mcpCmd)
 	mcpCmd.Flags().BoolVar(&mcpForceSQL, "force-sql", false, "Deprecated in 0.17.0: set [analytics].engine = \"sql\" in config.toml")

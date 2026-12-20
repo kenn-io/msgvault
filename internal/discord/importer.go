@@ -1754,6 +1754,20 @@ func (imp *Importer) persistPage(
 	summary *ImportSummary,
 	media *MediaArchiver,
 ) error {
+	return imp.persistPageWithHistory(ctx, sourceID, conversationID, page, summary, media, nil)
+}
+
+func (imp *Importer) persistPageWithHistory(
+	ctx context.Context,
+	sourceID, conversationID int64,
+	page []Message,
+	summary *ImportSummary,
+	media *MediaArchiver,
+	version *store.DiscordLocalVersion,
+) error {
+	if version != nil && (len(page) != 1 || media != nil) {
+		return fmt.Errorf("local observation requires exactly one message and no media archiver")
+	}
 	if len(page) == 0 {
 		return nil
 	}
@@ -1779,6 +1793,7 @@ func (imp *Importer) persistPage(
 	var existing map[string]int64
 	var downloads []messageDownloads
 	var mediaPending int64
+	skippedDeleted := make(map[string]bool)
 	err = imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		var err error
 		existing, err = imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
@@ -1822,17 +1837,25 @@ func (imp *Importer) persistPage(
 			}
 			metadata := sql.NullString{String: string(current.Metadata), Valid: len(current.Metadata) != 0}
 			messageID, err := imp.store.PersistMessageContext(ctx, &store.MessagePersistData{
-				Message:        &current.Message,
-				Metadata:       &metadata,
-				BodyText:       sql.NullString{String: current.BodyText, Valid: current.BodyText != ""},
-				RawMIME:        current.Raw,
-				RawFormat:      current.RawFormat,
-				Recipients:     recipients,
-				PreserveLabels: true,
+				DiscordLocalVersion: version,
+				Message:             &current.Message,
+				Metadata:            &metadata,
+				BodyText:            sql.NullString{String: current.BodyText, Valid: current.BodyText != ""},
+				RawMIME:             current.Raw,
+				RawFormat:           current.RawFormat,
+				Recipients:          recipients,
+				PreserveLabels:      true,
 				FTS: &store.FTSDoc{
 					Body: current.BodyText, FromAddr: fromLabel, ToAddrs: strings.Join(mentionLabels, " "),
 				},
 			})
+			if version != nil && errors.Is(err, store.ErrDiscordLocalDeleted) {
+				skippedDeleted[message.ID] = true
+				continue
+			}
+			if version != nil && errors.Is(err, store.ErrDiscordLocalVersionReplayed) {
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
 			}
@@ -1915,6 +1938,9 @@ func (imp *Importer) persistPage(
 
 	// Count only after the page commits, so a rolled-back page counts nothing.
 	for _, message := range page {
+		if skippedDeleted[message.ID] {
+			continue
+		}
 		if _, counted := summary.processedMessageIDs[message.ID]; counted {
 			continue
 		}

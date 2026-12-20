@@ -128,6 +128,8 @@ const ToolGetEmbeddingStatus = "get_embeddings_status"
 // the search_message_bodies tool, and Backend additionally enables the
 // find_similar_messages tool.
 type ServeOptions struct {
+	// ReadOnly forbids all state-changing tools, including discovered operations.
+	ReadOnly bool
 	// DiscoverFamilies reads current archive inventory when a catalog is requested.
 	DiscoverFamilies func(context.Context) *ArchiveFamilies
 	Families         *ArchiveFamilies

@@ -3203,6 +3203,12 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(ctx, "discord_local_delete_clock_v1", 1, false, s.normalizeDiscordLocalDeleteClock)
+	}); err != nil {
+		return fmt.Errorf("normalize local Discord deletion clock: %w", err)
+	}
+
 	return runOrDefer(func(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
 			VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {

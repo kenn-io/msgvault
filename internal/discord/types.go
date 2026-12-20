@@ -143,7 +143,18 @@ type MessageQuery struct {
 	Limit  int
 }
 
+type MirrorProvenance struct {
+	Kind               string   `json:"kind,omitempty"`
+	Repository         string   `json:"repository,omitempty"`
+	RepositoryURL      string   `json:"repository_url,omitempty"`
+	Commit             string   `json:"commit,omitempty"`
+	ArchivePaths       []string `json:"archive_paths,omitempty"`
+	AuthorIdentity     string   `json:"author_identity,omitempty"`
+	LifecycleAuthority string   `json:"lifecycle_authority,omitempty"`
+}
+
 type Message struct {
+	MirrorProvenance  *MirrorProvenance `json:"mirror_provenance,omitempty"`
 	ID                string            `json:"id"`
 	ChannelID         string            `json:"channel_id"`
 	GuildID           string            `json:"guild_id"`
