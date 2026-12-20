@@ -116,6 +116,13 @@ func (s *Store) applySourceMergePlan(ctx context.Context, tx *loggedTx, from, in
 			return err
 		}
 	}
+	// The transferred messages may now sit in rooms of another tier. Their
+	// people refresh against the rooms they are in now.
+	if err := queueMovedMessagePeopleTx(ctx, tx, `FROM person_fact_evidence e
+		JOIN source_merge_messages sm ON sm.message_id = e.cited_message_id
+		WHERE sm.original_source_id = ?`, from); err != nil {
+		return err
+	}
 	// Map hidden calendar copies to the visible copy with the same provider identity.
 	rows, err := tx.QueryContext(ctx, `SELECT e.message_id, v.message_id FROM calendar_events e JOIN messages m ON m.id=e.message_id JOIN calendar_events v ON v.provider_event_id=e.provider_event_id JOIN messages vm ON vm.id=v.message_id AND vm.source_id=m.source_id WHERE m.source_id=? AND m.deleted_at IS NULL AND vm.deleted_at IS NULL AND e.message_id<>v.message_id AND NOT `+calendarEventVisibility("e", "m")+` AND `+calendarEventVisibility("v", "vm"), into)
 	if err != nil {

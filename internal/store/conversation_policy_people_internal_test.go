@@ -304,6 +304,45 @@ func TestConversationPolicyPeopleQueuedMessageMovedAgainWakesCleanup(t *testing.
 	assert.True(t, pending)
 }
 
+func TestConversationPolicyPeopleSourceMergeIntoColdRoom(t *testing.T) {
+	s, person, source, _, _ := policyFactFixture(t)
+	s.db.SetMaxOpenConns(2) // MergeSources retains its grouped execution-lease baseline.
+	// Beeper rooms with the same provider ID merge into one destination room.
+	const shared = "!shared:example.test"
+	_, err := s.db.Exec(`UPDATE sources SET source_type='beeper' WHERE id=?`, source)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, source)
+	require.NoError(t, err)
+	into, err := s.GetOrCreateSource("beeper", "policy-destination")
+	require.NoError(t, err)
+	_, err = s.EnsureConversation(t.Context(), into.ID, shared, "Shared Room")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), into.ID, shared, conversationpolicy.Cold))
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.ID})
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
+func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
+	s, _, _, message, _ := policyFactFixture(t)
+	// An archive from before room policy has no policy rows and has not run
+	// either migration. Its Full room must not look cold to the second.
+	_, err := s.db.Exec(`DELETE FROM conversation_policy`)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`DELETE FROM conversation_policy_people_refresh_messages`)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`DELETE FROM applied_migrations WHERE name IN (?, ?)`,
+		migrationConversationPolicyBootstrap, migrationPersonFactEvidenceCitedMessage)
+	require.NoError(t, err)
+	require.NoError(t, s.InitSchemaContext(t.Context()))
+	var queued int
+	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&queued))
+	assert.Zero(t, queued)
+}
+
 func TestBackfillQueuesPeopleOfMessagesMovedBeforeUpgrade(t *testing.T) {
 	s, person, source, message, _ := policyFactFixture(t)
 	cold, err := s.EnsureConversation(t.Context(), source, "cold-room", "Cold Room")

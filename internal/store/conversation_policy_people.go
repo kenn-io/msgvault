@@ -24,15 +24,16 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	}
 	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
 	if err == nil {
-		live, err := s.liveCitedMessages(ctx, tx.callerTransaction(), []int64{ref.MessageID})
-		if err != nil {
-			return false, err
-		}
-		if !slices.Contains(live[ref.MessageID], citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}) {
-			return false, nil
-		}
+		// Policy excludes evidence only when its cited message exists in a
+		// non-Full room. A hard-deleted message (source removal or GC) is
+		// retired as source-deleted by the people sweep, not conversation-cold.
+		// A source merge moves the message to the destination source, so the
+		// reference's source is its current one or the one it was merged from.
 		var eligible bool
-		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND NOT (`+FullMessageWhere("m")+`))`, ref.MessageID).Scan(&eligible)
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m
+			LEFT JOIN source_merge_messages sm ON sm.message_id = m.id
+			WHERE m.id=? AND (m.source_id=? OR sm.original_source_id=?) AND NOT (`+FullMessageWhere("m")+`))`,
+			ref.MessageID, ref.SourceID, ref.SourceID).Scan(&eligible)
 		return eligible, err
 	}
 	// Unsupported archive evidence belongs to another aligner.

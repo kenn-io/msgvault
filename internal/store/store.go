@@ -2117,12 +2117,6 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return err
 	}
 	if err := s.runOnceMigration(
-		ctx, migrationPersonFactEvidenceCitedMessage, 1, false,
-		s.backfillPersonFactEvidenceCitedMessage,
-	); err != nil {
-		return fmt.Errorf("index person fact evidence by cited message: %w", err)
-	}
-	if err := s.runOnceMigration(
 		ctx, migrationParticipantObservationIdentity, 1, false,
 		s.ensureParticipantObservationIdentityIndex,
 	); err != nil {
@@ -3299,6 +3293,19 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.runOnceMigration(ctx, migrationConversationPolicyBootstrap, 1, false, s.bootstrapConversationPolicy); err != nil {
 			return fmt.Errorf("initialize conversation policy: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// After the bootstrap: a room without a policy row reads as not Full, and
+	// the migration queues people of messages outside Full rooms.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationPersonFactEvidenceCitedMessage, 1, false,
+			s.backfillPersonFactEvidenceCitedMessage,
+		); err != nil {
+			return fmt.Errorf("index person fact evidence by cited message: %w", err)
 		}
 		return nil
 	}); err != nil {
