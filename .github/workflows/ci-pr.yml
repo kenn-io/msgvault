@@ -35,7 +35,7 @@ jobs:
     name: CI gate
     needs: [run, released-commands]
     if: always()
-    runs-on: namespace-profile-linux-1cpu
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
     steps:
       - name: Check CI result
         if: needs.run.result != 'success' || needs.released-commands.result != 'success'
