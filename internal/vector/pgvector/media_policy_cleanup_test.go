@@ -34,3 +34,23 @@ func TestVisualColdPolicyCleanupBoundsOrphans(t *testing.T) {
 	assert.Equal(t, int64(1), n)
 	assert.False(t, more)
 }
+
+func TestVisualColdPolicyCleanupWithoutVectorTable(t *testing.T) {
+	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // cleanup needs only the backend and archive
+	var generationID int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `INSERT INTO visual_generations (fingerprint, model, dimension) VALUES ('missing-table', 'test', 1024) RETURNING id`).Scan(&generationID))
+	_, err := st.DB().ExecContext(ctx, `INSERT INTO visual_obsolete_tokens (generation_id, vector_token) VALUES ($1, 'leftover')`, generationID)
+	require.NoError(t, err)
+	b.policyStore = nil
+	require.NoError(t, b.Visual().PutUnpublished(ctx, visual.VectorToken("leftover"), make([]float32, 1024)))
+	b.policyStore = st
+	_, err = st.DB().ExecContext(ctx, `DROP TABLE visual_vectors`)
+	require.NoError(t, err)
+
+	n, err := b.Visual().PruneIneligibleVisuals(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM visual_obsolete_tokens`).Scan(&count))
+	assert.Zero(t, count)
+}

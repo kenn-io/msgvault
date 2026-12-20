@@ -105,16 +105,18 @@ func (b *VisualBackend) pruneVisualPolicyBatch(ctx context.Context, cursor visua
 		}
 	}
 	var count int64
-	for _, token := range tokens {
-		result, err := tx.ExecContext(ctx, b.backend.policyStore.Rebind(`DELETE FROM visual_vectors WHERE vector_token=?`), token.Token)
-		if err != nil {
-			return 0, cursor, false, err
+	if hasVisual {
+		for _, token := range tokens {
+			result, err := tx.ExecContext(ctx, b.backend.policyStore.Rebind(`DELETE FROM visual_vectors WHERE vector_token=?`), token.Token)
+			if err != nil {
+				return 0, cursor, false, err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return 0, cursor, false, err
+			}
+			count += n
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return 0, cursor, false, err
-		}
-		count += n
 	}
 	if err := b.backend.policyStore.FinalizeVisualPolicyTokens(ctx, tx, tokens); err != nil {
 		return 0, cursor, false, err
