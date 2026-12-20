@@ -645,6 +645,10 @@ func (s *Store) verifyEmploymentReferencesTx(ctx context.Context, tx *loggedTx, 
 func (s *Store) claimEmploymentPeopleTx(
 	ctx context.Context, tx *loggedTx, personIDs ...int64,
 ) error {
+	// Match automatic projection's organization-table-before-person order.
+	if err := s.lockPersonFactOrganizationTableTx(ctx, tx, false); err != nil {
+		return err
+	}
 	if err := s.lockEmploymentPeopleTx(ctx, tx, personIDs...); err != nil {
 		return err
 	}

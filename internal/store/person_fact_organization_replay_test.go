@@ -86,6 +86,9 @@ func TestPersonFactEmploymentHistoricalMergedOrganizationReplaysAsSurvivor(t *te
 		t.Context(), terminal.ID, terminal.Revision, merged.ID, merged.Revision)
 	requirements.NoError(err)
 	assertions.Equal(terminal.ID, canonical.ID)
+	employment, err := st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
+	requirements.NoError(err)
+	assertions.Equal(terminal.ID, employment.OrganizationID)
 
 	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), personID,
 		personfacts.EvidenceFilter{Limit: 10})

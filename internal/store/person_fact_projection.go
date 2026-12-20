@@ -1939,8 +1939,12 @@ func (p *personFactEmploymentProjector) retireExpired(
 		decisionKey string
 		validUntil  time.Time
 	}
+	projectedClaims, err := loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
+	if err != nil {
+		return nil, false, err
+	}
 	claimByKey := make(map[string]personfacts.ResolvedClaim, len(claims))
-	supported := make(map[string]bool)
+	claimsByIdentity := make(map[string][]personfacts.ResolvedClaim)
 	for _, claim := range claims {
 		claimByKey[claim.ClaimKey] = claim
 		if claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport {
@@ -1950,14 +1954,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if err != nil {
 			return nil, false, err
 		}
-		if _, exists := supported[identity]; !exists {
-			supported[identity] = false
-		}
-		for _, evidence := range claim.Evidence {
-			if evidence.Supported && !evidence.PolicyExcluded {
-				supported[identity] = true
-			}
-		}
+		claimsByIdentity[identity] = append(claimsByIdentity[identity], claim)
 	}
 	live := make(map[string]struct{})
 	expired := make(map[string]expiry)
@@ -2030,14 +2027,41 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if err != nil {
 			return nil, false, err
 		}
-		if _, exists := live[identity]; exists {
-			continue
+		hasClaims, hasEvidence := false, false
+		matching := make(map[string]bool)
+		for _, claim := range claimsByIdentity[identity] {
+			matches, err := samePinnedEmployment(item.Normalized, *claim.Normalized, false)
+			if err != nil {
+				return nil, false, err
+			}
+			if !matches && projectedClaims[claim.ClaimKey] == item.Ref.RowID {
+				var projected, claimed personfacts.EmploymentValue
+				if err := json.Unmarshal(item.Normalized.JSON, &projected); err != nil {
+					return nil, false, err
+				}
+				if err := json.Unmarshal(claim.Normalized.JSON, &claimed); err != nil {
+					return nil, false, err
+				}
+				matches = claimed.EndDate == nil && projected.EndDate != nil &&
+					((claimed.StartDate == nil && projected.StartDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(claimed.StartDate), storeEmploymentPartialDate(projected.StartDate)))
+			}
+			if !matches {
+				continue
+			}
+			matching[claim.ClaimKey] = true
+			hasClaims = true
+			for _, evidence := range claim.Evidence {
+				if personfacts.EvidenceUsable(evidence, evidence.Supported) {
+					hasEvidence = true
+				}
+			}
 		}
-		candidate, expires := expired[identity]
-		hasEvidence, hasClaims := supported[identity]
 		withdrawn := hasClaims && !hasEvidence
-		if !expires && !withdrawn {
-			continue
+		candidate, expires := expired[identity]
+		if !withdrawn {
+			if _, exists := live[identity]; exists || !expires {
+				continue
+			}
 		}
 		owned, err := ownsPersonFactProjectionTx(ctx, p.tx, personID, item.Ref)
 		if err != nil {
@@ -2060,9 +2084,12 @@ func (p *personFactEmploymentProjector) retireExpired(
 				return nil, false, err
 			}
 			changed = true
-			if keys := decisionClaims[identity]; len(keys) > 0 {
-				retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: keys[0].claimKey})
-				decisionClaims[identity] = keys[1:]
+			for i, key := range decisionClaims[identity] {
+				if matching[key.claimKey] {
+					retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: key.claimKey})
+					decisionClaims[identity] = append(decisionClaims[identity][:i], decisionClaims[identity][i+1:]...)
+					break
+				}
 			}
 			continue
 		}

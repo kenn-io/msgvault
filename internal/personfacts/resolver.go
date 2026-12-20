@@ -292,7 +292,7 @@ func (r Resolver) prepareCandidate(
 
 	for _, evidence := range claim.Evidence {
 		status := statuses[effectiveEvidenceTupleKey(evidence)]
-		if !status.supported || evidence.PolicyExcluded {
+		if !EvidenceUsable(evidence, status.supported) {
 			continue
 		}
 		if evidence.PersonID != input.PersonID || evidence.Input.PersonID != input.PersonID ||
@@ -800,6 +800,11 @@ func canonicalResolverURL(raw string) string {
 	parsed.Host = strings.ToLower(parsed.Host)
 	parsed.Fragment = ""
 	return parsed.String()
+}
+
+// EvidenceUsable reports whether effective source status and policy permit evidence.
+func EvidenceUsable(evidence Evidence, supported bool) bool {
+	return supported && !evidence.PolicyExcluded
 }
 
 func collectEffectiveEvidenceStatuses(

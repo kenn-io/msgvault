@@ -338,13 +338,17 @@ func TestConversationPolicyPeopleEmploymentLockOrderPostgres(t *testing.T) {
 	waitPersonFactEmploymentLockSignal(t, gate.declaredPaused, "declared mutation did not reach organization")
 	automatic := make(chan error, 1)
 	go func() { automatic <- s.RefreshConversationPolicyPeopleContext(automaticCtx) }()
-	first := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
+	waitPersonFactEmploymentLockSignal(t, gate.automaticTable, "policy refresh did not reach the organization table lock")
+	require.Eventually(t, func() bool {
+		var waiting bool
+		return s.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation = 'organizations'::regclass AND mode = 'ExclusiveLock' AND NOT granted)`).Scan(&waiting) == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
 	gate.release()
+	first := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
 	require.NoError(t, waitPersonFactEmploymentLockResult(t, declared, "declared mutation"))
 	require.NoError(t, waitPersonFactEmploymentLockResult(t, automatic, "policy refresh"))
 	assert.Equal(t, personFactEmploymentStagePerson, first)
-	require.Eventually(t, func() bool {
-		var after int64
-		return s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`).Scan(&after) == nil && after > before
-	}, 5*time.Second, 10*time.Millisecond)
+	var after int64
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()`).Scan(&after))
+	assert.Equal(t, before, after)
 }

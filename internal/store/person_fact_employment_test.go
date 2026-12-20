@@ -1907,7 +1907,7 @@ func TestPersonFactEmploymentAutomaticAndDeclaredMutationSerializePostgres(t *te
 	assert.Equal(ProvenanceUser, employments[0].Source)
 }
 
-func TestPersonFactEmploymentNonIDTableLockDeadlockRetriesPostgres(t *testing.T) {
+func TestPersonFactEmploymentNonIDTableLockOrderPostgres(t *testing.T) {
 	dbURL := os.Getenv("MSGVAULT_TEST_DB")
 	if !IsPostgresURL(dbURL) {
 		t.Skip("PostgreSQL table and row locks are required for the retry regression")
@@ -1961,8 +1961,13 @@ func TestPersonFactEmploymentNonIDTableLockDeadlockRetriesPostgres(t *testing.T)
 			err    error
 		}{result: result, err: err}
 	}()
-	firstAutomatic := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
+	waitPersonFactEmploymentLockSignal(t, gate.automaticTable, "automatic mutation did not reach the organization table lock")
+	requirements.Eventually(func() bool {
+		var waiting bool
+		return st.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation = 'organizations'::regclass AND mode = 'ExclusiveLock' AND NOT granted)`).Scan(&waiting) == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
 	gate.release()
+	firstAutomatic := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
 	declared := waitPersonFactEmploymentLockResult(t, declaredDone, "declared mutation")
 	automatic := waitPersonFactEmploymentLockResult(t, automaticDone, "automatic projection")
 	requirements.NoError(declared.err)
@@ -1971,13 +1976,12 @@ func TestPersonFactEmploymentNonIDTableLockDeadlockRetriesPostgres(t *testing.T)
 	requirements.NotNil(automatic.result)
 	assertions.Equal(personFactEmploymentStagePerson, firstAutomatic,
 		"non-ID projection must take its table lock, then preserve person-before-row ordering")
-	requirements.Eventually(func() bool {
-		var deadlocksAfter int64
-		return st.DB().QueryRowContext(t.Context(), `
-			SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()
-		`).Scan(&deadlocksAfter) == nil && deadlocksAfter > deadlocksBefore
-	}, 5*time.Second, 10*time.Millisecond,
-		"the non-ID table/person lock cycle did not exercise PostgreSQL deadlock retry")
+	var deadlocksAfter int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()
+	`).Scan(&deadlocksAfter))
+	assertions.Equal(deadlocksBefore, deadlocksAfter)
+
 	employments, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{
 		PersonID: personID, CurrentOnly: true,
 	})
@@ -2004,6 +2008,8 @@ type personFactEmploymentLockOrderGate struct {
 	declaredPaused  chan struct{}
 	releaseDeclared chan struct{}
 	automaticFirst  chan string
+	automaticTable  chan struct{}
+	tableSeen       bool
 	declaredSeen    bool
 	automaticSeen   bool
 	releaseOnce     sync.Once
@@ -2013,7 +2019,7 @@ func newPersonFactEmploymentLockOrderGate(pauseStage string) *personFactEmployme
 	return &personFactEmploymentLockOrderGate{
 		pauseStage: pauseStage, armed: true,
 		declaredPaused: make(chan struct{}), releaseDeclared: make(chan struct{}),
-		automaticFirst: make(chan string, 1),
+		automaticFirst: make(chan string, 1), automaticTable: make(chan struct{}),
 	}
 }
 
@@ -2027,6 +2033,14 @@ func (g *personFactEmploymentLockOrderGate) beforeStatement(
 	actor, _ := ctx.Value(personFactEmploymentLockActorKey{}).(string)
 	if actor == "" {
 		return nil
+	}
+	if actor == personFactEmploymentActorAutomatic && strings.Contains(query, "LOCK TABLE organizations IN EXCLUSIVE MODE") {
+		g.mu.Lock()
+		if !g.tableSeen {
+			g.tableSeen = true
+			close(g.automaticTable)
+		}
+		g.mu.Unlock()
 	}
 	stage := personFactEmploymentStatementStage(query)
 	if stage == "" {
@@ -2284,12 +2298,14 @@ func createPersonFactOrganization(t *testing.T, st *Store, name, domain string) 
 
 func TestPersonFactEmploymentWithdrawnEndedAndExpired(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		value   string
-		expires bool
+		name         string
+		value        string
+		expires      bool
+		alreadyEnded bool
 	}{
-		{"ended", `{"organization":{"name":"Ended Company","domain":"ended.example"},"title":"Engineer","end_date":{"year":2020}}`, false},
-		{"expired", `{"organization":{"name":"Expired Company","domain":"expired.example"},"title":"Engineer"}`, true},
+		{"ended", `{"organization":{"name":"Ended Company","domain":"ended.example"},"title":"Engineer","end_date":{"year":2020}}`, false, false},
+		{"expired", `{"organization":{"name":"Expired Company","domain":"expired.example"},"title":"Engineer"}`, true, false},
+		{"expired after end-date", `{"organization":{"name":"Expired Ended Company","domain":"expired-ended.example"},"title":"Engineer"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, person, _ := newPersonFactProjectionStore(t)
@@ -2305,6 +2321,15 @@ func TestPersonFactEmploymentWithdrawnEndedAndExpired(t *testing.T) {
 			evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 			require.NoError(t, err)
 			require.Len(t, evidence, 1)
+			if tc.alreadyEnded {
+				expiry := personFactProjectionInput(person, tc.name+"-expire", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: true, Reason: personfacts.EvidenceStatusSourceReimported}})
+				expiry.ResolvedAt = until.Add(time.Minute)
+				_, err = st.ApplyPersonFactGenerationContext(t.Context(), expiry, nil)
+				require.NoError(t, err)
+				job, err := st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
+				require.NoError(t, err)
+				assert.False(t, job.IsCurrent)
+			}
 			input := personFactProjectionInput(person, tc.name+"-withdraw", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
 			input.ResolvedAt = until.Add(time.Hour)
 			_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
@@ -2352,6 +2377,17 @@ func TestPersonFactEmploymentWithdrawalPreservesManualWork(t *testing.T) {
 }
 
 func TestPersonFactEmploymentWithdrawalAcrossStints(t *testing.T) {
+	for _, withdrawOlder := range []bool{false, true} {
+		name := "newer"
+		if withdrawOlder {
+			name = "older"
+		}
+		t.Run(name, func(t *testing.T) { testPersonFactEmploymentWithdrawalAcrossStints(t, withdrawOlder) })
+	}
+}
+
+func testPersonFactEmploymentWithdrawalAcrossStints(t *testing.T, withdrawOlder bool) {
+	t.Helper()
 	st, person, _ := newPersonFactProjectionStore(t)
 	target := projectionTargetBySlug(t, st, "employment")
 	org := createPersonFactOrganization(t, st, "Stints Company", "stints.example")
@@ -2375,7 +2411,6 @@ func TestPersonFactEmploymentWithdrawalAcrossStints(t *testing.T) {
 	status := func(e personfacts.Evidence) personfacts.EvidenceStatusChange {
 		return personfacts.EvidenceStatusChange{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}
 	}
-	// Withdraw the newer claim first; the older claim still supports the identity.
 	var older, newer personfacts.Evidence
 	for _, e := range evidence {
 		if strings.HasSuffix(e.Input.SourceURL, "stint-0") {
@@ -2386,18 +2421,22 @@ func TestPersonFactEmploymentWithdrawalAcrossStints(t *testing.T) {
 	}
 	require.NotEmpty(t, newer.Key)
 	require.NotEmpty(t, older.Key)
-	input := personFactProjectionInput(person, "withdraw-newer", nil, []personfacts.EvidenceStatusChange{status(newer)})
+	first, second, remainingYear := newer, older, 2018
+	if withdrawOlder {
+		first, second, remainingYear = older, newer, 2022
+	}
+	input := personFactProjectionInput(person, "withdraw-first", nil, []personfacts.EvidenceStatusChange{status(first)})
 	input.ResolvedAt = personFactLedgerNow.Add(2 * time.Hour)
 	_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	require.NoError(t, err)
 	jobs, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
-	require.Len(t, jobs, 2)
-	input = personFactProjectionInput(person, "withdraw-older", nil, []personfacts.EvidenceStatusChange{status(older)})
+	require.Len(t, jobs, 1)
+	assert.Equal(t, remainingYear, *jobs[0].StartDate.Year)
+	input = personFactProjectionInput(person, "withdraw-older", nil, []personfacts.EvidenceStatusChange{status(second)})
 	input.ResolvedAt = personFactLedgerNow.Add(3 * time.Hour)
-	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	require.NoError(t, err)
-	assert.Len(t, result.Projections, 1)
 	jobs, err = st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
