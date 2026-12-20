@@ -6485,59 +6485,55 @@ func TestIncrementalSyncRepeatedLabelAddAfterIngestThenPurge(t *testing.T) {
 }
 
 func TestStopOnExpiredHistoryRecovery(t *testing.T) {
-	env := newTestEnv(t)
-	seedMessages(env, 2, 1000, "present", "missing")
-	runFullSync(t, env)
-	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
-	require.NoError(t, err)
-	delete(env.Mock.Messages, "missing")
-	env.Mock.MessagePages = [][]string{{"present"}}
-	env.Mock.Profile.HistoryID = 2000
-	env.Mock.HistoryID = 2000
-	env.Mock.HistoryError = &gmail.NotFoundError{Path: "/history"}
-	env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = true })
-	env.Mock.SnapshotListCalls = 0
-	for range 2 {
-		called := false
-		_, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, func(bool) { called = true })
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --source-id %d", source.ID))
-		assert.Contains(t, err.Error(), source.Identifier)
-		assert.NotContains(t, err.Error(), "retry sync")
-		assert.False(t, called)
-		assert.Zero(t, env.Mock.SnapshotListCalls)
-		fresh, readErr := env.Store.GetSourceByIDContext(t.Context(), source.ID)
-		require.NoError(t, readErr)
-		assert.Equal(t, "1000", fresh.SyncCursor.String)
+	for _, pinned := range []bool{false, true} {
+		name := "expired"
+		if pinned {
+			name = "pinned"
+		}
+		t.Run(name, func(t *testing.T) {
+			var env *TestEnv
+			var source *store.Source
+			if pinned {
+				env, source, _ = setupInterruptedHistoryRecoveryWithPrefixChange(t)
+			} else {
+				env = newTestEnv(t)
+				seedMessages(env, 2, 1000, "present", "missing")
+				runFullSync(t, env)
+				var err error
+				source, err = env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+				require.NoError(t, err)
+				delete(env.Mock.Messages, "missing")
+				env.Mock.MessagePages = [][]string{{"present"}}
+				env.Mock.Profile.HistoryID = 2000
+				env.Mock.HistoryID = 2000
+				env.Mock.HistoryError = &gmail.NotFoundError{Path: "/history"}
+			}
+			env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = true })
+			env.Mock.ListMessagesCalls = 0
+			env.Mock.SnapshotListCalls = 0
+			for range 2 {
+				called := false
+				_, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, func(bool) { called = true })
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --source-id %d", source.ID))
+				assert.Contains(t, err.Error(), source.Identifier)
+				assert.NotContains(t, err.Error(), "retry sync")
+				assert.False(t, called)
+				assert.Zero(t, env.Mock.ListMessagesCalls)
+				assert.Zero(t, env.Mock.SnapshotListCalls)
+				fresh, err := env.Store.GetSourceByIDContext(t.Context(), source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, source.SyncCursor.String, fresh.SyncCursor.String)
+			}
+			if !pinned {
+				env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = false })
+				_, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+				require.NoError(t, err)
+				assertDeletedFromSource(t, env.Store, "missing", true)
+				fresh, err := env.Store.GetSourceByIDContext(t.Context(), source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "2000", fresh.SyncCursor.String)
+			}
+		})
 	}
-	env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = false })
-	_, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
-	require.NoError(t, err)
-	assertDeletedFromSource(t, env.Store, "missing", true)
-	fresh, err := env.Store.GetSourceByIDContext(t.Context(), source.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "2000", fresh.SyncCursor.String)
-}
-
-func TestStopOnExpiredHistoryPendingRecovery(t *testing.T) {
-	env := newTestEnv(t)
-	source := env.CreateSourceWithHistory(t, "1000")
-	id, err := env.Store.StartSync(source.ID, "full")
-	require.NoError(t, err)
-	_, err = env.Store.DB().ExecContext(t.Context(), "UPDATE sync_runs SET request_fingerprint=? WHERE id=?", store.GmailHistoryRecoveryRequestFingerprint, id)
-	require.NoError(t, err)
-	require.NoError(t, env.Store.ScopedToSync(source.ID, id).PinSyncHandoffCursorContext(t.Context(), id, "1000"))
-	require.NoError(t, env.Store.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: "page_1", MessagesProcessed: 1}))
-	require.NoError(t, env.Store.FailSync(id, "interrupted"))
-	env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = true })
-	called := false
-	_, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, func(bool) { called = true })
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --source-id %d", source.ID))
-	assert.False(t, called)
-	assert.Zero(t, env.Mock.ListMessagesCalls)
-	assert.Zero(t, env.Mock.SnapshotListCalls)
-	env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = false })
-	_, err = env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
-	require.NoError(t, err)
 }

@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	syncer "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 	emailfixture "go.kenn.io/msgvault/internal/testutil/email"
 	"golang.org/x/oauth2"
@@ -426,19 +427,14 @@ func TestGmailStopOnExpiredAndRecoversAfterStop(t *testing.T) {
 	getManager := func(context.Context, string) (*oauth.Manager, error) { return manager, nil }
 	command := fmt.Sprintf("msgvault sync --source-id %d", source.ID)
 	_, err = runScheduledGmailSyncWithOptions(t.Context(), source.Identifier, source, st, getManager, state, false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), source.Identifier)
-	assert.Contains(t, err.Error(), command)
+	var stopped *syncer.HistoryRecoveryStoppedError
+	require.ErrorAs(t, err, &stopped)
 	_, err = runEmailPushSource(t.Context(), source, st, state, getManager)
 	require.ErrorIs(t, err, errEmailPushIncomplete)
 	assert.Contains(t, err.Error(), command)
 	assert.NotContains(t, err.Error(), source.Identifier)
 	current, err := st.GetSourceByID(source.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "1000", current.SyncCursor.String)
-	for _, path := range provider.requests {
-		assert.NotContains(t, path, "/messages")
-	}
 	require.NoError(t, runIncrementalSync(t.Context(), st, getManager, current, state))
 	current, err = st.GetSourceByID(source.ID)
 	require.NoError(t, err)

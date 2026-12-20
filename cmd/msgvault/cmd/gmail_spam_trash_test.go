@@ -73,14 +73,17 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 	require.NoError(t, err)
 
 	tests := []struct {
-		name    string
-		entries string
-		want    bool
+		name     string
+		entries  string
+		wantSkip bool
+		wantStop bool
 	}{
-		{"identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true},
-		{"display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true},
-		{"another account", `email = "other@example.com"` + "\ngmail_skip_spam_trash = true", false},
-		{"setting off", `email = "user@example.com"` + "\nschedule = \"0 2 * * *\"", false},
+		{"identifier in another case", `email = "User@Example.com"` + "\ngmail_skip_spam_trash = true", true, false},
+		{"display name", `email = "work mail"` + "\ngmail_skip_spam_trash = true", true, false},
+		{"another account", `email = "other@example.com"` + "\ngmail_skip_spam_trash = true", false, false},
+		{"setting off", `email = "user@example.com"` + "\nschedule = \"0 2 * * *\"", false, false},
+		{"stop by display name", `email = "work mail"` + "\ngmail_stop_on_expired_history = true", false, true},
+		{"stop on another account", `email = "other@example.com"` + "\ngmail_stop_on_expired_history = true", false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,29 +95,10 @@ func TestGmailSkipsSpamTrashResolvesEntriesLikeSchedules(t *testing.T) {
 
 			got, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantSkip, got)
+			stop, err := gmailStopsOnExpiredHistory(t.Context(), cfg, s, src)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantStop, stop)
 		})
 	}
-}
-
-func TestGmailAccountSettingResolvesIndependently(t *testing.T) {
-	s := testutil.NewSQLiteTestStore(t)
-	src, err := s.GetOrCreateSource(sourceTypeGmail, "user@example.com")
-	require.NoError(t, err)
-	require.NoError(t, s.UpdateSourceDisplayName(src.ID, "Work Mail"))
-	cfg := &config.Config{Accounts: []config.AccountSchedule{{Email: "work mail", GmailStopOnExpiredHistory: true}}}
-	stop, err := gmailStopsOnExpiredHistory(t.Context(), cfg, s, src)
-	require.NoError(t, err)
-	assert.True(t, stop)
-	skip, err := gmailSkipsSpamTrash(t.Context(), cfg, s, src)
-	require.NoError(t, err)
-	assert.False(t, skip)
-	cfg.Accounts[0].GmailStopOnExpiredHistory = false
-	cfg.Accounts[0].GmailSkipSpamTrash = true
-	stop, err = gmailStopsOnExpiredHistory(t.Context(), cfg, s, src)
-	require.NoError(t, err)
-	assert.False(t, stop)
-	skip, err = gmailSkipsSpamTrash(t.Context(), cfg, s, src)
-	require.NoError(t, err)
-	assert.True(t, skip)
 }
