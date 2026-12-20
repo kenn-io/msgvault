@@ -118,7 +118,7 @@ func runSyncIncrementalLocal(cmd *cobra.Command, args []string) error {
 		if lookupErr != nil {
 			return lookupErr
 		}
-		if err := rejectExplicitlyRetiredSyncSources(allMatches, selector, isIncrementalSyncableSource); err != nil {
+		if err := validateIncrementalSyncSources(allMatches, selector); err != nil {
 			return err
 		}
 		for _, src := range activeSyncSources(allMatches) {

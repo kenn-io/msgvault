@@ -59,6 +59,22 @@ func resolveSyncSources(
 	return nil, false, err
 }
 
+// validateIncrementalSyncSources rejects retired sources and, for
+// --recover-expired-history, any selection that isn't exactly one Gmail source.
+func validateIncrementalSyncSources(sources []*store.Source, selector sourceops.Selector) error {
+	if err := rejectExplicitlyRetiredSyncSources(sources, selector, isIncrementalSyncableSource); err != nil {
+		return err
+	}
+	active := activeSyncSources(sources)
+	if !syncRecoverExpiredHistory || len(active) == 0 {
+		return nil
+	}
+	if len(active) != 1 || active[0].SourceType != sourceTypeGmail {
+		return errors.New("--recover-expired-history requires one Gmail source")
+	}
+	return nil
+}
+
 func rejectExplicitlyRetiredSyncSources(
 	sources []*store.Source,
 	selector sourceops.Selector,
