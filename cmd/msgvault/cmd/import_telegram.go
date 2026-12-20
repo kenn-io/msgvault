@@ -33,9 +33,9 @@ personal_information; pass --me <numeric-id> to override it (required for
 single-chat exports, which do not identify the owner).
 
 Service messages (membership changes, calls, pins) are not imported.
-Re-running an export adds messages the archive lacks and fills media slots
-that still lack bytes. Archived text, senders, timestamps, and edit flags stay
-as first imported. Messages are keyed by peer and message ID.
+Re-importing adds new messages, fills missing media and updates the text of
+messages marked as edited. Original senders and timestamps stay unchanged.
+Messages are keyed by peer and message ID.
 An interrupted run resumes chat by chat if result.json stays unchanged in the
 same directory.
 
@@ -122,7 +122,7 @@ func runImportTelegram(cmd *cobra.Command, exportDir string, opts telegramCLIOpt
 	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Duration:         %s\n", summary.Duration.Round(time.Millisecond))
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Chats:            %d processed, %d skipped\n", summary.ChatsProcessed, summary.ChatsSkipped)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d skipped\n", summary.MessagesAdded, summary.MessagesSkipped)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:         %d added, %d updated, %d skipped\n", summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Service skipped:  %d\n", summary.ServiceMessagesSkipped)
 	if summary.UnsupportedEntriesSkipped > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unsupported skipped: %d\n", summary.UnsupportedEntriesSkipped)

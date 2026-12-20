@@ -18,7 +18,7 @@ import (
 )
 
 const syncType = "import-telegram"
-const checkpointVersion = 2
+const checkpointVersion = 3
 
 type telegramCheckpoint struct {
 	Version      int    `json:"version"`
@@ -46,6 +46,7 @@ type ImportSummary struct {
 	ServiceMessagesSkipped    int64
 	UnsupportedEntriesSkipped int64
 	MessagesAdded             int64
+	MessagesUpdated           int64
 	MessagesSkipped           int64
 	ParticipantsResolved      int
 	AttachmentsStored         int
@@ -54,7 +55,11 @@ type ImportSummary struct {
 	LimitReached              bool
 }
 
-// Import adds messages and fills media slots that still lack bytes.
+func (s *ImportSummary) processed() int64 {
+	return s.MessagesAdded + s.MessagesUpdated + s.MessagesSkipped
+}
+
+// Import adds messages, applies exported edits and fills missing media slots.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
 	start := time.Now()
 	summary = &ImportSummary{}
@@ -112,7 +117,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 	}
 	st = st.ScopedToSync(source.ID, syncID)
 	defer func() {
-		retErr = chatresume.Finish(ctx, st, source.ID, syncID, MessageType, cp, summary.MessagesAdded+summary.MessagesSkipped, summary.MessagesAdded, summary.LimitReached, retErr)
+		retErr = chatresume.Finish(ctx, st, source.ID, syncID, MessageType, cp, summary.processed(), summary.MessagesAdded, summary.LimitReached, retErr)
 	}()
 	resolve, participants := newParticipantResolver(ctx, st, source.ID)
 	defer func() { summary.ParticipantsResolved = len(participants) }()
@@ -145,7 +150,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		}
 		cp.NextChat = index
 		// Preserve the last completed chat after cancellation.
-		_, err := chatresume.Save(context.WithoutCancel(ctx), st, syncID, cp, summary.MessagesAdded+summary.MessagesSkipped, summary.MessagesAdded)
+		_, err := chatresume.Save(context.WithoutCancel(ctx), st, syncID, cp, summary.processed(), summary.MessagesAdded)
 		return err
 	})
 	if errors.Is(err, errLimitReached) {
@@ -167,11 +172,13 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 	summary.ChatsProcessed++
 	direct := chat.Type == "personal_chat" || chat.Type == "bot_chat"
 	var peerPID int64
-	existing, err := prepareChat(ctx, st, sourceID, peer, chat)
+	edits := chat.exportEdits()
+	existing, stored, err := prepareChat(ctx, st, sourceID, peer, chat, edits)
 	if err != nil {
 		return 0, err
 	}
 	pending := make([]*store.MessagePersistData, 0, batchSize)
+	pendingUpdates := 0
 	queued := make(map[string]bool)
 	var lastFlushedID, lastQueuedID int64
 	flush := func() error {
@@ -185,12 +192,23 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		for i, id := range ids {
 			existing[pending[i].Message.SourceMessageID] = id
 		}
-		summary.MessagesAdded += int64(len(ids))
+		summary.MessagesAdded += int64(len(ids) - pendingUpdates)
+		summary.MessagesUpdated += int64(pendingUpdates)
+		pendingUpdates = 0
 		if lastQueuedID > lastFlushedID {
 			lastFlushedID = lastQueuedID
 		}
 		pending = pending[:0]
 		clear(queued)
+		return nil
+	}
+	queue := func(id int64, data *store.MessagePersistData) error {
+		pending = append(pending, data)
+		queued[data.Message.SourceMessageID] = true
+		lastQueuedID = max(lastQueuedID, id)
+		if len(pending) == batchSize {
+			return flush()
+		}
 		return nil
 	}
 	for i := range chat.Messages {
@@ -216,11 +234,17 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 			}
 			continue
 		}
-		if opts.Limit > 0 && summary.MessagesAdded+int64(len(pending)) >= int64(opts.Limit) {
+		if opts.Limit > 0 && summary.MessagesAdded+int64(len(pending)-pendingUpdates) >= int64(opts.Limit) {
 			if err := flush(); err != nil {
 				return lastFlushedID, err
 			}
 			return lastFlushedID, errLimitReached
+		}
+		key := fmt.Sprintf("%s:%d", peer, m.ID)
+		// A superseded revision must not fill a missing media slot.
+		if edit := edits[m.ID]; edit != nil && (edit != m || m.olderThan(stored[key].Raw)) {
+			summary.MessagesSkipped++
+			continue
 		}
 		sender, err := resolve(m.FromID, m.FromName)
 		if err != nil {
@@ -232,21 +256,28 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 				return lastFlushedID, err
 			}
 		}
-		key := fmt.Sprintf("%s:%d", peer, m.ID)
 		if queued[key] {
 			if err := flush(); err != nil {
 				return lastFlushedID, err
 			}
 		}
-		if id, ok := existing[key]; ok {
-			writes, err := mediaWrites(ctx, st, id, m, opts, summary)
-			if err != nil {
-				return lastFlushedID, err
-			}
+		id, exists := existing[key]
+		writes, err := mediaWrites(ctx, st, id, m, opts, summary)
+		if err != nil {
+			return lastFlushedID, err
+		}
+		if exists {
 			for _, write := range writes {
 				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
 					return lastFlushedID, err
 				}
+			}
+			if data := m.exportUpdate(sourceID, key, stored[key]); data != nil {
+				pendingUpdates++
+				if err := queue(m.ID, data); err != nil {
+					return lastFlushedID, err
+				}
+				continue
 			}
 			summary.MessagesSkipped++
 			if len(pending) == 0 && m.ID > lastFlushedID {
@@ -290,25 +321,19 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		if err != nil {
 			return lastFlushedID, err
 		}
-		writes, err := mediaWrites(ctx, st, 0, m, opts, summary)
-		if err != nil {
+		data := m.persistData(sourceID, key)
+		data.Message.SentAt = sql.NullTime{Time: m.SentAt, Valid: !m.SentAt.IsZero()}
+		data.Message.SenderID = sql.NullInt64{Int64: sender, Valid: sender != 0}
+		data.Message.IsFromMe = fromMe
+		data.Conversation = &store.ConversationPersistData{
+			SourceConversationID: peer, ConversationType: chat.ConvType(), Title: chat.Name,
+			Participants: members, PreserveExistingParticipants: true,
+		}
+		data.Metadata = &sql.NullString{String: string(encoded), Valid: true}
+		data.Recipients = recipients
+		data.MIMEAttachmentReplacement = replacement(writes)
+		if err := queue(m.ID, data); err != nil {
 			return lastFlushedID, err
-		}
-		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
-		pending = append(pending, &store.MessagePersistData{
-			Message:      &store.Message{SourceID: sourceID, SourceMessageID: key, MessageType: MessageType, SentAt: sql.NullTime{Time: m.SentAt, Valid: !m.SentAt.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(m.Text))},
-			Conversation: &store.ConversationPersistData{SourceConversationID: peer, ConversationType: chat.ConvType(), Title: chat.Name, Participants: members, PreserveExistingParticipants: true},
-			Edited:       m.Edited != "" || m.EditedUnixtime != "",
-			BodyText:     sql.NullString{String: m.Text, Valid: m.Text != ""}, RawMIME: m.RawPayload, RawFormat: m.RawFormat, Metadata: &sql.NullString{String: string(encoded), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement(writes), FTS: &store.FTSDoc{Body: m.Text},
-		})
-		queued[key] = true
-		if m.ID > lastQueuedID {
-			lastQueuedID = m.ID
-		}
-		if len(pending) == batchSize {
-			if err := flush(); err != nil {
-				return lastFlushedID, err
-			}
 		}
 	}
 	if err := flush(); err != nil {
@@ -317,19 +342,69 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 	return lastFlushedID, nil
 }
 
-// prepareChat keeps a conversation for every exported chat, even one with no
-// supported messages, and returns the chat's already-imported message IDs.
-func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat) (map[string]int64, error) {
+func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistData {
+	snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
+	return &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        sourceID,
+			SourceMessageID: key,
+			MessageType:     MessageType,
+			Snippet:         sql.NullString{String: snippet, Valid: snippet != ""},
+			SizeEstimate:    int64(len(m.Text)),
+		},
+		Edited:    m.edited(),
+		BodyText:  sql.NullString{String: m.Text, Valid: m.Text != ""},
+		RawMIME:   m.RawPayload,
+		RawFormat: m.RawFormat,
+		FTS:       &store.FTSDoc{Body: m.Text},
+	}
+}
+
+func (m *Message) exportUpdate(sourceID int64, key string, prior store.StoredMessage) *store.MessagePersistData {
+	if prior.ID == 0 {
+		return nil
+	}
+	data := m.persistData(sourceID, key)
+	data.Message.ConversationID = prior.ConversationID
+	data.Message.SenderID = prior.SenderID
+	data.Message.SentAt = prior.SentAt
+	data.Message.IsFromMe = prior.SourceIsFromMe.Bool
+	if prior.Matches(data.Message, m.RawPayload) {
+		return nil
+	}
+	data.Message.PreserveAttachmentStats = true
+	data.PreserveLabels = true
+	return data
+}
+
+// Keep even empty conversations, but load raw only for archived export edits.
+func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer string, chat *Chat, edits map[int64]*Message) (map[string]int64, map[string]store.StoredMessage, error) {
 	if _, err := st.EnsureConversationWithTypeContext(ctx, sourceID, peer, chat.ConvType(), chat.Name); err != nil {
-		return nil, fmt.Errorf("telegram: ensure conversation %s: %w", peer, err)
+		return nil, nil, fmt.Errorf("telegram: ensure conversation %s: %w", peer, err)
 	}
 	ids := make([]string, 0, len(chat.Messages))
-	for _, m := range chat.Messages {
-		if m.supported() {
-			ids = append(ids, fmt.Sprintf("%s:%d", peer, m.ID))
+	edited := make([]string, 0, len(edits))
+	for i := range chat.Messages {
+		m := &chat.Messages[i]
+		if !m.supported() {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d", peer, m.ID)
+		if edit := edits[m.ID]; edit == nil {
+			ids = append(ids, key)
+		} else if edit == m {
+			edited = append(edited, key)
 		}
 	}
-	return st.MessageExistsBatchContext(ctx, sourceID, ids)
+	existing, err := st.MessageExistsBatchContext(ctx, sourceID, ids)
+	if err != nil || len(edited) == 0 {
+		return existing, nil, err
+	}
+	prior, err := st.StoredMessagesContext(ctx, sourceID, exportRawFormat, edited)
+	for key, row := range prior {
+		existing[key] = row.ID
+	}
+	return existing, prior, err
 }
 
 // replacement leaves a text-only message's attachments untouched instead of clearing them.

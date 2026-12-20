@@ -2,7 +2,9 @@
 package telegram
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 
 const SourceType = "telegram"
 const MessageType = "telegram"
+const exportRawFormat = "telegram_export_json"
 
 type Chat struct {
 	ID       int64     `json:"id"`
@@ -77,6 +80,56 @@ type Message struct {
 	PendingMedia        *PendingMedia  `json:"-"`
 	RawPayload          []byte         `json:"-"`
 	RawFormat           string         `json:"-"`
+}
+
+func (m *Message) UnmarshalJSON(data []byte) error {
+	type exportMessage Message
+	var decoded exportMessage
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*m = Message(decoded)
+	m.RawPayload = bytes.Clone(data)
+	m.RawFormat = exportRawFormat
+	return nil
+}
+
+func (m *Message) edited() bool { return m.Edited != "" || m.EditedUnixtime != "" }
+
+// Pick one Desktop edit per ID before deciding whether to insert or update.
+// The first marked occurrence wins ties and edits without a usable Unix time.
+func (c *Chat) exportEdits() map[int64]*Message {
+	edits := make(map[int64]*Message)
+	for i := range c.Messages {
+		m := &c.Messages[i]
+		if m.RawFormat != exportRawFormat || !m.edited() || !m.supported() {
+			continue
+		}
+		if best := edits[m.ID]; best == nil || editTime(m.EditedUnixtime) > editTime(best.EditedUnixtime) {
+			edits[m.ID] = m
+		}
+	}
+	return edits
+}
+
+func editTime(value string) int64 {
+	unix, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || unix <= 0 {
+		return 0
+	}
+	return unix
+}
+
+// Only comparable Unix times prove an edit is older. Legacy rows lack raw JSON.
+func (m *Message) olderThan(raw []byte) bool {
+	if len(raw) == 0 || bytes.Equal(raw, m.RawPayload) {
+		return false
+	}
+	var prior struct {
+		EditedUnixtime string `json:"edited_unixtime"`
+	}
+	incoming := editTime(m.EditedUnixtime)
+	return incoming > 0 && json.Unmarshal(raw, &prior) == nil && editTime(prior.EditedUnixtime) > incoming
 }
 
 type textEntity struct {
