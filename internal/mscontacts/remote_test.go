@@ -2030,9 +2030,10 @@ func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n")
 	require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
 	published := f.fake.published()[0]
-	assert.Equal(t, "main@example.test", published.EmailAddresses[2].Address)
+	assert.Equal(t, "main@example.test", published.EmailAddresses[0].Address)
 	f.fake.edit(published.ID, func(c *contact) {
-		c.EmailAddresses[2].Address = "old@example.test"
+		c.EmailAddresses = []emailAddress{{Address: "desk@example.test"}, {Address: "team@example.test"}, {Address: "old@example.test"}}
+		c.emailSlots = nil
 		for _, p := range c.saved(body) {
 			for i := range c.Properties {
 				if c.Properties[i].ID == p.ID {
@@ -2045,7 +2046,7 @@ func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, missing)
 	require.NoError(t, f.remote.Put(t.Context(), href, []byte(strings.ReplaceAll(string(body), "FN:Ann", "FN:Anne")), resource.RemoteETag, false))
-	assert.Equal(t, "main@example.test", f.fake.published()[0].EmailAddresses[2].Address)
+	assert.Equal(t, "main@example.test", f.fake.published()[0].EmailAddresses[0].Address)
 	f.fake.edit(published.ID, func(c *contact) { c.EmailAddresses[2].Address = "new@example.test" })
 	resource, found, err := f.remote.Get(t.Context(), href)
 	require.NoError(t, err)

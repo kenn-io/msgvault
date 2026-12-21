@@ -407,7 +407,7 @@ func (r *Remote) Get(ctx context.Context, href string) (store.CardDAVRemoteResou
 // create looks up the UID first. The gap between that read and the POST is
 // open only to the same user's own writes.
 func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string, create bool) error {
-	fields, dropped, err := mapVCard(body)
+	fields, dropped, err := decodeVCard(body)
 	if err != nil {
 		return err
 	}
