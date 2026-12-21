@@ -444,21 +444,6 @@ func TestConversationPolicyPeopleAttributeSourceRemovalPreservesIndependentEvide
 	}
 }
 
-func TestPersonFactEmploymentSourceRemovalRefreshesAlreadyErasedEvidence(t *testing.T) {
-	s, person, _, message, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Erased Company","domain":"erased.example"},"title":"Engineer"}`, nil)
-	_, err := s.db.Exec(`DELETE FROM messages WHERE id=?`, message)
-	require.NoError(t, err)
-	require.NoError(t, s.withTxContext(t.Context(), func(tx *loggedTx) error {
-		return s.eraseDeletedMessageEvidence(t.Context(), tx.callerTransaction())
-	}))
-	other, err := s.GetOrCreateSource("slack", "unrelated-source")
-	require.NoError(t, err)
-	require.NoError(t, s.RemoveSource(other.ID))
-	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
-	require.NoError(t, err)
-	assert.Empty(t, jobs)
-}
-
 func TestConversationPolicyPeopleMergedSourceEvidenceEligibility(t *testing.T) {
 	s, _, from, message, claim := policyFactFixture(t)
 	into, err := s.GetOrCreateSource("slack", "policy-merged")

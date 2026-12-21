@@ -71,7 +71,7 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 	for chunk := range slices.Chunk(erase, personFactEvidenceEraseChunk) {
 		if _, err := q.ExecContext(ctx, s.dialect.Rebind(
 			`UPDATE person_fact_evidence SET excerpt = '', source_url = ''
-			 WHERE (excerpt <> '' OR source_url <> '') AND id IN (`+placeholders(len(chunk))+`)`), int64sToAny(chunk)...); err != nil {
+			 WHERE id IN (`+placeholders(len(chunk))+`)`), int64sToAny(chunk)...); err != nil {
 			return nil, fmt.Errorf("erase person fact evidence text: %w", err)
 		}
 	}
@@ -79,14 +79,14 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 }
 
 // archiveEvidenceCitations maps cited message IDs to the archive evidence rows
-// that cite them. The message is encoded in source_ref, so rows are
+// that still quote them. The message is encoded in source_ref, so rows are
 // decoded here; a ref that does not decode names no message to check.
 func (s *Store) archiveEvidenceCitations(
 	ctx context.Context, q ConversationPolicyTx,
 ) (map[int64][]archiveEvidenceCitation, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, source_ref FROM person_fact_evidence
-		WHERE source_class = 'archive'`)
+		WHERE source_class = 'archive' AND (excerpt <> '' OR source_url <> '')`)
 	if err != nil {
 		return nil, fmt.Errorf("list archive person fact evidence: %w", err)
 	}
