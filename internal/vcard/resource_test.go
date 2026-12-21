@@ -968,6 +968,9 @@ func TestResourceMetadataUsesVersionedStableJSONAndRoundTrips(t *testing.T) {
 	decoded, err = UnmarshalResourceMetadata(data)
 	require.NoError(err)
 	assert.Equal(envelope.NativeMappings, decoded.NativeMappings)
+	legacy := bytes.Replace(data, []byte(`"format_version":2`), []byte(`"format_version":1`), 1)
+	_, err = UnmarshalResourceMetadata(legacy)
+	require.ErrorContains(err, "unsupported vCard resource metadata format 1")
 }
 
 func TestResourceMetadataRejectsUnknownVersionAndStaleHighWater(t *testing.T) {

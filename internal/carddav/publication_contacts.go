@@ -30,6 +30,9 @@ func appendParticipantContacts(envelope vcard.ResourceEnvelope, contacts []store
 		if i < 0 {
 			continue
 		}
+		if i >= len(contacts) {
+			return vcard.ResourceEnvelope{}, fmt.Errorf("unexpected participant contact ordinal %d", occurrence.Identity.Ordinal)
+		}
 		contact := contacts[i]
 		field := "email_address"
 		if contact.Kind == store.ContactAddressPhone {
