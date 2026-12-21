@@ -166,6 +166,11 @@ entries hold the optional chat filter and connection choice; see
 [Inline configuration](../configuration.md#inline). Restart the daemon after
 changing scheduled accounts or chat selections.
 
+When a scheduled sync yields to other work, it resumes unfinished accounts. A
+scheduled tick or sync request merged into that unfinished pass also resumes it;
+accounts already completed in the pass wait until the next pass. A request
+after the pass finishes starts a new pass.
+
 ## Capture scope
 
 - msgvault archives message text, sender identifiers, timestamps, reply
