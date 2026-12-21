@@ -2058,6 +2058,74 @@ func TestImporterCountsMatchedContactsOnce(t *testing.T) {
 	assert.Equal(1, summary.ContactsTotal)
 }
 
+func TestImporterContactsLeaveSharedPhoneUnnamed(t *testing.T) {
+	alex := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alex Example\r\nTEL:+15550000010\r\nTEL:+15550000011\r\nEND:VCARD\r\n"
+	robin := "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Robin Example\r\nTEL:+15550000010\r\nTEL:+15550000012\r\nEND:VCARD\r\n"
+	for name, cards := range map[string]string{
+		"alex first":  alex + robin,
+		"robin first": robin + alex,
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			exportDir := newTestExport(t, [][]string{
+				{"Office", "2024-06-01 12:00:00", "", "", "SMS", "Incoming", "+15550000010", "", "", "", "", "office", "", ""},
+				{"Alex", "2024-06-01 12:01:00", "", "", "SMS", "Incoming", "+15550000011", "", "", "", "", "alex", "", ""},
+				{"Robin", "2024-06-01 12:02:00", "", "", "SMS", "Incoming", "+15550000012", "", "", "", "", "robin", "", ""},
+			})
+			contacts := filepath.Join(t.TempDir(), "contacts.vcf")
+			require.NoError(os.WriteFile(contacts, []byte(cards), 0o600))
+
+			summary, err := NewImporter(st, Options{
+				Owner: "+15550000001", Timezone: "UTC", ContactsPath: contacts,
+			}).ImportPath(t.Context(), exportDir)
+			require.NoError(err)
+			assert.Equal(2, summary.ContactsMatched)
+			assert.Equal(2, summary.ContactsTotal)
+			assert.Equal(map[string]string{
+				"+15550000010": "",
+				"+15550000011": "Alex Example",
+				"+15550000012": "Robin Example",
+			}, participantNamesByPhone(t, st, "+15550000010", "+15550000011", "+15550000012"))
+		})
+	}
+}
+
+func TestImporterContactsRepeatedSameNameStillResolves(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	exportDir := newTestExport(t, [][]string{
+		{"Alex", "2024-06-01 12:00:00", "", "", "SMS", "Incoming", "+15550000010", "", "", "", "", "hello", "", ""},
+	})
+	contacts := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(os.WriteFile(contacts, []byte(
+		"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Alex Example\r\nTEL:+15550000010\r\nEND:VCARD\r\n"+
+			"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:alex example\r\nTEL:+15550000010\r\nEND:VCARD\r\n",
+	), 0o600))
+
+	_, err := NewImporter(st, Options{
+		Owner: "+15550000001", Timezone: "UTC", ContactsPath: contacts,
+	}).ImportPath(t.Context(), exportDir)
+	require.NoError(err)
+	assert.Equal(map[string]string{"+15550000010": "Alex Example"},
+		participantNamesByPhone(t, st, "+15550000010"))
+}
+
+func participantNamesByPhone(t *testing.T, st *store.Store, phones ...string) map[string]string {
+	t.Helper()
+	names := make(map[string]string, len(phones))
+	for _, phone := range phones {
+		var name string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COALESCE(display_name, '') FROM participants WHERE phone_number = ?`),
+			phone).Scan(&name))
+		names[phone] = name
+	}
+	return names
+}
+
 type importedAttachment struct {
 	id          int64
 	messageID   int64
