@@ -449,6 +449,16 @@ func TestParseFile_StructuredNameFallback(t *testing.T) {
 			want:  "Robin E.",
 		},
 		{
+			name:  "undecodable structured name without formatted name",
+			props: "N;CHARSET=X-UNKNOWN:Example;Robin;;;\r\n",
+			want:  "",
+		},
+		{
+			name:  "later structured name follows undecodable one",
+			props: "N;CHARSET=X-UNKNOWN:Example;Robin;;;\r\nN:Example;Avery;;;\r\n",
+			want:  "Avery Example",
+		},
+		{
 			name:  "later structured name fills empty one",
 			props: "N:;;;;\r\nN:Example;Robin;;;\r\n",
 			want:  "Robin Example",
