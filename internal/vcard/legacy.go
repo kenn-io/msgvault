@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -57,6 +58,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 	contacts := make([]Contact, 0, len(document.Cards))
 	for _, card := range document.Cards {
 		var contact Contact
+		fullNameRank := unrankedPreference
 		for _, property := range card.Properties {
 			switch {
 			case strings.EqualFold(property.Name, "FN"):
@@ -65,8 +67,9 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 					return nil, fmt.Errorf("decode FN in %q: %w", path, decodeErr)
 				}
 				name = strings.TrimSpace(name)
-				if name != "" {
+				if rank := preferenceRank(property); name != "" && rank <= fullNameRank {
 					contact.FullName = name
+					fullNameRank = rank
 				}
 			case strings.EqualFold(property.Name, "TEL"):
 				phone, decodeErr := decodeLegacyText(property)
@@ -92,6 +95,23 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 		}
 	}
 	return contacts, nil
+}
+
+// unrankedPreference ranks a property without a valid PREF below every
+// ranked one.
+const unrankedPreference = 101
+
+// preferenceRank returns the property's PREF value (1 is most preferred) or
+// unrankedPreference when PREF is absent or outside 1..100.
+func preferenceRank(property Property) int {
+	for _, parameter := range property.ParametersNamed("PREF") {
+		for _, value := range parameter.Values {
+			if rank, err := strconv.Atoi(strings.TrimSpace(value.Decoded)); err == nil && rank >= 1 && rank < unrankedPreference {
+				return rank
+			}
+		}
+	}
+	return unrankedPreference
 }
 
 func decodeLegacyText(property Property) (string, error) {
