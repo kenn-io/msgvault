@@ -1599,6 +1599,9 @@ func cardDAVRoleErrorMessage(err error) string {
 	if refusal, ok := errors.AsType[*store.CardDAVRoleError](err); ok {
 		return refusal.Error()
 	}
+	if errors.Is(err, store.ErrCardDAVAddressBookNotFound) {
+		return store.ErrCardDAVAddressBookNotFound.Error()
+	}
 	if errors.Is(err, store.ErrCardDAVWriteTargetSubscribed) {
 		return store.ErrCardDAVWriteTargetSubscribed.Error()
 	}
