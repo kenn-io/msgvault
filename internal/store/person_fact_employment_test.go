@@ -1392,6 +1392,43 @@ func TestPersonFactEmploymentLaterSupportRehiresAfterRetirement(t *testing.T) {
 	require.Len(current, 1)
 	assert.Equal(rehired.Projections[0].RowID, current[0].ID)
 	assert.Equal(organization.ID, current[0].OrganizationID)
+
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), personID, personfacts.EvidenceFilter{})
+	require.NoError(err)
+	var rehireEvidence personfacts.Evidence
+	for _, e := range evidence {
+		if strings.HasSuffix(e.Input.SourceURL, "rehire-support") {
+			rehireEvidence = e
+		}
+	}
+	require.NotEmpty(rehireEvidence.Key)
+	withdraw := personFactProjectionInput(personID, "rehire-withdraw", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: rehireEvidence.Key, SourceVersion: rehireEvidence.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+	withdraw.ResolvedAt = personFactLedgerNow.Add(3 * time.Hour)
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), withdraw, nil)
+	require.NoError(err)
+	current, err = st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: personID, CurrentOnly: true})
+	require.NoError(err)
+	assert.Empty(current)
+	_, err = st.GetEmploymentContext(t.Context(), rehired.Projections[0].RowID)
+	require.ErrorIs(err, ErrEmploymentNotFound)
+	original, err := st.GetEmploymentContext(t.Context(), originalID)
+	require.NoError(err)
+	assert.False(original.IsCurrent)
+
+	var retirementEvidence personfacts.Evidence
+	for _, e := range evidence {
+		if strings.HasSuffix(e.Input.SourceURL, "rehire-retire") {
+			retirementEvidence = e
+		}
+	}
+	require.NotEmpty(retirementEvidence.Key)
+	withdrawRetirement := personFactProjectionInput(personID, "retirement-withdraw", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: retirementEvidence.Key, SourceVersion: retirementEvidence.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+	withdrawRetirement.ResolvedAt = personFactLedgerNow.Add(4 * time.Hour)
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), withdrawRetirement, nil)
+	require.NoError(err)
+	current, err = st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: personID, CurrentOnly: true})
+	require.NoError(err)
+	require.Len(current, 1)
 }
 
 func TestPersonFactEmploymentNewJobRetainsUnrelatedCurrentJob(t *testing.T) {

@@ -698,9 +698,14 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		return false, err
 	}
 	resolverInputClaims := resolvedClaims
+	var retirementBarriers map[string]personFactClaimChronology
 	if projectable && descriptor.Kind == personfacts.TargetEmployment {
+		retirementBarriers, err = s.personFactEmploymentRetirementBarriersTx(ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver, resolvedAt)
+		if err != nil {
+			return false, err
+		}
 		resolverInputClaims, err = s.reconcilePersonFactEmploymentClaimsTx(
-			ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver, resolvedAt)
+			ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver, resolvedAt, retirementBarriers)
 		if err != nil {
 			return false, err
 		}
@@ -792,7 +797,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 	if employment, ok := projector.(*personFactEmploymentProjector); ok && !pin.Pinned {
 		retired, retireChanged, retireErr := employment.retireExpired(
 			ctx, generation.PersonID, resolution.ResolvedAt, current, resolvedClaims,
-			resolution.Decisions, plannedCurrent, resolver)
+			resolution.Decisions, plannedCurrent, resolver, chronology, retirementBarriers)
 		if retireErr != nil {
 			return false, retireErr
 		}
@@ -1533,9 +1538,67 @@ func loadPersonFactEmploymentOrganizationBindingsTx(
 	return bindings, nil
 }
 
+// personFactEmploymentRetirementBarriersTx finds still-supported, applied
+// retirements that older support claims cannot supersede.
+func (s *Store) personFactEmploymentRetirementBarriersTx(
+	ctx context.Context, tx *loggedTx, personID int64, claims []personfacts.ResolvedClaim,
+	chronology map[string]personFactClaimChronology, resolver personfacts.Resolver, resolvedAt time.Time,
+) (map[string]personFactClaimChronology, error) {
+	hasNegative := slices.ContainsFunc(claims, func(claim personfacts.ResolvedClaim) bool {
+		return claim.Claim.Relation == personfacts.RelationContradict || claim.Claim.Relation == personfacts.RelationSupersede
+	})
+	if !hasNegative {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT c.claim_key FROM person_fact_decisions d
+		JOIN person_fact_claims c ON c.id=d.claim_id
+		WHERE d.person_id=? AND c.target_kind=? AND c.relation<>? AND d.action=?`,
+		personID, personfacts.TargetEmployment, personfacts.RelationSupport, personfacts.DecisionApplied)
+	if err != nil {
+		return nil, fmt.Errorf("load applied employment retirements: %w", err)
+	}
+	applied := make(map[string]bool)
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		applied[key] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	barriers := make(map[string]personFactClaimChronology)
+	for _, claim := range claims {
+		if !applied[claim.ClaimKey] || claim.Failure != nil || claim.Normalized == nil ||
+			(claim.Claim.ValidFrom != nil && resolvedAt.Before(*claim.Claim.ValidFrom)) ||
+			(claim.Claim.ValidUntil != nil && !resolvedAt.Before(*claim.Claim.ValidUntil)) {
+			continue
+		}
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
+		if !supported || !valid {
+			continue
+		}
+		identity, _, err := personFactEmploymentStableIdentity(claim)
+		if err != nil {
+			return nil, err
+		}
+		candidate, ok := chronology[claim.ClaimKey]
+		if !ok {
+			return nil, fmt.Errorf("employment claim %q has no ledger chronology", claim.ClaimKey)
+		}
+		if old, ok := barriers[identity]; !ok || personFactChronologyBefore(old, candidate) {
+			barriers[identity] = candidate
+		}
+	}
+	return barriers, nil
+}
+
 func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 	ctx context.Context, tx *loggedTx, personID int64, claims []personfacts.ResolvedClaim,
 	chronology map[string]personFactClaimChronology, resolver personfacts.Resolver, resolvedAt time.Time,
+	retirementBarriers map[string]personFactClaimChronology,
 ) ([]personfacts.ResolvedClaim, error) {
 	// Employment corrections and retirements form a timeline per canonical
 	// organization/title identity. Only the newest generation may project again.
@@ -1619,6 +1682,9 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 			continue
 		}
 		candidate := chronology[claim.ClaimKey]
+		if barrier, ok := retirementBarriers[identity]; ok && !personFactChronologyBefore(barrier, candidate) {
+			continue
+		}
 		if old, ok := fallback[identity]; !ok || personFactChronologyBefore(old, candidate) {
 			fallback[identity] = candidate
 		}
@@ -1984,6 +2050,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 	ctx context.Context, personID int64, resolvedAt time.Time,
 	current []personfacts.CurrentProjection, claims []personfacts.ResolvedClaim,
 	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{}, resolver personfacts.Resolver,
+	chronology, retirementBarriers map[string]personFactClaimChronology,
 ) ([]personFactRetiredProjection, bool, error) {
 	type expiry struct {
 		claim       personfacts.ResolvedClaim
@@ -2109,9 +2176,29 @@ func (p *personFactEmploymentProjector) retireExpired(
 				}
 			}
 		}
+		// A later rehire cannot inherit evidence from before its retirement.
+		barrier, hasBarrier := retirementBarriers[identity]
+		postRetirement := false
+		if hasBarrier {
+			if projectedClaims == nil {
+				projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
+				if err != nil {
+					return nil, false, err
+				}
+			}
+			for _, support := range claimsByIdentity[identity] {
+				if projectedClaims[support.claim.ClaimKey] == item.Ref.RowID && personFactChronologyBefore(barrier, chronology[support.claim.ClaimKey]) {
+					postRetirement = true
+					break
+				}
+			}
+		}
 		decisionClaim := ""
 		for _, support := range claimsByIdentity[identity] {
 			claim := support.claim
+			if postRetirement && !personFactChronologyBefore(barrier, chronology[claim.ClaimKey]) {
+				continue
+			}
 			var claimValue personfacts.EmploymentValue
 			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
 				return nil, false, err
