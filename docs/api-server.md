@@ -2997,7 +2997,7 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `after_id`, while each route section returns `items`, `has_more`, and
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
-The route cursor visits current conversations first, then `chat_gone` routes, ordered by ascending conversation ID within each group. New messages do not change the cursor position.
+The route cursor visits current conversations first, then `chat_gone` routes and chats with `merged_into_chat_id`, ordered by ascending conversation ID within each group. New messages do not change the cursor position.
 
 The cursor advances over inspected conversations, so a page can be empty with
 `has_more=true`. Keep following the cursor until exhausted. Optional `network`
@@ -3007,7 +3007,7 @@ routes are filtered after reading their route metadata. Unknown-network routes
 stay visible as unresolved. Optional `source_id` narrows route sources. Neither
 filter narrows the contact or suggestion sections.
 
-A missing cursor continues from its conversation ID among current routes. Restart if a chat disappears or reappears between pages, since retirement can move routes across the cursor.
+A missing cursor continues from its conversation ID among current routes. Live sync can stamp `gone` or `merged_into_chat_id` between pages, skipping or repeating a row. Restart paging if a chat changes.
 Also restart after a person or identity revision changes.
 Reconcile the first page when observations or rosters change, since those
 changes do not always advance the identity revision. Every response sets

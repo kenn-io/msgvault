@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // SetConversationMessagingRouteEvidence preserves other provider metadata.
@@ -45,6 +46,71 @@ func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conve
 			return true, nil
 		})
 	})
+}
+
+// MarkMergedMemberRoutesContext records that Beeper merged these chats into
+// container. It never makes a request; it reads only archived metadata.
+func (s *Store) MarkMergedMemberRoutesContext(ctx context.Context, container string, members []string, now time.Time) error {
+	if container == "" || len(members) == 0 {
+		return nil
+	}
+	if len(members) > maxRouteEvidenceIDs {
+		members = members[:maxRouteEvidenceIDs]
+	}
+	for _, member := range members {
+		if member == "" || member == container {
+			continue
+		}
+		rows, err := s.DB().QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c JOIN sources src ON src.id=c.source_id WHERE src.source_type='beeper' AND c.source_conversation_id=?`), member)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err = rows.Scan(&id); err != nil {
+				break
+			}
+			ids = append(ids, id)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		_ = rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			err = s.updateConversationMetadataContext(ctx, id, func(metadata map[string]jsontext.Value) (bool, error) {
+				value := metadata["messaging_route"]
+				if len(value) == 0 || string(value) == "null" {
+					value = jsontext.Value("{}")
+				}
+				var route map[string]jsontext.Value
+				if err := json.Unmarshal(value, &route); err != nil {
+					return false, err
+				}
+				var evidence MessagingRouteEvidence
+				if err := json.Unmarshal(value, &evidence); err != nil {
+					return false, err
+				}
+				if evidence.MergedIntoChatID != "" || (evidence.Failure == "" && evidence.MembershipComplete && !evidence.ObservedAt.IsZero() && now.Sub(evidence.ObservedAt) <= routeEvidenceMaxAge && !evidence.ObservedAt.After(now.Add(time.Minute))) {
+					return false, nil
+				}
+				encoded, err := json.Marshal(container)
+				if err != nil {
+					return false, err
+				}
+				route["merged_into_chat_id"] = encoded
+				metadata["messaging_route"], err = json.Marshal(route, json.Deterministic(true))
+				return err == nil, err
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // SetSourceMessagingRouteFailureContext records an account-level route proof

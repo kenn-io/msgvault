@@ -372,20 +372,24 @@ func (s *Store) inboundSenderSQL() string {
 // A pending membership refresh can omit a new sender. Include dirty chats
 // without refreshing them, then require live evidence for every sender match.
 // Departed members need later inbound evidence.
-const routeCandidatesSQL = `WITH roster AS (
+func (s *Store) routeCandidatesSQL() string {
+	return `WITH roster AS (
  SELECT cp.conversation_id, MAX(CASE WHEN cp.left_at IS NULL THEN 1 ELSE 0 END) AS active
  FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id=cp.participant_id
  WHERE pp.person_id=? GROUP BY cp.conversation_id
 ), possible_senders AS (
  SELECT cm.conversation_id FROM chat_members cm JOIN person_participants pp ON pp.participant_id=cm.participant_id
  WHERE pp.person_id=?
- UNION SELECT conversation_id FROM chat_members_dirty
+ UNION SELECT d.conversation_id FROM chat_members_dirty d
+ JOIN conversations c ON c.id=d.conversation_id JOIN sources src ON src.id=c.source_id
+ WHERE src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + `
 ), candidates AS (
  SELECT conversation_id, FALSE AS by_sender FROM roster WHERE active=1
  UNION ALL
  SELECT p.conversation_id, TRUE FROM possible_senders p
  WHERE NOT EXISTS (SELECT 1 FROM roster WHERE roster.conversation_id=p.conversation_id AND roster.active=1)
 ) `
+}
 
 // Match only a boolean in the route evidence, never an unrelated provider
 // field. SQLite archives can have non-JSON metadata.
@@ -394,6 +398,13 @@ func (s *Store) routeFlagSQL(field string) string {
 		return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN c.metadata -> 'messaging_route' -> '` + field + `' = 'true'::jsonb END`
 	}
 	return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN CASE WHEN json_valid(c.metadata) THEN json_type(c.metadata, '$.messaging_route.` + field + `') = 'true' END END`
+}
+
+func (s *Store) routeMergedAwaySQL() string {
+	if s.IsPostgreSQL() {
+		return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN COALESCE(c.metadata -> 'messaging_route' ->> 'merged_into_chat_id','')<>'' END`
+	}
+	return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN CASE WHEN json_valid(c.metadata) THEN COALESCE(json_extract(c.metadata,'$.messaging_route.merged_into_chat_id'),'')<>'' END END`
 }
 
 func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int64, item *archivedMessagingRoute) (bool, error) {
@@ -419,9 +430,9 @@ func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int6
 func (s *Store) readMessagingRoutes(
 	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
 ) error {
-	rank := `CASE WHEN src.source_type='beeper' AND ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END`
+	rank := `CASE WHEN src.source_type='beeper' AND (` + s.routeFlagSQL("gone") + ` OR ` + s.routeMergedAwaySQL() + `) THEN 1 ELSE 0 END`
 	key := rank + ", c.id"
-	query := routeCandidatesSQL + s.messagingRouteSelectWithSenderSQL("candidate.by_sender") + `
+	query := s.routeCandidatesSQL() + s.messagingRouteSelectWithSenderSQL("candidate.by_sender") + `
  JOIN candidates candidate ON candidate.conversation_id=c.id
  WHERE ` + messagingRouteTypesSQL + `
  AND (NOT candidate.by_sender OR (src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + `

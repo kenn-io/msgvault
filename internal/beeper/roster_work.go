@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -303,7 +304,7 @@ func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, ev
 			}
 		}
 	}
-	return imp.store.SetConversationMessagingRouteEvidence(ctx, convID, evidence)
+	return imp.setRouteEvidence(ctx, convID, evidence)
 }
 
 func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID int64, provider string, detail *Chat, items []Participant, keys []string, accountID string, evidence store.MessagingRouteEvidence, membership chatMembership, work *rosterWork) (bool, error) {
@@ -384,4 +385,18 @@ func rosterMemberInputs(p *Participant, detail *Chat, accountID, bridgePrefix st
 		inputs += ":cold"
 	}
 	return inputs + rosterInputsRevision
+}
+
+func (imp *Importer) setRouteEvidence(ctx context.Context, convID int64, evidence store.MessagingRouteEvidence) error {
+	if err := imp.store.SetConversationMessagingRouteEvidence(ctx, convID, evidence); err != nil {
+		return err
+	}
+	if evidence.Merged && !evidence.Gone && evidence.ChatID != "" && len(evidence.MemberChatIDs) > 0 {
+		now := evidence.ObservedAt
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		return imp.store.MarkMergedMemberRoutesContext(ctx, evidence.ChatID, evidence.MemberChatIDs, now)
+	}
+	return nil
 }

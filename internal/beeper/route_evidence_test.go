@@ -1637,6 +1637,7 @@ func TestImportMessagingRouteFollowsRemergedChat(t *testing.T) {
 	}
 
 	current := merged("!current:example.test", now)
+	current.Merge.ChatIDs = append(current.Merge.ChatIDs, old.ID)
 	current.Participants[1] = map[string]any{"id": "@new:example.test", "fullName": "Other"}
 	f.mu.Lock()
 	f.chats = []*fakeChat{anchor, current}
@@ -1645,6 +1646,17 @@ func TestImportMessagingRouteFollowsRemergedChat(t *testing.T) {
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
 	assertions.Contains(reasons(current.ID), "sender_only")
+	q.Limit = 1
+	first, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	requirements.NoError(err)
+	requirements.Len(first.Routes.Items, 1)
+	assertions.Equal(current.ID, first.Routes.Items[0].ProviderChatID)
+	q.AfterConversationID = first.Routes.NextAfterID
+	second, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	requirements.NoError(err)
+	requirements.Len(second.Routes.Items, 1)
+	assertions.Equal(old.ID, second.Routes.Items[0].ProviderChatID)
+	q.Limit, q.AfterConversationID = 0, 0
 
 	opts.Full = true
 	_, err = imp.Import(t.Context(), opts)

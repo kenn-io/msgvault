@@ -903,7 +903,7 @@ new container even when its roster omits that participant. Look for
 
 Only incoming messages already archived in the new chat can identify a missing
 roster member. When Beeper confirms a chat is gone, its roster route appears
-after current chats with status `unresolved` and reason `chat_gone`. Each group sorts by conversation ID. A departed roster member can be found again after a later inbound message.
+after current chats, along with chats Beeper merged into another chat (`merged_into_chat_id`). Each group sorts by conversation ID. Live sync can stamp `gone` or `merged_into_chat_id` between pages, skipping or repeating a row; restart paging if a chat changes. A departed roster member can be found again after a later inbound message.
 
 Other reasons explain missing metadata, incomplete membership, stale sources,
 and failures. Curated phone numbers, names, provider IDs, and unreviewed

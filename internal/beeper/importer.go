@@ -1299,7 +1299,7 @@ func (imp *Importer) ensureConversation(
 				anchored.SelfParticipantIDs = append(anchored.SelfParticipantIDs, pid)
 			}
 		}
-		if err := imp.store.SetConversationMessagingRouteEvidence(ctx, convID, anchored); err != nil {
+		if err := imp.setRouteEvidence(ctx, convID, anchored); err != nil {
 			return 0, false, chatMembership{}, err
 		}
 		if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
