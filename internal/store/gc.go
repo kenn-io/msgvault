@@ -223,7 +223,7 @@ func (s *Store) ExecuteGCContext(
 				actual,
 			)
 		}
-		deleted, err = s.purgeMessagesTx(ctx, tx, targetSQL, targetArgs, expected.SourceDeleted)
+		deleted, err = s.purgeMessagesTx(ctx, tx, targetSQL, targetArgs, expected.SourceDeleted, nil)
 		return err
 	})
 	if err != nil {

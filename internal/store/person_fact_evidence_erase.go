@@ -32,8 +32,8 @@ type archiveEvidenceCitation struct {
 //
 // Evidence rows are otherwise immutable. Erasing is the one exception: excerpt
 // and source_url become empty, and everything else stays, so the ledger still
-// explains why a value lost support. Source removal refreshes affected facts;
-// other delete paths are reflected at the next resolution or people sweep.
+// explains why a value lost support. Source removal and purge refresh affected facts; other delete paths are
+// reflected at the next resolution or people sweep.
 //
 // Running after the DELETE closes the race with a concurrent sweep commit; see
 // checkCitedMessageTx.
@@ -64,7 +64,7 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 				// row ID after it is deleted, so a later import can hold it.
 				if !slices.Contains(live[messageID], citation.cited) {
 					erase = append(erase, citation.evidenceID)
-					if sourceID != 0 && citation.cited.sourceID == sourceID {
+					if sourceID == 0 || citation.cited.sourceID == sourceID {
 						affected = append(affected, citation.evidenceID)
 					}
 				}

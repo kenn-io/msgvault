@@ -346,7 +346,7 @@ func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
 			require.NoError(t, s.PurgeChannelContext(t.Context(), source, "policy-room"))
 			jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 			require.NoError(t, err)
-			require.Len(t, jobs, 1)
+			require.Empty(t, jobs)
 			remove := func(id int64) {
 				if serialized {
 					_, _, err := s.RemoveSourceSerialized(t.Context(), id)
@@ -367,6 +367,26 @@ func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
 			var after int64
 			require.NoError(t, s.db.QueryRow(`SELECT MAX(id) FROM person_fact_generations WHERE person_id=?`, person).Scan(&after))
 			require.Equal(t, before, after)
+		})
+	}
+}
+
+func TestPersonFactEmploymentPurgeWithdrawsSupport(t *testing.T) {
+	for _, channel := range []bool{false, true} {
+		t.Run(strconv.FormatBool(channel), func(t *testing.T) {
+			s, person, source, message, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Purge Company","domain":"purge.example"},"title":"Engineer"}`, nil)
+			if channel {
+				require.NoError(t, s.PurgeChannelContext(t.Context(), source, "policy-room"))
+			} else {
+				filter := PurgeFilter{MessageIDs: []int64{message}}
+				plan, err := s.PlanPurgeContext(t.Context(), filter)
+				require.NoError(t, err)
+				_, err = s.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+				require.NoError(t, err)
+			}
+			jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+			require.NoError(t, err)
+			require.Empty(t, jobs)
 		})
 	}
 }
