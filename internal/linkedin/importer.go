@@ -454,7 +454,7 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(r)
+	raw, err := json.Marshal(r, json.Deterministic(true))
 	if err != nil {
 		return err
 	}

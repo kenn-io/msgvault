@@ -2329,6 +2329,41 @@ func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) err
 	return nil
 }
 
+const archiveRawSQL = `
+	INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression)
+	SELECT message_id, raw_data, raw_format, compression FROM message_raw WHERE message_id = `
+
+const discordRawFormat = "discord_json"
+
+var errRawLonger = errors.New("previous raw payload exceeds comparison limit")
+
+// Discord signs its attachment links again on every fetch, so the query string
+// changes without an edit. These links also appear in embeds, forwarded and
+// quoted messages, and components. Unescaped quotes keep message text out.
+var discordSignedLinkRE = regexp.MustCompile(
+	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?\\]+)\?(?:[^"\\]|\\.)*"`)
+
+// Different encodings can represent identical bytes. Preserve an unreadable
+// old payload too, since overwriting it would lose the only copy.
+func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
+	// Keep the limit positive even when comparing two empty payloads.
+	limit := int64(len(plain)) + 1
+	if format == discordRawFormat {
+		// The old links can carry longer query strings than the new ones.
+		limit *= 2
+	}
+	old, _, err := decodeMessageRawBounded(stored, compression, limit, errRawLonger)
+	if err != nil {
+		return true
+	}
+	if bytes.Equal(old, plain) {
+		return false
+	}
+	return format != discordRawFormat || !bytes.Equal(
+		discordSignedLinkRE.ReplaceAll(old, []byte(`$1"`)),
+		discordSignedLinkRE.ReplaceAll(plain, []byte(`$1"`)))
+}
+
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
 	var compressed bytes.Buffer
 	var w *zlib.Writer
@@ -2342,7 +2377,24 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 		return err
 	}
 
-	_, err := q.Exec(`
+	// The caller holds the message lock. Skip fetching and decoding the old
+	// blob when it is already the same zlib stream, regardless of format.
+	var stored []byte
+	var compression sql.NullString
+	err := q.QueryRow(`
+		SELECT raw_data, compression FROM message_raw
+		WHERE message_id = ? AND (raw_data <> ? OR COALESCE(compression, '') <> 'zlib')
+	`, messageID, compressed.Bytes()).Scan(&stored, &compression)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous raw payload: %w", err)
+	}
+	if err == nil && rawPayloadChanged(stored, compression, rawData, format) {
+		if _, err := q.Exec(archiveRawSQL+"?", messageID); err != nil {
+			return fmt.Errorf("archive previous raw payload: %w", err)
+		}
+	}
+
+	_, err = q.Exec(`
 		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 		VALUES (?, ?, ?, 'zlib')
 		ON CONFLICT(message_id) DO UPDATE SET
@@ -2351,6 +2403,33 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 			compression = excluded.compression
 	`, messageID, compressed.Bytes(), format)
 	return err
+}
+
+// MessageRawVersion describes a superseded payload without exposing its bytes.
+type MessageRawVersion struct {
+	ReplacedAt time.Time `json:"replaced_at"`
+	RawFormat  string    `json:"raw_format"`
+}
+
+// MessageRawVersionsContext lists earlier payloads for a visible message.
+// IDs preserve replacement order even when several writes share a timestamp.
+func MessageRawVersionsContext(ctx context.Context, db SQLReader, rebind func(string) string, id int64) ([]MessageRawVersion, error) {
+	rows, err := db.QueryContext(ctx, rebind(`
+		SELECT replaced_at, raw_format FROM message_raw_history
+		WHERE message_id = ? ORDER BY id`), id)
+	if err != nil {
+		return nil, fmt.Errorf("list earlier raw versions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var versions []MessageRawVersion
+	for rows.Next() {
+		var v MessageRawVersion
+		if err := rows.Scan(&v.ReplacedAt, &v.RawFormat); err != nil {
+			return nil, err
+		}
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
 }
 
 // ErrInvalidMessageRaw marks raw message data that cannot be decompressed.

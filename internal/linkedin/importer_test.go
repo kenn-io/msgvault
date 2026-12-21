@@ -98,6 +98,7 @@ func TestImportExport(t *testing.T) {
 			assert.Zero(again.MessagesAdded)
 			assert.Equal(int64(4), again.MessagesUpdated)
 			assert.Equal(4, count(t, st, "SELECT COUNT(*) FROM messages"))
+			assert.Zero(count(t, st, "SELECT COUNT(*) FROM message_raw_history"))
 			opts.IncludeDrafts = true
 			withDrafts, err := Import(t.Context(), st, path, opts)
 			require.NoError(err)

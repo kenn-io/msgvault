@@ -234,6 +234,44 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	}
 }
 
+func TestImportRawHistoryFailure(t *testing.T) {
+	t.Parallel()
+	voice := writeVoice(t)
+	files := map[string]string{
+		"Peer - Text - 2024-01-02T03_04_05Z.html":     sampleTextHTML,
+		"Peer - Received - 2024-01-10T08_04_05Z.html": callHTML("Received call from Peer", "+12025550123", "2024-01-10T03:04:05.000-05:00", "PT45S"),
+	}
+	write := func(suffix string) {
+		t.Helper()
+		for name, html := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(voice, "Calls", name), []byte(html+suffix), 0o600))
+		}
+	}
+	st := testutil.NewTestStore(t)
+	write("")
+	require.Equal(t, 3, importVoice(t, st, voice, "").MessagesImported)
+	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{}, 3)
+	require.NoError(t, err)
+	before, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	require.Len(t, before, 3)
+
+	// Change the raw HTML without changing the identities of the two texts or call.
+	write("<!-- edited -->")
+	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE message_raw_history`)
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	client := newVoiceClient(t, voice, "", WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	summary, err := clientImport(t, client, st)
+	require.NoError(t, err)
+	assert.Zero(t, summary.MessagesImported)
+	assert.Equal(t, 3, summary.Skipped)
+	assert.Contains(t, logs.String(), "archive previous raw payload")
+	after, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func TestImportFTSFailureContinues(t *testing.T) {
 	testutil.SkipIfPostgres(t, "drops the SQLite FTS5 table")
 	assert, require := assert.New(t), require.New(t)

@@ -887,6 +887,7 @@ type cliMessageResponse struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
@@ -3619,8 +3620,13 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := s.resolveCLIMessage(r, idStr)
+	msg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*query.MessageDetail, error) {
+		return s.resolveCLIMessage(r.WithContext(ctx), idStr)
+	})
 	if err != nil {
+		if s.writeIfContextError(w, err) {
+			return
+		}
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
@@ -3859,6 +3865,7 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

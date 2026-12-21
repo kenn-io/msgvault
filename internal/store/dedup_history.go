@@ -24,6 +24,16 @@ func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survi
 	var retainedMIME map[duplicateMIMEAttachment]int
 	retainedMIMERead := false
 	for _, id := range duplicateIDs {
+		// Merging can backfill the current raw payload, but never its history.
+		var hasRawHistory bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM message_raw_history WHERE message_id = ?
+		)`, id).Scan(&hasRawHistory); err != nil {
+			return false, fmt.Errorf("check duplicate %d raw history: %w", id, err)
+		}
+		if hasRawHistory {
+			return false, nil
+		}
 		if !exactArchiveCopies {
 			var archiveOnly bool
 			if err := q.QueryRowContext(ctx, `SELECT EXISTS (

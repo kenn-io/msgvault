@@ -69,6 +69,40 @@ func createGroupParticipantsImportFixture(t *testing.T, setup func(*sql.DB)) str
 	return path
 }
 
+func TestImportAndroidRawHistoryFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	progress := &importProgressRecorder{}
+	imp := NewImporter(st, progress)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	original := createGroupParticipantsImportFixture(t, nil)
+	edited := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
+		_, err := db.ExecContext(ctx, `UPDATE message SET text_data = 'edited' WHERE _id = 100`)
+		require.NoError(t, err)
+	})
+	first, err := imp.Import(ctx, original, opts)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), first.MessagesAdded)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'message-incoming'`).Scan(&id))
+	before, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+
+	_, err = st.DB().ExecContext(ctx, `DROP TABLE message_raw_history`)
+	require.NoError(t, err)
+	summary, err := imp.Import(ctx, edited, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), summary.MessagesAdded, "only the unchanged message succeeded")
+	assert.Equal(t, int64(1), summary.Errors)
+	require.Len(t, progress.errors, 1)
+	assert.Contains(t, progress.errors[0], "archive previous raw payload")
+	after, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
 func TestImportGroupChatWithoutGroupParticipantsTable(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
