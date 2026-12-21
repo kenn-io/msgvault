@@ -190,7 +190,9 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 		filename = contentHash
 	}
 
-	baseKey := filename
+	// Key by lowercased name so entries that differ only in case do not
+	// replace each other when extracted on a case-insensitive volume.
+	baseKey := strings.ToLower(filename)
 	count := usedNames[baseKey]
 	for {
 		candidate := filename
@@ -199,8 +201,9 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 			base := filename[:len(filename)-len(ext)]
 			candidate = fmt.Sprintf("%s_%d%s", base, count+1, ext)
 		}
-		if _, exists := usedNames[candidate]; !exists {
-			usedNames[candidate] = 1
+		key := strings.ToLower(candidate)
+		if _, exists := usedNames[key]; !exists {
+			usedNames[key] = 1
 			usedNames[baseKey] = count + 1
 			return candidate
 		}

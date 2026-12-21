@@ -610,6 +610,16 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			filenames: []string{"draft.txt", "draft_2.txt", "draft.txt"},
 			wantNames: []string{"draft.txt", "draft_2.txt", "draft_3.txt"},
 		},
+		{
+			name:      "names differ only in case",
+			filenames: []string{"Invoice.txt", "invoice.txt", "INVOICE.TXT"},
+			wantNames: []string{"Invoice.txt", "invoice_2.txt", "INVOICE_3.TXT"},
+		},
+		{
+			name:      "generated name differs only in case",
+			filenames: []string{"Invoice.txt", "invoice.txt", "Invoice_2.txt"},
+			wantNames: []string{"Invoice.txt", "invoice_2.txt", "Invoice_2_2.txt"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -637,8 +647,11 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			require.Len(reader.File, len(contents))
 
 			entries := make(map[string]*zip.File, len(reader.File))
+			folded := make(map[string]bool, len(reader.File))
 			for _, file := range reader.File {
-				assert.NotContains(entries, file.Name, "duplicate ZIP entry name")
+				key := strings.ToLower(file.Name)
+				assert.False(folded[key], "ZIP entry %q collides on a case-insensitive volume", file.Name)
+				folded[key] = true
 				entries[file.Name] = file
 			}
 
