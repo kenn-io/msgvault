@@ -2456,3 +2456,73 @@ func TestPersonFactEmploymentRejectedClaimDoesNotKeepWithdrawnJob(t *testing.T) 
 	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
 	require.ErrorIs(t, err, ErrEmploymentNotFound)
 }
+
+func TestPersonFactEmploymentWithdrawnDatedClaimKeepsUndatedCurrentSupport(t *testing.T) {
+	st, person, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, "employment")
+	org := createPersonFactOrganization(t, st, "Partial Company", "partial.example")
+	value := func(start string) string {
+		return fmt.Sprintf(`{"organization":{"id":%d,"name":"Partial Company","domain":"partial.example"},"title":"Engineer"%s}`, org.ID, start)
+	}
+	for i, start := range []string{"", `,"start_date":{"year":2022}`} {
+		suffix := fmt.Sprintf("partial-current-%d", i)
+		input := personFactProjectionInput(person, suffix, []personfacts.ProposedClaim{personFactProjectionClaim(person, target, value(start), suffix)}, nil)
+		input.ResolvedAt = personFactLedgerNow.Add(time.Duration(i) * time.Hour)
+		_, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+		require.NoError(t, err)
+	}
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+	require.NoError(t, err)
+	require.Len(t, evidence, 2)
+	found := false
+	for _, e := range evidence {
+		if !strings.HasSuffix(e.Input.SourceURL, "partial-current-1") {
+			continue
+		}
+		found = true
+		input := personFactProjectionInput(person, "partial-current-withdraw", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+		input.ResolvedAt = personFactLedgerNow.Add(2 * time.Hour)
+		_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+		require.NoError(t, err)
+	}
+	require.True(t, found)
+	jobs, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.True(t, jobs[0].IsCurrent)
+}
+
+func TestPersonFactEmploymentWithdrawnUndatedPastStint(t *testing.T) {
+	st, person, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, "employment")
+	org := createPersonFactOrganization(t, st, "Past Company", "past.example")
+	for i, year := range []int{2020, 2024} {
+		suffix := fmt.Sprintf("partial-past-%d", i)
+		value := fmt.Sprintf(`{"organization":{"id":%d,"name":"Past Company","domain":"past.example"},"title":"Engineer","end_date":{"year":%d}}`, org.ID, year)
+		input := personFactProjectionInput(person, suffix, []personfacts.ProposedClaim{personFactProjectionClaim(person, target, value, suffix)}, nil)
+		input.ResolvedAt = personFactLedgerNow.Add(time.Duration(i) * time.Hour)
+		result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+		require.NoError(t, err)
+		require.Len(t, result.Projections, 1)
+	}
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+	require.NoError(t, err)
+	require.Len(t, evidence, 2)
+	found := false
+	for _, e := range evidence {
+		if !strings.HasSuffix(e.Input.SourceURL, "partial-past-1") {
+			continue
+		}
+		found = true
+		input := personFactProjectionInput(person, "partial-past-withdraw", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+		input.ResolvedAt = personFactLedgerNow.Add(2 * time.Hour)
+		_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+		require.NoError(t, err)
+	}
+	require.True(t, found)
+	jobs, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NotNil(t, jobs[0].EndDate)
+	assert.Equal(t, 2020, *jobs[0].EndDate.Year)
+}

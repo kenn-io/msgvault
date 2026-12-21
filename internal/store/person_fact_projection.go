@@ -2008,6 +2008,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 	}
 	changed := false
 	retired := make([]personFactRetiredProjection, 0)
+	var projectedClaims map[string]int64
 	for _, item := range current {
 		if item.Declared {
 			continue
@@ -2028,11 +2029,36 @@ func (p *personFactEmploymentProjector) retireExpired(
 		decisionClaim := ""
 		for _, support := range claimsByIdentity[identity] {
 			claim := support.claim
-			var claimValue personfacts.EmploymentValue
-			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
+			matches, err := samePinnedEmployment(item.Normalized, *claim.Normalized, itemValue.EndDate == nil)
+			if err != nil {
 				return nil, false, err
 			}
-			if !samePersonFactEmploymentStart(itemValue, claimValue) {
+			// Expiry can end a current projection without changing its claim.
+			// Match that end date only to the claim that created the row.
+			if !matches && itemValue.EndDate != nil && claim.Claim.ValidUntil != nil {
+				var claimValue personfacts.EmploymentValue
+				if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
+					return nil, false, err
+				}
+				if claimValue.EndDate == nil && samePersonFactEmploymentStart(itemValue, claimValue) {
+					until := claim.Claim.ValidUntil.UTC()
+					end := PartialDate{Year: new(until.Year()), Month: new(int(until.Month())), Day: new(until.Day())}
+					start := storeEmploymentPartialDate(itemValue.StartDate)
+					if start != nil && CompareAtSharedPrecision(end, *start) < 0 {
+						end = *start
+					}
+					if samePersonFactEmploymentDate(storeEmploymentPartialDate(itemValue.EndDate), &end) {
+						if projectedClaims == nil {
+							projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
+							if err != nil {
+								return nil, false, err
+							}
+						}
+						matches = projectedClaims[claim.ClaimKey] == item.Ref.RowID
+					}
+				}
+			}
+			if !matches {
 				continue
 			}
 			hasClaims = true
