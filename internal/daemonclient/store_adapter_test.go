@@ -2192,5 +2192,5 @@ func TestGetCLIMessage_Ambiguous(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	_, err := newTestStore(srv, "key").GetCLIMessage(t.Context(), "item-7")
-	assert.ErrorIs(t, err, query.ErrAmbiguousReference)
+	require.ErrorIs(t, err, query.ErrAmbiguousReference)
 }

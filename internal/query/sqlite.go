@@ -1456,7 +1456,7 @@ func (e *SQLiteEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID
 	conditions, args := e.appendIncomingScope(ctx, nil, nil)
 	record, err := resolveMessageRecordShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", MessageRef{SourceMessageID: sourceMessageID}, sourceIDs, conditions, args)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // mirrors Engine.GetMessageBySourceID (nil, nil) not-found contract
 	}
 	if err != nil {
 		return nil, err

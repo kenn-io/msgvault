@@ -522,7 +522,7 @@ func TestGetMessageBySourceIDAmbiguous(t *testing.T) {
 	_, err = env.DB.ExecContext(env.Ctx, "UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?", first.ID)
 	require.NoError(t, err)
 	msg, err = env.Engine.GetMessageBySourceID(env.Ctx, "msg3", nil)
-	assert.ErrorIs(t, err, ErrAmbiguousReference)
+	require.ErrorIs(t, err, ErrAmbiguousReference)
 	assert.Nil(t, msg)
 	msg, err = env.Engine.GetMessageBySourceID(env.Ctx, "msg3", []int64{first.SourceID})
 	require.NoError(t, err)
