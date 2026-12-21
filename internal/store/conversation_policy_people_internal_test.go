@@ -516,7 +516,7 @@ func TestPersonFactEmploymentRemovingRetirementSourceRestoresJob(t *testing.T) {
 	jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
-	assert.Equal(t, jobID, jobs[0].ID)
+	assert.NotEqual(t, jobID, jobs[0].ID)
 	assert.True(t, jobs[0].IsCurrent)
 	assert.Nil(t, jobs[0].EndDate)
 }

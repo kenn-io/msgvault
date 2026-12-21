@@ -9,7 +9,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -36,12 +35,11 @@ type personFactAttributeProjector struct {
 }
 
 type personFactEmploymentProjector struct {
-	store                *Store
-	tx                   *loggedTx
-	lock                 bool
-	organizationLocks    *personFactOrganizationLockSet
-	consumed             map[int64]struct{}
-	withdrawnRetirements map[string]bool
+	store             *Store
+	tx                *loggedTx
+	lock              bool
+	organizationLocks *personFactOrganizationLockSet
+	consumed          map[int64]struct{}
 }
 
 type personFactRetiredProjection struct {
@@ -698,27 +696,22 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 	if err != nil {
 		return false, err
 	}
-	if employment, ok := projector.(*personFactEmploymentProjector); ok {
-		employment.withdrawnRetirements = make(map[string]bool)
-		for _, claim := range resolvedClaims {
-			if claim.Claim.Relation != personfacts.RelationContradict && claim.Claim.Relation != personfacts.RelationSupersede {
-				continue
-			}
-			supported, valid := resolver.ClaimEvidenceSupport(generation.PersonID, claim)
-			if claim.Failure != nil || !supported || !valid {
-				employment.withdrawnRetirements[claim.ClaimKey] = true
+	var withdrawn []personFactRetiredProjection
+	if employment, ok := projector.(*personFactEmploymentProjector); ok && !pin.Pinned {
+		withdrawn, err = employment.retractUnsupportedOwners(ctx, generation.PersonID, current, resolvedClaims, resolver)
+		if err != nil {
+			return false, err
+		}
+		if len(withdrawn) > 0 {
+			current, err = employment.loadCurrent(ctx, generation.PersonID, descriptor)
+			if err != nil {
+				return false, err
 			}
 		}
 	}
 	resolverInputClaims := resolvedClaims
-	var retirementBarriers map[string]personFactClaimChronology
 	if projectable && descriptor.Kind == personfacts.TargetEmployment {
-		retirementBarriers, err = s.personFactEmploymentRetirementBarriersTx(ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver, resolvedAt)
-		if err != nil {
-			return false, err
-		}
-		resolverInputClaims, err = s.reconcilePersonFactEmploymentClaimsTx(
-			ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver, resolvedAt, retirementBarriers)
+		resolverInputClaims, err = s.reconcilePersonFactEmploymentClaimsTx(ctx, tx, generation.PersonID, resolvedClaims, chronology, resolver)
 		if err != nil {
 			return false, err
 		}
@@ -761,7 +754,13 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		decisionIndex[resolution.Decisions[index].ClaimKey] = index
 	}
 	sortPersonFactProjectionPlans(resolution.Projections)
-	changed := false
+	changed := len(withdrawn) > 0
+	for _, projection := range withdrawn {
+		if index, exists := decisionIndex[projection.ClaimKey]; exists && resolution.Decisions[index].Projection == nil {
+			ref := projection.Ref
+			resolution.Decisions[index].Projection = &ref
+		}
+	}
 	plannedCurrent := make(map[personfacts.ProjectionRef]struct{})
 	for _, plan := range resolution.Projections {
 		if plan.CurrentRef != nil {
@@ -810,7 +809,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 	if employment, ok := projector.(*personFactEmploymentProjector); ok && !pin.Pinned {
 		retired, retireChanged, retireErr := employment.retireExpired(
 			ctx, generation.PersonID, resolution.ResolvedAt, current, resolvedClaims,
-			resolution.Decisions, plannedCurrent, resolver, chronology, retirementBarriers)
+			resolution.Decisions, plannedCurrent)
 		if retireErr != nil {
 			return false, retireErr
 		}
@@ -1551,67 +1550,9 @@ func loadPersonFactEmploymentOrganizationBindingsTx(
 	return bindings, nil
 }
 
-// personFactEmploymentRetirementBarriersTx finds still-supported, applied
-// retirements that older support claims cannot supersede.
-func (s *Store) personFactEmploymentRetirementBarriersTx(
-	ctx context.Context, tx *loggedTx, personID int64, claims []personfacts.ResolvedClaim,
-	chronology map[string]personFactClaimChronology, resolver personfacts.Resolver, resolvedAt time.Time,
-) (map[string]personFactClaimChronology, error) {
-	hasNegative := slices.ContainsFunc(claims, func(claim personfacts.ResolvedClaim) bool {
-		return claim.Claim.Relation == personfacts.RelationContradict || claim.Claim.Relation == personfacts.RelationSupersede
-	})
-	if !hasNegative {
-		return nil, nil
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT c.claim_key FROM person_fact_decisions d
-		JOIN person_fact_claims c ON c.id=d.claim_id
-		WHERE d.person_id=? AND c.target_kind=? AND c.relation<>? AND d.action=?`,
-		personID, personfacts.TargetEmployment, personfacts.RelationSupport, personfacts.DecisionApplied)
-	if err != nil {
-		return nil, fmt.Errorf("load applied employment retirements: %w", err)
-	}
-	applied := make(map[string]bool)
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		applied[key] = true
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	barriers := make(map[string]personFactClaimChronology)
-	for _, claim := range claims {
-		if !applied[claim.ClaimKey] || claim.Failure != nil || claim.Normalized == nil ||
-			(claim.Claim.ValidFrom != nil && resolvedAt.Before(*claim.Claim.ValidFrom)) ||
-			(claim.Claim.ValidUntil != nil && !resolvedAt.Before(*claim.Claim.ValidUntil)) {
-			continue
-		}
-		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
-		if !supported || !valid {
-			continue
-		}
-		identity, _, err := personFactEmploymentStableIdentity(claim)
-		if err != nil {
-			return nil, err
-		}
-		candidate, ok := chronology[claim.ClaimKey]
-		if !ok {
-			return nil, fmt.Errorf("employment claim %q has no ledger chronology", claim.ClaimKey)
-		}
-		if old, ok := barriers[identity]; !ok || personFactChronologyBefore(old, candidate) {
-			barriers[identity] = candidate
-		}
-	}
-	return barriers, nil
-}
-
 func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 	ctx context.Context, tx *loggedTx, personID int64, claims []personfacts.ResolvedClaim,
-	chronology map[string]personFactClaimChronology, resolver personfacts.Resolver, resolvedAt time.Time,
-	retirementBarriers map[string]personFactClaimChronology,
+	chronology map[string]personFactClaimChronology, resolver personfacts.Resolver,
 ) ([]personfacts.ResolvedClaim, error) {
 	// Employment corrections and retirements form a timeline per canonical
 	// organization/title identity. Only the newest generation may project again.
@@ -1642,8 +1583,11 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 		}
 		identities[index] = identity
 		endDated[index] = historical
-		if current, exists := latest[identity]; !exists || personFactChronologyBefore(current, claimChronology) {
-			latest[identity] = claimChronology
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claims[index])
+		if supported && valid {
+			if current, exists := latest[identity]; !exists || personFactChronologyBefore(current, claimChronology) {
+				latest[identity] = claimChronology
+			}
 		}
 		if rowID, exists := projected[claims[index].ClaimKey]; exists {
 			matches, matchErr := s.personFactEmploymentProjectionMatchesClaimTx(
@@ -1664,47 +1608,6 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 		}
 	}
 
-	// When the newest support has lost its evidence, use the latest older
-	// supported claim. Explicit negative claims still govern their timeline.
-	latestHasSupport := make(map[string]bool)
-	latestHasNegative := make(map[string]bool)
-	for index, claim := range claims {
-		identity := identities[index]
-		if identity == "" || !samePersonFactChronology(chronology[claim.ClaimKey], latest[identity]) {
-			continue
-		}
-		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
-		if claim.Claim.Relation != personfacts.RelationSupport {
-			latestHasNegative[identity] = latestHasNegative[identity] || (supported && valid)
-			continue
-		}
-		latestHasSupport[identity] = latestHasSupport[identity] || (supported && valid)
-	}
-	fallback := make(map[string]personFactClaimChronology)
-	for index, claim := range claims {
-		identity := identities[index]
-		if identity == "" || latestHasSupport[identity] || latestHasNegative[identity] || claim.Claim.Relation != personfacts.RelationSupport {
-			continue
-		}
-		if (claim.Claim.ValidFrom != nil && resolvedAt.Before(*claim.Claim.ValidFrom)) ||
-			(claim.Claim.ValidUntil != nil && !resolvedAt.Before(*claim.Claim.ValidUntil)) {
-			continue
-		}
-		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
-		if !supported || !valid {
-			continue
-		}
-		candidate := chronology[claim.ClaimKey]
-		if barrier, ok := retirementBarriers[identity]; ok && !personFactChronologyBefore(barrier, candidate) {
-			continue
-		}
-		if old, ok := fallback[identity]; !ok || personFactChronologyBefore(old, candidate) {
-			fallback[identity] = candidate
-		}
-	}
-	originalLatest := maps.Clone(latest)
-	maps.Copy(latest, fallback)
-
 	reconciled := make([]personfacts.ResolvedClaim, 0, len(claims))
 	for index, claim := range claims {
 		identity := identities[index]
@@ -1713,18 +1616,11 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 			continue
 		}
 		claimChronology := chronology[claim.ClaimKey]
-		if !samePersonFactChronology(claimChronology, latest[identity]) {
-			// Keep the withdrawn or rejected newest claim in the ledger while
-			// the resolver considers its older supported replacement.
-			if !samePersonFactChronology(claimChronology, originalLatest[identity]) {
-				continue
-			}
-			supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
-			if supported && valid {
-				continue
-			}
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
+		if supported && valid && !samePersonFactChronology(claimChronology, latest[identity]) {
+			continue
 		}
-		if claim.Claim.Relation == personfacts.RelationSupport && endDated[index] {
+		if supported && valid && claim.Claim.Relation == personfacts.RelationSupport && endDated[index] {
 			projection, alreadyProjected := projectedByIdentity[identity]
 			if alreadyProjected && projection.relation == personfacts.RelationSupport &&
 				projection.fingerprint == claim.Normalized.Fingerprint {
@@ -2059,11 +1955,57 @@ func samePersonFactChronology(left, right personFactClaimChronology) bool {
 	return left.ResolvedAt.Equal(right.ResolvedAt) && left.GenerationID == right.GenerationID
 }
 
+// retractUnsupportedOwners removes fact-owned rows whose last writer lost support.
+func (p *personFactEmploymentProjector) retractUnsupportedOwners(
+	ctx context.Context, personID int64, current []personfacts.CurrentProjection,
+	claims []personfacts.ResolvedClaim, resolver personfacts.Resolver,
+) ([]personFactRetiredProjection, error) {
+	byKey := make(map[string]personfacts.ResolvedClaim, len(claims))
+	for _, claim := range claims {
+		byKey[claim.ClaimKey] = claim
+	}
+	var retired []personFactRetiredProjection
+	for _, item := range current {
+		if item.Declared {
+			continue
+		}
+		var owner string
+		err := p.tx.QueryRowContext(ctx, `SELECT c.claim_key FROM employments e
+			JOIN person_fact_decisions d ON d.person_id=e.person_id AND d.projection_kind='employment'
+			  AND d.projection_row_id=e.id AND e.source_ref=? || d.decision_key
+			JOIN person_fact_claims c ON c.id=d.claim_id
+			WHERE e.person_id=? AND e.id=?`, personFactDecisionSourceRefPrefix, personID, item.Ref.RowID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("load employment projection owner: %w", err)
+		}
+		claim, found := byKey[owner]
+		if !found {
+			continue
+		}
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
+		if claim.Failure == nil && supported && valid {
+			continue
+		}
+		employment, err := getEmploymentForUpdateTx(ctx, p.tx, p.store.dialect, item.Ref.RowID)
+		if err != nil {
+			return nil, err
+		}
+		ref, err := retractEmploymentProjectionTx(ctx, p.tx, employment)
+		if err != nil {
+			return nil, err
+		}
+		retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: owner})
+	}
+	return retired, nil
+}
+
 func (p *personFactEmploymentProjector) retireExpired(
 	ctx context.Context, personID int64, resolvedAt time.Time,
 	current []personfacts.CurrentProjection, claims []personfacts.ResolvedClaim,
-	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{}, resolver personfacts.Resolver,
-	chronology, retirementBarriers map[string]personFactClaimChronology,
+	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{},
 ) ([]personFactRetiredProjection, bool, error) {
 	type expiry struct {
 		claim       personfacts.ResolvedClaim
@@ -2071,25 +2013,8 @@ func (p *personFactEmploymentProjector) retireExpired(
 		validUntil  time.Time
 	}
 	claimByKey := make(map[string]personfacts.ResolvedClaim, len(claims))
-	type supportClaim struct {
-		claim     personfacts.ResolvedClaim
-		supported bool
-	}
-	claimsByIdentity := make(map[string][]supportClaim)
 	for _, claim := range claims {
 		claimByKey[claim.ClaimKey] = claim
-		if claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport {
-			continue
-		}
-		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
-		if !valid {
-			continue
-		}
-		identity, _, err := personFactEmploymentStableIdentity(claim)
-		if err != nil {
-			return nil, false, err
-		}
-		claimsByIdentity[identity] = append(claimsByIdentity[identity], supportClaim{claim: claim, supported: supported})
 	}
 	live := make(map[string]struct{})
 	expired := make(map[string]expiry)
@@ -2129,13 +2054,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 		}
 	}
 
-	decisionKeys := make(map[string]bool, len(decisions))
-	for _, decision := range decisions {
-		decisionKeys[decision.ClaimKey] = true
-	}
-	changed := false
 	retired := make([]personFactRetiredProjection, 0)
-	var projectedClaims map[string]int64
 	for _, item := range current {
 		if item.Declared {
 			continue
@@ -2148,104 +2067,12 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if err != nil {
 			return nil, false, err
 		}
-		hasClaims, hasEvidence := false, false
-		var itemValue personfacts.EmploymentValue
-		if err := json.Unmarshal(item.Normalized.JSON, &itemValue); err != nil {
-			return nil, false, err
+		if _, exists := live[identity]; exists {
+			continue
 		}
-		// Identify a row ended by the expiry of the claim that projected it.
-		expiryDerived := false
-		if itemValue.EndDate != nil {
-			for _, support := range claimsByIdentity[identity] {
-				claim := support.claim
-				if claim.Claim.ValidUntil == nil {
-					continue
-				}
-				var value personfacts.EmploymentValue
-				if err := json.Unmarshal(claim.Normalized.JSON, &value); err != nil {
-					return nil, false, err
-				}
-				if value.EndDate != nil || !samePersonFactEmploymentStart(itemValue, value) {
-					continue
-				}
-				until := claim.Claim.ValidUntil.UTC()
-				end := PartialDate{Year: new(until.Year()), Month: new(int(until.Month())), Day: new(until.Day())}
-				start := storeEmploymentPartialDate(itemValue.StartDate)
-				if start != nil && CompareAtSharedPrecision(end, *start) < 0 {
-					end = *start
-				}
-				if !samePersonFactEmploymentDate(storeEmploymentPartialDate(itemValue.EndDate), &end) {
-					continue
-				}
-				if projectedClaims == nil {
-					projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
-					if err != nil {
-						return nil, false, err
-					}
-				}
-				if projectedClaims[claim.ClaimKey] == item.Ref.RowID {
-					expiryDerived = true
-					break
-				}
-			}
-		}
-		// A later rehire cannot inherit evidence from before its retirement.
-		barrier, hasBarrier := retirementBarriers[identity]
-		postRetirement := false
-		if hasBarrier {
-			if projectedClaims == nil {
-				projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
-				if err != nil {
-					return nil, false, err
-				}
-			}
-			for _, support := range claimsByIdentity[identity] {
-				if projectedClaims[support.claim.ClaimKey] == item.Ref.RowID && personFactChronologyBefore(barrier, chronology[support.claim.ClaimKey]) {
-					postRetirement = true
-					break
-				}
-			}
-		}
-		decisionClaim := ""
-		for _, support := range claimsByIdentity[identity] {
-			claim := support.claim
-			if postRetirement && !personFactChronologyBefore(barrier, chronology[claim.ClaimKey]) {
-				continue
-			}
-			var claimValue personfacts.EmploymentValue
-			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
-				return nil, false, err
-			}
-			matches, err := samePinnedEmployment(item.Normalized, *claim.Normalized, itemValue.EndDate == nil)
-			if err != nil {
-				return nil, false, err
-			}
-			// An expired claim can end-date its own current projection, but
-			// cannot keep a later claim's withdrawn projection current.
-			if itemValue.EndDate == nil && claim.Claim.ValidUntil != nil &&
-				!resolvedAt.Before(*claim.Claim.ValidUntil) &&
-				(!decisionKeys[claim.ClaimKey] || !samePersonFactEmploymentStart(itemValue, claimValue)) {
-				matches = false
-			}
-			if !matches && expiryDerived && claimValue.EndDate == nil &&
-				(claimValue.StartDate == nil || samePersonFactEmploymentStart(itemValue, claimValue)) {
-				matches = true
-			}
-			if !matches {
-				continue
-			}
-			hasClaims = true
-			if decisionKeys[claim.ClaimKey] && decisionClaim == "" {
-				decisionClaim = claim.ClaimKey
-			}
-			hasEvidence = hasEvidence || support.supported
-		}
-		withdrawn := hasClaims && !hasEvidence
-		candidate, expires := expired[identity]
-		if !withdrawn {
-			if _, exists := live[identity]; exists || !expires {
-				continue
-			}
+		candidate, exists := expired[identity]
+		if !exists {
+			continue
 		}
 		owned, err := ownsPersonFactProjectionTx(ctx, p.tx, personID, item.Ref)
 		if err != nil {
@@ -2261,17 +2088,6 @@ func (p *personFactEmploymentProjector) retireExpired(
 		}
 		if employment.PersonID != personID {
 			return nil, false, ErrEmploymentRevisionConflict
-		}
-		if withdrawn {
-			ref, err := retractEmploymentProjectionTx(ctx, p.tx, employment)
-			if err != nil {
-				return nil, false, err
-			}
-			changed = true
-			if decisionClaim != "" {
-				retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: decisionClaim})
-			}
-			continue
 		}
 		if !employment.IsCurrent {
 			continue
@@ -2300,7 +2116,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 			ClaimKey: candidate.claim.ClaimKey,
 		})
 	}
-	return retired, changed || len(retired) > 0, nil
+	return retired, len(retired) > 0, nil
 }
 
 func (p *personFactEmploymentProjector) project(
@@ -2311,7 +2127,7 @@ func (p *personFactEmploymentProjector) project(
 		p.consumed = make(map[int64]struct{})
 	}
 	ref, err := p.store.projectEmploymentFactTx(
-		ctx, p.tx, plan, resolved, p.organizationLocks, p.consumed, p.withdrawnRetirements, decisionKey, transactionTime)
+		ctx, p.tx, plan, resolved, p.organizationLocks, p.consumed, decisionKey, transactionTime)
 	if ref != nil {
 		p.consumed[ref.RowID] = struct{}{}
 	}
@@ -2333,7 +2149,7 @@ func retractEmploymentProjectionTx(ctx context.Context, tx *loggedTx, employment
 func (s *Store) projectEmploymentFactTx(
 	ctx context.Context, tx *loggedTx, plan personfacts.ProjectionPlan,
 	resolved personfacts.ResolvedClaim, organizationLocks *personFactOrganizationLockSet,
-	consumed map[int64]struct{}, withdrawnRetirements map[string]bool, decisionKey string, transactionTime time.Time,
+	consumed map[int64]struct{}, decisionKey string, transactionTime time.Time,
 ) (*personfacts.ProjectionRef, error) {
 	if transactionTime.IsZero() || decisionKey == "" {
 		return nil, errors.New("employment fact projection metadata is required")
@@ -2447,47 +2263,6 @@ func (s *Store) projectEmploymentFactTx(
 				}
 			} else if !errors.Is(currentErr, sql.ErrNoRows) {
 				return nil, fmt.Errorf("find correctable employment: %w", currentErr)
-			} else {
-				// Reuse this claim's projection when its later retirement was
-				// withdrawn or a later claim's validity expired.
-				projected, err := loadProjectedPersonFactEmploymentClaimsTx(ctx, tx, claim.PersonID)
-				if err != nil {
-					return nil, err
-				}
-				if rowID, ok := projected[claim.ClaimKey]; ok {
-					previous, loadErr := getEmploymentForUpdateTx(ctx, tx, s.dialect, rowID)
-					if loadErr != nil && !errors.Is(loadErr, ErrEmploymentNotFound) {
-						return nil, loadErr
-					}
-					if loadErr == nil && !previous.IsCurrent && previous.PersonID == claim.PersonID && previous.OrganizationID == organization.ID && NormalizeEmploymentTitle(previous.Title) == NormalizeEmploymentTitle(input.Title) && previous.SourceRef != nil && strings.HasPrefix(*previous.SourceRef, personFactDecisionSourceRefPrefix) {
-						var reason personfacts.DecisionReason
-						var retirementKey sql.NullString
-						err := tx.QueryRowContext(ctx, `SELECT d.reason, c.claim_key FROM person_fact_decisions d LEFT JOIN person_fact_claims c ON c.id=d.claim_id WHERE d.person_id=? AND d.decision_key=?`, claim.PersonID, strings.TrimPrefix(*previous.SourceRef, personFactDecisionSourceRefPrefix)).Scan(&reason, &retirementKey)
-						if err != nil && !errors.Is(err, sql.ErrNoRows) {
-							return nil, err
-						}
-						restorable := err == nil && (reason == personfacts.ReasonOutsideValidity || (retirementKey.Valid && withdrawnRetirements[retirementKey.String]))
-						ref := personfacts.ProjectionRef{Kind: personFactProjectionKindEmployment, RowID: previous.ID}
-						owned, err := ownsPersonFactProjectionTx(ctx, tx, claim.PersonID, ref)
-						if err != nil {
-							return nil, err
-						}
-						if restorable && owned {
-							if _, used := consumed[previous.ID]; !used {
-								primary, err := s.resolveEmploymentPrimaryTx(ctx, tx, input, true, previous.ID)
-								if err != nil {
-									return nil, err
-								}
-								input.IsPrimary = &primary
-								corrected, err := s.reviseEmploymentTx(ctx, tx, previous.ID, previous.Revision, input)
-								if err != nil {
-									return nil, err
-								}
-								return &personfacts.ProjectionRef{Kind: personFactProjectionKindEmployment, RowID: corrected.ID}, nil
-							}
-						}
-					}
-				}
 			}
 		}
 		projectedID, projectionErr := s.loadMatchingPersonFactEmploymentProjectionTx(
