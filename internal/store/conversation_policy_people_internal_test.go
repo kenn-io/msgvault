@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func policyFactFixture(t *testing.T) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
@@ -372,6 +373,7 @@ func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
 }
 
 func TestPersonFactEmploymentGCWithdrawsSupport(t *testing.T) {
+	dbtest.SkipIfPostgres(t, "garbage collection is SQLite-only")
 	s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"GC Company","domain":"gc.example"},"title":"Engineer"}`, nil)
 	require.NoError(t, s.MarkMessageDeleted(source, "fact-message"))
 	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
