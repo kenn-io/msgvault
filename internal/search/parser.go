@@ -981,14 +981,24 @@ func parseRelativeDate(value string, now time.Time) *time.Time {
 	case "w":
 		result = now.AddDate(0, 0, -amount*7)
 	case "m":
-		result = now.AddDate(0, -amount, 0)
+		result = subtractMonths(now, amount)
 	case "y":
-		result = now.AddDate(-amount, 0, 0)
+		result = subtractMonths(now, amount*12)
 	default:
 		return nil
 	}
 
 	return &result
+}
+
+// subtractMonths moves now back by months, clamping the day to the last day
+// of the target month. time.AddDate would normalize March 31 minus one month
+// to March 3, so the cutoff would jump forward and then back as now advances.
+func subtractMonths(now time.Time, months int) time.Time {
+	target := time.Date(now.Year(), now.Month()-time.Month(months), 1, 0, 0, 0, 0, now.Location())
+	lastDay := time.Date(target.Year(), target.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
+	return time.Date(target.Year(), target.Month(), min(now.Day(), lastDay),
+		now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), now.Location())
 }
 
 // HasOperators returns true if the query contains any structured
