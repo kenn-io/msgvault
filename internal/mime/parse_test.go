@@ -427,6 +427,10 @@ func TestParseReferences(t *testing.T) {
 		{"<abc@example.com>", []string{"abc@example.com"}},
 		{"<a@x.com> <b@y.com>", []string{"a@x.com", "b@y.com"}},
 		{"<a@x.com>\n\t<b@y.com>", []string{"a@x.com", "b@y.com"}},
+		{"<a@example.org><b@example.org>", []string{"a@example.org", "b@example.org"}},
+		{"<a@example.org><b@example.org><c@example.org>", []string{"a@example.org", "b@example.org", "c@example.org"}},
+		{"bare-id <b@example.org>", []string{"bare-id", "b@example.org"}},
+		{"<nested<bad@example.test>>", []string{"nested<bad@example.test"}},
 		{"", nil},
 		{"   ", nil},
 	}
@@ -883,6 +887,25 @@ func TestIsBodyPart_ContentTypeWithParams(t *testing.T) {
 			}
 			got := isBodyPart(part)
 			assert.Equal(t, tt.wantIsBody, got)
+		})
+	}
+}
+
+// Both readers split References the same way whether or not the bracketed IDs
+// are separated by whitespace, so the first reference is the thread root.
+func TestReferencesAdjacentBracketedIDs(t *testing.T) {
+	want := []string{"root@example.org", "parent@example.org"}
+	for _, header := range []string{
+		"<root@example.org><parent@example.org>",
+		"<root@example.org> <parent@example.org>",
+		"root@example.org parent@example.org",
+	} {
+		t.Run(header, func(t *testing.T) {
+			raw := []byte("From: a@example.org\r\nReferences: " + header + "\r\n\r\nBody\r\n")
+			msg, err := Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, want, msg.References)
+			assert.Equal(t, want, ExtractEmailLinkage(raw).References)
 		})
 	}
 }

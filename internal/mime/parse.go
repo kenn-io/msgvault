@@ -698,9 +698,10 @@ func makeAttachment(part *enmime.Part, isInline bool) Attachment {
 }
 
 // parseReferences parses the References header into individual message IDs.
+// Bracketed IDs may be adjacent ("<a><b>") or separated by whitespace.
 func parseReferences(refs string) []string {
 	var result []string
-	for ref := range strings.FieldsSeq(refs) {
+	for ref := range strings.FieldsSeq(strings.ReplaceAll(refs, "><", "> <")) {
 		ref = strings.Trim(ref, "<>")
 		if ref != "" {
 			result = append(result, ref)
