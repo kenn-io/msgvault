@@ -90,6 +90,24 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 				}
 			}
 		}
+		if contact.FullName == "" {
+			// N is only a fallback name, so an undecodable one is skipped
+			// rather than failing the import of the card's phones and emails.
+			for _, property := range card.PropertiesNamed("N") {
+				raw, decodeErr := DecodeLegacyRawValue(property)
+				if decodeErr != nil {
+					continue
+				}
+				components, splitErr := SplitStructuredText(raw)
+				if splitErr != nil {
+					continue
+				}
+				if name := structuredNameText(components); name != "" {
+					contact.FullName = name
+					break
+				}
+			}
+		}
 		if contact.FullName != "" || len(contact.Phones) > 0 || len(contact.Emails) > 0 {
 			contacts = append(contacts, contact)
 		}

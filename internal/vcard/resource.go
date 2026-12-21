@@ -546,19 +546,11 @@ func fullNameFromStructuredName(name Property, version Version) (Property, bool,
 	if err != nil {
 		return Property{}, false, fmt.Errorf("derive FN from N: %w", err)
 	}
-	ordered := make([]string, 0, len(components))
-	for _, componentIndex := range []int{3, 1, 2, 0, 4} {
-		if componentIndex >= len(components) {
-			continue
-		}
-		if component := strings.TrimSpace(components[componentIndex]); component != "" {
-			ordered = append(ordered, component)
-		}
-	}
-	if len(ordered) == 0 {
+	text := structuredNameText(components)
+	if text == "" {
 		return Property{}, false, nil
 	}
-	fullName, err := NewProperty(name.Group, "FN", EscapeText(strings.Join(ordered, " ")))
+	fullName, err := NewProperty(name.Group, "FN", EscapeText(text))
 	if err != nil {
 		return Property{}, false, err
 	}
@@ -570,6 +562,21 @@ func fullNameFromStructuredName(name Property, version Version) (Property, bool,
 		fullName.Parameters = append(fullName.Parameters, derived)
 	}
 	return fullName, true, nil
+}
+
+// structuredNameText joins the non-empty N components in display order:
+// prefix, given, additional, family, suffix.
+func structuredNameText(components []string) string {
+	ordered := make([]string, 0, len(components))
+	for _, componentIndex := range []int{3, 1, 2, 0, 4} {
+		if componentIndex >= len(components) {
+			continue
+		}
+		if component := strings.TrimSpace(components[componentIndex]); component != "" {
+			ordered = append(ordered, component)
+		}
+	}
+	return strings.Join(ordered, " ")
 }
 
 // validateRenderedCard checks the rendered card's cross-property semantics
