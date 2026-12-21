@@ -94,6 +94,7 @@ func generatedMessageToAPIMessage(m generated.MessageSummary) store.APIMessage {
 		Snippet:           m.Snippet,
 		Labels:            m.Labels,
 		HasAttachments:    m.HasAttachments,
+		AttachmentCount:   intValue(m.AttachmentCount),
 		HiddenTextPresent: m.HiddenTextPresent,
 		SizeEstimate:      m.SizeBytes,
 	}

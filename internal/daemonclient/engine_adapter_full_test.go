@@ -2062,25 +2062,27 @@ func TestEngineSearchMessageBodiesForwardsAndRequiresScopeEcho(t *testing.T) {
 			"query":       "bodyneedle",
 			"scope":       "body",
 			"index_state": "unverified",
-			"count":       1,
+			"count":       2,
 			"has_more":    false,
 			"offset":      2,
 			"limit":       5,
 			"messages": []map[string]any{{
 				"id":                  42,
 				"subject":             "body hit",
+				"has_attachments":     true,
+				"attachment_count":    2,
 				"hidden_text_present": true,
 				"from":                "sender@example.com",
 				"sent_at":             "2024-01-15T10:30:00Z",
 				"snippet":             "preview",
 				"labels":              []string{},
 				"size_bytes":          100,
-			}},
+			}, {"id": 43, "has_attachments": false, "attachment_count": 0}},
 			"body_contexts": []map[string]any{{
 				"message_id":                 42,
 				"context_snippets":           []string{"exact daemon context"},
 				"context_snippets_truncated": true,
-			}},
+			}, {"message_id": 43, "context_snippets": []string{"another context"}}},
 		})
 	})
 	engine := NewEngineAdapter(store)
@@ -2090,7 +2092,9 @@ func TestEngineSearchMessageBodiesForwardsAndRequiresScopeEcho(t *testing.T) {
 		AccountIDs: []int64{7},
 	}, 5, 2)
 	require.NoError(t, err, "SearchMessageBodies")
-	require.Len(t, messages.Messages, 1)
+	require.Len(t, messages.Messages, 2)
+	assert.Equal(2, messages.Messages[0].AttachmentCount)
+	assert.Zero(messages.Messages[1].AttachmentCount)
 	assert.Equal("unverified", messages.IndexState)
 	assert.Equal(int64(42), messages.Messages[0].ID, "body hit ID")
 	assert.True(messages.Messages[0].HiddenTextPresent)
@@ -2204,17 +2208,19 @@ func TestEngineSearchFastWithStatsUsesGeneratedClientAdapter(t *testing.T) {
 			},
 			"messages": []map[string]any{
 				{
-					"id":              84,
-					"subject":         "Fast search result",
-					"message_type":    "sms",
-					"from":            "alice@example.com",
-					"from_email":      "alice@example.com",
-					"sent_at":         "2024-01-15T10:30:00Z",
-					"snippet":         "preview",
-					"labels":          []string{"INBOX"},
-					"has_attachments": true,
-					"size_bytes":      4096,
+					"id":               84,
+					"subject":          "Fast search result",
+					"message_type":     "sms",
+					"from":             "alice@example.com",
+					"from_email":       "alice@example.com",
+					"sent_at":          "2024-01-15T10:30:00Z",
+					"snippet":          "preview",
+					"labels":           []string{"INBOX"},
+					"has_attachments":  true,
+					"attachment_count": 2,
+					"size_bytes":       4096,
 				},
+				{"id": 85, "has_attachments": false, "attachment_count": 0},
 			},
 		})
 	})
@@ -2237,7 +2243,9 @@ func TestEngineSearchFastWithStatsUsesGeneratedClientAdapter(t *testing.T) {
 	)
 
 	require.NoError(err, "SearchFastWithStats")
-	require.Len(result.Messages, 1)
+	require.Len(result.Messages, 2)
+	assert.Equal(2, result.Messages[0].AttachmentCount)
+	assert.Zero(result.Messages[1].AttachmentCount)
 	assert.Equal(int64(84), result.Messages[0].ID)
 	assert.Equal("alice@example.com", result.Messages[0].FromEmail)
 	assert.Equal(int64(12), result.TotalCount)

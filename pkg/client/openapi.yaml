@@ -9231,6 +9231,9 @@ components:
       type: object
     MessageDetail:
       properties:
+        attachment_count:
+          format: int64
+          type: integer
         attachments:
           items:
             $ref: "#/components/schemas/AttachmentInfo"
@@ -9618,6 +9621,9 @@ components:
       type: object
     MessageSummary:
       properties:
+        attachment_count:
+          format: int64
+          type: integer
         bcc:
           items:
             type: string
@@ -19522,7 +19528,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.114.0
+  version: 5.115.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

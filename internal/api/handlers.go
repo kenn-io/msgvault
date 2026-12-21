@@ -402,6 +402,7 @@ type MessageSummary struct {
 	Snippet           string   `json:"snippet"`
 	Labels            []string `json:"labels"`
 	HasAttach         bool     `json:"has_attachments"`
+	AttachmentCount   *int     `json:"attachment_count,omitzero" nullable:"false"`
 	HiddenTextPresent bool     `json:"hidden_text_present"`
 	SizeBytes         int64    `json:"size_bytes"`
 }
@@ -538,7 +539,6 @@ type hybridSearchItem struct {
 	MessageSummary
 
 	AttachmentNames []string `json:"attachment_names,omitzero"`
-	AttachmentCount *int     `json:"attachment_count,omitzero" nullable:"false"`
 
 	Score            *scoreBreakdown     `json:"score,omitzero" nullable:"false"`
 	Matches          []hybridSearchMatch `json:"matches,omitempty"`
@@ -3720,6 +3720,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		Snippet:           m.Snippet,
 		Labels:            labels,
 		HasAttach:         m.HasAttachments,
+		AttachmentCount:   new(m.AttachmentCount),
 		HiddenTextPresent: m.HiddenTextPresent,
 		SizeBytes:         m.SizeEstimate,
 	}

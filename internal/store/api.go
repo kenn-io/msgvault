@@ -99,6 +99,7 @@ type APIMessage struct {
 	Snippet              string
 	Labels               []string
 	HasAttachments       bool
+	AttachmentCount      int
 	HiddenTextPresent    bool
 	SizeEstimate         int64
 	DeletedAt            *time.Time

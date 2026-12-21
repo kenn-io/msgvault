@@ -1424,6 +1424,30 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 	assert.ElementsMatch([]string{"msg1", "msg2"}, targets)
 }
 
+func TestDuckDBSearchStoredAttachmentCount(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	b.AddSource("reader@example.test")
+	withFiles := b.AddMessage(MessageOpt{Subject: "Seaglass", HasAttachments: true})
+	// A partial import can record the count before individual attachment rows exist.
+	b.messages[0].AttachmentCount = 2
+	empty := b.AddMessage(MessageOpt{Subject: "Seaglass"})
+	engine := b.BuildEngine()
+
+	check := func(messages []MessageSummary) {
+		t.Helper()
+		require.Len(t, messages, 2)
+		counts := make(map[int64]int)
+		for _, message := range messages {
+			counts[message.ID] = message.AttachmentCount
+		}
+		assert.Equal(t, map[int64]int{withFiles: 2, empty: 0}, counts)
+	}
+	check(searchFast(t, engine, "seaglass", MessageFilter{}))
+	result, err := engine.SearchFastWithStats(t.Context(), search.Parse("seaglass"), "seaglass", MessageFilter{}, ViewNoStats, 10, 0)
+	require.NoError(t, err)
+	check(result.Messages)
+}
+
 // TestDuckDBEngine_SearchFast verifies SearchFast with various query types,
 // filters, and context filters using table-driven subtests.
 func TestDuckDBEngine_SearchFast(t *testing.T) {
