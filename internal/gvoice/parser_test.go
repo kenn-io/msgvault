@@ -1,6 +1,8 @@
 package gvoice
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,7 +137,7 @@ const sampleTextHTML = `<?xml version="1.0" ?>
 func TestParseTextHTML(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, groupPar, err := parseTextHTML(strings.NewReader(sampleTextHTML))
+	messages, groupPar, _, err := parseTextHTML(strings.NewReader(sampleTextHTML))
 	require.NoError(err, "parseTextHTML")
 
 	assert.Empty(groupPar, "expected no group participants")
@@ -177,7 +179,7 @@ const sampleGroupHTML = `<?xml version="1.0" ?>
 func TestParseTextHTML_Group(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, groupPar, err := parseTextHTML(strings.NewReader(sampleGroupHTML))
+	messages, groupPar, _, err := parseTextHTML(strings.NewReader(sampleGroupHTML))
 	require.NoError(err, "parseTextHTML")
 
 	require.Len(groupPar, 2, "expected 2 group participants")
@@ -202,7 +204,7 @@ const sampleMMS = `<?xml version="1.0" ?>
 func TestParseTextHTML_MMS(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	messages, _, err := parseTextHTML(strings.NewReader(sampleMMS))
+	messages, _, _, err := parseTextHTML(strings.NewReader(sampleMMS))
 	require.NoError(err, "parseTextHTML")
 
 	require.Len(messages, 1, "expected 1 message")
@@ -212,6 +214,52 @@ func TestParseTextHTML_MMS(t *testing.T) {
 	att := messages[0].Attachments[0]
 	assert.Equal("video", att.MediaType)
 	assert.Equal("Group Conversation - 2020-02-05T17_16_14Z-7-1", att.HrefInHTML)
+}
+
+func textHTMLWithTimestamp(title string) string {
+	return `<html><body><div class="hChatLog hfeed">
+<div class="message"><abbr class="dt" title="` + title + `">Jan 2</abbr>:
+<cite class="sender vcard"><a class="tel" href="tel:+12025550101"><span class="fn">Synthetic Peer</span></a></cite>:
+<q>Bring notes</q>
+</div></div></body></html>`
+}
+
+func TestParseTextHTML_TimestampSpellings(t *testing.T) {
+	want := time.Date(2026, 1, 2, 13, 14, 15, 0, time.UTC)
+	for _, title := range []string{
+		"2026-01-02T13:14:15Z",
+		"2026-01-02T13:14:15.000Z",
+		"2026-01-02T13:14:15+00:00",
+	} {
+		t.Run(title, func(t *testing.T) {
+			messages, _, unreadable, err := parseTextHTML(strings.NewReader(textHTMLWithTimestamp(title)))
+			require.NoError(t, err)
+			assert.Empty(t, unreadable)
+			require.Len(t, messages, 1)
+			assert.Equal(t, want, messages[0].Timestamp)
+			assert.Equal(t, "Bring notes", messages[0].Body)
+			assert.Equal(t, "+12025550101", messages[0].SenderPhone)
+		})
+	}
+}
+
+func TestIndexWarnsOnUnreadableTextTimestamp(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	voice := t.TempDir()
+	calls := filepath.Join(voice, "Calls")
+	require.NoError(os.Mkdir(calls, 0o700))
+	require.NoError(os.WriteFile(filepath.Join(voice, "Phones.vcf"), []byte("BEGIN:VCARD\nVERSION:3.0\nitem1.TEL:+12025550100\nitem1.X-ABLabel:Google Voice\nEND:VCARD\n"), 0o600))
+	content := textHTMLWithTimestamp("Jan 2, 2026 1:14 PM")
+	require.NoError(os.WriteFile(filepath.Join(calls, "Synthetic Peer - Text - 2026-01-02T13_14_15Z.html"), []byte(content), 0o600))
+
+	var logs bytes.Buffer
+	client, err := NewClient(voice, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	require.NoError(err)
+	require.NoError(client.buildIndex())
+
+	assert.Empty(client.index)
+	assert.Contains(logs.String(), "skipped text message with unreadable timestamp")
+	assert.Contains(logs.String(), `timestamp="Jan 2, 2026 1:14 PM"`)
 }
 
 const sampleReceivedCallHTML = `<?xml version="1.0" ?>

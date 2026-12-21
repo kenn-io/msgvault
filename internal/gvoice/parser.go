@@ -135,15 +135,18 @@ func parseVCF(data []byte) (ownerPhones, error) {
 }
 
 // parseTextHTML parses a Google Voice text/SMS conversation HTML file.
-// Returns the individual messages, group participant phones (if any), and any error.
-func parseTextHTML(r io.Reader) ([]textMessage, []string, error) {
+// Returns the individual messages, group participant phones (if any), the raw
+// timestamps of messages skipped because their timestamp could not be read,
+// and any error.
+func parseTextHTML(r io.Reader) ([]textMessage, []string, []string, error) {
 	doc, err := html.Parse(r)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse HTML: %w", err)
+		return nil, nil, nil, fmt.Errorf("parse HTML: %w", err)
 	}
 
 	var messages []textMessage
 	var groupParticipants []string
+	var unreadableTimestamps []string
 
 	// Find participants div (group conversations)
 	walkNodes(doc, func(n *html.Node) bool {
@@ -167,8 +170,10 @@ func parseTextHTML(r io.Reader) ([]textMessage, []string, error) {
 	// Find message divs
 	walkNodes(doc, func(n *html.Node) bool {
 		if n.Type == html.ElementNode && n.Data == "div" && hasClass(n, "message") {
-			msg := parseMessageDiv(n)
-			if !msg.Timestamp.IsZero() {
+			msg, rawTimestamp := parseMessageDiv(n)
+			if msg.Timestamp.IsZero() {
+				unreadableTimestamps = append(unreadableTimestamps, rawTimestamp)
+			} else {
 				messages = append(messages, msg)
 			}
 			return true // don't recurse into message divs
@@ -176,12 +181,12 @@ func parseTextHTML(r io.Reader) ([]textMessage, []string, error) {
 		return false
 	})
 
-	return messages, groupParticipants, nil
+	return messages, groupParticipants, unreadableTimestamps, nil
 }
 
-// parseMessageDiv extracts a single textMessage from a div.message node.
-func parseMessageDiv(div *html.Node) textMessage {
-	var msg textMessage
+// parseMessageDiv extracts a single textMessage from a div.message node,
+// along with the raw timestamp title it found.
+func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 
 	walkNodes(div, func(n *html.Node) bool {
 		if n.Type != html.ElementNode {
@@ -191,12 +196,10 @@ func parseMessageDiv(div *html.Node) textMessage {
 		switch {
 		case n.Data == "abbr" && hasClass(n, "dt"):
 			// Timestamp
-			title := getAttr(n, "title")
-			if t, err := time.Parse("2006-01-02T15:04:05.000-07:00", title); err == nil {
-				msg.Timestamp = t.UTC()
-			} else if t, err := time.Parse("2006-01-02T15:04:05.000Z", title); err == nil {
-				msg.Timestamp = t.UTC()
-			} else if t, err := time.Parse("2006-01-02T15:04:05-07:00", title); err == nil {
+			rawTimestamp = getAttr(n, "title")
+			// RFC 3339 parsing accepts optional fractional seconds and
+			// either a Z or numeric offset.
+			if t, err := time.Parse(time.RFC3339, rawTimestamp); err == nil {
 				msg.Timestamp = t.UTC()
 			}
 
@@ -249,7 +252,7 @@ func parseMessageDiv(div *html.Node) textMessage {
 		return false
 	})
 
-	return msg
+	return msg, rawTimestamp
 }
 
 // extractQBody extracts text content from a <q> element, converting <br> to newlines.
