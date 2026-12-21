@@ -123,19 +123,6 @@ func refsSlice(refs map[string]store.AttachmentRef) []store.AttachmentRef {
 	return result
 }
 
-func messageSizeEstimate(body string, media []Media, refs map[string]store.AttachmentRef) int64 {
-	size := int64(len(body))
-	for _, item := range media {
-		if ref, ok := refs["inline:"+item.ID]; ok && ref.ContentHash != "" {
-			item.Size = int64(ref.Size)
-		}
-		if item.Size > 0 && item.Size <= math.MaxInt64-size {
-			size += item.Size
-		}
-	}
-	return size
-}
-
 func (imp *Importer) persistMediaReferences(ctx context.Context, messageID int64, body string, refs map[string]store.AttachmentRef) error {
 	attachments := refsSlice(refs)
 	if err := imp.store.ReplaceMessageInlineProviderAttachments(messageID, attachments); err != nil {
@@ -165,10 +152,7 @@ func (imp *Importer) persistMedia(ctx context.Context, messageID int64, body str
 	return imp.persistMediaWithRefs(ctx, messageID, body, conversation, media, refs, opts, sum)
 }
 
-func (imp *Importer) persistMediaWithRefs(ctx context.Context, messageID int64, body string, conversation Conversation, media []Media, refs map[string]store.AttachmentRef, opts ImportOptions, sum *ImportSummary) error {
-	if len(media) == 0 {
-		return imp.persistMediaReferences(ctx, messageID, body, refs)
-	}
+func prepareMedia(conversation Conversation, media []Media, refs map[string]store.AttachmentRef, opts ImportOptions, sum *ImportSummary) (map[string]Media, map[string]bool, int64, func(int64) attachmentpolicy.SkipReason, error) {
 	policy := opts.MediaPolicy
 	if policy.MaxBytes == 0 {
 		policy.MaxBytes = attachmentpolicy.DefaultChatMaxBytes
@@ -188,19 +172,19 @@ func (imp *Importer) persistMediaWithRefs(ctx context.Context, messageID int64, 
 	var providerMessageID int64
 	for _, item := range media {
 		if item.ChatID != conversation.ID {
-			return errors.New("inline media belongs to a different chat")
+			return nil, nil, 0, nil, errors.New("inline media belongs to a different chat")
 		}
 		if providerMessageID != 0 && item.MessageID != providerMessageID {
-			return errors.New("inline media crosses message identities")
+			return nil, nil, 0, nil, errors.New("inline media crosses message identities")
 		}
 		providerMessageID = item.MessageID
 		ref, refErr := mediaReference(item)
 		if refErr != nil {
-			return refErr
+			return nil, nil, 0, nil, refErr
 		}
 		key := ref.SourceAttachmentID
 		if seen[key] {
-			return errors.New("inline media occurrence is repeated")
+			return nil, nil, 0, nil, errors.New("inline media occurrence is repeated")
 		}
 		seen[key] = true
 		if prior, ok := refs[key]; ok {
@@ -224,6 +208,25 @@ func (imp *Importer) persistMediaWithRefs(ctx context.Context, messageID int64, 
 			eligible[key] = item
 		}
 		refs[key] = ref
+	}
+	return eligible, seen, providerMessageID, evaluate, nil
+}
+
+func (imp *Importer) persistMediaWithRefs(ctx context.Context, messageID int64, body string, conversation Conversation, media []Media, refs map[string]store.AttachmentRef, opts ImportOptions, sum *ImportSummary) error {
+	if len(media) == 0 {
+		return imp.persistMediaReferences(ctx, messageID, body, refs)
+	}
+	eligible, seen, providerMessageID, evaluate, err := prepareMedia(conversation, media, refs, opts, sum)
+	if err != nil {
+		return err
+	}
+	return imp.downloadPreparedMedia(ctx, messageID, body, conversation, refs, opts, sum, eligible, seen, providerMessageID, evaluate)
+}
+
+func (imp *Importer) downloadPreparedMedia(ctx context.Context, messageID int64, body string, conversation Conversation, refs map[string]store.AttachmentRef, opts ImportOptions, sum *ImportSummary, eligible map[string]Media, seen map[string]bool, providerMessageID int64, evaluate func(int64) attachmentpolicy.SkipReason) error {
+	policy := opts.MediaPolicy
+	if policy.MaxBytes == 0 {
+		policy.MaxBytes = attachmentpolicy.DefaultChatMaxBytes
 	}
 	// Metadata-only markers are durable before refresh/download, so a crash or
 	// transient provider failure can always be repaired by media backfill.

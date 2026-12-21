@@ -6,11 +6,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -590,7 +593,22 @@ func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, 
 	stored.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
 	stored.IsFromMe = message.SenderID == opts.Account.UserID
 	stored.Snippet = sql.NullString{String: string(preview), Valid: body != ""}
-	stored.SizeEstimate = messageSizeEstimate(body, metadata.Media, attachments)
+	previousAttachments := maps.Clone(attachments)
+	eligible, seen, providerMessageID, evaluate, err := prepareMedia(conversation, message.Media, attachments, opts, sum)
+	if err != nil {
+		return err
+	}
+	for key, priorRef := range previousAttachments {
+		if priorRef.SourcePartKey == "" {
+			attachments[key] = priorRef
+		}
+	}
+	stored.SizeEstimate = int64(len(body))
+	for _, ref := range attachments {
+		if ref.Size > 0 && int64(ref.Size) <= math.MaxInt64-stored.SizeEstimate {
+			stored.SizeEstimate += int64(ref.Size)
+		}
+	}
 	stored.PreserveAttachmentStats = true
 	metaValue := sql.NullString{String: string(encoded), Valid: true}
 	data := &store.MessagePersistData{
@@ -603,6 +621,12 @@ func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, 
 		Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{message.SenderName}}},
 		FTS:            &store.FTSDoc{Body: body, FromAddr: message.SenderName},
 		Edited:         !message.EditedAt.IsZero(),
+	}
+	for _, ref := range refsSlice(attachments) {
+		if priorRef, ok := previousAttachments[ref.SourceAttachmentID]; ok && (priorRef.ContentHash != "" || priorRef.State == attachmentpolicy.StateUnavailable || priorRef.SourcePartKey == "") {
+			continue
+		}
+		data.Attachments = append(data.Attachments, store.AttachmentWrite{Filename: ref.Filename, MIMEType: ref.MimeType, StoragePath: ref.StoragePath, ContentHash: ref.ContentHash, Size: int64(ref.Size), SourceAttachmentID: ref.SourceAttachmentID, MediaType: ref.MediaType, Width: ref.Width, Height: ref.Height, DurationMS: ref.DurationMS, Metadata: ref.Metadata, Role: ref.Role, RoleSource: ref.RoleSource, SourcePartKey: ref.SourcePartKey, ContentID: ref.ContentID, State: ref.State, SkipReason: ref.SkipReason})
 	}
 	if message.Reactions != nil {
 		refs := make([]store.ReactionRef, 0, len(message.Reactions))
@@ -625,7 +649,7 @@ func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, 
 	if err = imp.store.EnsureConversationParticipantContext(ctx, stored.ConversationID, senderID, "member"); err != nil {
 		return err
 	}
-	if err = imp.persistMediaWithRefs(ctx, messageID, body, conversation, message.Media, attachments, opts, sum); err != nil {
+	if err = imp.downloadPreparedMedia(ctx, messageID, body, conversation, attachments, opts, sum, eligible, seen, providerMessageID, evaluate); err != nil {
 		return err
 	}
 	if err = imp.store.ClearMessageDeletedFromSourceContext(ctx, stored.SourceID, stored.SourceMessageID); err != nil {

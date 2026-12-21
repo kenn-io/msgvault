@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -484,6 +485,7 @@ func TestIncrementalEditCanceledAfterCommit(t *testing.T) {
 	message.Text = "edited"
 	message.EditedAt = message.SentAt.Add(time.Hour)
 	message.Reactions = []Reaction{{UserID: 101, Emoji: "👍"}}
+	message.Media = append(message.Media, Media{ID: "document:2", ChatID: 1, MessageID: 1, Role: "document", Size: 40, URL: "https://api.inline.chat/file"})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -496,13 +498,20 @@ func TestIncrementalEditCanceledAfterCommit(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, canceled())
 	assertArchivedEdit(t, imp.store, id, "edited", true)
+	refs, err := imp.store.MessageInlineProviderAttachments(t.Context(), id)
+	require.NoError(t, err)
+	assert.NotEmpty(t, refs["inline:document:1"].ContentHash)
+	assert.Equal(t, attachmentpolicy.StatePending, refs["inline:document:2"].State)
 	reactions := readMCPReactionSnapshot(t, imp.store, id)
 	require.Len(t, reactions, 1)
 	assert.Equal(t, "👍", reactions[0].Emoji)
 	retry, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Zero(t, retry.MessagesProcessed)
-	assertInlineMessageSize(t, imp, id, int64(len(message.Text)+len(content)))
+	backfill, err := imp.BackfillMedia(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, backfill.AttachmentsDownloaded)
+	assertInlineMessageSize(t, imp, id, int64(len(message.Text)+2*len(content)))
 }
 
 func TestImportCapturesHistoryRepliesAndFullRepairWithoutDeletingArchive(t *testing.T) {
