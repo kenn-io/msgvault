@@ -79,3 +79,82 @@ func TestImportDYI_ReactionsDualPath(t *testing.T) {
 	require.NoError(err)
 	assert.GreaterOrEqual(n, 1, "fts match reacted")
 }
+
+// TestImportDYI_ShareWithoutTypeIndexed verifies that a populated share
+// object renders and indexes its link and description whether or not the
+// message carries type "Share".
+func TestImportDYI_ShareWithoutTypeIndexed(t *testing.T) {
+	testutil.SkipIfPostgres(t, "directly MATCH-queries the SQLite FTS5 vtable; PG uses a tsvector column exercised via FTSSearchClause")
+	tests := []struct {
+		name     string
+		typeAttr string
+	}{
+		{name: "type Share", typeAttr: `"type":"Share",`},
+		{name: "no type", typeAttr: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			require.True(st.FTS5Available(), "FTS5 build tag set but FTS5 not available in this binary")
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,`+tc.typeAttr+
+				`"content":"Alice sent an attachment.","share":{"link":"https://maps.example.com/cedartrail","share_text":"Juniper Overlook trailhead"}}`))
+
+			th, err := ParseJSONThread(root, dir)
+			require.NoError(err)
+			require.Len(th.Messages, 1)
+			assert.Equal("[shared link] https://maps.example.com/cedartrail\nJuniper Overlook trailhead\nAlice sent an attachment.",
+				th.Messages[0].Body)
+
+			opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()}
+			_, err = ImportDYI(t.Context(), st, opts)
+			require.NoError(err)
+			for _, term := range []string{"cedartrail", "juniper"} {
+				var n int
+				err = st.DB().QueryRowContext(t.Context(),
+					"SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?", term,
+				).Scan(&n)
+				require.NoError(err)
+				assert.Equal(1, n, "fts match for %q", term)
+			}
+		})
+	}
+}
+
+// TestImportDYI_ShareWithoutTypeReimportUpdatesInPlace verifies that
+// reimporting an untyped share archived under its plain-content body updates
+// that message instead of adding a duplicate.
+func TestImportDYI_ShareWithoutTypeReimportUpdatesInPlace(t *testing.T) {
+	testutil.SkipIfPostgres(t, "directly MATCH-queries the SQLite FTS5 vtable; PG uses a tsvector column exercised via FTSSearchClause")
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	opts := ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()}
+
+	// The earlier archive held only the plain content, which is what the
+	// untyped share rendered to before shares without a type were rendered.
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"Alice sent an attachment."}`))
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	require.Equal(1, countMessages(t, st, ""))
+	var originalID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&originalID))
+
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,`+
+		`"content":"Alice sent an attachment.","share":{"link":"https://maps.example.com/cedartrail","share_text":"Juniper Overlook trailhead"}}`))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+
+	assert.Equal(1, countMessages(t, st, ""))
+	for _, term := range []string{"cedartrail", "juniper"} {
+		var id int64
+		err = st.DB().QueryRowContext(t.Context(),
+			"SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?", term,
+		).Scan(&id)
+		require.NoError(err, "fts match for %q", term)
+		assert.Equal(originalID, id, "fts match for %q", term)
+	}
+}
