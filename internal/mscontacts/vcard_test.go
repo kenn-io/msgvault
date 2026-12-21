@@ -105,3 +105,19 @@ func TestEmailOrderAfterOutlookReorder(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, c.mapsTo(doc.Cards[0].Properties))
 }
+
+func TestClearedEmailSlotAcceptsDuplicateAddition(t *testing.T) {
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL;PREF=4:a@example.test\r\nEMAIL;PREF=1:b@example.test\r\nEMAIL;PREF=2:c@example.test\r\nEMAIL;PREF=3:d@example.test\r\nEND:VCARD\r\n"
+	current, _, err := decodeVCard([]byte(body))
+	require.NoError(t, err)
+	placeEmails(&current, nil)
+	current.Properties = current.saved([]byte(body))
+	current.EmailAddresses = current.EmailAddresses[:2]
+	previous, err := current.body(current.uid())
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(previous), "a@example.test"))
+	next, _, err := decodeVCard([]byte(strings.Replace(string(previous), "END:VCARD", "EMAIL:a@example.test\r\nEND:VCARD", 1)))
+	require.NoError(t, err)
+	placeEmails(&next, &current)
+	assert.Equal(t, []emailAddress{{Address: "b@example.test"}, {Address: "c@example.test"}, {Address: "a@example.test"}}, next.EmailAddresses)
+}

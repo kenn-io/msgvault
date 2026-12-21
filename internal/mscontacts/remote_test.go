@@ -2105,3 +2105,40 @@ func TestOutlookClearedEmailSlotsStayEmpty(t *testing.T) {
 		})
 	}
 }
+
+func TestOutlookClearedEmailSlotsAcceptLocalAdditions(t *testing.T) {
+	for _, remaining := range []int{0, 2} {
+		t.Run(strconv.Itoa(remaining), func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:main@example.test\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:remaining] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL;PREF=1:new@example.test\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			want := []string{"new@example.test"}
+			if remaining == 2 {
+				want = []string{"main@example.test", "desk@example.test", "new@example.test"}
+			}
+			addresses := func() []string {
+				var result []string
+				for _, email := range f.fake.published()[0].EmailAddresses {
+					result = append(result, email.Address)
+				}
+				return result
+			}
+			assert.Equal(t, want, addresses())
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			assert.Equal(t, want, addresses())
+		})
+	}
+}
