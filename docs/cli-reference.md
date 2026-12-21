@@ -137,7 +137,7 @@ at the root:
 | `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
 | `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
 | `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
-| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped`, `deletion mark` |
 | `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment verify`, `attachment purge-excluded`, `attachment archive-remote-images` |
 | `cache <action>` | `cache build`, `cache stats` |
 | `database <action>` | `database init`, `database migrate`, `database version` |
@@ -7343,6 +7343,27 @@ database and not attachment files deleted afterward; take a full
 [backup](usage/backup.md) first if you need to restore attachments. After
 purging, rebuild each enabled cache with `msgvault cache build --full-rebuild`
 and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
+
+## deletion mark
+
+Mark messages deleted at the source by internal message ID, without purging
+them. Marked messages leave search at once, and `msgvault gc` purges them
+later, so removals made over time share one database compaction. `--undo`
+clears the mark. The command changes nothing unless every ID names an archived
+message, and it never contacts message providers. Re-syncing live sources whose
+importers restore reappearing messages (such as Slack, Discord, Signal, msmail,
+CalDAV, or inline) clears the mark if the message is synced again before
+`msgvault gc` runs.
+
+```bash
+msgvault deletion mark --ids 101,102,103
+msgvault deletion mark --ids 101 --undo
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--ids` | (required) | Comma-separated internal message IDs to mark |
+| `--undo` | `false` | Clear the mark instead |
 
 ## gc
 
