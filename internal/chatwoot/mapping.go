@@ -25,13 +25,24 @@ func attachmentTranscript(attachments []Attachment) string {
 	return strings.Join(parts, "\n\n")
 }
 
+// hasPlainText reports whether an email's text_content carries readable text;
+// an empty or blank plain part means content holds the HTML version.
+func hasPlainText(parts map[string]string) bool {
+	for _, text := range parts {
+		if strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func messageBody(m Message) string {
 	content := m.Content
 	var email struct {
 		TextContent map[string]string `json:"text_content"`
 		HTMLContent map[string]string `json:"html_content"`
 	}
-	if json.Unmarshal(m.ContentAttributes["email"], &email) == nil && len(email.TextContent) == 0 && len(email.HTMLContent) > 0 {
+	if json.Unmarshal(m.ContentAttributes["email"], &email) == nil && len(email.HTMLContent) > 0 && !hasPlainText(email.TextContent) {
 		content = mime.StripHTML(content)
 	}
 	return strings.TrimSpace(strings.Join([]string{content, attachmentTranscript(m.Attachments)}, "\n\n"))

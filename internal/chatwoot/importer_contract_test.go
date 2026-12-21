@@ -321,6 +321,10 @@ func TestImportContractEmailSubjectAndHTMLBody(t *testing.T) {
 	}{
 		{"html", "<div>Hello &amp; goodbye</div>", "Hello & goodbye", map[string]any{"html_content": map[string]any{"reply": "<div>Hello &amp; goodbye</div>"}}},
 		{"plain_text_address", "Contact <support@example.com> for help.", "Contact <support@example.com> for help.", map[string]any{"text_content": map[string]any{"full": "Contact <support@example.com> for help."}, "html_content": map[string]any{"full": "<p>Contact support for help.</p>"}}},
+		{"empty_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": ""}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
+		{"blank_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": "   "}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
+		{"no_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
+		{"plain_reply", "Plain reply", "Plain reply", map[string]any{"text_content": map[string]any{"reply": "Plain reply"}, "html_content": map[string]any{"reply": "<div>Plain reply</div>"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
