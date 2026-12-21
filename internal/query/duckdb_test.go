@@ -4925,3 +4925,30 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	require.NoError(err)
 	assertAggregateCounts(t, agg, map[string]int64{"alice@example.com": 1})
 }
+
+func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
+	reader := b.AddParticipant("reader@example.net", "example.net", "Reader")
+	toOnly := b.AddMessage(MessageOpt{Subject: "To only", SentAt: makeDate(6, 1), SizeEstimate: 500})
+	toAndCc := b.AddMessage(MessageOpt{Subject: "To and Cc", SentAt: makeDate(6, 2), SizeEstimate: 500})
+	b.AddFrom(toOnly, sender, "Sender")
+	b.AddTo(toOnly, reader, "Reader")
+	b.AddFrom(toAndCc, sender, "Sender")
+	b.AddTo(toAndCc, reader, "Reader")
+	b.AddCc(toAndCc, reader, "Reader")
+	engine := b.BuildEngine()
+
+	listed, err := engine.ListMessages(t.Context(), MessageFilter{Recipient: "reader@example.net"})
+	require.NoError(t, err, "ListMessages(recipient)")
+	require.Len(t, listed, 2)
+
+	rows, err := engine.Aggregate(t.Context(), ViewRecipients, DefaultAggregateOptions())
+	require.NoError(t, err, "Aggregate(ViewRecipients)")
+	require.Len(t, rows, 1)
+	assert.Equal(t, "reader@example.net", rows[0].Key)
+	assert.Equal(t, int64(len(listed)), rows[0].Count)
+	assert.Equal(t, int64(1000), rows[0].TotalSize)
+}

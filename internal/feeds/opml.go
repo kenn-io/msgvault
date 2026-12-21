@@ -18,13 +18,15 @@ type opmlDocument struct {
 }
 
 type opmlOutline struct {
-	XMLURL   string        `xml:"xmlUrl,attr"`
-	Outlines []opmlOutline `xml:"outline"`
+	XMLURL    string        `xml:"xmlUrl,attr"`
+	IsComment string        `xml:"isComment,attr"`
+	Outlines  []opmlOutline `xml:"outline"`
 }
 
 // ParseOPML returns the feed URLs of an OPML subscription list, the export
 // format of most feed readers, in document order and without repeats.
-// Folders are flattened.
+// Folders are flattened. Outlines marked isComment="true" are skipped along
+// with everything nested under them.
 func ParseOPML(r io.Reader) ([]string, error) {
 	var doc opmlDocument
 	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
@@ -35,6 +37,9 @@ func ParseOPML(r io.Reader) ([]string, error) {
 	var walk func([]opmlOutline)
 	walk = func(outlines []opmlOutline) {
 		for _, outline := range outlines {
+			if strings.EqualFold(strings.TrimSpace(outline.IsComment), "true") {
+				continue
+			}
 			if feedURL := strings.TrimSpace(outline.XMLURL); feedURL != "" && !seen[feedURL] {
 				seen[feedURL] = true
 				urls = append(urls, feedURL)

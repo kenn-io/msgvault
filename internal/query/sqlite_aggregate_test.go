@@ -1145,3 +1145,37 @@ func TestSQLiteEngine_SubAggregate_InvalidViewType(t *testing.T) {
 		})
 	}
 }
+
+func TestAggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	senderID := env.MustLookupParticipant("alice@example.com")
+	readerID := env.AddParticipant(dbtest.ParticipantOpts{
+		Email:       new("reader@example.net"),
+		DisplayName: new("Reader"),
+		Domain:      "example.net",
+	})
+	env.AddMessage(dbtest.MessageOpts{
+		Subject: "To only", SentAt: "2024-06-01 10:00:00", SizeEstimate: 500,
+		FromID: senderID, ToIDs: []int64{readerID},
+	})
+	env.AddMessage(dbtest.MessageOpts{
+		Subject: "To and Cc", SentAt: "2024-06-02 10:00:00", SizeEstimate: 500,
+		FromID: senderID, ToIDs: []int64{readerID}, CcIDs: []int64{readerID},
+	})
+
+	listed := env.MustListMessages(MessageFilter{Recipient: "reader@example.net"})
+	require.Len(t, listed, 2)
+
+	rows, err := env.Engine.Aggregate(env.Ctx, ViewRecipients, DefaultAggregateOptions())
+	require.NoError(t, err, "Aggregate(ViewRecipients)")
+	var reader *AggregateRow
+	for i := range rows {
+		if rows[i].Key == "reader@example.net" {
+			reader = &rows[i]
+		}
+	}
+	require.NotNil(t, reader, "reader@example.net row")
+	assert.Equal(t, int64(len(listed)), reader.Count)
+	assert.Equal(t, int64(1000), reader.TotalSize)
+}

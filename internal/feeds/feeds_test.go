@@ -749,6 +749,23 @@ func TestParseOPML(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoFeedsInOPML)
 }
 
+func TestParseOPMLSkipsCommentedOutlines(t *testing.T) {
+	t.Parallel()
+	urls, err := ParseOPML(strings.NewReader(`<?xml version="1.0"?>
+<opml version="2.0">
+  <body>
+    <outline type="rss" text="Active" xmlUrl="https://active.example.com/feed"/>
+    <outline type="rss" text="Commented" isComment="true" xmlUrl="https://commented.example.com/feed"/>
+    <outline text="Commented folder" isComment="TRUE">
+      <outline type="rss" text="Inside" xmlUrl="https://inside.example.com/feed"/>
+    </outline>
+    <outline type="rss" text="Not commented" isComment="false" xmlUrl="https://kept.example.com/feed"/>
+  </body>
+</opml>`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://active.example.com/feed", "https://kept.example.com/feed"}, urls)
+}
+
 func TestSyncArchivesLinkOnlyItems(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

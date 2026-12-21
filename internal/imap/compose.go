@@ -118,11 +118,13 @@ func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time
 		writeHeader("Reply-To", replyToValue)
 	}
 	if envelope.Subject != "" {
-		subject := envelope.Subject
-		if !isASCII(subject) {
-			subject = stdmime.QEncoding.Encode("UTF-8", subject)
+		if isASCII(envelope.Subject) {
+			writeHeader("Subject", envelope.Subject)
+		} else {
+			// Encoded words contain no whitespace, so folding at the spaces
+			// between them keeps long subjects within line limits.
+			writeFoldedHeader(&raw, "Subject", stdmime.QEncoding.Encode("UTF-8", envelope.Subject))
 		}
-		writeHeader("Subject", subject)
 	}
 	writeHeader("Message-ID", "<"+envelope.MessageID+">")
 	if len(envelope.InReplyTo) > 0 {

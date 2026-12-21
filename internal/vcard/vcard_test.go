@@ -369,3 +369,50 @@ func TestParseFileWithOptions(t *testing.T) {
 		},
 	}}, customContacts)
 }
+
+func TestParseFile_FormattedNamePreference(t *testing.T) {
+	tests := []struct {
+		name string
+		fn   string
+		want string
+	}{
+		{
+			name: "preferred first",
+			fn:   "FN;PREF=1:Alex Example\r\nFN;PREF=2:A. Example\r\n",
+			want: "Alex Example",
+		},
+		{
+			name: "preferred last",
+			fn:   "FN;PREF=2:A. Example\r\nFN;PREF=1:Alex Example\r\n",
+			want: "Alex Example",
+		},
+		{
+			name: "ranked beats later unranked",
+			fn:   "FN;PREF=5:Alex Example\r\nFN:A. Example\r\n",
+			want: "Alex Example",
+		},
+		{
+			name: "ranked beats earlier unranked",
+			fn:   "FN:A. Example\r\nFN;PREF=5:Alex Example\r\n",
+			want: "Alex Example",
+		},
+		{
+			name: "unranked keeps last name",
+			fn:   "FN:A. Example\r\nFN:Alex Example\r\n",
+			want: "Alex Example",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			vcf := "BEGIN:VCARD\r\nVERSION:4.0\r\n" + tt.fn + "EMAIL:alex@example.com\r\nEND:VCARD\r\n"
+			path := filepath.Join(t.TempDir(), "pref.vcf")
+			require.NoError(t, os.WriteFile(path, []byte(vcf), 0o644))
+
+			contacts, err := ParseFile(path)
+			require.NoError(t, err)
+			require.Len(t, contacts, 1)
+			assert.Equal(t, tt.want, contacts[0].FullName)
+			assert.Equal(t, []string{"alex@example.com"}, contacts[0].Emails)
+		})
+	}
+}
