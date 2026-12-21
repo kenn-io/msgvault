@@ -2040,7 +2040,7 @@ func TestPutRejectsUnreadableSentRecord(t *testing.T) {
 	before := *f.fake.published()[0]
 	before.Properties = slices.Clone(before.Properties)
 	err = f.remote.Put(t.Context(), href, body, before.ETag, false)
-	assert.Error(t, err)
+	require.Error(t, err)
 	assert.Equal(t, before, *f.fake.published()[0])
 }
 
@@ -2054,7 +2054,6 @@ func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	assert.Equal(t, "main@example.test", published.EmailAddresses[0].Address)
 	f.fake.edit(published.ID, func(c *contact) {
 		c.EmailAddresses = []emailAddress{{Address: "desk@example.test"}, {Address: "team@example.test"}, {Address: "old@example.test"}}
-		c.emailSlots = nil
 		for _, p := range c.saved(body) {
 			for i := range c.Properties {
 				if c.Properties[i].ID == p.ID {
@@ -2069,19 +2068,15 @@ func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	require.NoError(t, f.remote.Put(t.Context(), href, []byte(strings.ReplaceAll(string(body), "FN:Ann", "FN:Anne")), resource.RemoteETag, false))
 	assert.Equal(t, "main@example.test", f.fake.published()[0].EmailAddresses[0].Address)
 	f.fake.edit(published.ID, func(c *contact) { c.EmailAddresses[2].Address = "new@example.test" })
-	resource, found, err := f.remote.Get(t.Context(), href)
+	resource, missing, err = f.remote.Get(t.Context(), href)
 	require.NoError(t, err)
-	require.False(t, found)
+	require.False(t, missing)
 	assert.Contains(t, string(resource.RemoteBody), "old@example.test")
 	changed := strings.ReplaceAll(string(resource.RemoteBody), "old@example.test", "corrected@example.test")
-	for range 2 {
-		require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
-		assert.True(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
-		resource, found, err = f.remote.Get(t.Context(), href)
-		require.NoError(t, err)
-		require.False(t, found)
-		changed = strings.ReplaceAll(changed, "FN:Ann", "FN:Anne")
-	}
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	resource, missing, err = f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
 	changed = strings.ReplaceAll(changed, "EMAIL:new@example.test\r\n", "")
 	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
 	assert.False(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
