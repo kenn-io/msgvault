@@ -2439,12 +2439,20 @@ func TestPersonFactEmploymentRejectedClaimDoesNotKeepWithdrawnJob(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, evidence, 1)
 	rejected := personFactProjectionClaim(person, target, value, "rejected")
-	rejected.Evidence[0].PersonID = person + 1
-	input := personFactProjectionInput(person, "rejected", []personfacts.ProposedClaim{rejected}, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+	rejected.Origin = personfacts.OriginEnrichment
+	rejected.Evidence[0].IdentityScore = 0
+	input := personFactProjectionInput(person, "rejected", []personfacts.ProposedClaim{rejected}, nil)
 	input.ResolvedAt = personFactLedgerNow.Add(time.Hour)
 	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	require.NoError(t, err)
 	assert.True(t, slices.ContainsFunc(result.Decisions, func(d personfacts.Decision) bool { return d.Action == personfacts.DecisionIdentityRejected }))
+	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
+	require.NoError(t, err, "older valid evidence still supports the job")
+
+	withdraw := personFactProjectionInput(person, "withdraw-valid", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+	withdraw.ResolvedAt = personFactLedgerNow.Add(2 * time.Hour)
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), withdraw, nil)
+	require.NoError(t, err)
 	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
 	require.ErrorIs(t, err, ErrEmploymentNotFound)
 }

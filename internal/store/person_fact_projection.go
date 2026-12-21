@@ -791,7 +791,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 	if employment, ok := projector.(*personFactEmploymentProjector); ok && !pin.Pinned {
 		retired, retireChanged, retireErr := employment.retireExpired(
 			ctx, generation.PersonID, resolution.ResolvedAt, current, resolvedClaims,
-			resolution.Decisions, plannedCurrent)
+			resolution.Decisions, plannedCurrent, resolver)
 		if retireErr != nil {
 			return false, retireErr
 		}
@@ -1936,7 +1936,7 @@ func samePersonFactChronology(left, right personFactClaimChronology) bool {
 func (p *personFactEmploymentProjector) retireExpired(
 	ctx context.Context, personID int64, resolvedAt time.Time,
 	current []personfacts.CurrentProjection, claims []personfacts.ResolvedClaim,
-	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{},
+	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{}, resolver personfacts.Resolver,
 ) ([]personFactRetiredProjection, bool, error) {
 	type expiry struct {
 		claim       personfacts.ResolvedClaim
@@ -1944,17 +1944,25 @@ func (p *personFactEmploymentProjector) retireExpired(
 		validUntil  time.Time
 	}
 	claimByKey := make(map[string]personfacts.ResolvedClaim, len(claims))
-	claimsByIdentity := make(map[string][]personfacts.ResolvedClaim)
+	type supportClaim struct {
+		claim     personfacts.ResolvedClaim
+		supported bool
+	}
+	claimsByIdentity := make(map[string][]supportClaim)
 	for _, claim := range claims {
 		claimByKey[claim.ClaimKey] = claim
 		if claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport {
+			continue
+		}
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
+		if !valid {
 			continue
 		}
 		identity, _, err := personFactEmploymentStableIdentity(claim)
 		if err != nil {
 			return nil, false, err
 		}
-		claimsByIdentity[identity] = append(claimsByIdentity[identity], claim)
+		claimsByIdentity[identity] = append(claimsByIdentity[identity], supportClaim{claim: claim, supported: supported})
 	}
 	live := make(map[string]struct{})
 	expired := make(map[string]expiry)
@@ -2018,7 +2026,8 @@ func (p *personFactEmploymentProjector) retireExpired(
 			return nil, false, err
 		}
 		decisionClaim := ""
-		for _, claim := range claimsByIdentity[identity] {
+		for _, support := range claimsByIdentity[identity] {
+			claim := support.claim
 			var claimValue personfacts.EmploymentValue
 			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
 				return nil, false, err
@@ -2030,11 +2039,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 			if decisionKeys[claim.ClaimKey] && decisionClaim == "" {
 				decisionClaim = claim.ClaimKey
 			}
-			for _, evidence := range claim.Evidence {
-				if personfacts.EvidenceUsable(evidence, evidence.Supported) {
-					hasEvidence = true
-				}
-			}
+			hasEvidence = hasEvidence || support.supported
 		}
 		withdrawn := hasClaims && !hasEvidence
 		candidate, expires := expired[identity]
