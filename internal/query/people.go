@@ -55,15 +55,15 @@ func observedIdentifiersJSONSQL(participants, identifiers, memberFilter string) 
 		FROM ` + identifiers + ` pi
 		UNION ALL
 		SELECT 'email', lower(trim(raw.email_address)), '', true, 'participants', try_cast(raw.id AS BIGINT)
-		FROM ` + participants + ` raw WHERE trim(coalesce(raw.email_address, '')) <> ''
+		FROM ` + participants + ` raw WHERE trim(coalesce(raw.email_address, '')) <> '' AND NOT ` + identityindex.RoomDomainSQL("lower(coalesce(raw.domain, ''))") + `
 		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
-			AND pi.identifier_type IN ('email','apple_id','imessage','synctech_sms')
+			AND pi.identifier_type = 'email'
 			AND lower(trim(pi.identifier_value)) = lower(trim(raw.email_address)))
 		UNION ALL
 		SELECT 'phone', trim(raw.phone_number), '', true, 'participants', try_cast(raw.id AS BIGINT)
-		FROM ` + participants + ` raw WHERE trim(coalesce(raw.phone_number, '')) <> ''
+		FROM ` + participants + ` raw WHERE trim(coalesce(raw.phone_number, '')) <> '' AND NOT ` + identityindex.RoomDomainSQL("lower(coalesce(raw.domain, ''))") + `
 		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
-			AND pi.identifier_type IN (` + store.PhoneIdentifierTypesSQL + `)
+			AND pi.identifier_type = 'phone'
 			AND ` + storedPhone + ` = ` + phone + `)
 	) obs WHERE ` + memberFilter + `) AS VARCHAR), '[]')`
 }

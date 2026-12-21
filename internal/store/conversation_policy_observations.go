@@ -372,12 +372,6 @@ func FullParticipantValueWhere(id, kind, value string) string {
 	return `(NOT ` + participantChatProvenanceWhere(id) + ` OR ` + fullParticipantChatValueSupportWhere(id, kind, value) + `)`
 }
 
-const nativePhoneIdentifierTypes = `'imessage','whatsapp','sms','synctech_sms','imazing_csv','google_voice','google-voice','google_messages','google-messages','signal'`
-
-// PhoneIdentifierTypesSQL lists identifier types that can carry a participant's
-// phone number, including chat imports that lack independent native evidence.
-const PhoneIdentifierTypesSQL = `'phone','apple_id','beeper','chatwoot',` + nativePhoneIdentifierTypes
-
 // A participant keeps the phone number its source sent, which can be
 // formatted, while observations store E.164. Phone support therefore compares
 // the stored number with its formatting characters removed.

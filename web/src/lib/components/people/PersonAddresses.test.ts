@@ -66,6 +66,13 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PersonAddresses', () => {
+  it('hides a saved local phone also present as an archived address', () => {
+    const detail = person();
+    detail.identifiers = [{ type: 'phone', value: '(202) 555-0101', participant_id: 12, is_primary: true, provenance: 'participants' }];
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', original_value: '202-555-0101', normalized_value: '+12025550101' }] }));
+    expect(screen.queryByLabelText('Identity (202) 555-0101')).toBeNull();
+  });
+
   it('shows the linked phone as archived and hides the saved profile’s duplicate', () => {
     const value = '+44 (0)20 7946 0018';
     const detail = clusteredPerson();

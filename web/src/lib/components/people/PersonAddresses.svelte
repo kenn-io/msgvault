@@ -15,7 +15,7 @@
       onUnlinkParticipants: (a: number, b: number) => Promise<LinkOutcome>;
       onAnnounce?: (message: string) => void;
       /** Details already lists this profile's own emails and phones, so they show once, there. */
-      listedInDetails?: Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'>[];
+      listedInDetails?: (Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'> & Partial<Pick<import('../../api/generated/models').PersonContactPoint, 'original_value'>>)[];
     } = $props();
   let confirmingParticipantID = $state<number | null>(null);
   let expanded = $state<Record<string, boolean>>({});
@@ -56,7 +56,7 @@
   const identifiers = $derived.by(() => {
     if (!detail || !isPersonDetail(detail)) return [];
     const all = detail.identifiers ?? [];
-    const listed = new Set(listedInDetails.map(point => addressKey(point.address_kind, point.normalized_value)));
+    const listed = new Set(listedInDetails.flatMap(point => [point.normalized_value, point.original_value].filter((value): value is string => !!value).map(value => addressKey(point.address_kind, value))));
     return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
   });
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
