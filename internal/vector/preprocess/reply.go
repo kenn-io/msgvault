@@ -4,13 +4,15 @@ import "regexp"
 
 // LoopEvidenceTextVersion changes when StripReplyQuotes or Preprocess output
 // used by loop detection changes for the same body and configuration.
-const LoopEvidenceTextVersion = 1
+const LoopEvidenceTextVersion = 2
 
 // notReplyStart begins a line that is not itself an "On ..." attribution, so an
 // authored "On Monday..." line cannot absorb the next reply header.
 const notReplyStart = `(?:[^o \t\r\n]|o[^n\r\n]|on[^ \t\r\n])[^\n]*`
 
-const replyAttribution = `(?:on [^\n]*\bwrote:|on [^\n]*\r?\n(?:[ \t]*(?:` + notReplyStart + `)?\r?\n){0,2}?[ \t]*(?:` + notReplyStart + `)?\bwrote:)`
+// replyAttribution wraps onto at most two more non-blank lines, so a blank
+// line ends an authored "On ..." paragraph before a separate attribution.
+const replyAttribution = `(?:on [^\n]*\bwrote:|on [^\n]*\r?\n(?:[ \t]*` + notReplyStart + `\r?\n){0,2}?[ \t]*(?:` + notReplyStart + `)?\bwrote:)`
 const quotedHeader = `(?:-{2,}\s*(?:original message|forwarded message)\b|begin forwarded message:\s*$|from:[ \t][^\n]*\n[ \t]*sent:[ \t])`
 
 var (

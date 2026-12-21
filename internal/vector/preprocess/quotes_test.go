@@ -17,6 +17,8 @@ func TestStripReplyQuotes(t *testing.T) {
 		{"bottom-posted answer after an indented quote", "On Monday, Me wrote:\n\n  > Can you send the contract?\n\nI sent it.", "I sent it."},
 		{"quoted question", "All set.\n> Can you send it?", "All set."},
 		{"authored request before an attributed quote", "On Monday, can you send the contract?\nOn Sunday, Alex wrote:\n> Earlier message", "On Monday, can you send the contract?"},
+		{"authored request before a blank line and a name-only attribution", "On Monday, can you send the contract?\n\nAlex wrote:\n> The draft is ready.", "On Monday, can you send the contract?\n\nAlex wrote:"},
+		{"wrapped attribution after a request with no blank line", "On Monday, October 12, 2026 at 9:00 AM\nAlex wrote:\n> Can you send the contract?", ""},
 		{"wrapped attribution", "All set.\nOn Monday, October 12, 2026 at 9:00 AM\nAlex <alex@example.test> wrote:\nCan you send it?", "All set."},
 		{"quoted reply", "All set.\n\nOn Monday, Alex wrote:\n> Can you send it?\n> Thanks", "All set."},
 		{"original message", "Done.\n\n-----Original Message-----\nFrom: Alex\nCan you send it?", "Done."},
