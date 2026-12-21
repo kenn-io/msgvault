@@ -35,6 +35,8 @@ func TestAsks(t *testing.T) {
 		{"statement", "See you Saturday!", false},
 		{"question before a separate attribution", "On Monday, can you send the contract?\n\nAlex wrote:\n> The draft is ready.", true},
 		{"quoted question below a name-only attribution", "Thanks.\n\nAlex wrote:\n> Can you send the contract?", false},
+		{"unmarked question below a name-only attribution", "On Monday, I sent it.\n\nAlex wrote:\nCan you send it?", false},
+		{"question after prose naming a writer", "Here is what Alex wrote:\nCan you send it?", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, asks(ownText(tt.body))) })
 	}
