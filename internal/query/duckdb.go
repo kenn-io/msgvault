@@ -1576,9 +1576,16 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 			keyColumns: aggregateNameKeyColumns(mrAlias, pAlias),
 		}, nil
 	case ViewRecipients:
+		// One participant can hold several To/Cc/Bcc rows on a message;
+		// collapse them so the message counts once.
 		return aggViewDef{
-			keyExpr:    pAlias + ".email_address",
-			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
+			keyExpr: pAlias + ".email_address",
+			joinClause: fmt.Sprintf(`JOIN (
+					SELECT message_id, participant_id FROM mr
+					WHERE recipient_type IN ('to', 'cc', 'bcc')
+					GROUP BY message_id, participant_id
+				) %s ON %s.message_id = msg.id
+				JOIN p %s ON %s.id = %s.participant_id`, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
 			nullGuard:  pAlias + ".email_address IS NOT NULL",
 			keyColumns: []string{pAlias + ".email_address", pAlias + ".display_name"},
 		}, nil
