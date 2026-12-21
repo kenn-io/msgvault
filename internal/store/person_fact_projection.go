@@ -2026,37 +2026,60 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if err := json.Unmarshal(item.Normalized.JSON, &itemValue); err != nil {
 			return nil, false, err
 		}
+		// Identify a row ended by the expiry of the claim that projected it.
+		expiryDerived := false
+		if itemValue.EndDate != nil {
+			for _, support := range claimsByIdentity[identity] {
+				claim := support.claim
+				if claim.Claim.ValidUntil == nil {
+					continue
+				}
+				var value personfacts.EmploymentValue
+				if err := json.Unmarshal(claim.Normalized.JSON, &value); err != nil {
+					return nil, false, err
+				}
+				if value.EndDate != nil || !samePersonFactEmploymentStart(itemValue, value) {
+					continue
+				}
+				until := claim.Claim.ValidUntil.UTC()
+				end := PartialDate{Year: new(until.Year()), Month: new(int(until.Month())), Day: new(until.Day())}
+				start := storeEmploymentPartialDate(itemValue.StartDate)
+				if start != nil && CompareAtSharedPrecision(end, *start) < 0 {
+					end = *start
+				}
+				if !samePersonFactEmploymentDate(storeEmploymentPartialDate(itemValue.EndDate), &end) {
+					continue
+				}
+				if projectedClaims == nil {
+					projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
+					if err != nil {
+						return nil, false, err
+					}
+				}
+				if projectedClaims[claim.ClaimKey] == item.Ref.RowID {
+					expiryDerived = true
+					break
+				}
+			}
+		}
 		decisionClaim := ""
 		for _, support := range claimsByIdentity[identity] {
 			claim := support.claim
+			var claimValue personfacts.EmploymentValue
+			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
+				return nil, false, err
+			}
 			matches, err := samePinnedEmployment(item.Normalized, *claim.Normalized, itemValue.EndDate == nil)
 			if err != nil {
 				return nil, false, err
 			}
-			// Expiry can end a current projection without changing its claim.
-			// Match that end date only to the claim that created the row.
-			if !matches && itemValue.EndDate != nil && claim.Claim.ValidUntil != nil {
-				var claimValue personfacts.EmploymentValue
-				if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
-					return nil, false, err
-				}
-				if claimValue.EndDate == nil && samePersonFactEmploymentStart(itemValue, claimValue) {
-					until := claim.Claim.ValidUntil.UTC()
-					end := PartialDate{Year: new(until.Year()), Month: new(int(until.Month())), Day: new(until.Day())}
-					start := storeEmploymentPartialDate(itemValue.StartDate)
-					if start != nil && CompareAtSharedPrecision(end, *start) < 0 {
-						end = *start
-					}
-					if samePersonFactEmploymentDate(storeEmploymentPartialDate(itemValue.EndDate), &end) {
-						if projectedClaims == nil {
-							projectedClaims, err = loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
-							if err != nil {
-								return nil, false, err
-							}
-						}
-						matches = projectedClaims[claim.ClaimKey] == item.Ref.RowID
-					}
-				}
+			if itemValue.EndDate == nil && claim.Claim.ValidUntil != nil &&
+				!resolvedAt.Before(*claim.Claim.ValidUntil) && !samePersonFactEmploymentStart(itemValue, claimValue) {
+				matches = false
+			}
+			if !matches && expiryDerived && claimValue.EndDate == nil &&
+				(claimValue.StartDate == nil || samePersonFactEmploymentStart(itemValue, claimValue)) {
+				matches = true
 			}
 			if !matches {
 				continue
