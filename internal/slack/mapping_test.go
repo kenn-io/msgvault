@@ -85,6 +85,17 @@ func TestMentionedUserIDs(t *testing.T) {
 			msg:  Message{User: "U1", Text: "hi <@UALICE>", Blocks: section("<@WBOB>")},
 			want: []string{"UALICE"},
 		},
+		{
+			name: "plain_text block text mentions no one",
+			msg: Message{BotID: "B1", Blocks: []Block{
+				{Type: "header", Text: &BlockText{Type: "plain_text", Text: "<@U999>"}},
+				{Type: "section", Text: &BlockText{Type: "plain_text", Text: "<@U998>"},
+					Fields: []BlockText{{Type: "plain_text", Text: "<@U997>"}, {Type: "mrkdwn", Text: "<@U124>"}}},
+				{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: "Review <@U123>"}},
+				{Type: "context", Elements: []BlockElement{{Type: "plain_text", Text: "<@U996>"}, {Type: "mrkdwn", Text: "<@U125>"}}},
+			}},
+			want: []string{"U124", "U123", "U125"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

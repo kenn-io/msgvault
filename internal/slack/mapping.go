@@ -27,12 +27,13 @@ var mentionRe = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^>]*)?>`)
 var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
 
 // MentionedUserIDs returns the user IDs mentioned in the message text and
-// in the attachment/block text rendered into its body (deduped, in
+// in the mrkdwn attachment/block text rendered into its body (deduped, in
 // first-appearance order).
 func (m *Message) MentionedUserIDs() []string {
 	sources := []string{m.Text}
-	if m.rendersPayload() {
-		sources = append(sources, payloadSources(m)...)
+	noName := func(string) string { return "" }
+	if m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName))) {
+		sources = append(sources, payloadSources(m, true)...)
 	}
 	var ids []string
 	seen := map[string]bool{}
@@ -48,10 +49,10 @@ func (m *Message) MentionedUserIDs() []string {
 }
 
 // rendersPayload reports whether the message body includes attachment and
-// block text: always for bots, and for anyone whose message text is empty.
-func (m *Message) rendersPayload() bool {
-	noName := func(string) string { return "" }
-	return m.BotID != "" || strings.TrimSpace(renderText(m.Text, noName)) == ""
+// block text: always for bots, and for anyone whose rendered, trimmed message
+// text is empty.
+func (m *Message) rendersPayload(text string) bool {
+	return m.BotID != "" || text == ""
 }
 
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
@@ -112,7 +113,7 @@ func placeholderBody(m *Message) string {
 // while the message text stays empty.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
-	for _, src := range payloadSources(m) {
+	for _, src := range payloadSources(m, false) {
 		if s := strings.TrimSpace(renderText(src, lookupName)); s != "" {
 			parts = append(parts, s)
 		}
@@ -120,12 +121,14 @@ func payloadText(m *Message, lookupName func(string) string) string {
 	return strings.Join(parts, "\n")
 }
 
-// payloadSources returns the raw mrkdwn strings of a message's legacy
-// attachments and Block Kit blocks, in body order. Per attachment, the
-// mandatory fallback summary wins; otherwise the individual parts are
-// composed. rich_text blocks are skipped (they duplicate the message text
-// field).
-func payloadSources(m *Message) []string {
+// payloadSources returns the raw strings of a message's legacy attachments
+// and Block Kit blocks, in body order. Per attachment, the mandatory fallback
+// summary wins; otherwise the individual parts are composed. rich_text blocks
+// are skipped (they duplicate the message text field). With mrkdwnOnly, block
+// text objects other than mrkdwn are skipped: Slack shows <@U123> in
+// plain_text literally, so it mentions no one.
+func payloadSources(m *Message, mrkdwnOnly bool) []string {
+	keep := func(textType string) bool { return !mrkdwnOnly || textType == "mrkdwn" }
 	var src []string
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
@@ -143,15 +146,19 @@ func payloadSources(m *Message) []string {
 		b := &m.Blocks[i]
 		switch b.Type {
 		case "section", "header":
-			if b.Text != nil {
+			if b.Text != nil && keep(b.Text.Type) {
 				src = append(src, b.Text.Text)
 			}
 			for _, f := range b.Fields {
-				src = append(src, f.Text)
+				if keep(f.Type) {
+					src = append(src, f.Text)
+				}
 			}
 		case "context":
 			for _, e := range b.Elements {
-				src = append(src, e.Text)
+				if keep(e.Type) {
+					src = append(src, e.Text)
+				}
 			}
 		}
 	}
@@ -167,7 +174,7 @@ func payloadSources(m *Message) []string {
 // would pollute FTS with content the person never wrote.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
-	if m.rendersPayload() {
+	if m.rendersPayload(text) {
 		if extra := payloadText(m, lookupName); extra != "" {
 			if text == "" {
 				text = extra
