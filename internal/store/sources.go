@@ -271,6 +271,9 @@ func (s *Store) RemoveSource(sourceID int64) error {
 	return err
 }
 
+// refreshRemovedSourceEvidence runs after the removal commits. Refresh is best
+// effort: failures are logged, and a later resolution or people sweep can
+// repair stale projections.
 func (s *Store) refreshRemovedSourceEvidence(ctx context.Context, evidence []int64) {
 	people := make(map[int64][]int64)
 	for chunk := range slices.Chunk(evidence, personFactEvidenceEraseChunk) {
