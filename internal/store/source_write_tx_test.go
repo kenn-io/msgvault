@@ -613,10 +613,10 @@ func TestPersistMessagesClearEditedMatchesSingle(t *testing.T) {
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "clear-edited", "general")
 	require.NoError(t, err)
 
-	data := func(id string, edited, clear bool) *store.MessagePersistData {
+	data := func(id string, edited, clearEdited bool) *store.MessagePersistData {
 		return &store.MessagePersistData{
 			Message: &store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: id, MessageType: "slack"},
-			Edited:  edited, ClearEdited: clear, PreserveLabels: true,
+			Edited:  edited, ClearEdited: clearEdited, PreserveLabels: true,
 		}
 	}
 	batchID, err := st.PersistMessageContext(t.Context(), data("batch", true, false))
