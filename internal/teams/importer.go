@@ -1103,12 +1103,39 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			sum.Errors++
 		}
 	}
-	messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
-	if err != nil {
-		return 0, false, err
+	// Archive the exact original message JSON. gm.Raw is captured verbatim at
+	// decode time (ChatMessage.UnmarshalJSON), so it preserves every Graph field
+	// including ones we do not model; fall back to re-marshalling only if a
+	// message was constructed without going through a decode.
+	raw := []byte(gm.Raw)
+	if len(raw) == 0 {
+		marshaled, marshalErr := json.Marshal(gm, json.Deterministic(true))
+		if marshalErr != nil {
+			return 0, false, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
+		}
+		raw = marshaled
 	}
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
-		return messageID, !exists, err
+	senderName := ""
+	if id := identityOf(gm.From); id != nil {
+		senderName = id.DisplayName
+	}
+	// The message, body, raw archive, search entry, and edit state commit
+	// together, so a failed write leaves the previous version whole. New rows
+	// start unedited; an existing row's flag is cleared when the edit is gone.
+	edited := gm.LastEditedDateTime != nil
+	messageID, err := imp.store.PersistMessageContext(ctx, &store.MessagePersistData{
+		Message:     &msg,
+		BodyText:    sql.NullString{String: text, Valid: text != ""},
+		BodyHTML:    bodyHTML(gm),
+		RawMIME:     raw,
+		RawFormat:   "teams_json",
+		FTS:         &store.FTSDoc{Subject: msg.Subject.String, Body: text, FromAddr: senderName},
+		Edited:      edited,
+		ClearEdited: exists,
+		OnFTSError:  func(error) error { sum.Errors++; return nil },
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("persist teams message: %w", err)
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {
 		// The attachment rows are already replaced; refresh the message's
@@ -1119,37 +1146,6 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 				sum.Errors++
 			}
 		}()
-	}
-	// Archive the exact original message JSON. gm.Raw is captured verbatim at
-	// decode time (ChatMessage.UnmarshalJSON), so it preserves every Graph field
-	// including ones we do not model; fall back to re-marshalling only if a
-	// message was constructed without going through a decode.
-	raw := []byte(gm.Raw)
-	if len(raw) == 0 {
-		marshaled, marshalErr := json.Marshal(gm, json.Deterministic(true))
-		if marshalErr != nil {
-			return messageID, !exists, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
-		}
-		raw = marshaled
-	}
-	if len(raw) > 0 {
-		if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, "teams_json"); err != nil {
-			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
-		}
-	}
-	senderName := ""
-	if id := identityOf(gm.From); id != nil {
-		senderName = id.DisplayName
-	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
-		sum.Errors++
-	}
-	// New rows start unedited. Existing rows may need their flag cleared.
-	edited := gm.LastEditedDateTime != nil
-	if exists || edited {
-		if err := imp.store.SetMessageEditedStateContext(ctx, messageID, edited); err != nil {
-			return messageID, !exists, fmt.Errorf("set Teams message edited state: %w", err)
-		}
 	}
 
 	// Capture the sender participant ID for filtering "to" rows.

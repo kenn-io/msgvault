@@ -1194,8 +1194,8 @@ func TestRawArchiveFailureFailsImport(t *testing.T) {
 				IncludeChannels: tc.includeChannels,
 			})
 			require.Error(err)
-			assert.Contains(err.Error(), "archive teams message raw")
-			assert.EqualValues(1, sum.MessagesAdded)
+			assert.Contains(err.Error(), "raw archive blocked")
+			assert.Zero(sum.MessagesAdded)
 
 			src, err := st.GetOrCreateSource("teams", "me@example.com")
 			require.NoError(err)
@@ -1209,9 +1209,11 @@ func TestRawArchiveFailureFailsImport(t *testing.T) {
 		WHERE source_id = ? AND status = 'failed'
 	`), src.ID).Scan(&failedRuns))
 			assert.Equal(1, failedRuns)
-			var added int
+			var added, stored int
 			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT messages_added FROM sync_runs WHERE source_id = ? AND status = 'failed'`), src.ID).Scan(&added))
-			assert.Equal(1, added)
+			assert.Zero(added)
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE source_id = ?`), src.ID).Scan(&stored))
+			assert.Zero(stored)
 		})
 	}
 }
@@ -1333,16 +1335,20 @@ func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
 	var snippet, body string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = ?`, msgID).Scan(&snippet))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, msgID).Scan(&body))
-	assert.Equal(t, "updated message", snippet)
-	assert.Equal(t, "updated message", body)
+	assert.Equal(t, "hello world", snippet)
+	assert.Equal(t, "hello world", body)
 	raw, err := st.GetMessageRawContext(t.Context(), msgID)
 	require.NoError(t, err)
 	var archived ChatMessage
 	require.NoError(t, json.Unmarshal(raw, &archived))
-	assert.Equal(t, "updated message", archived.Body.Content)
+	assert.Equal(t, "hello world", archived.Body.Content)
 	var indexed int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"updated message"'`, msgID).Scan(&indexed))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"hello world"'`, msgID).Scan(&indexed))
 	assert.Equal(t, 1, indexed)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"updated message"'`, msgID).Scan(&indexed))
+	assert.Zero(t, indexed)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_edited FROM messages WHERE id = ?`, msgID).Scan(&edited))
+	assert.False(t, edited)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_edit`)
 	require.NoError(t, err)
@@ -1351,6 +1357,18 @@ func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_edited FROM messages WHERE id = ?`, msgID).Scan(&edited))
 	assert.True(t, edited)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = ?`, msgID).Scan(&snippet))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, msgID).Scan(&body))
+	assert.Equal(t, "updated message", snippet)
+	assert.Equal(t, "updated message", body)
+	raw, err = st.GetMessageRawContext(t.Context(), msgID)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &archived))
+	assert.Equal(t, "updated message", archived.Body.Content)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"updated message"'`, msgID).Scan(&indexed))
+	assert.Equal(t, 1, indexed)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"hello world"'`, msgID).Scan(&indexed))
+	assert.Zero(t, indexed)
 }
 
 func TestFullSyncCountsOnlyNewMessages(t *testing.T) {
