@@ -445,6 +445,7 @@ func TestICalendarAttendeeEmailSearch(t *testing.T) {
 	for i, attendee := range []string{
 		"ATTENDEE:mailto:robin@example.org",
 		"ATTENDEE;EMAIL=robin@example.org:urn:uuid:1234",
+		"ATTENDEE;EMAIL=^'robin^'@example.org:urn:uuid:3456",
 		`ATTENDEE;EMAIL="^'robin guest^'@example.org":urn:uuid:5678`,
 	} {
 		raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:host@example.org\r\n"+attendee)
@@ -456,8 +457,8 @@ func TestICalendarAttendeeEmailSearch(t *testing.T) {
 		email, query string
 		count        int
 	}{
-		{"robin@example.org", "to:robin@example.org", 2},
-		{`"robin guest"@example.org`, `to:"robin guest"`, 1},
+		{"robin@example.org", "to:robin@example.org", 3},
+		{"robin guest@example.org", `to:"robin guest"`, 1},
 	} {
 		var count int
 		require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients r JOIN participants p ON p.id=r.participant_id WHERE p.email_address=? AND r.recipient_type='to'`, tc.email).Scan(&count))
@@ -466,6 +467,13 @@ func TestICalendarAttendeeEmailSearch(t *testing.T) {
 		require.NoError(t, err)
 		assert.EqualValues(t, tc.count, total)
 	}
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:urn:uuid:host\r\nATTENDEE;EMAIL=host@example.org:urn:uuid:host")
+	raw = []byte(strings.Replace(string(raw), "family@example.com", "organizer@example.com", 1))
+	_, err := importICalendarForTest(t, st, source, raw)
+	require.NoError(t, err)
+	_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:host@example.org"), 0, 10)
+	require.NoError(t, err)
+	assert.Zero(t, total)
 }
 
 func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {

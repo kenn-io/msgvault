@@ -191,7 +191,8 @@ func TestICSAttendeeEmailParameter(t *testing.T) {
 		"ORGANIZER;EMAIL=host@example.org:urn:uuid:04000000-0000-4000-8000-000000000002", 1)
 	for _, tc := range []struct{ name, paramsAndValue, wantEmail string }{
 		{"valid", `;EMAIL=" Guest@Example.ORG "` + opaqueAddress, "guest@example.org"},
-		{"quoted local", `;EMAIL="^'robin guest^'@example.org"` + opaqueAddress, `"robin guest"@example.org`},
+		{"quoted local", `;EMAIL="^'robin guest^'@example.org"` + opaqueAddress, "robin guest@example.org"},
+		{"quoted local without space", `;EMAIL=^'robin^'@example.org` + opaqueAddress, "robin@example.org"},
 		{"absent", opaqueAddress, ""},
 		{"invalid", ";EMAIL=invalid" + opaqueAddress, ""},
 		{"display name", `;EMAIL="Guest <guest@example.org>"` + opaqueAddress, ""},
@@ -214,6 +215,25 @@ func TestICSAttendeeEmailParameter(t *testing.T) {
 			require.Len(t, components[0].Event.Attendees, 2)
 			assert.Equal(t, Attendee{Email: tc.wantEmail, DisplayName: "Guest", Role: "optional", RSVP: "accepted"},
 				components[0].Event.Attendees[0])
+		})
+	}
+}
+
+func TestICSDirectoryOrganizerAttendee(t *testing.T) {
+	for _, tc := range []struct{ name, organizer, attendee, wantOrganizer string }{
+		{"directory email", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE;EMAIL=host@example.org:urn:uuid:5678", ""},
+		{"directory value", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE:URN:UUID:1234", ""},
+		{"mailto", "ORGANIZER:mailto:host@example.org", "ATTENDEE:mailto:host@example.org", "host@example.org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM", tc.organizer, 1)
+			raw = strings.Replace(raw, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", tc.attendee, 1)
+			components, err := ParseICS([]byte(raw), "", "")
+			require.NoError(t, err)
+			require.Len(t, components, 1)
+			assert.Equal(t, tc.wantOrganizer, components[0].OrganizerEmail)
+			require.NotEmpty(t, components[0].Event.Attendees)
+			assert.Equal(t, "organizer", components[0].Event.Attendees[0].Role)
 		})
 	}
 }

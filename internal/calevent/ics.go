@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/mail"
 	"net/url"
 	"regexp"
 	"slices"
@@ -480,6 +481,11 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		e.Kind = "series"
 		e.SeriesProviderID = e.ProviderEventID
 	}
+	organizer := p.Get("ORGANIZER")
+	organizerAttendeeEmail := ""
+	if organizer != nil {
+		organizerAttendeeEmail = icsAttendeeEmail(organizer)
+	}
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
 		email := icsAttendeeEmail(&a)
@@ -490,7 +496,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case strings.EqualFold(a.Params.Get("ROLE"), "OPT-PARTICIPANT"):
 			role = "optional"
 		}
-		if c.OrganizerEmail != "" && email == c.OrganizerEmail {
+		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.EqualFold(strings.TrimSpace(a.Value), strings.TrimSpace(organizer.Value))) {
 			organizerSeen = true
 			role = "organizer"
 		}
@@ -560,9 +566,9 @@ func icsAttendeeEmail(p *ical.Prop) string {
 	if err != nil || strings.Contains(decoded, "\n") {
 		return ""
 	}
-	email, ok := textutil.NormalizeEmail(decoded)
-	if !ok {
+	parsed, err := mail.ParseAddress(strings.TrimSpace(decoded))
+	if err != nil || parsed.Name != "" {
 		return ""
 	}
-	return email
+	return textutil.ReplaceNUL(strings.ToLower(parsed.Address))
 }
