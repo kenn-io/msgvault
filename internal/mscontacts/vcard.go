@@ -866,6 +866,18 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 	for _, pin := range c.pinnedEmails {
 		selectAddress(pin)
 	}
+	var filledAdded []int
+	for _, i := range order {
+		if c.clearedEmails == 0 || len(selected) == 3 {
+			break
+		}
+		if added[i] && !slices.Contains(selected, i) {
+			selected = append(selected, i)
+			filledAdded = append(filledAdded, i)
+			c.clearedEmails--
+			limit = 3 - c.clearedEmails
+		}
+	}
 	if c.clearedEmails > 0 {
 		for _, email := range current.EmailAddresses {
 			selectAddress(email.Address)
@@ -875,35 +887,26 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 		if len(selected) == limit {
 			break
 		}
-		if !added[i] && !slices.Contains(selected, i) {
+		if !slices.Contains(selected, i) {
 			selected = append(selected, i)
 		}
 	}
-	for _, i := range order {
-		if added[i] && !slices.Contains(selected, i) && len(selected) < 3 {
-			filled := len(selected) >= limit
-			if filled {
-				c.clearedEmails--
+	for _, i := range filledAdded {
+		address := c.EmailAddresses[i].Address
+		selectedCount, pinCount := 0, 0
+		for _, index := range selected {
+			if strings.EqualFold(c.EmailAddresses[index].Address, address) {
+				selectedCount++
 			}
-			selected = append(selected, i)
-			if filled {
-				address := c.EmailAddresses[i].Address
-				selectedCount, pinCount := 0, 0
-				for _, index := range selected {
-					if strings.EqualFold(c.EmailAddresses[index].Address, address) {
-						selectedCount++
-					}
-				}
-				for _, pin := range c.pinnedEmails {
-					if strings.EqualFold(pin, address) {
-						pinCount++
-					}
-				}
-				for pinCount < selectedCount {
-					c.pinnedEmails = append(c.pinnedEmails, address)
-					pinCount++
-				}
+		}
+		for _, pin := range c.pinnedEmails {
+			if strings.EqualFold(pin, address) {
+				pinCount++
 			}
+		}
+		for pinCount < selectedCount {
+			c.pinnedEmails = append(c.pinnedEmails, address)
+			pinCount++
 		}
 	}
 	if reordered {

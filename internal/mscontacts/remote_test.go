@@ -2144,6 +2144,28 @@ func TestOutlookClearedEmailSlotsAcceptLocalAdditions(t *testing.T) {
 	}
 }
 
+func TestClearedEmailSlotMultiplePreferredAdditionsStayStable(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:primary@example.test\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEND:VCARD\r\n"
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+	resource, missing, err := f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL;PREF=1:new1@example.test\r\nEMAIL;PREF=1:new2@example.test\r\nEND:VCARD", 1)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	afterAdd := slices.Clone(f.fake.published()[0].EmailAddresses)
+	resource, missing, err = f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	assert.Equal(t, afterAdd, f.fake.published()[0].EmailAddresses)
+}
+
 func TestClearedDuplicateEmailPreservesOriginal(t *testing.T) {
 	for _, tc := range []struct {
 		name, added string
