@@ -274,6 +274,7 @@ func (c contact) saved(body []byte) []singleValueExtendedProperty {
 
 type sentRecord struct {
 	contact
+
 	Version        int      `json:"version,omitzero"`
 	PinnedEmails   []string `json:"pinnedEmails,omitzero"`
 	EmailSlots     []int    `json:"emailSlots,omitzero"`
@@ -289,10 +290,10 @@ func (c contact) sent() (contact, error) {
 	if err == nil && record.Version != 0 && (!extended || record.Version != 2) {
 		err = fmt.Errorf("unsupported sent record version %d", record.Version)
 	}
-	record.contact.pinnedEmails = record.PinnedEmails
-	record.contact.emailSlots = record.EmailSlots
-	record.contact.keepEmailOrder = record.KeepEmailOrder
-	record.contact.clearedEmails = record.ClearedEmails
+	record.pinnedEmails = record.PinnedEmails
+	record.emailSlots = record.EmailSlots
+	record.keepEmailOrder = record.KeepEmailOrder
+	record.clearedEmails = record.ClearedEmails
 	return record.contact, err
 }
 

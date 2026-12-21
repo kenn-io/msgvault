@@ -2,8 +2,8 @@ package mscontacts
 
 import (
 	"encoding/json/v2"
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -62,7 +62,7 @@ func TestSentRecordFormats(t *testing.T) {
 func TestEmailOccurrenceAfterOutlookDelete(t *testing.T) {
 	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL;TYPE=home;PREF=4:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;TYPE=work;PREF=1:a@example.test\r\nEND:VCARD\r\n"
 	for _, legacy := range []bool{true, false} {
-		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
+		t.Run(strconv.FormatBool(legacy), func(t *testing.T) {
 			c, _, err := decodeVCard([]byte(body))
 			require.NoError(t, err)
 			placeEmails(&c, nil)
