@@ -1470,6 +1470,9 @@ func TestInitSchema_AddsDeletedAtToLegacyMessagesTable(t *testing.T) {
 	// ALTER TABLE migrations (and silently no-op the columns that
 	// already exist, like deleted_from_source_at).
 	require.NoError(st.InitSchema(), "InitSchema on legacy DB")
+	var indexCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_scoped_stats'`).Scan(&indexCount))
+	require.Equal(1, indexCount)
 
 	// Confirm the canonical live-messages predicate runs without
 	// "no such column": this is the failure mode codex flagged. The
