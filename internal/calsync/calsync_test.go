@@ -427,6 +427,62 @@ func TestFull_ClearsBodyWhenEventBodyBecomesEmpty(t *testing.T) {
 	assert.False(row.snippet.Valid, "snippet should clear with an empty event body")
 }
 
+func allDayEvent(id, start, end string) gcal.Event {
+	return gcal.Event{
+		ID:        id,
+		Status:    gcal.StatusConfirmed,
+		Summary:   "Office closed",
+		Organizer: gcal.Person{Email: testAccount, Self: true},
+		Start:     gcal.EventDateTime{Date: start},
+		End:       gcal.EventDateTime{Date: end},
+	}
+}
+
+func TestWhenLineAllDayRange(t *testing.T) {
+	tests := []struct {
+		name  string
+		start string
+		end   string
+		want  string
+	}{
+		{"single day", "2026-12-21", "2026-12-22", "When: 2026-12-21 (all day)"},
+		{"multi day", "2026-12-21", "2026-12-26", "When: 2026-12-21 to 2026-12-25 (all day)"},
+		{"missing end", "2026-12-21", "", "When: 2026-12-21 (all day)"},
+		{"end not after start", "2026-12-21", "2026-12-21", "When: 2026-12-21 (all day)"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, whenLine(allDayEvent("e1", tc.start, tc.end)))
+		})
+	}
+}
+
+func TestFull_ExtendingAllDayEventUpdatesBodyRange(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", Summary: "Personal", AccessRole: "owner"}}
+	m.FullEvents["primary"] = [][]gcal.Event{{allDayEvent("e1", "2026-12-21", "2026-12-22")}}
+	m.FullSyncToken["primary"] = "TOKEN1"
+
+	s, st := newSyncer(t, m, Options{})
+	_, err := s.Full(t.Context())
+	require.NoError(err)
+	src := primarySource(t, st)
+	row, ok := getMsg(t, st, src.ID, "e1")
+	require.True(ok, "event e1 should be persisted")
+	assert.Equal("Office closed\nWhen: 2026-12-21 (all day)", bodyText(t, st, row.id))
+
+	m.FullEvents["primary"] = [][]gcal.Event{{allDayEvent("e1", "2026-12-21", "2026-12-26")}}
+	m.FullSyncToken["primary"] = "TOKEN2"
+
+	_, err = s.Full(t.Context())
+	require.NoError(err)
+	row, ok = getMsg(t, st, src.ID, "e1")
+	require.True(ok, "event e1 should still be persisted")
+	assert.Equal("Office closed\nWhen: 2026-12-21 to 2026-12-25 (all day)", bodyText(t, st, row.id))
+}
+
 func recipientParticipantID(t *testing.T, st *store.Store, msgID int64, typ string) int64 {
 	t.Helper()
 	var id int64
