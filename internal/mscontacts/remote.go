@@ -417,7 +417,7 @@ func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string,
 	}
 	if found && current.marked() {
 		if _, err := current.sent(); err != nil {
-			return err
+			return unsent(err)
 		}
 	}
 	// The warning is logged once for each contact: again only when its

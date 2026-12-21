@@ -2041,6 +2041,7 @@ func TestPutRejectsUnreadableSentRecord(t *testing.T) {
 	before.Properties = slices.Clone(before.Properties)
 	err = f.remote.Put(t.Context(), href, body, before.ETag, false)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, carddav.ErrWriteNotSent) //nolint:testifylint // Check the contact even if classification fails.
 	assert.Equal(t, before, *f.fake.published()[0])
 }
 
