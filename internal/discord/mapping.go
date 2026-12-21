@@ -253,7 +253,58 @@ func isAuthoredMessageType(messageType int) bool {
 	}
 }
 
+// resolveDiscordMarkup resolves mentions and custom emoji outside Markdown
+// code, leaving inline code spans and fenced blocks exactly as written.
 func resolveDiscordMarkup(content string, message *Message) string {
+	var b strings.Builder
+	for content != "" {
+		start, end := nextCodeSpan(content)
+		if start < 0 {
+			b.WriteString(resolveDiscordText(content, message))
+			break
+		}
+		b.WriteString(resolveDiscordText(content[:start], message))
+		b.WriteString(content[start:end])
+		content = content[end:]
+	}
+	return b.String()
+}
+
+// nextCodeSpan returns the byte range of the first code span in s: a run of
+// backticks closed by the next run of the same length, which also covers
+// fenced blocks. A run with no matching closer stays literal text.
+func nextCodeSpan(s string) (start, end int) {
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		n := backtickRunLen(s[i:])
+		for j := i + n; j < len(s); {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			m := backtickRunLen(s[j:])
+			if m == n {
+				return i, j + m
+			}
+			j += m
+		}
+		i += n
+	}
+	return -1, -1
+}
+
+func backtickRunLen(s string) int {
+	n := 0
+	for n < len(s) && s[n] == '`' {
+		n++
+	}
+	return n
+}
+
+func resolveDiscordText(content string, message *Message) string {
 	resolved := content
 	for _, user := range message.Mentions {
 		name := userDisplayName(user)
