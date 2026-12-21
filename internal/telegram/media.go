@@ -65,6 +65,9 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 			summary.AttachmentsMissing++
 			if messageID == 0 {
 				write.Filename = slot.key
+				if slot.key == "file" && m.FileName != "" {
+					write.Filename = m.FileName
+				}
 				writes = append(writes, write)
 			}
 			continue
