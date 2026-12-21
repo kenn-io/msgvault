@@ -991,13 +991,20 @@ func parseRelativeDate(value string, now time.Time) *time.Time {
 	return &result
 }
 
-// subtractMonths moves now back by months, clamping the day to the last day
-// of the target month. time.AddDate would normalize March 31 minus one month
-// to March 3, so the cutoff would jump forward and then back as now advances.
+// subtractMonths moves now back by months. When the target month lacks now's
+// day, the result is the end of the target month, expressed as midnight on the
+// first of the following month: time.AddDate would normalize March 31 minus one
+// month to March 3, and keeping now's clock on a clamped day would move the
+// cutoff backwards across midnight (March 30 23:00 to March 31 01:00). Midnight
+// is exact in Go, SQLite, PostgreSQL, and DuckDB comparisons, unlike a
+// nanosecond before it.
 func subtractMonths(now time.Time, months int) time.Time {
 	target := time.Date(now.Year(), now.Month()-time.Month(months), 1, 0, 0, 0, 0, now.Location())
-	lastDay := time.Date(target.Year(), target.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
-	return time.Date(target.Year(), target.Month(), min(now.Day(), lastDay),
+	next := target.AddDate(0, 1, 0)
+	if now.Day() > next.AddDate(0, 0, -1).Day() {
+		return next
+	}
+	return time.Date(target.Year(), target.Month(), now.Day(),
 		now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), now.Location())
 }
 
