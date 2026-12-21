@@ -9,7 +9,7 @@ import (
 )
 
 // ConversationPolicyNativeVectorsPresent distinguishes a never-created PG
-// native schema from a partial/unavailable lane. SQLite factories stat their file.
+// native schema from an older or damaged lane. SQLite factories stat their file.
 func (s *Store) ConversationPolicyNativeVectorsPresent(ctx context.Context) (bool, error) {
 	if !s.IsPostgreSQL() {
 		return false, errors.New("native schema presence requires PostgreSQL")
@@ -18,15 +18,18 @@ func (s *Store) ConversationPolicyNativeVectorsPresent(ctx context.Context) (boo
 }
 
 func conversationPolicyNativeVectorsPresent(ctx context.Context, q ConversationPolicyTx) (bool, error) {
-	var count int
-	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (VALUES (to_regclass('index_generations')),(to_regclass('embeddings')),(to_regclass('person_embeddings')),(to_regclass('visual_vectors'))) AS native(name) WHERE name IS NOT NULL`).Scan(&count)
+	var generations, embeddings, people, visuals bool
+	err := q.QueryRowContext(ctx, `SELECT to_regclass('index_generations') IS NOT NULL, to_regclass('embeddings') IS NOT NULL, to_regclass('person_embeddings') IS NOT NULL, to_regclass('visual_vectors') IS NOT NULL`).Scan(&generations, &embeddings, &people, &visuals)
 	if err != nil {
 		return false, err
 	}
-	if count != 0 && count != 4 {
+	if generations && embeddings {
+		return true, nil
+	}
+	if generations || embeddings || people || visuals {
 		return false, errors.New("native vector schema is incomplete")
 	}
-	return count == 4, nil
+	return false, nil
 }
 
 func (s *Store) confirmConversationPolicyVectorsMissing(ctx context.Context, tx *sql.Tx, path string) error {

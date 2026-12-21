@@ -1507,20 +1507,36 @@ func (b *Backend) pruneIneligibleBatch(ctx context.Context, resetProgress bool) 
 		return 0, 0, fmt.Errorf("iterate locked generations: %w", err)
 	}
 
-	released, err := b.prunePolicyLedgerBatch(ctx, tx)
-	if err != nil {
-		return 0, 0, err
+	var documentTables int
+	var hasWatermark bool
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM unnest(ARRAY['embedding_documents', 'embedding_document_scopes', 'embedding_document_members', 'embedding_document_progress']) AS name WHERE to_regclass(name) IS NOT NULL), to_regclass('embed_watermark') IS NOT NULL`).Scan(&documentTables, &hasWatermark); err != nil {
+		return 0, 0, fmt.Errorf("inspect vector cleanup tables: %w", err)
+	}
+	if documentTables != 0 && documentTables != 4 {
+		return 0, 0, errors.New("partial document ledger in vector cleanup")
+	}
+	hasDocuments := documentTables == 4
+	var released []policyMember
+	if hasDocuments {
+		released, err = b.prunePolicyLedgerBatch(ctx, tx)
+		if err != nil {
+			return 0, 0, err
+		}
 	}
 	ledger = int64(len(released))
 	if where := releasedMemberWhere("e", released); where != "" {
 		orphanWhere = "(" + orphanWhere + " OR " + where + ")"
 	}
 	if resetProgress {
-		if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
-			return 0, 0, err
+		if hasWatermark {
+			if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
+				return 0, 0, err
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
-			return 0, 0, err
+		if hasDocuments {
+			if _, err := tx.ExecContext(ctx, `UPDATE embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
+				return 0, 0, err
+			}
 		}
 		// Work captured before this reset must not write progress over it.
 		if err := b.policyStore.InvalidateConversationPolicyWorkTx(ctx, tx); err != nil {
