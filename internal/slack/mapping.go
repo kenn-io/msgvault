@@ -26,18 +26,33 @@ var mentionRe = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^>]*)?>`)
 // tokenRe matches every <…> mrkdwn token for text rendering.
 var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
 
-// MentionedUserIDs returns the user IDs mentioned in the message text
-// (deduped, in first-appearance order).
+// MentionedUserIDs returns the user IDs mentioned in the message text and
+// in the mrkdwn attachment/block text rendered into its body (deduped, in
+// first-appearance order).
 func (m *Message) MentionedUserIDs() []string {
+	sources := []string{m.Text}
+	noName := func(string) string { return "" }
+	if m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName))) {
+		sources = append(sources, payloadSources(m, true)...)
+	}
 	var ids []string
 	seen := map[string]bool{}
-	for _, match := range mentionRe.FindAllStringSubmatch(m.Text, -1) {
-		if id := match[1]; !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
+	for _, src := range sources {
+		for _, match := range mentionRe.FindAllStringSubmatch(src, -1) {
+			if id := match[1]; !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
 		}
 	}
 	return ids
+}
+
+// rendersPayload reports whether the message body includes attachment and
+// block text: always for bots, and for anyone whose rendered, trimmed message
+// text is empty.
+func (m *Message) rendersPayload(text string) bool {
+	return m.BotID != "" || text == ""
 }
 
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
@@ -95,47 +110,59 @@ func placeholderBody(m *Message) string {
 
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
-// while the message text stays empty. Per attachment, the mandatory fallback
-// summary wins; otherwise the individual parts are composed. rich_text
-// blocks are skipped (they duplicate the message text field).
+// while the message text stays empty.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
-	add := func(s string) {
-		if s = strings.TrimSpace(renderText(s, lookupName)); s != "" {
+	for _, src := range payloadSources(m, false) {
+		if s := strings.TrimSpace(renderText(src, lookupName)); s != "" {
 			parts = append(parts, s)
 		}
 	}
+	return strings.Join(parts, "\n")
+}
+
+// payloadSources returns the raw strings of a message's legacy attachments
+// and Block Kit blocks, in body order. Per attachment, the mandatory fallback
+// summary wins; otherwise the individual parts are composed. rich_text blocks
+// are skipped (they duplicate the message text field). With mrkdwnOnly, block
+// text objects other than mrkdwn are skipped: Slack shows <@U123> in
+// plain_text literally, so it mentions no one.
+func payloadSources(m *Message, mrkdwnOnly bool) []string {
+	keep := func(textType string) bool { return !mrkdwnOnly || textType == "mrkdwn" }
+	var src []string
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
 		if a.Fallback != "" {
-			add(a.Fallback)
+			src = append(src, a.Fallback)
 			continue
 		}
-		add(a.Pretext)
-		add(a.Title)
-		add(a.Text)
+		src = append(src, a.Pretext, a.Title, a.Text)
 		for _, f := range a.Fields {
-			add(strings.TrimSpace(f.Title + ": " + f.Value))
+			src = append(src, f.Title+": "+f.Value)
 		}
-		add(a.Footer)
+		src = append(src, a.Footer)
 	}
 	for i := range m.Blocks {
 		b := &m.Blocks[i]
 		switch b.Type {
 		case "section", "header":
-			if b.Text != nil {
-				add(b.Text.Text)
+			if b.Text != nil && keep(b.Text.Type) {
+				src = append(src, b.Text.Text)
 			}
 			for _, f := range b.Fields {
-				add(f.Text)
+				if keep(f.Type) {
+					src = append(src, f.Text)
+				}
 			}
 		case "context":
 			for _, e := range b.Elements {
-				add(e.Text)
+				if keep(e.Type) {
+					src = append(src, e.Text)
+				}
 			}
 		}
 	}
-	return strings.Join(parts, "\n")
+	return src
 }
 
 // mapMessage converts a Slack Message into a store.Message plus its rendered
@@ -147,7 +174,7 @@ func payloadText(m *Message, lookupName func(string) string) string {
 // would pollute FTS with content the person never wrote.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
-	if m.BotID != "" || text == "" {
+	if m.rendersPayload(text) {
 		if extra := payloadText(m, lookupName); extra != "" {
 			if text == "" {
 				text = extra
