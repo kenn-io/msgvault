@@ -869,6 +869,9 @@ so an assistant can tell a cancelled or moved event from a confirmed one. Any
 field the stored event does not carry is `null`. Because calendar sync does not
 store a `sequence` of 0, a `null` sequence usually means 0.
 
+`get_message` returns `is_from_me`, which is true when the archive attributes
+the message to the account owner or a confirmed alias.
+
 `get_message` and `search_in_message` include a best-effort
 `hidden_text_present` flag. True means the stored HTML likely hides readable
 text; false does not guarantee all text is visible. Many newsletters hide a

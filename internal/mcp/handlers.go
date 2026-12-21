@@ -1765,6 +1765,7 @@ type getMessageResponse struct {
 	DeletedAt            *time.Time                `json:"deleted_at,omitempty"`
 	SizeEstimate         int64                     `json:"size_estimate"`
 	HasAttachments       bool                      `json:"has_attachments"`
+	IsFromMe             bool                      `json:"is_from_me" jsonschema:"The archive attributes this message to the account owner or one of its confirmed aliases."`
 	From                 []query.Address           `json:"from"`
 	To                   []query.Address           `json:"to"`
 	Cc                   []query.Address           `json:"cc"`
@@ -1872,6 +1873,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		DeletedAt:            msg.DeletedAt,
 		SizeEstimate:         msg.SizeEstimate,
 		HasAttachments:       msg.HasAttachments,
+		IsFromMe:             msg.IsFromMe,
 		From:                 msg.From,
 		To:                   msg.To,
 		Cc:                   msg.Cc,
