@@ -2852,6 +2852,14 @@ enabled = true
 	assert.False(sharedCfg.Vector.Enabled)
 	assert.True(sharedCfg.Vector.Rerank.Enabled)
 
+	// Saving writes vector.enabled = false for the omitted setting. The daemon
+	// must still start from the file it saved.
+	require.NoError(sharedCfg.Save())
+	resavedCfg, err := Load(sharedCfg.ConfigFilePath(), sharedCfg.HomeDir)
+	require.NoError(err)
+	assert.False(resavedCfg.Vector.Enabled)
+	assert.True(resavedCfg.Vector.Rerank.Enabled)
+
 	sharedBadPath := filepath.Join(dir, "shared_bad.toml")
 	require.NoError(os.WriteFile(sharedBadPath, []byte(`
 [vector.rerank]
@@ -2861,24 +2869,9 @@ candidates = 101
 	_, err = Load(sharedBadPath, dir)
 	require.ErrorContains(err, "vector.rerank.candidates")
 
-	// Explicitly disabling vector.enabled or leaving a configured custom
-	// provider disabled while enabling rerank must fail during config load.
-	for _, tc := range []struct{ name, body string }{
-		{
-			"explicit vector.enabled false",
-			"[vector]\nenabled = false\n\n[vector.rerank]\nenabled = true\n",
-		},
-		{
-			"configured provider disabled",
-			"[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\n\n[vector.rerank]\nenabled = true\n",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			badPath := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".toml")
-			require.NoError(os.WriteFile(badPath, []byte(tc.body), 0o600))
-			_, err := Load(badPath, dir)
-			require.Error(err)
-			assert.Contains(err.Error(), "vector.rerank.enabled")
-		})
-	}
+	// Reranking cannot run while the configured provider is disabled.
+	badPath := filepath.Join(dir, "configured_provider_disabled.toml")
+	require.NoError(os.WriteFile(badPath, []byte("[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\n\n[vector.rerank]\nenabled = true\n"), 0o600))
+	_, err = Load(badPath, dir)
+	require.ErrorContains(err, "vector.rerank.enabled")
 }

@@ -1451,9 +1451,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	if err := cfg.Vector.Validate(); err != nil {
 		return nil, fmt.Errorf("vector config: %w", err)
 	}
-	if cfg.Vector.Rerank.Enabled && !cfg.Vector.Enabled && metadata.IsDefined("vector", "enabled") {
-		return nil, errors.New("vector config: vector.rerank.enabled: requires vector.enabled = true")
-	}
 	cfg.resolveCredentialPaths()
 	if overrides != nil {
 		if err := cfg.applyRuntimeOverrides(*overrides); err != nil {
