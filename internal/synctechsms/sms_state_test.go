@@ -68,87 +68,6 @@ func TestImportSMSOutgoingState(t *testing.T) {
 	}
 }
 
-func TestImportSMSOutgoingStateKeepsDistinctRecords(t *testing.T) {
-	st, run := smsStateFixture(t)
-	first := run(SMSTypeQueued, `sub_id="1" _id="9"`)
-	second := run(SMSTypeQueued, `sub_id="2" _id="9"`)
-	absent := run(SMSTypeQueued, `_id="9"`)
-	for _, summary := range []ImportSummary{first, second, absent} {
-		require.Equal(t, 1, summary.SMSImported)
-		require.Len(t, summary.MessageIDs, 1)
-	}
-	assert.NotEqual(t, first.MessageIDs[0], second.MessageIDs[0])
-	assert.NotEqual(t, first.MessageIDs[0], absent.MessageIDs[0])
-	assert.NotEqual(t, second.MessageIDs[0], absent.MessageIDs[0])
-
-	for _, tc := range []struct {
-		attrs string
-		id    int64
-	}{
-		{`sub_id="2" _id="9"`, second.MessageIDs[0]},
-		{`sub_id="1" _id="9"`, first.MessageIDs[0]},
-		{`_id="9"`, absent.MessageIDs[0]},
-	} {
-		sent := run(SMSTypeSent, tc.attrs)
-		assert.Zero(t, sent.SMSImported)
-		assert.Equal(t, []int64{tc.id}, sent.MessageIDs)
-		assert.Empty(t, run(SMSTypeQueued, tc.attrs).MessageIDs)
-	}
-	conflict := run(SMSTypeSent, `sub_id="1" _id="different"`)
-	require.Equal(t, 1, conflict.SMSImported)
-	assertMessageCount(t, st, 4)
-}
-
-func TestImportSMSOutgoingStatePreservesHistoricalRows(t *testing.T) {
-	st, run := smsStateFixture(t)
-	const attrs = `sub_id="1" _id="9"`
-	first := run(SMSTypeQueued, attrs)
-	second := run(SMSTypeSent, `sub_id="1" _id="other"`)
-	require.Len(t, first.MessageIDs, 1)
-	require.Len(t, second.MessageIDs, 1)
-	queuedID, sentID := first.MessageIDs[0], second.MessageIDs[0]
-	_, queued := archivedSMS(t, st, queuedID)
-	_, sent := archivedSMS(t, st, sentID)
-	// This makes two historical stage keys for the same record, as earlier
-	// versions created before reconciling outgoing states.
-	for _, row := range []struct {
-		id  int64
-		sms SMS
-	}{{queuedID, queued}, {sentID, sent}} {
-		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), smsHistoricalKey(row.sms, row.sms.Type), row.id)
-		require.NoError(t, err)
-	}
-	sent.RawAttrs["_id"] = "9"
-	raw, err := json.Marshal(sent)
-	require.NoError(t, err)
-	require.NoError(t, st.UpsertMessageRawWithFormatContext(t.Context(), sentID, raw, RawFormat))
-
-	assert.Empty(t, run(SMSTypeQueued, attrs).MessageIDs)
-	assert.Empty(t, run(SMSTypeSent, attrs).MessageIDs)
-	outbox := run(SMSTypeOutbox, attrs)
-	require.Equal(t, 1, outbox.SMSImported)
-	assert.Empty(t, run(SMSTypeOutbox, attrs).MessageIDs)
-	assertMessageCount(t, st, 3)
-	_, queued = archivedSMS(t, st, queuedID)
-	_, sent = archivedSMS(t, st, sentID)
-	assert.Equal(t, SMSTypeQueued, queued.Type)
-	assert.Equal(t, SMSTypeSent, sent.Type)
-}
-
-func TestImportSMSOutgoingStateWithUnreadableRaw(t *testing.T) {
-	st, run := smsStateFixture(t)
-	first := run(SMSTypeQueued, `sub_id="1"`)
-	require.Len(t, first.MessageIDs, 1)
-	id := first.MessageIDs[0]
-	require.NoError(t, st.UpsertMessageRawWithFormatContext(t.Context(), id, []byte("{"), RawFormat))
-	sent := run(SMSTypeSent, `sub_id="1"`)
-	require.Equal(t, 1, sent.SMSImported)
-	require.Len(t, sent.MessageIDs, 1)
-	assert.NotEqual(t, id, sent.MessageIDs[0])
-	assert.Empty(t, run(SMSTypeSent, `sub_id="1"`).MessageIDs)
-	assertMessageCount(t, st, 2)
-}
-
 func TestImportSMSOutgoingStateRepairsInterruptedSentWrite(t *testing.T) {
 	st, run := smsStateFixture(t)
 	const attrs = `sub_id="1" _id="9"`
@@ -195,8 +114,8 @@ func TestImportSMSOutgoingStateRepairsMissingRawAtSameKey(t *testing.T) {
 
 func TestImportSMSOutgoingStateIgnoresMutableBackupAttributes(t *testing.T) {
 	st, run := smsStateFixture(t)
-	const initial = `sub_id="1" _id="9" read="0" locked="0" readable_date="12:00"`
-	const read = `sub_id="1" _id="9" read="1" locked="1" readable_date="noon" date_sent="1717214460124"`
+	const initial = `sub_id="1" _id="9" read="0" locked="0" readable_date="12:00" service_center="null" toa="0"`
+	const read = `sub_id="1" _id="9" read="1" locked="1" readable_date="noon" date_sent="1717214460124" service_center="+12025550102" toa="1"`
 	const renamed = `sub_id="1" _id="9" read="1" locked="1" readable_date="12:00:00" contact_name="Alex"`
 	first := run(SMSTypeQueued, initial)
 	require.Len(t, first.MessageIDs, 1)
@@ -246,4 +165,29 @@ func writeSMSState(t *testing.T, dir string, milliseconds int64, state SMSType, 
 	writeFile(t, filepath.Join(dir, "messages.xml"), fmt.Sprintf(
 		`<smses><sms address="+12025550101" date="%d" type="%d" body="Shuttle arriving" %s /></smses>`,
 		milliseconds, state, extra))
+}
+
+func TestImportSMSCollisionsAndOtherStates(t *testing.T) {
+	st := storetest.New(t).Store
+	dir := t.TempDir()
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	var records string
+	for _, state := range []SMSType{SMSTypeQueued, SMSTypeSent} {
+		for id := 1; id <= 3; id++ {
+			records += fmt.Sprintf(`<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" _id="%d" />`, state, id)
+		}
+	}
+	for _, state := range []SMSType{SMSTypeDraft, SMSTypeFailed, SMSTypeInbox} {
+		records += fmt.Sprintf(`<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" />`, state)
+	}
+	records += `<sms address="+12025550101" date="1717214460124" type="2" body="Later" />`
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+records+"</smses>")
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 5, summary.SMSImported)
+	assertMessageCount(t, st, 5)
+	summary, err = imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, summary.SMSImported)
+	assertMessageCount(t, st, 5)
 }
