@@ -5147,10 +5147,19 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	require.NoError(err)
 	included, _, err := source.CreatePersonFromParticipant(2)
 	require.NoError(err)
-	offSubsetParticipant, err := source.EnsureParticipant(
-		"vcard-outsider@example.com", "vCard Outsider", "example.com")
+	outsider, err := source.EnsureParticipant("outside@example.com", "Outsider", "example.com")
 	require.NoError(err)
-	excluded, _, err := source.CreatePersonFromParticipant(offSubsetParticipant)
+	excluded, _, err := source.CreatePersonFromParticipant(outsider)
+	require.NoError(err)
+	offSubsetParticipant, err := source.EnsureParticipant("vcard-outsider@example.com", "Alex", "example.com")
+	require.NoError(err)
+	absorbed, _, err := source.CreatePersonFromParticipant(offSubsetParticipant)
+	require.NoError(err)
+	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: included.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: included.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "subset-merge", Actor: "test",
+	})
 	require.NoError(err)
 	insider, _, err := source.CreatePersonFromParticipant(3)
 	require.NoError(err)
@@ -5165,21 +5174,23 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	})
 	require.NoError(err)
 
-	// One RELATED line is owned by the edge to the outsider, the other by the
-	// edge to a person inside the subset; FN is owned by nothing. All are
-	// opaque bytes to the copy, and only the mapping to the edge the subset
-	// leaves behind may go.
+	// The subset leaves behind both the outside edge and the participant
+	// owning EMAIL. Keep their card properties as residue.
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\n" +
 		"RELATED;TYPE=kin;X-KEEP=yes:urn:uuid:" + excluded.VCardUID + "\r\n" +
 		"RELATED;TYPE=sibling:urn:uuid:" + insider.VCardUID + "\r\n" +
-		"END:VCARD\r\n")
+		"EMAIL:vcard-outsider@example.com\r\nEND:VCARD\r\n")
 	envelope, err := vcard.ParseResourceEnvelope(raw)
 	require.NoError(err)
 	envelope.SourceRef = "address-book"
 	envelope.SourceResourceUID = "source-included"
 	envelope.CanonicalPersonUID = included.VCardUID
+	var email vcard.PropertyIdentity
 	related := make([]vcard.PropertyOccurrence, 0, 2)
 	for _, occurrence := range envelope.PropertyTree {
+		if occurrence.Property.Name == "EMAIL" {
+			email = occurrence.Identity
+		}
 		if occurrence.Property.Name == "RELATED" {
 			related = append(related, occurrence)
 		}
@@ -5193,11 +5204,23 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 		Identity: related[1].Identity, SourceRef: "address-book",
 		Table: "person_relationships", RowID: insideEdge.ID, Field: "related",
 		Kind: vcard.HandlingRelationship,
+	}, {
+		Identity: email, SourceRef: "address-book",
+		Table: "participants", RowID: offSubsetParticipant, Field: "email_address",
+		Kind: vcard.HandlingNative,
 	}}
 	envelope.Residue = vcard.ResidueWithMappings(envelope.PropertyTree, envelope.NativeMappings)
 	_, err = source.PutVCardResourceEnvelopeContext(
 		ctx, VCardResourceEnvelopeInput{PersonID: included.ID, Envelope: envelope},
 	)
+	require.NoError(err)
+	// A split after publication moves the participant but leaves the card on the survivor.
+	included, err = source.GetPerson(included.ID)
+	require.NoError(err)
+	_, err = source.SplitPersonMergeContext(ctx, PersonSplitRequest{
+		SourcePersonID: included.ID, MergeID: merged.Merge.ID, ExpectedSourceRevision: included.Revision,
+		ParticipantIDs: []int64{offSubsetParticipant}, IdempotencyKey: "subset-split", Actor: "test",
+	})
 	require.NoError(err)
 	require.NoError(source.Close())
 
@@ -5225,7 +5248,8 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 			"projection would retire that occurrence as stale instead of keeping it")
 	assert.Equal(insideEdge.ID, copied.NativeMappings[0].RowID,
 		"a mapping to a copied owner is kept, though its owner lands after the envelope")
-	require.Len(copied.Residue, 2, "the released occurrence joins the residue")
+	require.Len(copied.Residue, 3)
+	assert.Equal("EMAIL", copied.Residue[2].Property.Name)
 	assert.Equal("RELATED", copied.Residue[1].Property.Name)
 	assert.Contains(copied.Residue[1].Property.RawValue, excluded.VCardUID)
 }
