@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -559,8 +560,21 @@ func (m Model) textTimelineView() string {
 			from = "Unknown"
 		}
 		timeStr := msg.SentAt.Format("2006-01-02 15:04")
+		if m.textState.globalSearchTimeline {
+			// Global hits span conversations, so name each hit's group
+			// and truncate the label to keep the timestamp visible.
+			avail := max(bodyWidth-len(timeStr)-2, 1)
+			if title := textutil.SanitizeTerminal(msg.ConversationTitle); title != "" {
+				// Shorten a long sender first so the title keeps room.
+				const sep = " · "
+				titleRoom := min(runewidth.StringWidth(title), avail/2)
+				senderMax := max(avail-runewidth.StringWidth(sep)-titleRoom, 1)
+				from = truncateRunes(from, senderMax) + sep + title
+			}
+			from = truncateRunes(from, avail)
+		}
 		// Right-justify timestamp: sender on left, time on right
-		gap := max(bodyWidth-len(from)-len(timeStr), 2)
+		gap := max(bodyWidth-runewidth.StringWidth(from)-len(timeStr), 2)
 		headerLine := from + strings.Repeat(" ", gap) + timeStr
 
 		allLines = append(allLines, chatLine{

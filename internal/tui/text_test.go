@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -196,4 +198,92 @@ func TestGlobalTextSearchRefinementStaysGlobal(t *testing.T) {
 	assert.Equal(int64(77), model.textState.messages[0].ID)
 	assert.True(model.textState.globalSearchTimeline)
 	assert.Len(model.textState.breadcrumbs, 1, "refinement must preserve the original search breadcrumb")
+}
+
+type globalSearchTitleTextEngine struct {
+	meetingModeTextEngine
+}
+
+func (globalSearchTitleTextEngine) TextSearch(
+	context.Context, string, *int64, int, int,
+) ([]query.MessageSummary, error) {
+	sentAt := time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC)
+	return []query.MessageSummary{
+		{ID: 1, FromName: "Ana", ConversationTitle: "Garden club", Snippet: "Budget vote 0", SentAt: sentAt},
+		{ID: 2, FromName: "Ben", ConversationTitle: "School council", Snippet: "Budget vote 1", SentAt: sentAt},
+		{ID: 3, FromName: "Cy", Snippet: "Budget vote 2", SentAt: sentAt},
+		{ID: 4, FromName: "Dee", ConversationTitle: strings.Repeat("Long title ", 20), Snippet: "Budget vote 3", SentAt: sentAt},
+		{ID: 5, FromName: strings.Repeat("Eve ", 20), ConversationTitle: "Garden club", Snippet: "Budget vote 4", SentAt: sentAt},
+	}, nil
+}
+
+func lineContaining(t *testing.T, view, needle string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, needle) {
+			return line
+		}
+	}
+	require.Failf(t, "line not found", "no line contains %q", needle)
+	return ""
+}
+
+func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.textEngine = globalSearchTitleTextEngine{}
+	model.textState.level = textLevelConversations
+	model.textState.messages = nil
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+	model.pageSize = 20
+
+	model, _ = sendKey(t, model, key('/'))
+	model.searchInput.SetValue("Budget")
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	require.True(model.textState.globalSearchTimeline)
+	require.Len(model.textState.messages, 5)
+
+	view := stripANSI(model.renderTextView())
+	assert.Contains(lineContaining(t, view, "Ana"), "Ana · Garden club")
+	assert.Contains(lineContaining(t, view, "Ben"), "Ben · School council")
+	assert.Contains(view, "Budget vote 0")
+	assert.Contains(view, "Budget vote 1")
+
+	untitled := lineContaining(t, view, "Cy")
+	assert.NotContains(untitled, "·")
+	assert.Contains(untitled, "Cy  ")
+	assert.Contains(untitled, "2026-08-20 12:30")
+
+	long := lineContaining(t, view, "Dee")
+	assert.Contains(long, "Dee · Long title")
+	assert.Contains(long, "...")
+	assert.Contains(long, "2026-08-20 12:30", "long titles must not hide the timestamp")
+	assert.LessOrEqual(lipgloss.Width(long), model.width)
+
+	longSender := lineContaining(t, view, "Eve Eve")
+	assert.Contains(longSender, "... · Garden club", "a long sender must not hide the conversation title")
+	assert.Contains(longSender, "2026-08-20 12:30")
+	assert.LessOrEqual(lipgloss.Width(longSender), model.width)
+}
+
+func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.textState.conversations = []query.ConversationRow{{ConversationID: 701, Title: "Garden club"}}
+	model.textState.messages = []query.MessageSummary{{
+		ID: 42, ConversationID: 701, FromName: "Ana", ConversationTitle: "Garden club",
+		Snippet: "Budget vote 0", SentAt: time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC),
+	}}
+	model.textState.cursor = 0
+	model.textState.scrollOffset = 0
+
+	view := stripANSI(model.renderTextView())
+	sender := lineContaining(t, view, "Ana")
+	assert.NotContains(sender, "Garden club")
+	assert.Contains(sender, "2026-08-20 12:30")
+	assert.Equal(1, strings.Count(view, "Garden club"), "only the conversation heading names the group")
 }
