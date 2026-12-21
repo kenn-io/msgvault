@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-21"
 title: Inline
 description: Archive all accessible Inline chats through OAuth MCP or the authenticated Inline CLI, with optional chat filters.
 ---
@@ -133,7 +133,7 @@ over new arrivals.
 
 In all-chat mode, msgvault reads a chat again when the MCP catalog lists a
 newer message ID or a changed title. For quiet chats, it checks for edits on
-the first sync at least 24 hours after it last read the newest messages.
+the first sync about a day after it last read the newest messages.
 If an older checkpoint has no check time, the next sync checks the chat.
 A chat filter or a catalog without newest message IDs makes msgvault read
 every selected chat on each run.

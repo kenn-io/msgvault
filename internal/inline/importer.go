@@ -19,7 +19,7 @@ import (
 
 const (
 	editRescanSpan    = 50 // One MCP page of contiguous chat IDs, including the archived head.
-	editCheckInterval = 24 * time.Hour
+	editCheckInterval = 20 * time.Hour
 )
 
 type Importer struct {
@@ -473,6 +473,7 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 			}
 			if phase == "scan" && message.ID <= chat.Head && !prior.editChanged(message) {
 				// Skips advance the cursor without spending the message budget.
+				// Pending media retries through backfill, not incremental sync.
 				chat.ScanBefore = message.ID
 				continue
 			}

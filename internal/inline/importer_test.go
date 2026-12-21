@@ -432,7 +432,7 @@ func TestQuietCatalogChatEditRechecks(t *testing.T) {
 
 	client.messages[1][0].EditedAt = now
 	client.requests = nil
-	now = now.Add(24*time.Hour - time.Second)
+	now = now.Add(20*time.Hour - time.Second)
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Empty(t, client.requests, "initial history counts as a check")
@@ -441,7 +441,7 @@ func TestQuietCatalogChatEditRechecks(t *testing.T) {
 	due, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, 1, due.MessagesUpdated)
-	assert.Equal(t, []historyRequest{{1, 0}}, client.requests, "due at exactly 24 hours")
+	assert.Equal(t, []historyRequest{{1, 0}}, client.requests, "due at exactly 20 hours")
 
 	client.requests = nil
 	now = now.Add(-time.Hour)
