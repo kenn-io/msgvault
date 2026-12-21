@@ -3903,7 +3903,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), []string{filter.MessageType}); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), nonEmailFilterTypes([]string{filter.MessageType})); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
@@ -4644,6 +4644,10 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
+	if apiErr := s.absentMessageTypesError(r.Context(), nonEmailFilterTypes([]string{filter.MessageType})); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
 	if filter.Pagination.Limit <= 0 {
 		filter.Pagination.Limit = maxPageSize
 	}
@@ -4836,7 +4840,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType)); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), nonEmailFilterTypes([]string{filter.MessageType})...)); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
@@ -4932,7 +4936,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType)); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), nonEmailFilterTypes([]string{filter.MessageType})...)); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}

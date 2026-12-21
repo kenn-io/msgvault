@@ -47,3 +47,13 @@ func (s *Server) absentMessageTypesError(ctx context.Context, types []string) *a
 	}
 	return newAPIHTTPError(http.StatusBadRequest, "unknown_message_type", fmt.Sprintf("message_type %s matches no messages you can search (types present: %s)", strings.Join(absent, ", "), strings.Join(present, ", ")))
 }
+
+func nonEmailFilterTypes(types []string) []string {
+	var filtered []string
+	for _, typ := range types {
+		if !strings.EqualFold(strings.TrimSpace(typ), "email") {
+			filtered = append(filtered, typ)
+		}
+	}
+	return filtered
+}

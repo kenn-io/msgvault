@@ -1506,7 +1506,7 @@ func (s *Server) resolvePagedExploreSearch(
 func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
 	if request.SearchMode == "" {
 		if filters, err := exploreContext(request.Filters); err == nil && len(filters.MessageTypes) > 0 {
-			if apiErr := s.absentMessageTypesError(ctx, filters.MessageTypes); apiErr != nil {
+			if apiErr := s.absentMessageTypesError(ctx, nonEmailFilterTypes(filters.MessageTypes)); apiErr != nil {
 				writeAPIHTTPError(w, apiErr)
 				return query.SearchSpec{}, "", false
 			}
@@ -1525,7 +1525,7 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	}
 	parsedTypes := search.ParseWithOR(request.Query, request.SearchMode == exploreSearchModeFullText)
 	if parsedTypes.Err() == nil {
-		if apiErr := s.absentMessageTypesError(ctx, append(parsedTypes.AllMessageTypes(), filters.MessageTypes...)); apiErr != nil {
+		if apiErr := s.absentMessageTypesError(ctx, append(parsedTypes.AllMessageTypes(), nonEmailFilterTypes(filters.MessageTypes)...)); apiErr != nil {
 			writeAPIHTTPError(w, apiErr)
 			return query.SearchSpec{}, "", false
 		}

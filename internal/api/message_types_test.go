@@ -3,10 +3,12 @@ package api
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,6 +36,7 @@ func TestSearchRejectsMessageTypeWithNoMessages(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, path := range []string{
 		"/api/v1/search?q=message_type:whatsapp",
+		"/api/v1/search/domains?domains=example.test&message_type=whatsapp",
 		"/api/v1/search?q=message_type:teams%20%7C%20message_type:mms",
 		"/api/v1/search?q=hello&message_type=whatsapp",
 		"/api/v1/cli/search?q=message_type:whatsapp",
@@ -230,5 +233,59 @@ func TestSearchEmailAbsentFromNonemptyArchive(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 		assert.Equal(t, "unknown_message_type", result.Error)
 		assert.Equal(t, `message_type "email" matches no messages you can search (types present: imessage)`, result.Message)
+	}
+}
+
+func TestSearchEmailFiltersOnChatOnlyArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	src, err := st.GetOrCreateSource("chat", "owner@example.test")
+	require.NoError(t, err)
+	room, err := st.EnsureConversation(t.Context(), src.ID, "room", "room")
+	require.NoError(t, err)
+	for _, typ := range []string{"sms", "imessage"} {
+		_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: typ, MessageType: typ, Subject: sql.NullString{String: "hello", Valid: true}})
+		require.NoError(t, err)
+	}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "key"}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	engine := query.NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	for _, path := range []string{
+		"/api/v1/search/fast?q=hello&message_type=email",
+		"/api/v1/search/deep?q=hello&message_type=email",
+		"/api/v1/messages/filter?message_type=email",
+		"/api/v1/search/domains?domains=example.test&message_type=email",
+		"/api/v1/explore",
+	} {
+		t.Run(path, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			if path == "/api/v1/explore" {
+				r = httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(`{"filters":[{"dimension":"message_type","values":["email"]}]}`))
+				r.Header.Set("Content-Type", "application/json")
+			}
+			r.Header.Set("X-Api-Key", "key")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var result struct {
+				Messages []json.RawMessage `json:"messages"`
+				Rows     []json.RawMessage `json:"rows"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			assert.Empty(t, result.Messages)
+			assert.Empty(t, result.Rows)
+		})
+	}
+	for _, path := range []string{"/api/v1/search?q=message_type:email", "/api/v1/cli/search?q=message_type:email", "/api/v1/search/fast?q=message_type:email", "/api/v1/search/deep?q=message_type:email"} {
+		t.Run(path, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			r.Header.Set("X-Api-Key", "key")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), "unknown_message_type")
+		})
 	}
 }
