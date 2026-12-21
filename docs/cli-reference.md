@@ -7346,7 +7346,10 @@ Mark messages deleted at the source by internal message ID, without purging
 them. Marked messages leave search at once, and `msgvault gc` purges them
 later, so removals made over time share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
-message, and it never contacts message providers.
+message, and it never contacts message providers. Re-syncing live sources whose
+importers restore reappearing messages (such as Slack, Discord, Signal, msmail,
+CalDAV, or inline) clears the mark if the message is synced again before
+`msgvault gc` runs.
 
 ```bash
 msgvault deletion mark --ids 101,102,103

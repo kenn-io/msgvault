@@ -17,7 +17,9 @@ func newDeletionMarkCommand() *cobra.Command {
 showing them at once, and 'msgvault gc' purges them later, so many removals
 share one database compaction. --undo clears the mark. The command changes
 nothing unless every ID names an archived message, and it never contacts
-message providers.`,
+message providers. Note that re-syncing live sources whose sync restores
+reappearing messages (such as Slack, Discord, Signal, msmail, CalDAV, or
+inline) clears the mark before 'msgvault gc' runs.`,
 		Example: `  msgvault deletion mark --ids 101,102,103
   msgvault deletion mark --ids 101 --undo`,
 		Args: cobra.NoArgs,
@@ -46,7 +48,10 @@ message providers.`,
 			} else {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Marked %d message(s) deleted at the source.\n", len(messageIDs))
 			}
-			return err
+			if err != nil {
+				return fmt.Errorf("write output: %w", err)
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&ids, "ids", "", "comma-separated internal message IDs to mark")
