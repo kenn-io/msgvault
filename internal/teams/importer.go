@@ -1110,13 +1110,6 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
 		return messageID, !exists, err
 	}
-	// New rows start unedited. Existing rows may need their flag cleared.
-	edited := gm.LastEditedDateTime != nil
-	if exists || edited {
-		if err := imp.store.SetMessageEditedStateContext(ctx, messageID, edited); err != nil {
-			return messageID, !exists, fmt.Errorf("set Teams message edited state: %w", err)
-		}
-	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {
 		// The attachment rows are already replaced; refresh the message's
 		// attachment flags on every later exit, even after a cancel, so they
@@ -1150,6 +1143,13 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	if err := imp.store.UpsertFTSContext(ctx, messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
 		sum.Errors++
+	}
+	// New rows start unedited. Existing rows may need their flag cleared.
+	edited := gm.LastEditedDateTime != nil
+	if exists || edited {
+		if err := imp.store.SetMessageEditedStateContext(ctx, messageID, edited); err != nil {
+			return messageID, !exists, fmt.Errorf("set Teams message edited state: %w", err)
+		}
 	}
 
 	// Capture the sender participant ID for filtering "to" rows.

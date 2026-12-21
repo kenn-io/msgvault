@@ -1335,6 +1335,14 @@ func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, msgID).Scan(&body))
 	assert.Equal(t, "updated message", snippet)
 	assert.Equal(t, "updated message", body)
+	raw, err := st.GetMessageRawContext(t.Context(), msgID)
+	require.NoError(t, err)
+	var archived ChatMessage
+	require.NoError(t, json.Unmarshal(raw, &archived))
+	assert.Equal(t, "updated message", archived.Body.Content)
+	var indexed int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages_fts WHERE rowid = ? AND messages_fts MATCH '"updated message"'`, msgID).Scan(&indexed))
+	assert.Equal(t, 1, indexed)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_edit`)
 	require.NoError(t, err)
