@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"math"
-	"net/mail"
 	"net/url"
 	"regexp"
 	"slices"
@@ -558,12 +557,11 @@ func icsAttendeeEmail(p *ical.Prop) string {
 		return ""
 	}
 	decoded, err := vcard.DecodeParameterValue(values[0])
-	if err != nil || strings.ContainsAny(decoded, "\r\n\x00") {
+	if err != nil || strings.Contains(decoded, "\n") {
 		return ""
 	}
-	email := NormalizeEmail(decoded)
-	parsed, err := mail.ParseAddress(email)
-	if err != nil || parsed.Name != "" || parsed.Address != email {
+	email, ok := textutil.NormalizeEmail(decoded)
+	if !ok {
 		return ""
 	}
 	return email

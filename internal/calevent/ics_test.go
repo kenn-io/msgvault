@@ -191,6 +191,7 @@ func TestICSAttendeeEmailParameter(t *testing.T) {
 		"ORGANIZER;EMAIL=host@example.org:urn:uuid:04000000-0000-4000-8000-000000000002", 1)
 	for _, tc := range []struct{ name, paramsAndValue, wantEmail string }{
 		{"valid", `;EMAIL=" Guest@Example.ORG "` + opaqueAddress, "guest@example.org"},
+		{"quoted local", `;EMAIL="^'robin guest^'@example.org"` + opaqueAddress, `"robin guest"@example.org`},
 		{"absent", opaqueAddress, ""},
 		{"invalid", ";EMAIL=invalid" + opaqueAddress, ""},
 		{"display name", `;EMAIL="Guest <guest@example.org>"` + opaqueAddress, ""},
@@ -215,6 +216,15 @@ func TestICSAttendeeEmailParameter(t *testing.T) {
 				components[0].Event.Attendees[0])
 		})
 	}
+}
+
+func TestICSDirectoryRoom(t *testing.T) {
+	raw := strings.Replace(icsExample, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", "ATTENDEE;EMAIL=room@resource.calendar.google.com:urn:uuid:1234", 1)
+	components, err := ParseICS([]byte(raw), "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	require.NotEmpty(t, components[0].Event.Attendees)
+	assert.Equal(t, "room", components[0].Event.Attendees[0].Role)
 }
 
 func TestICSNULFields(t *testing.T) {

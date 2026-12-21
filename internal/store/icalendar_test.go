@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/search"
 )
 
 func importICalendarForTest(t *testing.T, st *Store, sourceID int64, raw []byte) (ICalendarImportSummary, error) {
@@ -434,6 +436,35 @@ func TestICalendarRoomAttendeesAreNotParticipants(t *testing.T) {
 		var count int
 		requirements.NoError(st.db.QueryRow(`SELECT COUNT(*) FROM participants WHERE email_address=?`, tc.email).Scan(&count))
 		assertions.Equal(tc.want, count, tc.email)
+	}
+}
+
+func TestICalendarAttendeeEmailSearch(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	for i, attendee := range []string{
+		"ATTENDEE:mailto:robin@example.org",
+		"ATTENDEE;EMAIL=robin@example.org:urn:uuid:1234",
+		`ATTENDEE;EMAIL="^'robin guest^'@example.org":urn:uuid:5678`,
+	} {
+		raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER:mailto:host@example.org\r\n"+attendee)
+		raw = []byte(strings.Replace(string(raw), "family@example.com", fmt.Sprintf("event%d@example.com", i), 1))
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		email, query string
+		count        int
+	}{
+		{"robin@example.org", "to:robin@example.org", 2},
+		{`"robin guest"@example.org`, `to:"robin guest"`, 1},
+	} {
+		var count int
+		require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients r JOIN participants p ON p.id=r.participant_id WHERE p.email_address=? AND r.recipient_type='to'`, tc.email).Scan(&count))
+		assert.Equal(t, tc.count, count)
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(tc.query), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, tc.count, total)
 	}
 }
 

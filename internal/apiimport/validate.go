@@ -3,10 +3,11 @@ package apiimport
 import (
 	"errors"
 	"fmt"
-	"net/mail"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // ErrValidation wraps every field error. The text after its prefix names the
@@ -88,11 +89,11 @@ func NormalizeEmail(field, value string) (string, error) {
 	if err := ValidateText(field, value); err != nil {
 		return "", err
 	}
-	parsed, err := mail.ParseAddress(value)
-	if err != nil || parsed.Name != "" || !strings.EqualFold(parsed.Address, value) {
+	normalized, ok := textutil.NormalizeEmail(value)
+	if !ok {
 		return "", ValidationError("%s must be one email address without a display name", field)
 	}
-	return strings.ToLower(parsed.Address), nil
+	return normalized, nil
 }
 
 // NormalizePhone accepts international numbers only (a leading + or 00) and
