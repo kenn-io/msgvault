@@ -415,6 +415,11 @@ func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string,
 	if err != nil {
 		return unsent(err)
 	}
+	if found && current.marked() {
+		if _, err := current.sent(); err != nil {
+			return err
+		}
+	}
 	// The warning is logged once for each contact: again only when its
 	// dropped lines differ from those of the vCard it last saved.
 	_, before, _ := mapVCard([]byte(current.property(vcardProperty)))

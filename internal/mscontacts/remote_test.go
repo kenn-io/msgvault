@@ -2023,6 +2023,27 @@ func TestRetriedListingCountsTowardTheSyncLimit(t *testing.T) {
 	assert.Equal(t, "safety_limit", code)
 }
 
+func TestPutRejectsUnreadableSentRecord(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEND:VCARD\r\n")
+	require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) {
+		for i := range c.Properties {
+			if c.Properties[i].ID == sentProperty {
+				c.Properties[i].Value = "v3\n{}"
+			}
+		}
+	})
+	before := *f.fake.published()[0]
+	before.Properties = slices.Clone(before.Properties)
+	err = f.remote.Put(t.Context(), href, body, before.ETag, false)
+	assert.Error(t, err)
+	assert.Equal(t, before, *f.fake.published()[0])
+}
+
 func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	f := newFixture(t)
 	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
