@@ -58,6 +58,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 	contacts := make([]Contact, 0, len(document.Cards))
 	for _, card := range document.Cards {
 		var contact Contact
+		var structuredNames []Property
 		fullNameRank := unrankedPreference
 		for _, property := range card.Properties {
 			switch {
@@ -71,6 +72,8 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 					contact.FullName = name
 					fullNameRank = rank
 				}
+			case strings.EqualFold(property.Name, "N"):
+				structuredNames = append(structuredNames, property)
 			case strings.EqualFold(property.Name, "TEL"):
 				phone, decodeErr := decodeLegacyText(property)
 				if decodeErr != nil {
@@ -89,6 +92,20 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 					contact.Emails = append(contact.Emails, email)
 				}
 			}
+		}
+		for _, property := range structuredNames {
+			if contact.FullName != "" {
+				break
+			}
+			raw, decodeErr := DecodeLegacyRawValue(property)
+			if decodeErr != nil {
+				return nil, fmt.Errorf("decode N in %q: %w", path, decodeErr)
+			}
+			components, splitErr := SplitStructuredText(raw)
+			if splitErr != nil {
+				return nil, fmt.Errorf("decode N in %q: %w", path, splitErr)
+			}
+			contact.FullName = structuredNameText(components)
 		}
 		if contact.FullName != "" || len(contact.Phones) > 0 || len(contact.Emails) > 0 {
 			contacts = append(contacts, contact)
