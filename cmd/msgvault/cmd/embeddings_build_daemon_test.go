@@ -167,6 +167,7 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	select {
 	case err := <-result:
 		require.ErrorContains(t, err, "aborted")
+		// The dropped index probes whether runEmbedWithOptions skips full DDL on the current-schema fast path.
 		var count int
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
 		require.Zero(t, count)

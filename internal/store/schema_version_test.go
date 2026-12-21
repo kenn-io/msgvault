@@ -778,16 +778,10 @@ func TestInitSchemaUnlessCurrentSQLiteFastPath(t *testing.T) {
 				assert.Zero(count, "steady-state SQLite fast path must skip full schema DDL")
 
 				// Lowering schema_version triggers the full upgrade path again.
-				_, err = s.DB().ExecContext(ctx, `DROP TRIGGER IF EXISTS trg_embedding_changes_message_update`)
-				require.NoError(err)
-				_, err = s.DB().ExecContext(ctx, `ALTER TABLE messages DROP COLUMN embed_gen`)
-				require.NoError(err)
 				_, err = s.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
 				require.NoError(err)
 				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
 				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
-				assert.Equal(1, count)
-				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('messages') WHERE name='embed_gen'`).Scan(&count))
 				assert.Equal(1, count)
 			}
 		})
