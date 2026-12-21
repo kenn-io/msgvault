@@ -2143,3 +2143,53 @@ func (s *Store) getLabels(ctx context.Context, messageID int64) ([]string, error
 	}
 	return labels, nil
 }
+
+// MessageTypesContext lists the message types visible to lexical searches.
+func (s *Store) MessageTypesContext(ctx context.Context) ([]string, error) {
+	scope, args := sourceScopeClause(ctx, "m.source_id")
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	args = append(args, incomingArgs...)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT COALESCE(NULLIF(m.message_type, ''), 'email') AS message_type FROM messages m WHERE `+LiveMessagesWhere("m", false)+` AND `+LexicalMessageWhere("m", true)+scope+incoming+` ORDER BY message_type`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	types := []string{}
+	for rows.Next() {
+		var typ string
+		if err := rows.Scan(&typ); err != nil {
+			return nil, err
+		}
+		types = append(types, typ)
+	}
+	return types, rows.Err()
+}
+
+// HasMessageTypeContext checks for a visible type using indexed equality lookups.
+func (s *Store) HasMessageTypeContext(ctx context.Context, typ string) (bool, error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	predicates := []string{"m.message_type = ?"}
+	values := []any{typ}
+	if typ == "email" {
+		predicates = append(predicates, "m.message_type = ?", "m.message_type IS NULL")
+		values = append(values, "")
+	}
+	for i, predicate := range predicates {
+		args := []any{}
+		if i < len(values) {
+			args = append(args, values[i])
+		}
+		args = append(args, scopeArgs...)
+		args = append(args, incomingArgs...)
+		var found int
+		err := s.db.QueryRowContext(ctx, "SELECT 1 FROM messages m WHERE "+predicate+" AND "+LiveMessagesWhere("m", false)+" AND "+LexicalMessageWhere("m", true)+scope+incoming+" LIMIT 1", args...).Scan(&found)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	return false, nil
+}

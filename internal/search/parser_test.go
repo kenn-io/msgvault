@@ -1103,3 +1103,9 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestAllMessageTypes(t *testing.T) {
+	q := ParseOR("message_type:teams | message_type:mms | message_type:teams -message_type:email")
+	require.NoError(t, q.Err())
+	assert.ElementsMatch(t, []string{"teams", "mms", "teams"}, q.AllMessageTypes())
+}

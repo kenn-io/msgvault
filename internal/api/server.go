@@ -1976,3 +1976,9 @@ func (s *Server) operationGateHolder() (string, time.Time, bool) {
 func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, "not_found", "No route matches "+r.Method+" "+r.URL.Path)
 }
+
+// MessageTypeLister provides the caller's searchable message types.
+type MessageTypeLister interface {
+	MessageTypesContext(ctx context.Context) ([]string, error)
+	HasMessageTypeContext(ctx context.Context, typ string) (bool, error)
+}

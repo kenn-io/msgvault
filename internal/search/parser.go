@@ -1060,3 +1060,15 @@ func parseSize(value string) *int64 {
 	}
 	return nil
 }
+
+// AllMessageTypes returns positive type filters from every query branch.
+func (q *Query) AllMessageTypes() []string {
+	if q == nil {
+		return nil
+	}
+	types := append([]string(nil), q.MessageTypes...)
+	for _, branch := range q.Alternatives {
+		types = append(types, branch.AllMessageTypes()...)
+	}
+	return types
+}

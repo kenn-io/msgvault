@@ -5549,3 +5549,13 @@ func (a *storeAPIAdapter) BeginChangedMessagesReadSnapshotContext(ctx context.Co
 func (a *storeAPIAdapter) PersonInSources(ctx context.Context, participants, sources []int64) (bool, error) {
 	return a.store.PersonInSources(ctx, participants, sources)
 }
+
+var _ api.MessageTypeLister = (*storeAPIAdapter)(nil)
+
+func (a *storeAPIAdapter) MessageTypesContext(ctx context.Context) ([]string, error) {
+	return a.store.MessageTypesContext(ctx)
+}
+
+func (a *storeAPIAdapter) HasMessageTypeContext(ctx context.Context, typ string) (bool, error) {
+	return a.store.HasMessageTypeContext(ctx, typ)
+}

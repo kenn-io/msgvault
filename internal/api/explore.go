@@ -1505,12 +1505,30 @@ func (s *Server) resolvePagedExploreSearch(
 
 func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
 	if request.SearchMode == "" {
+		if filters, err := exploreContext(request.Filters); err == nil && len(filters.MessageTypes) > 0 {
+			if apiErr := s.absentMessageTypesError(ctx, nonEmailFilterTypes(filters.MessageTypes)); apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return query.SearchSpec{}, "", false
+			}
+		}
 		return query.SearchSpec{}, "", true
 	}
 	// Refuse before vector preflight and cached snapshots answer instead.
 	if search.Parse(request.Query).IncludeCold {
 		writeError(w, http.StatusBadRequest, errExploreIncludeColdUnsupported.code, errExploreIncludeColdUnsupported.message)
 		return query.SearchSpec{}, "", false
+	}
+	filters, err := exploreContext(request.Filters)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		return query.SearchSpec{}, "", false
+	}
+	parsedTypes := search.ParseWithOR(request.Query, request.SearchMode == exploreSearchModeFullText)
+	if parsedTypes.Err() == nil {
+		if apiErr := s.absentMessageTypesError(ctx, append(parsedTypes.AllMessageTypes(), nonEmailFilterTypes(filters.MessageTypes)...)); apiErr != nil {
+			writeAPIHTTPError(w, apiErr)
+			return query.SearchSpec{}, "", false
+		}
 	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
 		return s.resolveExploreVectorSearch(ctx, w, request)
@@ -1521,11 +1539,6 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	}
 	if s.store == nil {
 		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
-		return query.SearchSpec{}, "", false
-	}
-	filters, err := exploreContext(request.Filters)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
 	parsed, failure := validateExploreSearchDefinition(request, filters)
