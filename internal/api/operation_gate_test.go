@@ -256,6 +256,8 @@ func TestOperationGateMiddlewareStillGatesMutatingCLIRun(t *testing.T) {
 		body string
 	}{
 		{"create-subset", `{"args":["create-subset","subset"]}`},
+		{"person sweep run", `{"args":["person","sweep","run","--person=7"]}`},
+		{"person sweep history", `{"args":["person","sweep","history","--json"]}`},
 		{"policy set", `{"args":["policy","set","1","room","cold"]}`},
 		{"import", `{"args":["import-mbox","archive.mbox"]}`},
 		{"unknown flag", `{"args":["embeddings","--account","status","build"]}`},
@@ -652,6 +654,7 @@ func TestOperationGateMiddlewareSkipsReadOnlyCLIRunCommands(t *testing.T) {
 		{"policy list", `{"args":["policy","list"]}`},
 		{"embeddings list", `{"args":["embeddings","list"]}`},
 		{"embeddings value flag before status", `{"args":["embeddings","--source","42","--json=true","status"]}`},
+		{"person sweep show", `{"args":["person","sweep","show","--json","attempt-1"]}`},
 		{"person tiers preview", `{"args":["person","tiers","preview","--json"]}`},
 		{"person tiers explain", `{"args":["person","tiers","explain","7"]}`},
 		{"list-deletions", `{"args":["list-deletions"]}`},

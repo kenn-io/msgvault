@@ -1,0 +1,270 @@
+package store
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
+)
+
+func TestPersonSweepShowAttemptSnapshot(t *testing.T) {
+	checks, must := assert.New(t), require.New(t)
+	f := newPersonSweepApplyFixture(t, "snapshot", true)
+	for _, id := range []string{"missing", ""} {
+		_, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), id)
+		must.ErrorIs(err, sql.ErrNoRows)
+	}
+
+	ctx, release, err := f.store.BeginReadSnapshotContext(t.Context())
+	must.NoError(err)
+	defer release()
+	before, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+	must.NoError(err)
+	checks.Equal(peoplesweep.AttemptRunning, before.Status)
+	checks.Nil(before.CompletedAt)
+	checks.Equal("unavailable", before.Generation.State)
+	checks.Equal("no_generation_bound", before.Generation.Reason)
+	checks.Empty(before.Targets)
+
+	result, err := f.store.ApplyPersonSweep(t.Context(), f.request)
+	must.NoError(err)
+	pinned, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+	must.NoError(err)
+	checks.Equal(before, pinned)
+	release()
+
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	must.NoError(err)
+	checks.Equal(f.runID, got.RunID)
+	checks.Equal(personFactLedgerNow, got.StartedAt)
+	checks.Equal(&f.request.CompletedAt, got.CompletedAt)
+	checks.Equal("bound", got.Generation.State)
+	checks.Equal(&result.Generation.GenerationID, got.Generation.ID)
+	checks.Equal(1, got.ProjectedWriteCount)
+	must.Len(got.Targets, 1)
+	must.Len(got.Targets[0].Decisions, 1)
+	d := got.Targets[0].Decisions[0]
+	checks.Equal(personfacts.DecisionApplied, d.Action)
+	checks.Equal(`"chat"`, d.Value)
+	checks.Empty(d.Replaced)
+	checks.Equal("no_predecessor_link", d.ReplacedReason)
+	must.Len(d.Evidence, 1)
+	checks.Equal("Synthetic evidence snapshot", d.Evidence[0].Excerpt)
+	checks.True(d.Evidence[0].Supported)
+	must.NotNil(d.Projection)
+	checks.Equal("current", d.Projection.State)
+
+	_, err = f.store.SupersedePersonAttributeValueContext(t.Context(), PersonAttributeSupersedeInput{
+		PersonID: f.personID, DefinitionSlug: AttributeSlugPrimaryChannel,
+		At: &f.request.CompletedAt, ExpectedValueID: &d.Projection.RowID,
+	})
+	must.NoError(err)
+	edited, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	must.NoError(err)
+	projection := edited.Targets[0].Decisions[0].Projection
+	checks.Equal("superseded", projection.State)
+	_, err = f.store.DB().ExecContext(t.Context(),
+		f.store.Rebind("DELETE FROM person_attribute_values WHERE id = ?"), d.Projection.RowID)
+	must.NoError(err)
+	deleted, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	must.NoError(err)
+	checks.Equal("unavailable", deleted.Targets[0].Decisions[0].Projection.State)
+}
+
+func TestPersonSweepShowRetiredAttribute(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "retire", true)
+	ctx := t.Context()
+	target := f.targets[AttributeSlugPrimaryChannel]
+	initial := personFactProjectionClaim(f.personID, target, `"chat"`, "initial")
+	initial.Confidence.ReportedScore = 0
+	_, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(
+		f.personID, "initial", []personfacts.ProposedClaim{initial}, nil), nil)
+	require.NoError(t, err)
+
+	correction := &f.request.Generation.Claims[0]
+	correction.Relation = personfacts.RelationSupersede
+	correction.Confidence.ReportedScore = 1000
+	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(time.Second)
+	_, err = f.store.ApplyPersonSweep(ctx, f.request)
+	require.NoError(t, err)
+	retirement := func() peoplesweep.AttemptDecision {
+		t.Helper()
+		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+		require.NoError(t, err)
+		require.Len(t, got.Targets, 1)
+		for _, d := range got.Targets[0].Decisions {
+			if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {
+				require.NotNil(t, d.Projection)
+				return d
+			}
+		}
+		require.FailNow(t, "missing retirement decision")
+		return peoplesweep.AttemptDecision{}
+	}
+	d := retirement()
+	assert.Equal(t, `"chat"`, d.Replaced)
+	assert.Empty(t, d.ReplacedReason)
+	_, err = f.store.DB().ExecContext(ctx,
+		f.store.Rebind("DELETE FROM person_attribute_values WHERE id = ?"), d.Projection.RowID)
+	require.NoError(t, err)
+	missing := retirement()
+	assert.Empty(t, missing.Replaced)
+	assert.Equal(t, "no_predecessor_link", missing.ReplacedReason)
+}
+
+func TestPersonSweepShowEmploymentSource(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "employment", true)
+	f.request.Generation.Claims = []personfacts.ProposedClaim{
+		personFactProjectionClaim(f.personID, projectionTargetBySlug(t, f.store, "employment"),
+			`{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer"}`, "employment"),
+	}
+	result, err := f.store.ApplyPersonSweep(t.Context(), f.request)
+	require.NoError(t, err)
+	require.Len(t, result.Generation.Projections, 1)
+	state := func() string {
+		t.Helper()
+		got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+		require.NoError(t, err)
+		return got.Targets[0].Decisions[0].Projection.State
+	}
+	assert.Equal(t, "current", state())
+	row, err := f.store.GetEmploymentContext(t.Context(), result.Generation.Projections[0].RowID)
+	require.NoError(t, err)
+	row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
+		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: new("Manager"),
+		Source: row.Source, SourceRef: row.SourceRef,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "unavailable", state())
+	row, err = f.store.EndEmploymentContext(t.Context(), row.ID, row.Revision, PartialDate{Year: new(2026), Month: new(12)})
+	require.NoError(t, err)
+	assert.Equal(t, "unavailable", state())
+	_, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
+		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: row.Title, Source: ProvenanceUser,
+		EndDate: row.EndDate,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "changed", state())
+}
+
+func TestPersonSweepShowReplay(t *testing.T) {
+	checks, must := assert.New(t), require.New(t)
+	f := newPersonSweepApplyFixture(t, "replay", true)
+	// An originally empty excerpt must not be marked as removed on replay.
+	f.request.Generation.Claims[0].Evidence[0].Excerpt = ""
+	f.request.Generation.Claims = append(f.request.Generation.Claims,
+		personFactProjectionClaim(f.personID, f.targets[AttributeSlugAskMeAbout], "42", "invalid"))
+	first, err := f.store.ApplyPersonFactGenerationContext(t.Context(), f.request.Generation, nil)
+	must.NoError(err)
+	_, err = f.store.ApplyPersonSweep(t.Context(), f.request)
+	must.NoError(err)
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	must.NoError(err)
+	checks.Equal(&first.GenerationID, got.Generation.ID)
+	checks.Zero(got.ProjectedWriteCount)
+	must.Len(got.Targets, 2)
+	for _, target := range got.Targets {
+		must.Len(target.Decisions, 1)
+		d := target.Decisions[0]
+		if target.Key == f.targets[AttributeSlugAskMeAbout].Key {
+			checks.Equal(personfacts.DecisionInvalid, d.Action)
+			checks.Empty(d.NormalizedValue)
+			checks.Equal(personfacts.ReasonMalformedValue, d.Reason)
+			checks.Empty(d.Evidence)
+		} else {
+			checks.Equal(personfacts.DecisionApplied, d.Action)
+			must.Len(d.Evidence, 1)
+			checks.Empty(d.Evidence[0].Excerpt)
+			checks.False(d.Evidence[0].ExcerptRemoved)
+		}
+	}
+}
+
+func TestPersonSweepShowScopesDecisionsToAttempt(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "original", true)
+	ctx := t.Context()
+	_, err := f.store.ApplyPersonSweep(ctx, f.request)
+	require.NoError(t, err)
+	later := personFactProjectionInput(f.personID, "later", []personfacts.ProposedClaim{
+		personFactProjectionClaim(f.personID, f.targets[AttributeSlugAskMeAbout], `"sailing"`, "later"),
+	}, nil)
+	later.ResolvedAt = personFactLedgerNow.Add(time.Hour)
+	second, err := f.store.ApplyPersonFactGenerationContext(ctx, later, nil)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
+		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
+		 program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
+		SELECT 'later', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
+		 program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
+		FROM person_sweep_attempts WHERE id = ?`), second.GenerationID, f.attemptID)
+	require.NoError(t, err)
+
+	for id, value := range map[string]string{f.attemptID: `"chat"`, "later": `"sailing"`} {
+		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, id)
+		require.NoError(t, err)
+		require.Len(t, got.Targets, 1)
+		require.Len(t, got.Targets[0].Decisions, 1)
+		assert.Equal(t, value, got.Targets[0].Decisions[0].Value)
+	}
+}
+
+func TestPersonSweepShowReconsideredClaims(t *testing.T) {
+	checks, must := assert.New(t), require.New(t)
+	f := newPersonSweepApplyFixture(t, "reactivate", false)
+	target := f.targets[AttributeSlugAskMeAbout]
+	seed := personFactProjectionInput(f.personID, "seed", []personfacts.ProposedClaim{
+		personFactProjectionClaim(f.personID, target, `"sailing"`, "sailing"),
+		personFactProjectionClaim(f.personID, target, `"ceramics"`, "ceramics"),
+	}, nil)
+	_, err := f.store.ApplyPersonFactGenerationContext(t.Context(), seed, nil)
+	must.NoError(err)
+	evidence, err := f.store.ListPersonFactEvidenceContext(t.Context(), f.personID, personfacts.EvidenceFilter{Limit: 10})
+	must.NoError(err)
+	must.Len(evidence, 2)
+	key := evidence[0].Key
+	off := personFactProjectionInput(f.personID, "off", nil, []personfacts.EvidenceStatusChange{{
+		EvidenceKey: key, SourceVersion: "source-v1", Reason: personfacts.EvidenceStatusScopeUnlinked,
+	}})
+	_, err = f.store.ApplyPersonFactGenerationContext(t.Context(), off, nil)
+	must.NoError(err)
+	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(time.Second)
+	f.request.Generation.EvidenceStatusChanges = []personfacts.EvidenceStatusChange{{
+		EvidenceKey: key, SourceVersion: "source-v1", Supported: true, Reason: personfacts.EvidenceStatusScopeRelinked,
+	}}
+	_, err = f.store.ApplyPersonSweep(t.Context(), f.request)
+	must.NoError(err)
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	must.NoError(err)
+	checks.Equal(1, got.ProjectedWriteCount)
+	must.Len(got.Targets, 1)
+	must.Len(got.Targets[0].Decisions, 2)
+	for _, d := range got.Targets[0].Decisions {
+		checks.Equal(personfacts.DecisionApplied, d.Action)
+		must.Len(d.Evidence, 1)
+		checks.Equal("Synthetic evidence "+strings.Trim(d.Value, `"`), d.Evidence[0].Excerpt)
+		checks.True(d.Evidence[0].Supported)
+	}
+	checks.Equal([]peoplesweep.AttemptEvidenceStatus{{
+		EvidenceKey: key, SourceVersion: "source-v1", Supported: true, Reason: personfacts.EvidenceStatusScopeRelinked,
+	}}, got.EvidenceStatusEvents)
+}
+
+func TestPersonSweepShowBrief(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "show-brief", true)
+	f.request.Batches = append(f.request.Batches, reserveBriefCall(t, f, strings.Repeat("1", 64)))
+	f.request.Usage = addBriefUsage(f.request.Usage, peoplesweep.Usage{Requests: 1,
+		InputTokens: 3, OutputTokens: 2, EstimatedCostMicroUSD: 5})
+	f.request.Brief = briefApplyResult(f.personID, "person-sweep/v1:brief-a")
+	_, err := f.store.applyPersonSweepWithAligner(t.Context(), f.request, &stubBriefAligner{})
+	require.NoError(t, err)
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, []peoplesweep.AttemptBrief{{
+		Version: 1, Status: PersonBriefStatusCurrent, GeneratedAt: f.request.Brief.GeneratedAt,
+	}}, got.Briefs)
+}

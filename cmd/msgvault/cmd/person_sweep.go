@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const maxPersonSweepHistoryLimit = 200
@@ -41,6 +44,7 @@ type personSweepCommandStore interface {
 	GetPersonTrackingContext(ctx context.Context, personID int64) (*store.PersonTracking, error)
 	ListPersonSweepRuns(ctx context.Context, filter peoplesweep.RunFilter) ([]peoplesweep.RunSummary, error)
 	ListPersonSweepAttempts(ctx context.Context, filter peoplesweep.AttemptFilter) ([]peoplesweep.AttemptSummary, error)
+	GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error)
 	PersonSweepOperationalStatus(ctx context.Context) (peoplesweep.OperationalStatus, error)
 	BuildPersonFactCatalogContext(ctx context.Context, includeSensitive bool) (personfacts.Catalog, error)
 }
@@ -49,6 +53,7 @@ type personSweepCommandDeps struct {
 	bind               func(context.Context) personSweepCommandDeps
 	config             func() peoplesweep.Config
 	openStore          func() (personSweepCommandStore, func(), error)
+	openReadStore      func(context.Context) (personSweepCommandStore, func(), error)
 	newRunner          func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error)
 	isDaemonSubprocess func() bool
 	lookupEnv          peoplesweep.CredentialLookup
@@ -95,6 +100,9 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 			return deps
 		},
 		config: func() peoplesweep.Config { return peoplesweep.Config{} },
+		openReadStore: func(ctx context.Context) (personSweepCommandStore, func(), error) {
+			return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
+		},
 		openStore: func() (personSweepCommandStore, func(), error) {
 			return nil, nil, errors.New("configuration is unavailable")
 		},
@@ -118,7 +126,7 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 func newPersonSweepCommand(deps personSweepCommandDeps) *cobra.Command {
 	command := &cobra.Command{Use: "sweep", Short: "Run and inspect incremental person maintenance"}
 	command.AddCommand(newPersonSweepRunCommand(deps), newPersonSweepStatusCommand(deps),
-		newPersonSweepHistoryCommand(deps))
+		newPersonSweepHistoryCommand(deps), newPersonSweepShowCommand(deps))
 	return command
 }
 
@@ -265,7 +273,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 			if limit < 1 || limit > maxPersonSweepHistoryLimit {
 				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
 			}
-			commandStore, cleanup, err := deps.openStore()
+			commandStore, cleanup, err := deps.openReadStore(command.Context())
 			if err != nil {
 				return err
 			}
@@ -278,7 +286,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return writePersonSweepHistory(command.OutOrStdout(), safePersonSweepHistory(runs, attempts), jsonOutput)
+			return writePersonSweepTimeline(command.OutOrStdout(), runs, attempts, jsonOutput)
 		},
 	}
 	command.Flags().Int64Var(&personID, "person", 0, "Filter by durable person ID")
@@ -386,6 +394,171 @@ func writePersonSweepHistory(w io.Writer, output personSweepHistoryOutput, jsonO
 	}
 	if err := table.Flush(); err != nil {
 		return fmt.Errorf("write person sweep history: %w", err)
+	}
+	return nil
+}
+
+// Only the sweep CLI adds lookup IDs and times. Provider history is also the
+// closed MCP history contract and continues to use safePersonSweepHistory.
+type personSweepTimelineRun struct {
+	mcpserver.SweepHistoryRun `json:",inline"`
+
+	ID          string     `json:"id"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+}
+
+type personSweepTimelineAttempt struct {
+	mcpserver.SweepHistoryAttempt `json:",inline"`
+
+	ID          string     `json:"id"`
+	RunID       string     `json:"run_id"`
+	StartedAt   time.Time  `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+}
+
+func writePersonSweepTimeline(w io.Writer, runs []peoplesweep.RunSummary, attempts []peoplesweep.AttemptSummary, jsonOutput bool) error {
+	if jsonOutput {
+		safe := safePersonSweepHistory(runs, attempts)
+		var output struct {
+			Runs     []personSweepTimelineRun     `json:"runs"`
+			Attempts []personSweepTimelineAttempt `json:"attempts"`
+		}
+		for i, run := range runs {
+			output.Runs = append(output.Runs, personSweepTimelineRun{
+				SweepHistoryRun: safe.Runs[i], ID: run.ID, StartedAt: run.StartedAt, CompletedAt: run.CompletedAt,
+			})
+		}
+		for i, a := range attempts {
+			output.Attempts = append(output.Attempts, personSweepTimelineAttempt{
+				SweepHistoryAttempt: safe.Attempts[i], ID: a.ID, RunID: a.RunID, StartedAt: a.StartedAt, CompletedAt: a.CompletedAt,
+			})
+		}
+		return json.MarshalEncode(jsontext.NewEncoder(w), output, json.Deterministic(true))
+	}
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(table, "TYPE\tID\tRUN\tSTARTED\tCOMPLETED\tSTATUS\tMODE\tPERSON\tFAILURE\tATTEMPTS\tWRITES")
+	for _, run := range runs {
+		_, _ = fmt.Fprintf(table, "run\t%s\t-\t%s\t%s\t%s\t%s\t-\t-\t%d\t%d\n",
+			textutil.SanitizeTerminal(run.ID), run.StartedAt.Format(time.RFC3339), formatCLIOptionalTime(run.CompletedAt),
+			run.Status, run.Mode, run.Attempts, run.ProjectedWrites)
+	}
+	for _, a := range attempts {
+		_, _ = fmt.Fprintf(table, "attempt\t%s\t%s\t%s\t%s\t%s\t-\t%d\t%s\t-\t%d\n",
+			textutil.SanitizeTerminal(a.ID), textutil.SanitizeTerminal(a.RunID), a.StartedAt.Format(time.RFC3339),
+			formatCLIOptionalTime(a.CompletedAt), a.Status, a.PersonID, a.FailureClass, a.ProjectedWrites)
+	}
+	if err := table.Flush(); err != nil {
+		return fmt.Errorf("write person sweep history: %w", err)
+	}
+	return nil
+}
+
+func newPersonSweepShowCommand(deps personSweepCommandDeps) *cobra.Command {
+	var jsonOutput bool
+	command := &cobra.Command{
+		Use: "show <attempt-id>", Short: "Inspect a sweep attempt and its linked decisions (owner only)",
+		Long: "Inspect the generation linked to a sweep attempt. Prints unredacted claim values and message excerpts. Owner only. Use history for redacted output.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			id := strings.TrimSpace(args[0])
+			if id == "" {
+				return usageErr(command, errors.New("attempt ID is required"))
+			}
+			ctx := command.Context()
+			if invocationFromContext(ctx) != nil && deps.bind != nil {
+				deps = deps.bind(ctx)
+			}
+			if !deps.isDaemonSubprocess() {
+				// Trimming before the daemon parses args could turn an ID into a flag.
+				return deps.proxy(command, args, nil)
+			}
+			st, cleanup, err := deps.openReadStore(ctx)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			changes, err := st.GetPersonSweepAttemptChangesContext(ctx, id)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), changes, json.Deterministic(true))
+			}
+			return writePersonSweepChanges(command.OutOrStdout(), changes)
+		},
+	}
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	return command
+}
+
+func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
+	clean := textutil.SanitizeTerminal
+	var b strings.Builder
+	fmt.Fprintf(&b, "Attempt %s  Run %s  Person %d\nStatus: %s  Started: %s  Completed: %s\n",
+		clean(a.ID), clean(a.RunID), a.PersonID, a.Status, a.StartedAt.Format(time.RFC3339), formatCLIOptionalTime(a.CompletedAt))
+	if a.FailureClass != "" {
+		fmt.Fprintf(&b, "Failure: %s\n", a.FailureClass)
+	}
+	if a.BriefFailureClass != "" {
+		fmt.Fprintf(&b, "Brief failure: %s\n", a.BriefFailureClass)
+	}
+	fmt.Fprintf(&b, "Writes: projected_write_count=%d\n", a.ProjectedWriteCount)
+	b.WriteString("Status-only phase: unavailable  Brief retirements: unavailable (no attempt links)\n")
+	if a.Generation.ID == nil {
+		fmt.Fprintf(&b, "Generation: unavailable (%s)\n", strings.ReplaceAll(a.Generation.Reason, "_", " "))
+	} else {
+		fmt.Fprintf(&b, "Generation: %d\nBriefs recorded against this generation:", *a.Generation.ID)
+		if len(a.Briefs) == 0 {
+			b.WriteString(" none")
+		}
+		for _, brief := range a.Briefs {
+			fmt.Fprintf(&b, " version %d (%s, %s)", brief.Version, brief.Status, brief.GeneratedAt.Format(time.RFC3339))
+		}
+		b.WriteByte('\n')
+	}
+	for _, target := range a.Targets {
+		fmt.Fprintf(&b, "\n%s:%s\n", clean(string(target.Kind)), clean(target.Key))
+		for _, d := range target.Decisions {
+			outcome := "unavailable"
+			if d.Outcome != nil {
+				outcome = string(*d.Outcome)
+			}
+			fmt.Fprintf(&b, "  recorded %s", d.Action)
+			if d.NormalizedValue != "" {
+				fmt.Fprintf(&b, " %s", clean(d.NormalizedValue))
+			}
+			if d.Value != d.NormalizedValue {
+				fmt.Fprintf(&b, "  submitted: %s", clean(d.Value))
+			}
+			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
+				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
+			if p := d.Projection; p != nil {
+				fmt.Fprintf(&b, "    %s row %d: %s  superseded by: unavailable (no successor link)\n",
+					clean(p.Kind), p.RowID, p.State)
+			}
+			if d.ReplacedReason != "" {
+				fmt.Fprintf(&b, "    replaced: unavailable (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
+			} else {
+				fmt.Fprintf(&b, "    replaced: %s\n", clean(d.Replaced))
+			}
+			for _, e := range d.Evidence {
+				excerpt := strconv.Quote(clean(e.Excerpt))
+				if e.ExcerptRemoved {
+					excerpt = "(excerpt removed)"
+				}
+				fmt.Fprintf(&b, "    evidence %s %s  supported now=%t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
+			}
+		}
+	}
+	if len(a.EvidenceStatusEvents) > 0 {
+		b.WriteString("\nEvidence status\n")
+		for _, e := range a.EvidenceStatusEvents {
+			fmt.Fprintf(&b, "  %s  %s  supported=%t  %s\n", clean(e.EvidenceKey), clean(e.SourceVersion), e.Supported, e.Reason)
+		}
+	}
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("write person sweep attempt: %w", err)
 	}
 	return nil
 }

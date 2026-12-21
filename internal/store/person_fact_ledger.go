@@ -657,6 +657,10 @@ func (s *Store) queryPersonFactEvidenceTx(
 	}
 	query += ` ORDER BY e.id DESC LIMIT ? OFFSET ?`
 	args = append(args, filter.Limit, filter.Offset)
+	return readPersonFactEvidenceTx(ctx, tx, query, args...)
+}
+
+func readPersonFactEvidenceTx(ctx context.Context, tx *loggedTx, query string, args ...any) ([]personfacts.Evidence, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list person fact evidence: %w", err)
@@ -674,6 +678,14 @@ func (s *Store) queryPersonFactEvidenceTx(
 		return nil, fmt.Errorf("iterate person fact evidence: %w", err)
 	}
 	return evidence, nil
+}
+
+func listPersonFactClaimEvidenceTx(ctx context.Context, tx *loggedTx, personID, claimID int64) ([]personfacts.Evidence, error) {
+	return readPersonFactEvidenceTx(ctx, tx, `SELECT `+personFactEvidenceColumns+`
+		FROM person_fact_claim_evidence ce
+		JOIN person_fact_evidence e ON e.id = ce.evidence_id
+		WHERE ce.claim_id = ? AND e.person_id = ?
+		ORDER BY e.evidence_key, e.id`, claimID, personID)
 }
 
 func (s *Store) listPersonFactGenerationEvidenceTx(
@@ -722,26 +734,33 @@ func (s *Store) hydratePersonFactEvidenceStatusTx(
 		}
 		evidence[index].PolicyExcluded = !eligible
 		evidence[index].Supported = eligible
-		row := tx.QueryRowContext(ctx, `
-			SELECT latest.id, latest.person_id, latest.generation_id, latest.evidence_id,
-			       latest.evidence_key, latest.source_version, latest.supported,
-			       latest.reason, latest.created_at
-			FROM person_fact_evidence_status_events latest
-			JOIN person_fact_generations generation ON generation.id = latest.generation_id
-			WHERE latest.person_id = ? AND latest.evidence_key = ? AND latest.source_version = ?
-			ORDER BY generation.resolved_at DESC, latest.id DESC
-			LIMIT 1
-		`, evidence[index].PersonID, evidence[index].Key, evidence[index].Input.SourceVersion)
-		event, err := scanPersonFactStatusEvent(row)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+		if err := hydrateLatestPersonFactStatusTx(ctx, tx, &evidence[index]); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("hydrate latest person fact evidence status: %w", err)
-		}
-		evidence[index].Supported = event.Supported && !evidence[index].PolicyExcluded
-		evidence[index].LatestStatus = &event
 	}
+	return nil
+}
+
+func hydrateLatestPersonFactStatusTx(ctx context.Context, tx *loggedTx, item *personfacts.Evidence) error {
+	row := tx.QueryRowContext(ctx, `
+		SELECT latest.id, latest.person_id, latest.generation_id, latest.evidence_id,
+		       latest.evidence_key, latest.source_version, latest.supported,
+		       latest.reason, latest.created_at
+		FROM person_fact_evidence_status_events latest
+		JOIN person_fact_generations generation ON generation.id = latest.generation_id
+		WHERE latest.person_id = ? AND latest.evidence_key = ? AND latest.source_version = ?
+		ORDER BY generation.resolved_at DESC, latest.id DESC
+		LIMIT 1
+	`, item.PersonID, item.Key, item.Input.SourceVersion)
+	event, err := scanPersonFactStatusEvent(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("hydrate latest person fact evidence status: %w", err)
+	}
+	item.Supported = event.Supported && !item.PolicyExcluded
+	item.LatestStatus = &event
 	return nil
 }
 
@@ -873,6 +892,10 @@ func (s *Store) listPersonFactDecisionsTx(
 	}
 	query += ` ORDER BY d.id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, offset)
+	return readPersonFactDecisionsTx(ctx, tx, query, args...)
+}
+
+func readPersonFactDecisionsTx(ctx context.Context, tx *loggedTx, query string, args ...any) ([]personfacts.Decision, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list person fact decisions: %w", err)
