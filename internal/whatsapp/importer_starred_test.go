@@ -14,35 +14,13 @@ import (
 
 func searchSourceMessageIDs(t *testing.T, st *store.Store, q string) []string {
 	t.Helper()
-	results, err := query.NewSQLiteEngine(st.DB()).Search(t.Context(), search.Parse(q), 50, 0)
+	results, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).Search(t.Context(), search.Parse(q), 50, 0)
 	require.NoError(t, err)
 	ids := make([]string, 0, len(results))
 	for _, r := range results {
 		ids = append(ids, r.SourceMessageID)
 	}
 	return ids
-}
-
-func messageLabelNames(t *testing.T, st *store.Store, messageID int64) []string {
-	t.Helper()
-	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
-		SELECT l.name FROM labels l
-		WHERE EXISTS (
-			SELECT 1 FROM message_labels ml
-			WHERE ml.label_id = l.id AND ml.message_id = ?
-		)
-		ORDER BY l.name
-	`), messageID)
-	require.NoError(t, err)
-	defer func() { _ = rows.Close() }()
-	var names []string
-	for rows.Next() {
-		var name string
-		require.NoError(t, rows.Scan(&name))
-		names = append(names, name)
-	}
-	require.NoError(t, rows.Err())
-	return names
 }
 
 func TestImportStarredMessagesAreLabeledStarred(t *testing.T) {
@@ -81,7 +59,11 @@ func TestImportStarredMessagesAreLabeledStarred(t *testing.T) {
 	_, err = NewImporter(st, nil).Import(t.Context(), waDBPath, opts)
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"Directions", "STARRED"}, messageLabelNames(t, st, westgateID))
+	starredID, err := st.EnsureLabel(t.Context(), summary.SourceID, "STARRED", "STARRED", "system")
+	require.NoError(t, err)
+	labelIDs, err := st.MessageLabelIDsContext(t.Context(), westgateID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{directionsID, starredID}, labelIDs)
 	assert.Equal(t, []string{"pickup-westgate"}, searchSourceMessageIDs(t, st, "Pickup label:STARRED"))
 	assert.Equal(t, []string{"pickup-westgate"}, searchSourceMessageIDs(t, st, "Pickup label:Directions"))
 }
