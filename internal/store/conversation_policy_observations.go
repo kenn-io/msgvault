@@ -637,7 +637,7 @@ func mapInt64Set(values []int64) map[int64]struct{} {
 // so "+1 (202) 555-0123" compares equal to its E.164 form.
 func StrippedPhoneSQL(value string) string {
 	stripped := value
-	for _, separator := range []string{" ", "(", ")", "-", "."} {
+	for _, separator := range []string{"(0)", " ", "(", ")", "-", "."} {
 		stripped = "REPLACE(" + stripped + ",'" + separator + "','')"
 	}
 	return stripped

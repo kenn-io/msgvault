@@ -1404,6 +1404,7 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 	b.AddParticipantIdentifier(email, "whatsapp", "alice@example.com", "", false)
 	b.AddParticipantIdentifier(phone, "whatsapp", "+12025550101", "", true)
 	b.AddParticipantIdentifier(other, "username", "+1202.555.0101", "", false)
+	b.AddParticipantIdentifier(legacy, "phone", "+442079460018", "", false)
 	b.AddParticipantIdentifier(stored, "phone", "+12025550103", "", false)
 	b.AddParticipantIdentifier(alias, "imessage", "Alias@example.com", "", true)
 	b.LinkCluster(email, phone, other, legacy, stored, alias)
@@ -1417,7 +1418,7 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 		{Type: "phone", Value: "+1 (202) 555-0101", IsPrimary: true, Provenance: "participants", ParticipantID: phone},
 		{Type: "phone", Value: "+12025550101", IsPrimary: true, Provenance: "participants", ParticipantID: other},
 		{Type: "username", Value: "+1202.555.0101", Provenance: "participant_identifiers", ParticipantID: other},
-		{Type: "phone", Value: formatted, IsPrimary: true, Provenance: "participants", ParticipantID: legacy},
+		{Type: "phone", Value: "+442079460018", Provenance: "participant_identifiers", ParticipantID: legacy},
 		{Type: "phone", Value: "+12025550103", Provenance: "participant_identifiers", ParticipantID: stored},
 		{Type: "imessage", Value: "Alias@example.com", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: alias},
 		{Type: "email", Value: "alias@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: alias},
