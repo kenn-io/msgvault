@@ -252,12 +252,24 @@ func (c contact) body(uid string) ([]byte, error) {
 // as sent and the Graph fields as sent.
 func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	properties := []singleValueExtendedProperty{{ID: vcardProperty, Value: string(body)}}
-	if sent, err := json.Marshal(struct {
-		contact
-		PinnedEmails []string `json:"pinnedEmails,omitzero"`
-		EmailSlots   []int    `json:"emailSlots,omitzero"`
-	}{c.fields(), c.pinnedEmails, c.emailSlots}); err == nil {
-		properties = append(properties, singleValueExtendedProperty{ID: sentProperty, Value: string(sent)})
+	extended := len(c.pinnedEmails) > 0
+	for i, slot := range c.emailSlots {
+		extended = extended || slot != i
+	}
+	var record any = c.fields()
+	if extended {
+		record = struct {
+			contact
+			PinnedEmails []string `json:"pinnedEmails,omitzero"`
+			EmailSlots   []int    `json:"emailSlots,omitzero"`
+		}{c.fields(), c.pinnedEmails, c.emailSlots}
+	}
+	if sent, err := json.Marshal(record); err == nil {
+		value := string(sent)
+		if extended {
+			value = "v2\n" + value
+		}
+		properties = append(properties, singleValueExtendedProperty{ID: sentProperty, Value: value})
 	}
 	return properties
 }
@@ -266,10 +278,19 @@ func (c contact) saved(body []byte) []singleValueExtendedProperty {
 func (c contact) sent() (contact, error) {
 	var record struct {
 		contact
+		Version      int      `json:"version,omitzero"`
 		PinnedEmails []string `json:"pinnedEmails,omitzero"`
 		EmailSlots   []int    `json:"emailSlots,omitzero"`
 	}
-	err := json.Unmarshal([]byte(c.property(sentProperty)), &record)
+	raw := c.property(sentProperty)
+	extended := strings.HasPrefix(raw, "v2\n")
+	if extended {
+		raw = strings.TrimPrefix(raw, "v2\n")
+	}
+	err := json.Unmarshal([]byte(raw), &record)
+	if err == nil && record.Version != 0 && (!extended || record.Version != 2) {
+		err = fmt.Errorf("unsupported sent record version %d", record.Version)
+	}
 	record.contact.pinnedEmails = record.PinnedEmails
 	record.contact.emailSlots = record.EmailSlots
 	return record.contact, err
@@ -763,7 +784,7 @@ func placeEmails(c, current *contact) {
 		if len(selected) == 3 {
 			break
 		}
-		if !slices.Contains(selected, i) && (len(order) <= 3 || !slices.ContainsFunc(selected, func(j int) bool { return strings.EqualFold(c.EmailAddresses[j].Address, c.EmailAddresses[i].Address) })) {
+		if !slices.Contains(selected, i) {
 			selected = append(selected, i)
 		}
 	}

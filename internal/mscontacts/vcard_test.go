@@ -1,6 +1,7 @@
 package mscontacts
 
 import (
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -20,6 +21,10 @@ func TestEmailPreferenceAndOutlookPins(t *testing.T) {
 	placeEmails(&mapped, nil)
 	assert.Equal(t, []emailAddress{{Address: "main@example.test"}, {Address: "desk@example.test"}, {Address: "team@example.test"}}, mapped.EmailAddresses)
 	mapped.Properties = mapped.saved([]byte(body))
+	raw := mapped.property(sentProperty)
+	assert.True(t, strings.HasPrefix(raw, "v2\n"))
+	var legacy contact
+	assert.Error(t, json.Unmarshal([]byte(raw), &legacy))
 	sent, err := mapped.sent()
 	require.NoError(t, err)
 	assert.Equal(t, mapped.EmailAddresses, sent.EmailAddresses)
@@ -39,8 +44,43 @@ func TestEmailPreferenceAndOutlookPins(t *testing.T) {
 	}
 }
 
+func TestSentRecordFormats(t *testing.T) {
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL:a@example.test\r\nEMAIL:b@example.test\r\nEMAIL:c@example.test\r\nEND:VCARD\r\n"
+	c, _, err := decodeVCard([]byte(body))
+	require.NoError(t, err)
+	placeEmails(&c, nil)
+	c.Properties = c.saved([]byte(body))
+	raw := c.property(sentProperty)
+	want, err := json.Marshal(c.fields())
+	require.NoError(t, err)
+	assert.Equal(t, string(want), raw)
+	sent, err := c.sent()
+	require.NoError(t, err)
+	assert.Equal(t, c.EmailAddresses, sent.EmailAddresses)
+
+	for _, raw := range []string{"v3\n{}", `{"version":2}`, "v2\n" + `{"version":3}`} {
+		c.Properties = []singleValueExtendedProperty{{ID: sentProperty, Value: raw}}
+		_, err := c.sent()
+		assert.Error(t, err, raw)
+	}
+}
+
+func TestSentRecordDuplicateAndPins(t *testing.T) {
+	for _, c := range []contact{
+		{emailSlots: []int{0, 2, 3}},
+		{emailSlots: []int{0, 1}, pinnedEmails: []string{"a@example.test"}},
+	} {
+		c.Properties = c.saved(nil)
+		assert.True(t, strings.HasPrefix(c.property(sentProperty), "v2\n"))
+		sent, err := c.sent()
+		require.NoError(t, err)
+		assert.Equal(t, c.emailSlots, sent.emailSlots)
+		assert.Equal(t, c.pinnedEmails, sent.pinnedEmails)
+	}
+}
+
 func TestEmailOccurrenceAfterOutlookDelete(t *testing.T) {
-	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL;TYPE=home;PREF=4:a@example.test\r\nEMAIL:b@example.test\r\nEMAIL:c@example.test\r\nEMAIL;TYPE=work;PREF=1:a@example.test\r\nEND:VCARD\r\n"
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL;TYPE=home;PREF=4:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;TYPE=work;PREF=1:a@example.test\r\nEND:VCARD\r\n"
 	for _, legacy := range []bool{true, false} {
 		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
 			c, _, err := decodeVCard([]byte(body))
