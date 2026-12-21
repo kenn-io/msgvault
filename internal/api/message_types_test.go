@@ -181,7 +181,6 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 	})
 	for _, path := range []string{
 		"/api/v1/search?mode=fts&q=hello&message_type=email",
-		"/api/v1/cli/search?q=hello&message_type=email",
 		"/api/v1/search/fast?q=hello&message_type=email",
 		"/api/v1/search/deep?q=hello&message_type=email",
 		"/api/v1/messages/filter?message_type=email",
@@ -204,6 +203,16 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 			assert.Empty(t, messages)
 		})
 	}
+	t.Run("cli explicit email filter rejects email", func(t *testing.T) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q=hello&message_type=email", nil)
+		r.Header.Set("X-Api-Key", "key")
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		var result ErrorResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		assert.Equal(t, "unknown_message_type", result.Error)
+	})
 	t.Run("explore structured filter", func(t *testing.T) {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", bytes.NewBufferString(`{"filters":[{"dimension":"message_type","values":["email"]}]}`))
 		r.Header.Set("Content-Type", "application/json")

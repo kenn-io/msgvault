@@ -2468,7 +2468,6 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parsed.DeletionScope = deletionScope
-	queryTypes := parsed.AllMessageTypes()
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -2478,7 +2477,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), append(queryTypes, nonEmailFilterTypes(parsed.AllMessageTypes())...)); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), parsed.AllMessageTypes()); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
