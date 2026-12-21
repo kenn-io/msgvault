@@ -451,8 +451,10 @@ type Server struct {
 	// any config change, and nothing else re-validates a ready status.
 	vectorFreshNextCheck time.Time
 	// backupFreeze tracks the single active backup freeze window opened via
-	// POST /api/v1/backup/freeze/begin. See backup_freeze.go.
+	// POST /api/v1/backup/freeze/begin. backupReads tracks and gates HTTP API
+	// reads across that window. See backup_freeze.go.
 	backupFreeze backupFreezeState
+	backupReads  backupReadGate
 	// blobStore serves attachment bytes for handleCLIAttachment. Nil in tests
 	// and embedded callers that construct a Server without options, which
 	// fall back to the legacy loose-file open.

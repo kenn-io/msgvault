@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -34,8 +35,10 @@ type snapshotCache[T any] struct {
 	// waits on a fresh computation every time.
 	freshFor time.Duration
 
-	mu      sync.Mutex
-	entries map[string]*snapshotEntry[T]
+	mu            sync.Mutex
+	paused        bool
+	entries       map[string]*snapshotEntry[T]
+	activeFlights map[*snapshotFlight[T]]struct{}
 }
 
 type snapshotEntry[T any] struct {
@@ -47,11 +50,13 @@ type snapshotEntry[T any] struct {
 }
 
 type snapshotFlight[T any] struct {
-	done    chan struct{}
-	value   T
-	asOf    time.Time
-	version string
-	err     error
+	done      chan struct{}
+	startedAt time.Time
+	cancel    context.CancelCauseFunc
+	value     T
+	asOf      time.Time
+	version   string
+	err       error
 }
 
 func (c *snapshotCache[T]) get(
@@ -87,13 +92,22 @@ func (c *snapshotCache[T]) getVersion(
 	}
 	if c.freshFor > 0 && entry.has && entry.version == version {
 		if age := time.Since(entry.asOf); age < c.freshFor {
-			if age >= c.freshFor/2 && entry.flight == nil {
+			if !c.paused && age >= c.freshFor/2 && entry.flight == nil {
 				c.startLocked(reqCtx, lifetimeCtx, key, version, entry, compute)
 			}
 			value, asOf := entry.value, entry.asOf
 			c.mu.Unlock()
 			return value, asOf, false, nil
 		}
+	}
+	if c.paused {
+		hasPrevious, previous, previousAsOf := entry.has, entry.value, entry.asOf
+		c.mu.Unlock()
+		var zero T
+		if hasPrevious {
+			return previous, previousAsOf, true, nil
+		}
+		return zero, time.Time{}, false, errBackupFreezeCanceled
 	}
 	flight := entry.flight
 	if flight == nil || flight.version != version {
@@ -148,32 +162,47 @@ func (c *snapshotCache[T]) startLocked(
 	entry *snapshotEntry[T],
 	compute func(context.Context) (T, error),
 ) *snapshotFlight[T] {
-	flight := &snapshotFlight[T]{done: make(chan struct{}), version: version}
-	entry.flight = flight
 	// Correlate a shared refresh with the request that started it, while
-	// keeping cancellation tied to the server's lifetime.
-	computeCtx := store.WithRequestID(lifetimeCtx, store.RequestIDFromContext(reqCtx))
-	go c.run(computeCtx, key, entry, flight, compute)
+	// keeping cancellation tied to the server's lifetime (or a backup freeze).
+	baseCtx := store.WithRequestID(lifetimeCtx, store.RequestIDFromContext(reqCtx))
+	flightCtx, cancelFlight := context.WithCancelCause(baseCtx)
+	flight := &snapshotFlight[T]{
+		done:      make(chan struct{}),
+		startedAt: time.Now(),
+		cancel:    cancelFlight,
+		version:   version,
+	}
+	entry.flight = flight
+	if c.activeFlights == nil {
+		c.activeFlights = make(map[*snapshotFlight[T]]struct{})
+	}
+	c.activeFlights[flight] = struct{}{}
+	go c.run(lifetimeCtx, flightCtx, cancelFlight, key, entry, flight, compute)
 	return flight
 }
 
 func (c *snapshotCache[T]) run(
 	lifetimeCtx context.Context,
+	flightCtx context.Context,
+	cancelFlight context.CancelCauseFunc,
 	key string,
 	entry *snapshotEntry[T],
 	flight *snapshotFlight[T],
 	compute func(context.Context) (T, error),
 ) {
-	ctx, cancel := context.WithTimeout(lifetimeCtx, snapshotComputeTimeout)
+	defer cancelFlight(nil)
+	ctx, cancel := context.WithTimeout(flightCtx, snapshotComputeTimeout)
 	defer cancel()
 	asOf := time.Now()
 	value, err := compute(ctx)
+	interrupted := errors.Is(context.Cause(flightCtx), errBackupFreezeCanceled)
 	c.mu.Lock()
+	delete(c.activeFlights, flight)
 	// A computation that a newer version superseded must not replace its
 	// result; it still fills an empty entry.
 	if err == nil && (entry.flight == flight || !entry.has) {
 		entry.value, entry.asOf, entry.version, entry.has = value, asOf, flight.version, true
-	} else if entry.has && lifetimeCtx.Err() == nil {
+	} else if entry.has && lifetimeCtx.Err() == nil && !interrupted {
 		// Callers are being served the earlier value as stale; without this
 		// log a persistent failure would stay invisible.
 		logger := c.logger
@@ -189,4 +218,52 @@ func (c *snapshotCache[T]) run(
 		entry.flight = nil
 	}
 	c.mu.Unlock()
+}
+
+// pause cancels any running background snapshot computations, prevents new
+// ones from starting while paused, and waits for active computations to exit
+// within ctx.
+func (c *snapshotCache[T]) pause(ctx context.Context, label string) (func(), error) {
+	c.mu.Lock()
+	c.paused = true
+	flights := make([]*snapshotFlight[T], 0, len(c.activeFlights))
+	for flight := range c.activeFlights {
+		flights = append(flights, flight)
+	}
+	c.mu.Unlock()
+
+	for _, flight := range flights {
+		flight.cancel(errBackupFreezeCanceled)
+	}
+
+	var once sync.Once
+	resume := func() {
+		once.Do(func() {
+			c.mu.Lock()
+			c.paused = false
+			c.mu.Unlock()
+		})
+	}
+
+	for _, flight := range flights {
+		select {
+		case <-flight.done:
+		case <-ctx.Done():
+			c.mu.Lock()
+			var oldest time.Time
+			for active := range c.activeFlights {
+				if oldest.IsZero() || active.startedAt.Before(oldest) {
+					oldest = active.startedAt
+				}
+			}
+			c.paused = false
+			c.mu.Unlock()
+			if !oldest.IsZero() {
+				return nil, fmt.Errorf("the background %s did not stop (running for %s): %w",
+					label, formatReaderAge(time.Since(oldest)), ctx.Err())
+			}
+			return nil, fmt.Errorf("the background %s did not stop: %w", label, ctx.Err())
+		}
+	}
+	return resume, nil
 }

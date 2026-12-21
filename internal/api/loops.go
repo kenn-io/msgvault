@@ -322,8 +322,8 @@ const loopEvidenceGateWait = 50 * time.Millisecond
 
 // gatedLoopEvidence lets a list read the archive without holding the operation
 // gate for the whole scan. Evidence is a rebuildable cache, so each write takes
-// the gate briefly. Once the gate is busy, as during a backup freeze or a sync,
-// the request keeps reading saved evidence but saves no more.
+// the gate briefly. Once the gate is busy, as during a sync or import, the
+// request keeps reading saved evidence but saves no more.
 type gatedLoopEvidence struct {
 	loops.Store
 
