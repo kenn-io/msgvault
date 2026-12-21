@@ -16,7 +16,13 @@ func Check(in Input) Result {
 	if in.Channel == "email" {
 		scan = preprocess.MaskDraftReplyQuotes(scan)
 	}
-	if strings.TrimSpace(scan) == "" && in.Kind != "forward" {
+	authored := in.Body
+	if in.Kind == "reply" {
+		// A reply whose text is all quoted history has nothing authored;
+		// other kinds may legitimately start lines with ">".
+		authored = scan
+	}
+	if strings.TrimSpace(authored) == "" && in.Kind != "forward" {
 		r.Warnings = append(r.Warnings, Warning{Code: CodeEmptyBody, Severity: "error", Message: "The draft has no authored body text."})
 	}
 	runes := 0

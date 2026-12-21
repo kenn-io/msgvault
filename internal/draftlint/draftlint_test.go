@@ -63,3 +63,10 @@ func TestCheckEmailEmptyAuthoredText(t *testing.T) {
 	assert.Empty(t, Check(Input{Kind: "reply", Channel: "email", Body: "Yes\n" + quoted}).Warnings)
 	assert.Empty(t, Check(Input{Kind: "forward", Channel: "email", Body: quoted}).Warnings)
 }
+
+func TestCheckEmailEmptyBodyIgnoresQuotesOutsideReplies(t *testing.T) {
+	for _, kind := range []string{"compose", "edit"} {
+		r := Check(Input{Kind: kind, Channel: "email", Body: ">50% approved\n"})
+		assert.Empty(t, r.Warnings, kind)
+	}
+}
