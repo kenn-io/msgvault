@@ -1450,8 +1450,18 @@ func (e *SQLiteEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail
 
 // GetMessageBySourceID treats nil sources as unrestricted and empty sources as no matches.
 func (e *SQLiteEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
-	where, args := providerMessageFilter(sourceMessageID, sourceIDs)
-	return e.getMessageByQuery(ctx, where, args...)
+	if sourceMessageID == "" {
+		return nil, nil
+	}
+	conditions, args := e.appendIncomingScope(ctx, nil, nil)
+	record, err := resolveMessageRecordShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", MessageRef{SourceMessageID: sourceMessageID}, sourceIDs, conditions, args)
+	if errors.Is(err, store.ErrMessageNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return e.GetMessage(ctx, record.MessageID)
 }
 
 func (e *SQLiteEngine) getMessageByQuery(ctx context.Context, whereClause string, args ...any) (*MessageDetail, error) {

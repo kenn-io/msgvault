@@ -2457,6 +2457,9 @@ func (e *DuckDBEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail
 // GetMessageBySourceID retrieves a message by source ID from SQLite.
 // Uses direct SQLite connection when available for better BLOB handling.
 func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
+	if sourceMessageID == "" {
+		return nil, nil
+	}
 	// Prefer direct SQLite for body/BLOB retrieval
 	if e.sqliteEngine != nil {
 		return e.sqliteEngine.GetMessageBySourceID(ctx, sourceMessageID, sourceIDs)
@@ -2467,8 +2470,14 @@ func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID
 		return nil, errors.New("GetMessageBySourceID requires SQLite: pass sqlitePath to NewDuckDBEngine")
 	}
 
-	where, args := providerMessageFilter(sourceMessageID, sourceIDs)
-	return e.getMessageByQuery(ctx, where, args...)
+	record, err := resolveMessageRecordShared(ctx, e.db, noopRebind, "sqlite_db.", MessageRef{SourceMessageID: sourceMessageID}, sourceIDs, nil, nil)
+	if errors.Is(err, store.ErrMessageNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return e.getMessageByQuery(ctx, "m.id = ?", record.MessageID)
 }
 
 // GetAttachment retrieves attachment metadata by ID.

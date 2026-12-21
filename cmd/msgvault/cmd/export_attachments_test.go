@@ -1,9 +1,18 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
+	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -294,4 +303,57 @@ func exportAttachmentsHTTPDaemon(
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server, messageRequests, attachmentRequests
+}
+
+func TestMessageReferenceConnectedCommands(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	st := testutil.NewTestStore(t)
+	var selected int64
+	for _, side := range []string{"north", "south"} {
+		source, err := st.GetOrCreateSource("test", side+"@example.test")
+		require.NoError(t, err)
+		data := []byte(side + " receipt")
+		hash := fmt.Sprintf("%x", sha256.Sum256(data))
+		path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, data, 0600))
+		selected, err = st.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: source.ID, SourceMessageID: "item-7", MessageType: "chat_line", Subject: sql.NullString{String: side, Valid: true}, HasAttachments: true},
+			Conversation: &store.ConversationPersistData{SourceConversationID: "room"},
+			BodyText:     sql.NullString{String: side + " marigold", Valid: true},
+			Attachments:  []store.AttachmentWrite{{Filename: side + ".txt", ContentHash: hash, Size: int64(len(data)), StoragePath: path}},
+		})
+		require.NoError(t, err)
+	}
+	logger := slog.New(slog.DiscardHandler)
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st, config: cfg, logger: logger}, Engine: query.NewSQLiteEngine(st.DB()), Logger: logger}).Router())
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	ctx := configureExportAttachmentsDaemonTest(t, dataDir)
+	c := &cobra.Command{}
+	c.SetContext(ctx)
+	var output bytes.Buffer
+	c.SetOut(&output)
+	c.SetErr(&output)
+	assert.ErrorIs(t, showHTTPMessage(c, "item-7"), query.ErrAmbiguousReference)
+	assert.Empty(t, output.String())
+	old := exportAttachmentsOutput
+	t.Cleanup(func() { exportAttachmentsOutput = old })
+	exportAttachmentsOutput = filepath.Join(t.TempDir(), "picked")
+	assert.ErrorIs(t, runExportAttachments(c, []string{"item-7"}), query.ErrAmbiguousReference)
+	_, err := os.Stat(exportAttachmentsOutput)
+	assert.ErrorIs(t, err, os.ErrNotExist)
+	id := fmt.Sprint(selected)
+	require.NoError(t, showHTTPMessage(c, id))
+	assert.Contains(t, output.String(), "south marigold")
+	assert.NotContains(t, output.String(), "north marigold")
+	require.NoError(t, runExportAttachments(c, []string{id}))
+	entries, err := os.ReadDir(exportAttachmentsOutput)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	data, err := os.ReadFile(filepath.Join(exportAttachmentsOutput, entries[0].Name()))
+	require.NoError(t, err)
+	assert.Equal(t, "south receipt", string(data))
 }

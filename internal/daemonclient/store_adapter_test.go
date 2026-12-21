@@ -2183,3 +2183,14 @@ func TestOpenCLIAttachmentNotFoundKind(t *testing.T) {
 	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 	assert.Contains(err.Error(), hash)
 }
+
+func TestGetCLIMessage_Ambiguous(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"message_ambiguous","message":"Use the numeric message ID from search results."}`))
+	}))
+	t.Cleanup(srv.Close)
+	_, err := newTestStore(srv, "key").GetCLIMessage(t.Context(), "item-7")
+	assert.ErrorIs(t, err, query.ErrAmbiguousReference)
+}
