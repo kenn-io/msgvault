@@ -2,6 +2,7 @@ package teams
 
 import (
 	"database/sql"
+	"encoding/json/v2"
 	"net/url"
 	"strings"
 
@@ -26,6 +27,63 @@ func recordingLine(name, url string) string {
 	return "📹 recording: " + url
 }
 
+const adaptiveCardContentType = "application/vnd.microsoft.card.adaptive"
+
+// maxCardDepth bounds how deeply nested card containers are walked.
+const maxCardDepth = 16
+
+// cardElement is the subset of an Adaptive Card element needed to read its
+// visible text: TextBlocks and the containers that hold them.
+type cardElement struct {
+	Type      string        `json:"type"`
+	Text      string        `json:"text"`
+	IsVisible *bool         `json:"isVisible"`
+	Body      []cardElement `json:"body"`
+	Items     []cardElement `json:"items"`
+	Columns   []cardElement `json:"columns"`
+}
+
+// adaptiveCardText returns the visible TextBlock text of an embedded Adaptive
+// Card attachment, one block per line, or "" for any other attachment.
+func adaptiveCardText(att Attachment) string {
+	if att.ContentType != adaptiveCardContentType || len(att.Content) == 0 {
+		return ""
+	}
+	payload := []byte(att.Content)
+	if att.Content.Kind() == '"' {
+		var s string
+		if err := json.Unmarshal(att.Content, &s); err != nil {
+			return ""
+		}
+		payload = []byte(s)
+	}
+	var card cardElement
+	if err := json.Unmarshal(payload, &card); err != nil {
+		return ""
+	}
+	var lines []string
+	var walk func(els []cardElement, depth int)
+	walk = func(els []cardElement, depth int) {
+		if depth > maxCardDepth {
+			return
+		}
+		for _, el := range els {
+			if el.IsVisible != nil && !*el.IsVisible {
+				continue
+			}
+			if el.Type == "TextBlock" {
+				if t := strings.TrimSpace(el.Text); t != "" {
+					lines = append(lines, t)
+				}
+			}
+			walk(el.Items, depth+1)
+			walk(el.Columns, depth+1)
+		}
+	}
+	walk(card.Body, 0)
+	return strings.Join(lines, "\n")
+}
+
 // mapMessage converts a Graph API ChatMessage into a store.Message and the
 // plain-text body. conversationID and sourceID are the internal DB IDs.
 func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID string) (store.Message, string) {
@@ -37,6 +95,13 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	for _, att := range gm.Attachments {
 		if att.ContentURL != "" {
 			attCount++
+		}
+		if line := adaptiveCardText(att); line != "" {
+			if text != "" {
+				text += "\n" + line
+			} else {
+				text = line
+			}
 		}
 	}
 	attCount += len(hostedRe.FindAllString(gm.Body.Content, -1))

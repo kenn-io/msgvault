@@ -4639,3 +4639,49 @@ func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 	assert.Empty(t, state.ChatCursor("chat1"))
 	assert.Empty(t, state.ChannelDelta("team1/chan1"))
 }
+
+func TestAdaptiveCardTextIsSearchable(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	paragraph := `{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
+		"body":{"contentType":"html","content":"<p>Northgate pickup cancelled</p>"}}`
+	card := `{"id":"m2","createdDateTime":"2025-01-01T00:00:01Z","lastModifiedDateTime":"2025-01-01T00:00:01Z",
+		"body":{"contentType":"html","content":"<attachment id=\"a1\"></attachment>"},
+		"attachments":[{"id":"a1","contentType":"application/vnd.microsoft.card.adaptive","content":` +
+		jsonString(t, northgateCard) + `}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"19:card@thread.v2","chatType":"oneOnOne","topic":"Card"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		case strings.Contains(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[` + paragraph + `,` + card + `]}`))
+		default:
+			http.Error(w, "404", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(err)
+
+	var bodyText string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id
+		WHERE m.source_message_id = ?`), chatSourceMessageID("19:card@thread.v2", "m2")).Scan(&bodyText))
+	assert.Equal("Northgate pickup cancelled\nDriver notified\nGate 4", bodyText)
+
+	for query, want := range map[string]int{"Northgate": 2, "Gate": 1, "draft": 0} {
+		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
+		require.NoError(err)
+		assert.Len(matches, want, "search %q", query)
+	}
+}
