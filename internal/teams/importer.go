@@ -1107,15 +1107,15 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err != nil {
 		return 0, false, err
 	}
+	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
+		return messageID, !exists, err
+	}
 	// New rows start unedited. Existing rows may need their flag cleared.
 	edited := gm.LastEditedDateTime != nil
 	if exists || edited {
 		if err := imp.store.SetMessageEditedStateContext(ctx, messageID, edited); err != nil {
 			return messageID, !exists, fmt.Errorf("set Teams message edited state: %w", err)
 		}
-	}
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
-		return messageID, !exists, err
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {
 		// The attachment rows are already replaced; refresh the message's

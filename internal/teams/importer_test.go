@@ -72,15 +72,17 @@ func fakeChatGraph(t *testing.T, updated *atomic.Bool) *httptest.Server {
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			times := `"lastModifiedDateTime":"2025-01-01T00:00:01Z"`
+			body := "hello world"
 			added := ""
 			if updated != nil && updated.Load() {
 				times = `"lastModifiedDateTime":"2025-01-02T00:00:01Z","lastEditedDateTime":"2025-01-02T00:00:01Z"`
+				body = "updated message"
 				added = `,{"id":"m2","createdDateTime":"2025-01-02T00:00:00Z","lastModifiedDateTime":"2025-01-02T00:00:00Z","body":{"contentType":"text","content":"second"}}`
 			}
 			_, _ = w.Write([]byte(`{"value":[
 			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z",` + times + `,
 			   "from":{"user":{"id":"alice@outlook.com","displayName":"Alice","userIdentityType":"emailUser"}},
-			   "body":{"contentType":"text","content":"hello world"}}` + added + `
+			   "body":{"contentType":"text","content":"` + body + `"}}` + added + `
 			]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
@@ -1328,6 +1330,11 @@ func TestTeamsEditedStateWriteFailureFailsImport(t *testing.T) {
 	sum, err = imp.Import(t.Context(), opts)
 	require.ErrorContains(t, err, "edit write blocked")
 	assert.Zero(t, sum.MessagesAdded)
+	var snippet, body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = ?`, msgID).Scan(&snippet))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = ?`, msgID).Scan(&body))
+	assert.Equal(t, "updated message", snippet)
+	assert.Equal(t, "updated message", body)
 
 	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER fail_teams_edit`)
 	require.NoError(t, err)
