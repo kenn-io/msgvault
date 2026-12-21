@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"slices"
 	"strconv"
@@ -186,12 +187,42 @@ func (s *Store) conversationPolicyRoomParticipantsTx(ctx context.Context, tx *lo
 // names participants, and which of their names and addresses it may show
 // changes when another room changes tier. Older blocks name no one, so their
 // vectors stay current. A room's newest block starts at its newest live Full
-// Beeper message with a body, as ContextWorker selects it, or at its newest
-// such message when none has a body yet.
+// Beeper message with a body, as ContextWorker selects it. A room with no
+// bodied message has no block.
 func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, tx *loggedTx, participantIDs []int64) error {
 	participantIDs = sortedInt64Set(mapInt64Set(participantIDs))
+	if len(participantIDs) == 0 {
+		return nil
+	}
+	if s.IsPostgreSQL() {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('msgvault.embedding_change_clock', 0))`); err != nil {
+			return err
+		}
+	}
+	var rooms []int64
+	err := queryInChunksContext(ctx, tx, participantIDs, nil, `
+		WITH changed_participants AS (SELECT id FROM participants WHERE id IN (%s)),
+		rooms AS (
+			SELECT conversation_id FROM conversation_participants WHERE participant_id IN (SELECT id FROM changed_participants)
+			UNION SELECT conversation_id FROM messages WHERE sender_id IN (SELECT id FROM changed_participants)
+		)
+		SELECT m.conversation_id FROM messages m
+		WHERE m.conversation_id IN (SELECT conversation_id FROM rooms)
+		  AND m.message_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+		  AND `+FullMessageWhere("m")+` AND EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id=m.id)
+		GROUP BY m.conversation_id`, func(rows *loggedRows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		rooms = append(rooms, id)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	block := strconv.Itoa(ChatContextBlockMessages)
-	return execInChunksContext(ctx, tx, participantIDs, nil, `
+	err = execInChunksContext(ctx, tx, participantIDs, nil, `
 		WITH changed_participants AS (SELECT id FROM participants WHERE id IN (%s)),
 		rooms AS (
 			SELECT conversation_id FROM conversation_participants
@@ -212,7 +243,7 @@ func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, t
 		),
 		newest_blocks AS (
 			SELECT conversation_id,
-			       ((COALESCE(MAX(bodied_id), MAX(id)) - 1) / `+block+`) * `+block+` + 1 AS block_start
+			       ((MAX(bodied_id) - 1) / `+block+`) * `+block+` + 1 AS block_start
 			FROM candidates
 			GROUP BY conversation_id
 		)
@@ -224,4 +255,21 @@ func (s *Store) invalidateContextualParticipantMessagesTx(ctx context.Context, t
 			WHERE nb.conversation_id = messages.conversation_id
 			  AND messages.id >= nb.block_start
 		  )`)
+	if err != nil {
+		return err
+	}
+	for _, room := range sortedInt64Set(mapInt64Set(rooms)) {
+		var sequence int64
+		err := tx.QueryRowContext(ctx, `UPDATE embedding_change_clock SET sequence=sequence+1 WHERE singleton=1 AND enabled=TRUE RETURNING sequence`).Scan(&sequence)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO embedding_changes(sequence,kind,new_conversation_id) VALUES (?, 'conversation_participant', ?)`, sequence, room); err != nil {
+			return err
+		}
+	}
+	return nil
 }
