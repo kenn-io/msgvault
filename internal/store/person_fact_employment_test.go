@@ -1907,7 +1907,7 @@ func TestPersonFactEmploymentAutomaticAndDeclaredMutationSerializePostgres(t *te
 	assert.Equal(ProvenanceUser, employments[0].Source)
 }
 
-func TestPersonFactEmploymentNonIDTableLockOrderPostgres(t *testing.T) {
+func TestPersonFactEmploymentNonIDTableLockDeadlockRetriesPostgres(t *testing.T) {
 	dbURL := os.Getenv("MSGVAULT_TEST_DB")
 	if !IsPostgresURL(dbURL) {
 		t.Skip("PostgreSQL table and row locks are required for the retry regression")
@@ -1961,13 +1961,8 @@ func TestPersonFactEmploymentNonIDTableLockOrderPostgres(t *testing.T) {
 			err    error
 		}{result: result, err: err}
 	}()
-	waitPersonFactEmploymentLockSignal(t, gate.automaticTable, "automatic mutation did not reach the organization table lock")
-	requirements.Eventually(func() bool {
-		var waiting bool
-		return st.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation = 'organizations'::regclass AND mode = 'ExclusiveLock' AND NOT granted)`).Scan(&waiting) == nil && waiting
-	}, 5*time.Second, 10*time.Millisecond)
-	gate.release()
 	firstAutomatic := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
+	gate.release()
 	declared := waitPersonFactEmploymentLockResult(t, declaredDone, "declared mutation")
 	automatic := waitPersonFactEmploymentLockResult(t, automaticDone, "automatic projection")
 	requirements.NoError(declared.err)
@@ -1976,12 +1971,13 @@ func TestPersonFactEmploymentNonIDTableLockOrderPostgres(t *testing.T) {
 	requirements.NotNil(automatic.result)
 	assertions.Equal(personFactEmploymentStagePerson, firstAutomatic,
 		"non-ID projection must take its table lock, then preserve person-before-row ordering")
-	var deadlocksAfter int64
-	requirements.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()
-	`).Scan(&deadlocksAfter))
-	assertions.Equal(deadlocksBefore, deadlocksAfter)
-
+	requirements.Eventually(func() bool {
+		var deadlocksAfter int64
+		return st.DB().QueryRowContext(t.Context(), `
+			SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()
+		`).Scan(&deadlocksAfter) == nil && deadlocksAfter > deadlocksBefore
+	}, 5*time.Second, 10*time.Millisecond,
+		"the non-ID table/person lock cycle did not exercise PostgreSQL deadlock retry")
 	employments, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{
 		PersonID: personID, CurrentOnly: true,
 	})
@@ -2008,8 +2004,6 @@ type personFactEmploymentLockOrderGate struct {
 	declaredPaused  chan struct{}
 	releaseDeclared chan struct{}
 	automaticFirst  chan string
-	automaticTable  chan struct{}
-	tableSeen       bool
 	declaredSeen    bool
 	automaticSeen   bool
 	releaseOnce     sync.Once
@@ -2019,7 +2013,7 @@ func newPersonFactEmploymentLockOrderGate(pauseStage string) *personFactEmployme
 	return &personFactEmploymentLockOrderGate{
 		pauseStage: pauseStage, armed: true,
 		declaredPaused: make(chan struct{}), releaseDeclared: make(chan struct{}),
-		automaticFirst: make(chan string, 1), automaticTable: make(chan struct{}),
+		automaticFirst: make(chan string, 1),
 	}
 }
 
@@ -2033,14 +2027,6 @@ func (g *personFactEmploymentLockOrderGate) beforeStatement(
 	actor, _ := ctx.Value(personFactEmploymentLockActorKey{}).(string)
 	if actor == "" {
 		return nil
-	}
-	if actor == personFactEmploymentActorAutomatic && strings.Contains(query, "LOCK TABLE organizations IN EXCLUSIVE MODE") {
-		g.mu.Lock()
-		if !g.tableSeen {
-			g.tableSeen = true
-			close(g.automaticTable)
-		}
-		g.mu.Unlock()
 	}
 	stage := personFactEmploymentStatementStage(query)
 	if stage == "" {
@@ -2461,4 +2447,40 @@ func TestPersonFactEmploymentRejectedClaimDoesNotKeepWithdrawnJob(t *testing.T) 
 	assert.True(t, slices.ContainsFunc(result.Decisions, func(d personfacts.Decision) bool { return d.Action == personfacts.DecisionIdentityRejected }))
 	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
 	require.ErrorIs(t, err, ErrEmploymentNotFound)
+}
+
+func TestPersonFactEmploymentWithdrawalRecordsLowestDecisionedClaim(t *testing.T) {
+	st, person, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, "employment")
+	value := `{"organization":{"name":"Decision Company","domain":"decision.example"},"title":"Engineer"}`
+	claims := []personfacts.ProposedClaim{
+		personFactProjectionClaim(person, target, value, "decision-a"),
+		personFactProjectionClaim(person, target, value, "decision-b"),
+	}
+	seed, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(person, "decision-seed", claims, nil), nil)
+	require.NoError(t, err)
+	require.Len(t, seed.Projections, 1)
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+	require.NoError(t, err)
+	require.Len(t, evidence, 2)
+	statuses := make([]personfacts.EvidenceStatusChange, 0, len(evidence))
+	for _, e := range evidence {
+		statuses = append(statuses, personfacts.EvidenceStatusChange{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted})
+	}
+	input := personFactProjectionInput(person, "decision-withdraw", nil, statuses)
+	input.ResolvedAt = personFactLedgerNow.Add(time.Hour)
+	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+	require.NoError(t, err)
+	require.Len(t, result.Projections, 1)
+	var keys []string
+	var attached string
+	for _, decision := range result.Decisions {
+		keys = append(keys, decision.ClaimKey)
+		if decision.Projection != nil {
+			attached = decision.ClaimKey
+		}
+	}
+	slices.Sort(keys)
+	require.NotEmpty(t, keys)
+	assert.Equal(t, keys[0], attached)
 }

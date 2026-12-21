@@ -98,17 +98,16 @@ func TestPersonFactEmploymentHistoricalMergedOrganizationReplaysAsSurvivor(t *te
 		personFactProjectionInput(personID, "merged-replay-later", nil,
 			[]personfacts.EvidenceStatusChange{{
 				EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion,
-				Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted,
+				Supported: true, Reason: personfacts.EvidenceStatusSourceReimported,
 			}}), nil)
 	requirements.NoError(err)
 	assertions.Positive(later.GenerationID)
 	requirements.Len(later.Decisions, 1)
-	assertions.Equal(personfacts.DecisionRetained, later.Decisions[0].Action)
-	assertions.Equal(personfacts.ReasonEvidenceUnsupported, later.Decisions[0].Reason)
-	assertions.Equal(seed.Projections, later.Projections)
+	assertions.Empty(later.Projections)
 
-	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
-	requirements.ErrorIs(err, ErrEmploymentNotFound)
+	employment, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
+	requirements.NoError(err)
+	assertions.Equal(terminal.ID, employment.OrganizationID)
 	assertions.Equal(int64(2), personFactProjectionRowCount(t, st, "person_fact_generations"))
 }
 

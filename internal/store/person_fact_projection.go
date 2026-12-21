@@ -1883,9 +1883,13 @@ func samePinnedEmployment(left, right personfacts.NormalizedValue, current bool)
 	if err := json.Unmarshal(right.JSON, &b); err != nil {
 		return false, err
 	}
-	startMatches := (current && a.EndDate == nil) || (a.StartDate == nil && b.StartDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(a.StartDate), storeEmploymentPartialDate(b.StartDate))
+	startMatches := (current && a.EndDate == nil) || samePersonFactEmploymentStart(a, b)
 	endMatches := (a.EndDate == nil && b.EndDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(a.EndDate), storeEmploymentPartialDate(b.EndDate))
 	return startMatches && endMatches, nil
+}
+
+func samePersonFactEmploymentStart(a, b personfacts.EmploymentValue) bool {
+	return (a.StartDate == nil && b.StartDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(a.StartDate), storeEmploymentPartialDate(b.StartDate))
 }
 
 func personFactEmploymentStableIdentity(
@@ -1939,10 +1943,6 @@ func (p *personFactEmploymentProjector) retireExpired(
 		decisionKey string
 		validUntil  time.Time
 	}
-	projectedClaims, err := loadProjectedPersonFactEmploymentClaimsTx(ctx, p.tx, personID)
-	if err != nil {
-		return nil, false, err
-	}
 	claimByKey := make(map[string]personfacts.ResolvedClaim, len(claims))
 	claimsByIdentity := make(map[string][]personfacts.ResolvedClaim)
 	for _, claim := range claims {
@@ -1994,24 +1994,11 @@ func (p *personFactEmploymentProjector) retireExpired(
 		}
 	}
 
-	type decisionClaim struct {
-		key      string
-		claimKey string
-	}
-	decisionClaims := make(map[string][]decisionClaim)
+	decisionKeys := make(map[string]bool, len(decisions))
 	for _, decision := range decisions {
-		claim, ok := claimByKey[decision.ClaimKey]
-		if !ok || claim.Failure != nil || claim.Normalized == nil || claim.Claim.Relation != personfacts.RelationSupport || decision.Projection != nil {
-			continue
+		if decision.Projection == nil {
+			decisionKeys[decision.ClaimKey] = true
 		}
-		identity, _, err := personFactEmploymentStableIdentity(claim)
-		if err != nil {
-			return nil, false, err
-		}
-		decisionClaims[identity] = append(decisionClaims[identity], decisionClaim{key: decision.DecisionKey, claimKey: decision.ClaimKey})
-	}
-	for identity := range decisionClaims {
-		sort.Slice(decisionClaims[identity], func(i, j int) bool { return decisionClaims[identity][i].key < decisionClaims[identity][j].key })
 	}
 	changed := false
 	retired := make([]personFactRetiredProjection, 0)
@@ -2028,28 +2015,23 @@ func (p *personFactEmploymentProjector) retireExpired(
 			return nil, false, err
 		}
 		hasClaims, hasEvidence := false, false
-		matching := make(map[string]bool)
+		var itemValue personfacts.EmploymentValue
+		if err := json.Unmarshal(item.Normalized.JSON, &itemValue); err != nil {
+			return nil, false, err
+		}
+		decisionClaim := ""
 		for _, claim := range claimsByIdentity[identity] {
-			matches, err := samePinnedEmployment(item.Normalized, *claim.Normalized, false)
-			if err != nil {
+			var claimValue personfacts.EmploymentValue
+			if err := json.Unmarshal(claim.Normalized.JSON, &claimValue); err != nil {
 				return nil, false, err
 			}
-			if !matches && projectedClaims[claim.ClaimKey] == item.Ref.RowID {
-				var projected, claimed personfacts.EmploymentValue
-				if err := json.Unmarshal(item.Normalized.JSON, &projected); err != nil {
-					return nil, false, err
-				}
-				if err := json.Unmarshal(claim.Normalized.JSON, &claimed); err != nil {
-					return nil, false, err
-				}
-				matches = claimed.EndDate == nil && projected.EndDate != nil &&
-					((claimed.StartDate == nil && projected.StartDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(claimed.StartDate), storeEmploymentPartialDate(projected.StartDate)))
-			}
-			if !matches {
+			if !samePersonFactEmploymentStart(itemValue, claimValue) {
 				continue
 			}
-			matching[claim.ClaimKey] = true
 			hasClaims = true
+			if decisionKeys[claim.ClaimKey] && (decisionClaim == "" || claim.ClaimKey < decisionClaim) {
+				decisionClaim = claim.ClaimKey
+			}
 			for _, evidence := range claim.Evidence {
 				if personfacts.EvidenceUsable(evidence, evidence.Supported) {
 					hasEvidence = true
@@ -2084,12 +2066,9 @@ func (p *personFactEmploymentProjector) retireExpired(
 				return nil, false, err
 			}
 			changed = true
-			for i, key := range decisionClaims[identity] {
-				if matching[key.claimKey] {
-					retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: key.claimKey})
-					decisionClaims[identity] = append(decisionClaims[identity][:i], decisionClaims[identity][i+1:]...)
-					break
-				}
+			if decisionClaim != "" {
+				retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: decisionClaim})
+				delete(decisionKeys, decisionClaim)
 			}
 			continue
 		}
