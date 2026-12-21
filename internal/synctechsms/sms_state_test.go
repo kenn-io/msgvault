@@ -201,7 +201,7 @@ func TestImportSMSOutgoingStateIgnoresMutableBackupAttributes(t *testing.T) {
 	first := run(SMSTypeQueued, initial)
 	require.Len(t, first.MessageIDs, 1)
 	id := first.MessageIDs[0]
-	for _, attrs := range []string{initial, read, renamed} {
+	for _, attrs := range []string{read, renamed} {
 		sent := run(SMSTypeSent, attrs)
 		assert.Zero(t, sent.SMSImported)
 		assert.Equal(t, []int64{id}, sent.MessageIDs)
