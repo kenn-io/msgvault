@@ -1451,7 +1451,7 @@ func (e *SQLiteEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail
 // GetMessageBySourceID treats nil sources as unrestricted and empty sources as no matches.
 func (e *SQLiteEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
 	if sourceMessageID == "" {
-		return nil, nil
+		return nil, nil //nolint:nilnil // mirrors Engine.GetMessageBySourceID (nil, nil) not-found contract
 	}
 	conditions, args := e.appendIncomingScope(ctx, nil, nil)
 	record, err := resolveMessageRecordShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", MessageRef{SourceMessageID: sourceMessageID}, sourceIDs, conditions, args)

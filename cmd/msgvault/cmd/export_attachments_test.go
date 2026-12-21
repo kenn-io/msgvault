@@ -6,24 +6,25 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
-	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/api"
-	msgexport "go.kenn.io/msgvault/internal/export"
-	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type exportAttachmentsHTTPTestFixture struct {
@@ -328,7 +329,7 @@ func TestMessageReferenceConnectedCommands(t *testing.T) {
 		require.NoError(t, err)
 	}
 	logger := slog.New(slog.DiscardHandler)
-	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st, config: cfg, logger: logger}, Engine: query.NewSQLiteEngine(st.DB()), Logger: logger}).Router())
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st, config: cfg, logger: logger}, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: logger}).Router())
 	t.Cleanup(server.Close)
 	writeStatsHTTPDaemonRuntime(t, dataDir, server)
 	ctx := configureExportAttachmentsDaemonTest(t, dataDir)
@@ -337,15 +338,15 @@ func TestMessageReferenceConnectedCommands(t *testing.T) {
 	var output bytes.Buffer
 	c.SetOut(&output)
 	c.SetErr(&output)
-	assert.ErrorIs(t, showHTTPMessage(c, "item-7"), query.ErrAmbiguousReference)
+	require.ErrorIs(t, showHTTPMessage(c, "item-7"), query.ErrAmbiguousReference)
 	assert.Empty(t, output.String())
 	old := exportAttachmentsOutput
 	t.Cleanup(func() { exportAttachmentsOutput = old })
 	exportAttachmentsOutput = filepath.Join(t.TempDir(), "picked")
-	assert.ErrorIs(t, runExportAttachments(c, []string{"item-7"}), query.ErrAmbiguousReference)
+	require.ErrorIs(t, runExportAttachments(c, []string{"item-7"}), query.ErrAmbiguousReference)
 	_, err := os.Stat(exportAttachmentsOutput)
-	assert.ErrorIs(t, err, os.ErrNotExist)
-	id := fmt.Sprint(selected)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	id := strconv.FormatInt(selected, 10)
 	require.NoError(t, showHTTPMessage(c, id))
 	assert.Contains(t, output.String(), "south marigold")
 	assert.NotContains(t, output.String(), "north marigold")

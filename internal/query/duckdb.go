@@ -2458,7 +2458,7 @@ func (e *DuckDBEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail
 // Uses direct SQLite connection when available for better BLOB handling.
 func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
 	if sourceMessageID == "" {
-		return nil, nil
+		return nil, nil //nolint:nilnil // mirrors Engine.GetMessageBySourceID (nil, nil) not-found contract
 	}
 	// Prefer direct SQLite for body/BLOB retrieval
 	if e.sqliteEngine != nil {
@@ -2472,7 +2472,7 @@ func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID
 
 	record, err := resolveMessageRecordShared(ctx, e.db, noopRebind, "sqlite_db.", MessageRef{SourceMessageID: sourceMessageID}, sourceIDs, nil, nil)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return nil, nil
+		return nil, nil //nolint:nilnil // mirrors Engine.GetMessageBySourceID (nil, nil) not-found contract
 	}
 	if err != nil {
 		return nil, err
