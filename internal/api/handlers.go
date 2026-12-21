@@ -2101,7 +2101,7 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 	} else if ok && hasAttachment {
 		filter.HasAttachment = &hasAttachment
 	}
-	if apiErr := s.absentMessageTypesError(r.Context(), filter.MessageTypes); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), nonEmailFilterTypes(filter.MessageTypes)); apiErr != nil {
 		return filter, apiErr
 	}
 

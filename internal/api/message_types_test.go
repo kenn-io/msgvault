@@ -175,6 +175,10 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	srv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	t.Run("similar search structured filter", func(t *testing.T) {
+		_, apiErr := srv.similarSearchFilter(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?message_type=email", nil))
+		assert.Nil(t, apiErr)
+	})
 	for _, path := range []string{
 		"/api/v1/search?mode=fts&q=hello&message_type=email",
 		"/api/v1/cli/search?q=hello&message_type=email",
