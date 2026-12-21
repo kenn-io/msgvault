@@ -223,12 +223,12 @@ func TestCLIDeletionPurgeOperationGateClassification(t *testing.T) {
 	planBody, err := json.Marshal(map[string]any{"labels": []string{"IPCamera"}})
 	require.NoError(err)
 	planReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/deletion-purge/plan", bytes.NewReader(planBody))
-	shouldGate, _, err := operationGateRequest(planReq, requestAuthentication{Mode: AuthModeAPIKey})
+	kind, _, err := classifyRequestGate(planReq, requestAuthentication{Mode: AuthModeAPIKey})
 	require.NoError(err)
-	assert.False(shouldGate, "purge plan endpoint is read-only and must bypass the mutation gate")
+	assert.Equal(requestGateAPIRead, kind, "purge plan endpoint is read-only and must bypass the mutation gate")
 
 	execReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/deletion-purge", bytes.NewReader(planBody))
-	shouldGate, _, err = operationGateRequest(execReq, requestAuthentication{Mode: AuthModeAPIKey})
+	kind, _, err = classifyRequestGate(execReq, requestAuthentication{Mode: AuthModeAPIKey})
 	require.NoError(err)
-	assert.True(shouldGate, "purge execute endpoint must serialize behind the mutation gate")
+	assert.Equal(requestGateMutation, kind, "purge execute endpoint must serialize behind the mutation gate")
 }

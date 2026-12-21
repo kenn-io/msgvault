@@ -303,8 +303,22 @@ func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) 
 }
 
 func operationGateMiddlewareWithUpgradeFailed(gate OperationGate, authorized func(*http.Request) bool, upgradeFailed func() bool) func(http.Handler) http.Handler {
+	return requestGateMiddleware(gate, nil, authorized, upgradeFailed, time.Now)
+}
+
+func (s *Server) requestGateMiddleware(authorized func(*http.Request) bool) func(http.Handler) http.Handler {
+	return requestGateMiddleware(s.operationGate, &s.backupReads, authorized, s.archiveUpgradeFailedFunc, s.clockNow)
+}
+
+func requestGateMiddleware(
+	gate OperationGate,
+	reads *backupReadGate,
+	authorized func(*http.Request) bool,
+	upgradeFailed func() bool,
+	now func() time.Time,
+) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
-		if gate == nil {
+		if gate == nil && reads == nil {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +328,7 @@ func operationGateMiddlewareWithUpgradeFailed(gate OperationGate, authorized fun
 			}
 			security, _ := securityFromRequest(r)
 			auth := security.auth
-			shouldGate, label, err := operationGateRequest(r, auth)
+			kind, label, err := classifyRequestGate(r, auth)
 			if err != nil {
 				if errors.Is(err, errCLIRunGateInspectionBodyTooLarge) {
 					writeError(w, http.StatusRequestEntityTooLarge, "request_too_large",
@@ -324,21 +338,73 @@ func operationGateMiddlewareWithUpgradeFailed(gate OperationGate, authorized fun
 				writeError(w, http.StatusBadRequest, "invalid_request", "request body could not be read")
 				return
 			}
-			if !shouldGate {
+			switch kind {
+			case requestGateNone:
 				next.ServeHTTP(w, r)
 				return
-			}
-			done, ok := beginGateWorkBounded(r.Context(), gate, label)
-			if !ok {
-				writeOperationGateBusyWithUpgradeFailed(w, r, gate, upgradeFailed)
+			case requestGateAPIRead:
+				if reads == nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+				readCtx, finish, busy, ctxErr := reads.enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, now)
+				if ctxErr != nil {
+					if apiErr := contextAPIHTTPError(ctxErr); apiErr != nil {
+						writeAPIHTTPError(w, apiErr)
+					} else {
+						writeError(w, http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
+					}
+					return
+				}
+				if busy {
+					writeBackupFreezeBusy(w, r, gate, reads, now)
+					return
+				}
+				defer finish()
+				next.ServeHTTP(w, r.WithContext(readCtx))
 				return
+			case requestGateMutation:
+				if gate == nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+				done, ok := beginGateWorkBounded(r.Context(), gate, label)
+				if !ok {
+					writeOperationGateBusyWithUpgradeFailed(w, r, gate, upgradeFailed)
+					return
+				}
+				var releaseOnce sync.Once
+				release := func() { releaseOnce.Do(done) }
+				defer release()
+				next.ServeHTTP(w, r.WithContext(withOperationGateRelease(r.Context(), release)))
 			}
-			var releaseOnce sync.Once
-			release := func() { releaseOnce.Do(done) }
-			defer release()
-			next.ServeHTTP(w, r.WithContext(withOperationGateRelease(r.Context(), release)))
 		})
 	}
+}
+
+func writeBackupFreezeBusy(w http.ResponseWriter, r *http.Request, gate OperationGate, reads *backupReadGate, now func() time.Time) {
+	code, message := backupFreezeBusyResponse(r, gate, reads, now)
+	writeError(w, http.StatusServiceUnavailable, code, message)
+}
+
+func backupFreezeBusyResponse(r *http.Request, gate OperationGate, reads *backupReadGate, now func() time.Time) (string, string) {
+	if lg, ok := gate.(LabeledOperationGate); ok && lg.Draining() {
+		return "server_busy", "server is shutting down"
+	}
+	message := "another operation is running"
+	security, _ := securityFromRequest(r)
+	if security.auth.Mode != AuthModeDelegated && security.auth.Mode != AuthModeRemoteClient {
+		if since, frozen := reads.frozenSinceTime(); frozen {
+			message = fmt.Sprintf("backup freeze has been running for %s",
+				now().Sub(since).Round(time.Second))
+		} else if lg, ok := gate.(LabeledOperationGate); ok {
+			if label, since, held := lg.Holder(); held && label != "" {
+				message = fmt.Sprintf("%s has been running for %s",
+					label, now().Sub(since).Round(time.Second))
+			}
+		}
+	}
+	return "operation_in_progress", message
 }
 
 // beginGateWorkBounded queues on the gate for at most operationGateWaitLimit,
@@ -593,50 +659,72 @@ func (discardResponseWriter) Header() http.Header         { return http.Header{}
 func (discardResponseWriter) Write(p []byte) (int, error) { return len(p), nil }
 func (discardResponseWriter) WriteHeader(int)             {}
 
-func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, string, error) {
+type requestGateKind uint8
+
+const (
+	requestGateNone requestGateKind = iota
+	requestGateMutation
+	requestGateAPIRead
+)
+
+// backupReadPostPaths are operation-gate-exempt POST paths that read the
+// archive without holding the serial mutation gate and must be quiesced and
+// held during a backup freeze.
+var backupReadPostPaths = map[string]bool{
+	queryEndpointPath:                 true,
+	archiveQueryEndpointPath:          true,
+	"/api/v1/cli/add-calendar/plan":   true,
+	"/api/v1/cli/delete-staged/plan":  true,
+	"/api/v1/cli/deletion-purge/plan": true,
+	"/api/v1/cli/embeddings/plan":     true,
+	"/api/v1/cli/deduplicate/plan":    true,
+}
+
+func classifyRequestGate(r *http.Request, auth requestAuthentication) (requestGateKind, string, error) {
 	if r.URL.Path == DaemonShutdownPath {
-		return false, "", nil
+		return requestGateNone, "", nil
 	}
 	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return false, "", nil
+	case http.MethodOptions:
+		return requestGateNone, "", nil
+	case http.MethodGet, http.MethodHead:
+		if strings.HasPrefix(r.URL.Path, "/api/v1/") && r.URL.Path != "/api/v1/health" {
+			return requestGateAPIRead, "", nil
+		}
+		return requestGateNone, "", nil
+	}
+	if backupReadPostPaths[r.URL.Path] {
+		return requestGateAPIRead, "", nil
 	}
 	if operationGateExemptPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, "/api/v1/cli/runs/") || strings.HasPrefix(r.URL.Path, agentTokensPath+"/") || strings.HasPrefix(r.URL.Path, "/api/v1/carddav/microsoft/authorize") {
-		return false, "", nil
+		return requestGateNone, "", nil
 	}
 	if readOnlyPostRouteRequest(r) {
-		return false, "", nil
+		return requestGateAPIRead, "", nil
 	}
 	if genericSyncTriggerRequest(r) {
-		return false, "", nil
+		return requestGateAPIRead, "", nil
 	}
 	// Provider handlers take the gate only for their local mutations. Device
 	// authorization and synthetic network checks must not block archive work.
 	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mail-sign-in" || r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
 		(strings.HasPrefix(r.URL.Path, "/api/v1/settings/people-inference/providers/") && strings.HasSuffix(r.URL.Path, "/check"))) {
-		return false, "", nil
+		return requestGateNone, "", nil
 	}
 	if r.URL.Path == "/api/v1/cli/repair-message" {
 		label, skip, err := cliRepairMessageGateDecision(r)
 		if err != nil {
-			return false, "", err
+			return requestGateNone, "", err
 		}
 		if skip {
-			return false, "", nil
+			return requestGateAPIRead, "", nil
 		}
-		return true, label, nil
+		return requestGateMutation, label, nil
 	}
 	if r.URL.Path == "/api/v1/cli/run" {
-		label, skip, err := cliRunGateDecision(r, auth)
-		if err != nil {
-			return false, "", err
-		}
-		if skip {
-			return false, "", nil
-		}
-		return true, label, nil
+		return classifyCLIRunGate(r, auth)
 	}
-	return true, operationGateLabelFromPath(r.URL.Path), nil
+	return requestGateMutation, operationGateLabelFromPath(r.URL.Path), nil
 }
 
 // cliRepairMessageGateDecision bypasses the mutation gate only for a request
@@ -664,8 +752,9 @@ func cliRepairMessageGateDecision(r *http.Request) (label string, skip bool, err
 	return "msgvault repair-message", false, nil
 }
 
-// cliRunReadOnlyCommands are proxied CLI commands that only read. Keys are
-// the leading command-path words of CLIRunRequest args (flags follow them).
+// cliRunReadOnlyCommands are proxied CLI commands that only read archive
+// state. Keys are the leading command-path words of CLIRunRequest args (flags
+// follow them).
 var cliRunReadOnlyCommands = map[string]bool{
 	"attachment verify":        true,
 	"diagnose-gmail-inventory": true,
@@ -676,7 +765,6 @@ var cliRunReadOnlyCommands = map[string]bool{
 	"policy list":              true,
 	"draft-get":                true,
 	"draft-send-as":            true,
-	"logs":                     true,
 	"list-deletions":           true,
 	"show-deletion":            true,
 	"embeddings list":          true,
@@ -685,6 +773,14 @@ var cliRunReadOnlyCommands = map[string]bool{
 	// Tier previews only read.
 	"person tiers preview": true,
 	"person tiers explain": true,
+}
+
+// cliRunNonArchiveCommands are proxied CLI commands that do not open the
+// archive database, so they bypass both the mutation gate and the backup read
+// gate (for example, `msgvault logs --follow` tails on-disk log files and must
+// stay alive while a backup runs).
+var cliRunNonArchiveCommands = map[string]bool{
+	"logs": true,
 }
 
 // cliRunSelfGatedCommands are proxied CLI commands that acquire the
@@ -719,16 +815,21 @@ func IsCLIRunEmbeddingsBuild(args []string) bool {
 }
 
 func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label string, skip bool, err error) {
+	kind, label, err := classifyCLIRunGate(r, auth)
+	return label, kind != requestGateMutation, err
+}
+
+func classifyCLIRunGate(r *http.Request, auth requestAuthentication) (requestGateKind, string, error) {
 	if r == nil || r.Body == nil {
-		return "", false, nil
+		return requestGateMutation, "", nil
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, cliRunGateInspectionMaxBytes+1))
 	if err != nil {
-		return "", false, err
+		return requestGateNone, "", err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	if len(body) > cliRunGateInspectionMaxBytes {
-		return "", false, errCLIRunGateInspectionBodyTooLarge
+		return requestGateNone, "", errCLIRunGateInspectionBodyTooLarge
 	}
 
 	// An unparseable body stays gated with a generic label; the handler
@@ -741,21 +842,24 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
 		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
-			return "", true, nil
+			return requestGateNone, "", nil
 		}
 		command := cliRunCommandWords(req.Args)
-		if cliRunReadOnlyCommands[command] || cliRunSelfGatedCommands[command] || IsCLIRunEmbeddingsOptimize(req.Args) || IsCLIRunEmbeddingsBuild(req.Args) {
-			return "", true, nil
+		if cliRunNonArchiveCommands[command] || cliRunSelfGatedCommands[command] || IsCLIRunEmbeddingsOptimize(req.Args) || IsCLIRunEmbeddingsBuild(req.Args) {
+			return requestGateNone, "", nil
+		}
+		if cliRunReadOnlyCommands[command] {
+			return requestGateAPIRead, "", nil
 		}
 		if command != "" {
-			return "msgvault " + command, false, nil
+			return requestGateMutation, "msgvault " + command, nil
 		}
 	}
 	if auth.Mode == AuthModeDelegated {
 		// Unparseable or empty-args body: the handler rejects it; do not gate.
-		return "", true, nil
+		return requestGateNone, "", nil
 	}
-	return "msgvault CLI command", false, nil
+	return requestGateMutation, "msgvault CLI command", nil
 }
 
 // cliRunCommandGroups are proxied parent commands whose second arg is a

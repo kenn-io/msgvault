@@ -133,7 +133,7 @@ func TestChatDiscoveryHTTPReadsLiveMembershipWhileImportHoldsGate(t *testing.T) 
 	assert.Equal(t, 1, chatMembersDirty(t, st), "a busy gate must leave membership writes queued")
 }
 
-func TestChatDiscoveryHTTPReadsLiveMembershipDuringBackupFreeze(t *testing.T) {
+func TestChatDiscoveryHTTPHeldDuringBackupFreezeThenRefreshes(t *testing.T) { //nolint:paralleltest // swaps the package-level operationGateWaitLimit
 	assert := assert.New(t)
 	require := require.New(t)
 	oldLimit := operationGateWaitLimit
@@ -146,7 +146,13 @@ func TestChatDiscoveryHTTPReadsLiveMembershipDuringBackupFreeze(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, endBackupFreeze(t, token))
 	})
-	assert.Equal([]int64{chat}, searchChatsHTTP(t, srv, "SenderUnique"))
+	frozenResp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(frozenResp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/search?q=SenderUnique", nil))
+	require.Equal(http.StatusServiceUnavailable, frozenResp.Code, frozenResp.Body.String())
+	var errResp ErrorResponse
+	require.NoError(json.Unmarshal(frozenResp.Body.Bytes(), &errResp))
+	assert.Equal("operation_in_progress", errResp.Error)
+	assert.Contains(errResp.Message, "backup freeze")
 	assert.Equal(1, chatMembersDirty(t, st), "freeze must leave membership writes queued")
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, endBackupFreeze(t, token))

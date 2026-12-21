@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,44 +254,95 @@ func withAPIKeySecurity(op huma.Operation) huma.Operation {
 func (s *Server) humaAuthMiddleware(ctx huma.Context, next func(huma.Context)) {
 	req, _ := humago.Unwrap(ctx)
 	auth := s.requestAuthentication(req)
-	if auth.Mode == AuthModeDelegated {
-		if op := ctx.Operation(); op != nil && delegatedOperationAllowed(op.OperationID) {
-			permission, err := agentReadPermission(op.OperationID, auth.Grant)
+	switch auth.Mode {
+	case AuthModeDelegated:
+		op := ctx.Operation()
+		if op == nil || !delegatedOperationAllowed(op.OperationID) {
+			s.logUnauthorizedAPIRequest(req)
+			writeHumaError(ctx, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
+			return
+		}
+		permission, err := agentReadPermission(op.OperationID, auth.Grant)
+		if err != nil {
+			writeHumaError(ctx, err.status, err.ErrorResponse.Error, err.Message)
+			return
+		}
+		finishRead, ok := s.enterBackupReadHuma(ctx, req, auth)
+		if !ok {
+			return
+		}
+		defer finishRead()
+		if permission != "" && op.OperationID != "listChangedMessages" {
+			release, err := s.beginAgentRead(req, op.OperationID, auth.Grant, permission)
 			if err != nil {
 				writeHumaError(ctx, err.status, err.ErrorResponse.Error, err.Message)
 				return
 			}
-			if permission != "" && op.OperationID != "listChangedMessages" {
-				release, err := s.beginAgentRead(req, op.OperationID, auth.Grant, permission)
-				if err != nil {
-					writeHumaError(ctx, err.status, err.ErrorResponse.Error, err.Message)
-					return
-				}
-				defer release()
-			}
-			next(ctx)
+			defer release()
+		}
+		next(ctx)
+		return
+	case AuthModeRemoteClient:
+		if op := ctx.Operation(); op == nil || !remoteClientOperationAllowed(op.OperationID, auth.RemoteClient.CollectionsWrite) {
+			s.logger.Warn("remote client operation denied", pathKey, req.URL.Path, "client_id", auth.RemoteClient.ClientID)
+			writeHumaError(ctx, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 			return
 		}
+		finishRead, ok := s.enterBackupReadHuma(ctx, req, auth)
+		if !ok {
+			return
+		}
+		defer finishRead()
+		next(ctx)
+		return
+	case AuthModeRequired:
 		s.logUnauthorizedAPIRequest(req)
 		writeHumaError(ctx, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
 		return
-	}
-	if auth.Mode == AuthModeRemoteClient {
-		if op := ctx.Operation(); op != nil && remoteClientOperationAllowed(op.OperationID, auth.RemoteClient.CollectionsWrite) {
-			next(ctx)
+	default:
+		finishRead, ok := s.enterBackupReadHuma(ctx, req, auth)
+		if !ok {
 			return
 		}
-		s.logger.Warn("remote client operation denied", pathKey, req.URL.Path, "client_id", auth.RemoteClient.ClientID)
-		writeHumaError(ctx, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
-		return
-	}
-	if auth.Mode != AuthModeRequired {
+		defer finishRead()
 		next(ctx)
 		return
 	}
+}
 
-	s.logUnauthorizedAPIRequest(req)
-	writeHumaError(ctx, http.StatusUnauthorized, "unauthorized", "Invalid or missing API key")
+// enterBackupReadHuma tracks and gates an authorized /api/v1/ read request
+// against the backup freeze read gate before any handler or agent read
+// snapshot opens SQLite.
+func (s *Server) enterBackupReadHuma(ctx huma.Context, r *http.Request, auth requestAuthentication) (func(), bool) {
+	kind, _, err := classifyRequestGate(r, auth)
+	if err != nil {
+		if errors.Is(err, errCLIRunGateInspectionBodyTooLarge) {
+			writeHumaError(ctx, http.StatusRequestEntityTooLarge, "request_too_large",
+				"request body is too large to inspect before routing")
+			return nil, false
+		}
+		writeHumaError(ctx, http.StatusBadRequest, "invalid_request", "request body could not be read")
+		return nil, false
+	}
+	if kind != requestGateAPIRead {
+		return func() {}, true
+	}
+	readCtx, finish, busy, ctxErr := s.backupReads.enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, s.clockNow)
+	if ctxErr != nil {
+		if apiErr := contextAPIHTTPError(ctxErr); apiErr != nil {
+			writeHumaError(ctx, apiErr.GetStatus(), apiErr.ErrorResponse.Error, apiErr.Message)
+		} else {
+			writeHumaError(ctx, http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
+		}
+		return nil, false
+	}
+	if busy {
+		code, message := backupFreezeBusyResponse(r, s.operationGate, &s.backupReads, s.clockNow)
+		writeHumaError(ctx, http.StatusServiceUnavailable, code, message)
+		return nil, false
+	}
+	*r = *r.WithContext(readCtx)
+	return finish, true
 }
 
 func writeHumaError(ctx huma.Context, status int, code string, message string) {
