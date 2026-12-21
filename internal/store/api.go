@@ -2143,3 +2143,24 @@ func (s *Store) getLabels(ctx context.Context, messageID int64) ([]string, error
 	}
 	return labels, nil
 }
+
+// MessageTypesContext lists the message types visible to lexical searches.
+func (s *Store) MessageTypesContext(ctx context.Context, includeCold bool) ([]string, error) {
+	scope, args := sourceScopeClause(ctx, "m.source_id")
+	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	args = append(args, incomingArgs...)
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT COALESCE(NULLIF(m.message_type, ''), 'email') AS message_type FROM messages m WHERE `+LiveMessagesWhere("m", false)+` AND `+LexicalMessageWhere("m", includeCold)+scope+incoming+` ORDER BY message_type`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	types := []string{}
+	for rows.Next() {
+		var typ string
+		if err := rows.Scan(&typ); err != nil {
+			return nil, err
+		}
+		types = append(types, typ)
+	}
+	return types, rows.Err()
+}

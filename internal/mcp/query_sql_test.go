@@ -233,6 +233,7 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 		{"timed out", "query_timeout", "", "query_timeout: the request exceeded its time limit; narrow the request and retry", http.StatusServiceUnavailable},
 		{"canceled", "query_canceled", "", "query_canceled: the request was canceled before it completed", http.StatusServiceUnavailable},
 		{"rejected", "query_error", "", "query_error: the archive could not run this query; check the supported fields and try again", http.StatusBadRequest},
+		{"absent type", "unknown_message_type", "", "unknown_message_type: synthetic confidential detail", http.StatusBadRequest},
 		{"permission", "permission_denied", "", "permission_denied: synthetic confidential detail", http.StatusForbidden},
 		{"scope", "unsupported_agent_scope", "", "unsupported_agent_scope: synthetic confidential detail", http.StatusForbidden},
 		{"unauthorized", "unauthorized", "", "unauthorized: Archive authentication failed", http.StatusUnauthorized},

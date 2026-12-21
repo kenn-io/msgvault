@@ -1022,6 +1022,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
+
+	if apiErr := s.absentMessageTypesError(r.Context(), parsedQuery.AllMessageTypes(), parsedQuery.IncludeCold); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
 	if parsedQuery.IncludeCold && (mode == searchModeVector || mode == exploreSearchModeHybrid) {
 		writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is available only for lexical search; use mode=fts and remove semantic or rerank options")
 		return
@@ -2095,6 +2100,10 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 	} else if ok && hasAttachment {
 		filter.HasAttachment = &hasAttachment
 	}
+	if apiErr := s.absentMessageTypesError(r.Context(), filter.MessageTypes, false); apiErr != nil {
+		return filter, apiErr
+	}
+
 	return filter, nil
 }
 
@@ -3893,6 +3902,11 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		s.rejectBadParam(w, err)
 		return
 	}
+
+	if apiErr := s.absentMessageTypesError(r.Context(), []string{filter.MessageType}, false); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
 	if filter.Pagination.Limit <= 0 {
 		filter.Pagination.Limit = maxPageSize
 	}
@@ -4822,6 +4836,11 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType), q.IncludeCold); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
+
 	// Aggregates are opt-in through an explicit grouping view.
 	statsGroupBy := query.ViewNoStats
 	if v := r.URL.Query().Get("view_type"); v != "" {
@@ -4910,6 +4929,11 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	q := search.ParseWithOR(queryStr, scope != bodyScope)
 	if err := q.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType), q.IncludeCold); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
 		return
 	}
 	if scope == bodyScope && len(q.TextTerms) == 0 {

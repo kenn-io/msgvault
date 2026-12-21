@@ -2477,6 +2477,10 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if apiErr := s.absentMessageTypesError(r.Context(), parsed.AllMessageTypes(), parsed.IncludeCold); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
 	var scope cliScope
 	admitted, scoped := r.Context().Value(agentReadScopeKey{}).(agentReadScope)
 	if scoped {
