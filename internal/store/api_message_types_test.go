@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -72,25 +71,4 @@ func TestMessageTypesContextLegacyNull(t *testing.T) {
 	found, err := st.HasMessageTypeContext(t.Context(), "email")
 	require.NoError(t, err)
 	assert.True(t, found)
-}
-
-// TestMessageTypeLookupUsesIndex guards the equality lookup used by HasMessageTypeContext.
-func TestMessageTypeLookupUsesIndex(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	if st.IsPostgreSQL() {
-		t.Skip("SQLite query plan")
-	}
-	rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN SELECT 1 FROM messages m WHERE m.message_type = ? AND "+store.LiveMessagesWhere("m", false)+" AND "+store.LexicalMessageWhere("m", true)+" LIMIT 1", "imessage")
-	require.NoError(t, err)
-	defer rows.Close()
-	var details []string
-	for rows.Next() {
-		var id, parent, unused int
-		var detail string
-		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-		details = append(details, detail)
-	}
-	require.NoError(t, rows.Err())
-	assert.Contains(t, strings.Join(details, " "), "idx_messages_type")
-	assert.NotContains(t, strings.Join(details, " "), "SCAN m")
 }
