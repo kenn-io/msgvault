@@ -1484,6 +1484,22 @@ func cardDAVRouteResponse(t *testing.T, service CardDAVOperations, method, path,
 	return resp
 }
 
+func TestCardDAVRoleRefusalReportsMissingPrivilege(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/dav", Username: "alice",
+		PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/live/", CanCreate: new(true), CanUpdate: new(true), CanDelete: new(false)}},
+	})
+	require.NoError(t, err)
+	require.Len(t, books, 1)
+	err = st.SetCardDAVBookRolesContext(t.Context(), books[0].ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil)
+	require.ErrorIs(t, err, store.ErrCardDAVReadOnlyAddressBook)
+	resp := cardDAVRouteResponse(t, cardDAVErrorFixture{rolesErr: fmt.Errorf("private detail: %w", err)}, http.MethodPatch, fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID), `{"write_target":true,"subscribed":true,"lookup_source":false}`)
+	assert.Equal(t, http.StatusConflict, resp.Code)
+	assert.JSONEq(t, `{"error":"conflict","message":"CardDAV address book is read-only: server does not grant DAV:unbind"}`, resp.Body.String())
+}
+
 func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.T) {
 	t.Parallel()
 	const roles = `{"write_target":false,"subscribed":true,"lookup_source":false}`
@@ -1494,7 +1510,8 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		want                     int
 	}{
 		{name: "role required fields", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"subscribed":true}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
-		{name: "role missing", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVAddressBookNotFound}, want: http.StatusNotFound},
+		{name: "role missing", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVAddressBookNotFound}, want: http.StatusNotFound, code: "not_found", message: "CardDAV address book not found"},
+		{name: "write target requires subscription", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVWriteTargetSubscribed}, want: http.StatusConflict, code: "conflict", message: "CardDAV write target must remain subscribed"},
 		{name: "role conflict", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVReadOnlyAddressBook}, want: http.StatusConflict},
 		{name: "role pending mutation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRoleChangePending}, want: http.StatusConflict},
 		{name: "role partial expectation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
