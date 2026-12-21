@@ -1996,9 +1996,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 
 	decisionKeys := make(map[string]bool, len(decisions))
 	for _, decision := range decisions {
-		if decision.Projection == nil {
-			decisionKeys[decision.ClaimKey] = true
-		}
+		decisionKeys[decision.ClaimKey] = true
 	}
 	changed := false
 	retired := make([]personFactRetiredProjection, 0)
@@ -2068,7 +2066,6 @@ func (p *personFactEmploymentProjector) retireExpired(
 			changed = true
 			if decisionClaim != "" {
 				retired = append(retired, personFactRetiredProjection{Ref: *ref, ClaimKey: decisionClaim})
-				delete(decisionKeys, decisionClaim)
 			}
 			continue
 		}
