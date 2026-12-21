@@ -228,6 +228,11 @@ func renderJSONBody(m rawJSONMessage) string {
 			return "[system]"
 		}
 		return "[system] " + content
+	case "":
+		// Some exports omit type on shares; render a populated share anyway.
+		if m.Share != nil && (m.Share.Link != "" || m.Share.ShareText != "") {
+			return renderShareBody(m, content)
+		}
 	}
 	if content != "" {
 		return content
