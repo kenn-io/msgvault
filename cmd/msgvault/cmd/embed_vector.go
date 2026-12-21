@@ -58,12 +58,8 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	// Auto-migrate the main schema before any embed_gen access. On an
-	// upgraded SQLite DB whose messages table predates the embed_gen
-	// column, InitSchema's LegacyColumnMigrations adds it; without this
-	// the backfill UPDATE and CoverageCounts below fail with "no such
-	// column: embed_gen". serve.go does the same before setupVectorFeatures.
-	if err := s.InitSchemaContext(ctx); err != nil {
+	// Older archives need the full upgrade to add embed_gen before vector access.
+	if err := s.InitSchemaUnlessCurrentContext(ctx); err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
 
