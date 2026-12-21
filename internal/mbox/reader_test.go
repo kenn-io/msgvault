@@ -1,6 +1,7 @@
 package mbox
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -272,7 +273,7 @@ func TestReader_Next_SplitsOnQuotedLocalPartSender(t *testing.T) {
 	var raws []string
 	for {
 		msg, err := r.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		require.NoError(err, "Next()")
