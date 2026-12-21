@@ -1210,6 +1210,21 @@ func TestOutputSearchResultsJSONHiddenTextPresent(t *testing.T) {
 	assert.Equal(false, rows[1]["hidden_text_present"])
 }
 
+func TestOutputSearchResultsJSONIncludesPhoneSender(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	done := captureStdout(t)
+	require.NoError(outputSearchResultsJSON([]query.MessageSummary{
+		{ID: 1, SourceMessageID: "sms-1", FromPhone: "+12025550123"},
+		{ID: 2, FromEmail: "alice@example.com"},
+	}))
+	var rows []map[string]any
+	require.NoError(json.Unmarshal([]byte(done()), &rows))
+	require.Len(rows, 2)
+	assert.Equal("+12025550123", rows[0]["from_phone"])
+	assert.Equal("alice@example.com", rows[1]["from_email"])
+	assert.NotContains(rows[1], "from_phone")
+}
+
 // Zero-match searches in --json mode must emit a valid empty JSON
 // array, never the "No messages found." prose — agents pipe this
 // straight into jq.
