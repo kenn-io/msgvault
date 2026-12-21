@@ -147,3 +147,25 @@ func TestConversationType(t *testing.T) {
 	assert.Equal(t, "group_chat", conversationType("group"))
 	assert.Equal(t, "group_chat", conversationType("meeting"))
 }
+
+// northgateCard is a synthetic Adaptive Card whose visible text sits in a
+// top-level TextBlock, a Container, and a ColumnSet, next to a hidden block.
+const northgateCard = `{"type":"AdaptiveCard","version":"1.4","body":[` +
+	`{"type":"TextBlock","text":"Northgate pickup cancelled"},` +
+	`{"type":"TextBlock","text":"draft wording","isVisible":false},` +
+	`{"type":"Container","items":[{"type":"TextBlock","text":"Driver notified"}]},` +
+	`{"type":"ColumnSet","columns":[{"type":"Column","items":[{"type":"TextBlock","text":"Gate 4"}]}]}]}`
+
+func TestMapMessageIncludesAdaptiveCardText(t *testing.T) {
+	var gm ChatMessage
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"card1",
+		"createdDateTime":"2025-01-02T03:04:05Z","lastModifiedDateTime":"2025-01-02T03:04:05Z",
+		"body":{"contentType":"html","content":"<attachment id=\"a1\"></attachment>"},
+		"attachments":[{"id":"a1","contentType":"application/vnd.microsoft.card.adaptive","content":`+
+		jsonString(t, northgateCard)+`}]}`), &gm))
+
+	msg, text := mapMessage(&gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	assert.Equal(t, "Northgate pickup cancelled\nDriver notified\nGate 4", text)
+	assert.Equal(t, text, msg.Snippet.String)
+	assert.False(t, msg.HasAttachments, "an embedded card is message text, not a file")
+}
