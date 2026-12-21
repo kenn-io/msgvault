@@ -111,13 +111,22 @@ func (e *Engine) SearchSemanticMessages(
 	}
 
 	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(queryMessageTypes, filter.MessageType)
-	if noMessageTypeMatches {
-		return &query.SemanticMessageSearchResult{}, nil
-	}
 	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
 		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
-	if parseErr == nil {
+	if len(queryMessageTypes) > 0 && !slices.Equal(messageTypes, queryMessageTypes) {
+		// Validate explicit types before intersecting them with the view.
+		_, err := e.SearchFastWithStats(ctx, &search.Query{MessageTypes: queryMessageTypes}, "", query.MessageFilter{}, query.ViewNoStats, 0, 0)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if noMessageTypeMatches {
+		return &query.SemanticMessageSearchResult{}, nil
+	}
+	if parseErr == nil && len(queryMessageTypes) > 0 && slices.Equal(messageTypes, queryMessageTypes) {
+		messageTypes = nil
+	} else if parseErr == nil {
 		// Carry message types through the structured API parameter after
 		// intersecting them with the TUI view. Removing them from q prevents
 		// the daemon from combining the query and view scopes as a union.
@@ -455,21 +464,11 @@ func fastSearchQuery(queryStr string, filter query.MessageFilter, statsGroupBy q
 	}
 }
 
-func fastSearchScopedQueryString(q *search.Query, queryStr string, filter query.MessageFilter) (string, bool) {
-	baseQueryStr := queryStr
+func fastSearchScopedQueryString(q *search.Query, queryStr string) string {
 	if q != nil {
-		baseQueryStr = search.Format(q)
+		return search.Format(q)
 	}
-	if filter.MessageType == "" {
-		return baseQueryStr, false
-	}
-
-	var queryTypes []string
-	if q != nil {
-		queryTypes = q.MessageTypes
-	}
-	_, noMatches := query.ScopedMessageTypes(queryTypes, filter.MessageType)
-	return baseQueryStr, noMatches
+	return queryStr
 }
 
 func deepSearchQuery(queryStr string, q *search.Query, limit, offset int) (*generated.DeepSearchQuery, error) {
@@ -1025,7 +1024,10 @@ func (e *Engine) SearchDeepWithStats(
 		filter.SourceIDs = nil
 	}
 
-	transportScope := query.MergeFilterIntoQuery(q, filter)
+	// The server validates and intersects message types independently.
+	scopeFilter := filter
+	scopeFilter.MessageType = ""
+	transportScope := query.MergeFilterIntoQuery(q, scopeFilter)
 	if hasExplicitEmptyAccountScope(transportScope) {
 		return &query.SearchFastResult{Stats: &query.TotalStats{}}, nil
 	}
@@ -1158,10 +1160,7 @@ func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, query
 	if filter.SourceIDs != nil && len(filter.SourceIDs) == 0 {
 		return emptyMetadataSearchResult(statsGroupBy), nil
 	}
-	scopedQueryStr, noMatches := fastSearchScopedQueryString(q, queryStr, filter)
-	if noMatches {
-		return emptyMetadataSearchResult(statsGroupBy), nil
-	}
+	scopedQueryStr := fastSearchScopedQueryString(q, queryStr)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.FastSearchResp, error) {
 		return client.FastSearchWithResponse(ctx, &generated.FastSearchRequestOptions{

@@ -1023,7 +1023,8 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), parsedQuery.AllMessageTypes()); apiErr != nil {
+	queryTypes := search.ParseWithOR(searchText, mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto).AllMessageTypes()
+	if apiErr := s.absentMessageTypesError(r.Context(), append(queryTypes, nonEmailFilterTypes(parsedQuery.AllMessageTypes())...)); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}

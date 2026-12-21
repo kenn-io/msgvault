@@ -176,6 +176,8 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 	srv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, path := range []string{
+		"/api/v1/search?mode=fts&q=hello&message_type=email",
+		"/api/v1/cli/search?q=hello&message_type=email",
 		"/api/v1/search/fast?q=hello&message_type=email",
 		"/api/v1/search/deep?q=hello&message_type=email",
 		"/api/v1/messages/filter?message_type=email",
@@ -189,6 +191,9 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var result map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			if _, ok := result["results"]; ok {
+				result["messages"] = result["results"]
+			}
 			require.Contains(t, result, "messages")
 			var messages []json.RawMessage
 			require.NoError(t, json.Unmarshal(result["messages"], &messages))
@@ -209,14 +214,16 @@ func TestSearchEmailFiltersOnChatOnlyArchiveButQueryRejectsEmail(t *testing.T) {
 		require.NoError(t, json.Unmarshal(result["rows"], &rows))
 		assert.Empty(t, rows)
 	})
-	t.Run("query rejects email", func(t *testing.T) {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/fast?q=message_type:email", nil)
-		r.Header.Set("X-Api-Key", "key")
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, r)
-		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-		var result ErrorResponse
-		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
-		assert.Equal(t, "unknown_message_type", result.Error)
-	})
+	for _, path := range []string{"/api/v1/search/fast", "/api/v1/search", "/api/v1/cli/search"} {
+		t.Run(path+" query rejects email", func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+"?q=message_type:email", nil)
+			r.Header.Set("X-Api-Key", "key")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var result ErrorResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			assert.Equal(t, "unknown_message_type", result.Error)
+		})
+	}
 }

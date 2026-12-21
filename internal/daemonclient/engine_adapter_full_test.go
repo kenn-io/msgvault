@@ -216,8 +216,8 @@ func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
 		wantRequests int
 		wantQuery    string
 	}{
-		{name: "matching scope", query: "message_type:email invoice", wantRequests: 1, wantQuery: "invoice"},
-		{name: "disjoint scope", query: "message_type:sms invoice", wantRequests: 0},
+		{name: "matching scope", query: "message_type:email invoice", wantRequests: 1, wantQuery: "message_type:email invoice"},
+		{name: "disjoint scope", query: "message_type:sms invoice", wantRequests: 1},
 	}
 
 	for _, tt := range tests {
@@ -225,7 +225,12 @@ func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
 			var requests int
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
-				assert.Equal(t, "email", r.URL.Query().Get("message_type"))
+				if r.URL.Path == "/api/v1/search/fast" {
+					assert.Equal(t, "message_type:sms", r.URL.Query().Get("q"))
+					writeJSONResponse(t, w, map[string]any{"messages": []any{}, "total_count": 0})
+					return
+				}
+				assert.Empty(t, r.URL.Query().Get("message_type"))
 				assert.Equal(t, tt.wantQuery, r.URL.Query().Get("q"))
 				writeJSONResponse(t, w, map[string]any{
 					"query": tt.wantQuery, "mode": "hybrid", "returned": 0,
@@ -2581,9 +2586,10 @@ func TestEngineSearchFastWithStatsMessageTypeConflictReturnsNoMatches(t *testing
 	require := require.New(t)
 	assert := assert.New(t)
 
-	store := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, _ *http.Request) {
-		assert.Fail("conflicting message-type scope should not issue a remote request")
-		http.Error(w, "unexpected remote request", http.StatusInternalServerError)
+	store := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("lunch message_type:email", r.URL.Query().Get("q"))
+		assert.Equal("sms", r.URL.Query().Get("message_type"))
+		writeJSONResponse(t, w, map[string]any{"messages": []any{}, "total_count": 0, "stats": map[string]any{"message_count": 0}})
 	})
 
 	engine := NewEngineAdapter(store)
