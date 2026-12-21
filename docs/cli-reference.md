@@ -1277,6 +1277,7 @@ msgvault sync [account] [flags]
 
 | Flag | Description |
 |---|---|
+| `--recover-expired-history` | Allow Gmail History recovery for this sync |
 | `--folder NAME` | Scan this IMAP folder (repeatable) |
 | `--skip-folder NAME` | Skip this IMAP folder (repeatable) |
 | `--source-id ID` | Sync exactly one source by numeric ID; mutually exclusive with the account argument |
@@ -1300,7 +1301,9 @@ those messages as deleted from the source. If saving a label change or
 source-deletion marker fails, the sync returns an error and keeps its previous
 History position. The next sync retries those changes.
 
-If Gmail reports that the saved history cursor has expired, msgvault runs a full
+With `gmail_stop_on_expired_history = true`, daemon and CLI syncs stop when Gmail History expires; run `msgvault sync --recover-expired-history --source-id <id>` by hand to recover.
+
+By default, if Gmail reports that the saved history cursor has expired, msgvault runs a full
 sync, checks which messages are still in the complete mailbox, then applies
 changes made during recovery. The presence check always includes Spam and Trash.
 msgvault marks missing messages as source-deleted only after the presence check
@@ -1308,7 +1311,8 @@ completes.
 
 Recovery saves both its phase and the history cursor captured before
 enumeration. After an interruption, running `sync` or an unfiltered `sync-full`
-resumes recovery. If the presence inventory stops early, msgvault collects it
+resumes recovery. With the stop setting enabled, use `sync --recover-expired-history`
+or an unfiltered `sync-full` to resume. If the presence inventory stops early, msgvault collects it
 again before reconciling absence. Once the catch-up phase is durably
 checkpointed, retries read History from that saved cursor without repeating full
 listings. An interruption between the reconciliation commit and that checkpoint

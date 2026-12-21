@@ -941,6 +941,15 @@ func TestHandleCLISyncFullStreamsOutput(t *testing.T) {
 	assert.Equal(CLISyncEvent{Type: cliStreamEventTypeComplete}, events[2], "complete event")
 }
 
+func TestHandleCLISyncRecoveryOption(t *testing.T) {
+	var got CLISyncRequest
+	st := &mockStore{syncFunc: func(_ context.Context, req CLISyncRequest, _ func(CLISyncEvent) error) error { got = req; return nil }}
+	resp := servePOSTTestRequest(t.Context(), newCLIHandlerTestServer(st), "/api/v1/cli/sync?source_id=42&recover_expired_history=true")
+	requireNDJSONResponse(t, resp)
+	assert.True(t, got.RecoverExpiredHistory)
+	assert.Equal(t, int64(42), got.SourceID)
+}
+
 func TestHandleCLISyncAcceptsFolderFilters(t *testing.T) {
 	t.Parallel()
 	var gotReq CLISyncRequest

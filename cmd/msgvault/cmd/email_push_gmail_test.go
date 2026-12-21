@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	syncer "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 	emailfixture "go.kenn.io/msgvault/internal/testutil/email"
 	"golang.org/x/oauth2"
@@ -152,6 +153,7 @@ func TestEmailPushGmailUnionBindingsAndSkipOnInvalid(t *testing.T) {
 type gmailPushFakeTransport struct {
 	mu              sync.Mutex
 	history         uint64
+	historyExpired  bool
 	profileEmail    string
 	labels          []string
 	delivered       bool
@@ -248,7 +250,7 @@ func (p *gmailPushFakeTransport) RoundTrip(r *http.Request) (*http.Response, err
 			return reply(http.StatusOK, map[string]any{})
 		}
 	case "gmail.googleapis.com":
-		history, profileEmail, labels, raw := p.history, p.profileEmail, p.labels, p.raw
+		history, profileEmail, labels, raw, expired := p.history, p.profileEmail, p.labels, p.raw, p.historyExpired
 		p.mu.Unlock()
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/profile"):
@@ -262,11 +264,16 @@ func (p *gmailPushFakeTransport) RoundTrip(r *http.Request) (*http.Response, err
 		case strings.HasSuffix(r.URL.Path, "/labels"):
 			return reply(http.StatusOK, map[string]any{"labels": []any{map[string]string{"id": "INBOX", "name": "INBOX", "type": "system"}, map[string]string{"id": "SPAM", "name": "SPAM", "type": "system"}}})
 		case strings.HasSuffix(r.URL.Path, "/history"):
+			if expired {
+				return reply(http.StatusNotFound, map[string]any{"error": map[string]any{"code": 404, "message": "history expired"}})
+			}
 			var records []any
 			if history > 1000 && r.URL.Query().Get("startHistoryId") == "1000" {
 				records = []any{map[string]any{"id": strconv.FormatUint(history, 10), "messagesAdded": []any{map[string]any{"message": map[string]any{"id": "push-msg", "threadId": "thread-1", "labelIds": labels}}}}}
 			}
 			return reply(http.StatusOK, map[string]any{"history": records, "historyId": strconv.FormatUint(history, 10)})
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			return reply(http.StatusOK, map[string]any{"messages": []any{}})
 		case strings.HasSuffix(r.URL.Path, "/messages/push-msg"):
 			return reply(http.StatusOK, map[string]any{"id": "push-msg", "threadId": "thread-1", "historyId": strconv.FormatUint(history, 10), "internalDate": "1700000000000", "labelIds": labels, "raw": base64.RawURLEncoding.EncodeToString(raw)})
 		}
@@ -401,4 +408,37 @@ credentials_file = %q
 	<-provider.pullExited
 	<-stopDone
 	assertions.True(sched.IsScheduled(source.Identifier), "push shutdown preserves registered polling fallback")
+}
+
+func TestGmailStopOnExpiredAndRecoversAfterStop(t *testing.T) {
+	manager, state := setupCommandOAuth(t)
+	putCommandToken(t, state, gmailReplayAccount, oauth.ScopesGmailReadonly)
+	provider := newGmailPushFakeTransport(t, nil)
+	provider.history = 2000
+	provider.historyExpired = true
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(sourceTypeGmail, gmailReplayAccount)
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncCursor(source.ID, "1000"))
+	source, err = st.GetSourceByID(source.ID)
+	require.NoError(t, err)
+	state.cfg.Accounts = []config.AccountSchedule{{Email: source.Identifier, GmailStopOnExpiredHistory: true}}
+	state.cfg.Analytics.AutoBuildCache = false
+	getManager := func(context.Context, string) (*oauth.Manager, error) { return manager, nil }
+	command := fmt.Sprintf("msgvault sync --recover-expired-history --source-id %d", source.ID)
+	_, err = runScheduledGmailSyncWithOptions(t.Context(), source.Identifier, source, st, getManager, state, false)
+	var stopped *syncer.HistoryRecoveryStoppedError
+	require.ErrorAs(t, err, &stopped)
+	_, err = runEmailPushSource(t.Context(), source, st, state, getManager)
+	require.ErrorIs(t, err, errEmailPushIncomplete)
+	assert.Contains(t, err.Error(), command)
+	assert.NotContains(t, err.Error(), source.Identifier)
+	current, err := st.GetSourceByID(source.ID)
+	require.NoError(t, err)
+	err = runIncrementalSync(t.Context(), st, getManager, current, state, false)
+	require.ErrorAs(t, err, &stopped)
+	require.NoError(t, runIncrementalSync(t.Context(), st, getManager, current, state, true))
+	current, err = st.GetSourceByID(source.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "2000", current.SyncCursor.String)
 }

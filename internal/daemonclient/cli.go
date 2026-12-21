@@ -45,20 +45,21 @@ type CLIStats struct {
 type CLICacheStats = cacheops.CacheStats
 
 type CLISyncRequest struct {
-	Full          bool
-	BuildCache    bool
-	NoBuildCache  bool
-	Email         string
-	SourceID      int64
-	SourceIDSet   bool
-	Query         string
-	NoResume      bool
-	RefreshLabels bool
-	Before        string
-	After         string
-	Limit         int
-	Folders       []string
-	SkipFolders   []string
+	RecoverExpiredHistory bool
+	Full                  bool
+	BuildCache            bool
+	NoBuildCache          bool
+	Email                 string
+	SourceID              int64
+	SourceIDSet           bool
+	Query                 string
+	NoResume              bool
+	RefreshLabels         bool
+	Before                string
+	After                 string
+	Limit                 int
+	Folders               []string
+	SkipFolders           []string
 }
 
 type CLIVerifyRequest struct {
@@ -508,12 +509,13 @@ func (c *Client) RunCLISync(
 	}
 	return c.runCLIStream(ctx, path, "sync", &generated.SyncCLIRequestOptions{
 		Query: &generated.SyncCLIQuery{
-			BuildCache:   optionalBool(req.BuildCache),
-			NoBuildCache: optionalBool(req.NoBuildCache),
-			Email:        optionalString(req.Email),
-			SourceID:     optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
-			Folder:       req.Folders,
-			SkipFolder:   req.SkipFolders,
+			RecoverExpiredHistory: optionalBool(req.RecoverExpiredHistory),
+			BuildCache:            optionalBool(req.BuildCache),
+			NoBuildCache:          optionalBool(req.NoBuildCache),
+			Email:                 optionalString(req.Email),
+			SourceID:              optionalCLIIdentitySourceID(req.SourceID, req.SourceIDSet),
+			Folder:                req.Folders,
+			SkipFolder:            req.SkipFolders,
 		},
 	}, output)
 }

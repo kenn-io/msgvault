@@ -21,17 +21,18 @@ func runSyncIncrementalHTTP(cmd *cobra.Command, args []string) error {
 	if flagErr != nil {
 		return usageErr(cmd, flagErr)
 	}
-	selector, _, err := syncSourceSelector(cmd, args)
+	selector, _, err := incrementalSyncSelector(cmd, args)
 	if err != nil {
 		return usageErr(cmd, err)
 	}
 	req := daemonclient.CLISyncRequest{
-		BuildCache:   force,
-		NoBuildCache: skip,
-		Folders:      parseFolderFilter(syncFolders),
-		SkipFolders:  parseFolderFilter(syncSkipFolders),
-		SourceID:     selector.SourceID,
-		SourceIDSet:  selector.SourceIDSet,
+		RecoverExpiredHistory: syncRecoverExpiredHistory,
+		BuildCache:            force,
+		NoBuildCache:          skip,
+		Folders:               parseFolderFilter(syncFolders),
+		SkipFolders:           parseFolderFilter(syncSkipFolders),
+		SourceID:              selector.SourceID,
+		SourceIDSet:           selector.SourceIDSet,
 	}
 	if len(args) == 1 {
 		req.Email = selector.Account

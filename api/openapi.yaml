@@ -19849,7 +19849,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.113.0
+  version: 5.114.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -24009,6 +24009,11 @@ paths:
     post:
       operationId: syncCLI
       parameters:
+        - description: Allow recovery when Gmail History expires
+          in: query
+          name: recover_expired_history
+          schema:
+            type: boolean
         - description: Build the analytics cache after sync even inside the interval
           in: query
           name: build-cache
