@@ -25,6 +25,11 @@ func policyFactFixture(t *testing.T) (*Store, int64, int64, int64, personfacts.P
 func policyFactFixtureFor(t *testing.T, slug, value string, policy *personfacts.PolicyContext) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
 	t.Helper()
 	s, person, _ := newPersonFactProjectionStore(t)
+	return policyFactFixtureForPerson(t, s, person, slug, value, policy)
+}
+
+func policyFactFixtureForPerson(t *testing.T, s *Store, person int64, slug, value string, policy *personfacts.PolicyContext) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
+	t.Helper()
 	pid, err := s.EnsureParticipant("policy@example.test", "Policy Person", "example.test")
 	require.NoError(t, err)
 	_, err = s.db.Exec(`INSERT INTO person_participants(person_id,participant_id) VALUES(?,?)`, person, pid)
@@ -58,6 +63,29 @@ func policyFactFixtureFor(t *testing.T, slug, value string, policy *personfacts.
 	require.NotEmpty(t, result.Projections)
 	return s, person, source.ID, id, claim
 }
+func addIndependentPolicyEvidence(t *testing.T, s *Store, person, source, original int64, roomKey string, claim personfacts.ProposedClaim) {
+	t.Helper()
+	room, err := s.EnsureConversation(t.Context(), source, roomKey, "Independent Room")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, roomKey, conversationpolicy.Full))
+	var sender int64
+	require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, original).Scan(&sender))
+	id, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "independent-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
+	require.NoError(t, err)
+	_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "Independent evidence for this fact.")
+	require.NoError(t, err)
+	seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
+	require.NoError(t, err)
+	require.Len(t, seeds, 1)
+	evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
+	require.NoError(t, err)
+	claim.Evidence = []personfacts.EvidenceInput{evidence}
+	input := personFactProjectionInput(person, "independent-full", []personfacts.ProposedClaim{claim}, nil)
+	input.ResolvedAt = time.Now().UTC()
+	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
+	require.NoError(t, err)
+}
+
 func policyFactValues(t *testing.T, s *Store, person int64) []PersonAttributeValue {
 	t.Helper()
 	values, err := s.ListPersonAttributeValuesContext(t.Context(), person, PersonAttributeQuery{DefinitionSlug: AttributeSlugPrimaryChannel})
@@ -187,25 +215,7 @@ func TestConversationPolicyPeoplePreservesIndependentFullEvidence(t *testing.T) 
 	assertions := assert.New(t)
 
 	s, person, source, message, claim := policyFactFixture(t)
-	room, err := s.EnsureConversation(t.Context(), source, "independent-full", "Independent Full")
-	requirements.NoError(err)
-	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Full))
-	var sender int64
-	requirements.NoError(s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
-	id, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "independent-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
-	requirements.NoError(err)
-	_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "I prefer chat independently.")
-	requirements.NoError(err)
-	seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
-	requirements.NoError(err)
-	requirements.Len(seeds, 1)
-	evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
-	requirements.NoError(err)
-	claim.Evidence = []personfacts.EvidenceInput{evidence}
-	input := personFactProjectionInput(person, "independent-full", []personfacts.ProposedClaim{claim}, nil)
-	input.ResolvedAt = time.Now().UTC()
-	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
-	requirements.NoError(err)
+	addIndependentPolicyEvidence(t, s, person, source, message, "independent-full", claim)
 	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	assertions.Len(policyFactValues(t, s, person), 1)
 	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Cold))
@@ -217,25 +227,7 @@ func TestConversationPolicyPeopleEmploymentPreservesIndependentFullEvidence(t *t
 	assertions := assert.New(t)
 
 	s, person, source, message, claim := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Independent Company","domain":"independent.example"},"title":"Engineer"}`, nil)
-	room, err := s.EnsureConversation(t.Context(), source, "independent-full", "Independent Full")
-	requirements.NoError(err)
-	requirements.NoError(setPolicyTier(t, s, source, "independent-full", conversationpolicy.Full))
-	var sender int64
-	requirements.NoError(s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
-	id, err := s.UpsertMessage(&Message{SourceID: source, SourceMessageID: "independent-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
-	requirements.NoError(err)
-	_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "I work independently.")
-	requirements.NoError(err)
-	seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
-	requirements.NoError(err)
-	requirements.Len(seeds, 1)
-	evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
-	requirements.NoError(err)
-	claim.Evidence = []personfacts.EvidenceInput{evidence}
-	input := personFactProjectionInput(person, "independent-full", []personfacts.ProposedClaim{claim}, nil)
-	input.ResolvedAt = time.Now().UTC()
-	_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
-	requirements.NoError(err)
+	addIndependentPolicyEvidence(t, s, person, source, message, "independent-full", claim)
 	requirements.NoError(setPolicyTier(t, s, source, "policy-room", conversationpolicy.Cold))
 	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	requirements.NoError(err)
@@ -287,35 +279,39 @@ func TestConversationPolicyPeopleEmploymentLockOrderPostgres(t *testing.T) {
 	if !IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
 		t.Skip("PostgreSQL locks are required")
 	}
-	s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Lock Company","domain":"lock.example"},"title":"Engineer"}`, nil)
+	gate := newPersonFactEmploymentLockOrderGate(personFactEmploymentStagePerson)
+	t.Cleanup(gate.release)
+	s := newPersonFactEmploymentPostgresGateStore(t, gate)
+	person, _, _ := newPersonFactEmploymentLockOrderFixture(t, s, "policy-refresh")
+	_, _, source, _, _ := policyFactFixtureForPerson(t, s, person, "employment", `{"organization":{"name":"Lock Company","domain":"lock.example"},"title":"Engineer"}`, nil)
 	evidence, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 	require.NoError(t, err)
 	require.Len(t, evidence, 1)
 	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source, "policy-room", conversationpolicy.Cold))
-	var before int64
-	require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()`).Scan(&before))
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	start := make(chan struct{})
-	done := make(chan error, 2)
+	t.Cleanup(cancel)
+	generationCtx := context.WithValue(ctx, personFactEmploymentLockActorKey{}, personFactEmploymentActorDeclared)
+	refreshCtx := context.WithValue(ctx, personFactEmploymentLockActorKey{}, personFactEmploymentActorAutomatic)
+	generation := make(chan error, 1)
 	go func() {
-		<-start
-		done <- s.RefreshConversationPolicyPeopleContext(ctx)
-	}()
-	go func() {
-		<-start
 		input := personFactProjectionInput(person, "concurrent-status", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
 		input.ResolvedAt = time.Now().UTC()
-		_, err := s.ApplyPersonFactGenerationContext(ctx, input, nil)
-		done <- err
+		_, err := s.ApplyPersonFactGenerationContext(generationCtx, input, nil)
+		generation <- err
 	}()
-	close(start)
-	for range 2 {
-		require.NoError(t, waitPersonFactEmploymentLockResult(t, done, "concurrent fact refresh"))
-	}
-	var after int64
-	require.NoError(t, s.DB().QueryRowContext(t.Context(), `SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()`).Scan(&after))
-	assert.Equal(t, before, after)
+	waitPersonFactEmploymentLockSignal(t, gate.declaredPaused, "generation did not reach person lock")
+	refresh := make(chan error, 1)
+	go func() { refresh <- s.RefreshConversationPolicyPeopleContext(refreshCtx) }()
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := s.DB().QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))`).Scan(&waiting)
+		return err == nil && waiting
+	}, 5*time.Second, 10*time.Millisecond)
+	gate.release()
+	require.NoError(t, waitPersonFactEmploymentLockResult(t, generation, "generation"))
+	first := waitPersonFactEmploymentLockStage(t, gate.automaticFirst)
+	require.NoError(t, waitPersonFactEmploymentLockResult(t, refresh, "refresh"))
+	assert.Equal(t, personFactEmploymentStagePerson, first)
 }
 
 func TestPersonFactEmploymentSourceRemovalRefresh(t *testing.T) {
@@ -358,25 +354,7 @@ func TestPersonFactEmploymentSourceRemovalPreservesIndependentEvidence(t *testin
 			s, person, first, message, claim := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Shared Company","domain":"shared.example"},"title":"Engineer"}`, nil)
 			second, err := s.GetOrCreateSource("slack", "second-source")
 			require.NoError(t, err)
-			room, err := s.EnsureConversation(t.Context(), second.ID, "second-room", "Second Room")
-			require.NoError(t, err)
-			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), second.ID, "second-room", conversationpolicy.Full))
-			var sender int64
-			require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
-			id, err := s.UpsertMessage(&Message{SourceID: second.ID, SourceMessageID: "second-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
-			require.NoError(t, err)
-			_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "I work at Shared Company.")
-			require.NoError(t, err)
-			seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
-			require.NoError(t, err)
-			require.Len(t, seeds, 1)
-			evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
-			require.NoError(t, err)
-			claim.Evidence = []personfacts.EvidenceInput{evidence}
-			input := personFactProjectionInput(person, "second-source", []personfacts.ProposedClaim{claim}, nil)
-			input.ResolvedAt = time.Now().UTC()
-			_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
-			require.NoError(t, err)
+			addIndependentPolicyEvidence(t, s, person, second.ID, message, "second-room", claim)
 			remove := func(id int64) {
 				t.Helper()
 				if serialized {
@@ -408,25 +386,7 @@ func TestConversationPolicyPeopleAttributeSourceRemovalPreservesIndependentEvide
 			s, person, first, message, claim := policyFactFixture(t)
 			second, err := s.GetOrCreateSource("slack", "second-source")
 			require.NoError(t, err)
-			room, err := s.EnsureConversation(t.Context(), second.ID, "second-room", "Second Room")
-			require.NoError(t, err)
-			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), second.ID, "second-room", conversationpolicy.Full))
-			var sender int64
-			require.NoError(t, s.db.QueryRow(`SELECT sender_id FROM messages WHERE id=?`, message).Scan(&sender))
-			id, err := s.UpsertMessage(&Message{SourceID: second.ID, SourceMessageID: "second-message", ConversationID: room, MessageType: "chat", SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: time.Now().UTC().Truncate(time.Second), Valid: true}})
-			require.NoError(t, err)
-			_, err = s.db.Exec(`INSERT INTO message_bodies(message_id,body_text) VALUES(?,?)`, id, "I work at Shared Company.")
-			require.NoError(t, err)
-			seeds, _, err := s.hydratePersonSweepMessageSet(t.Context(), person, peoplesweep.SourceConversationText, []int64{id}, 0)
-			require.NoError(t, err)
-			require.Len(t, seeds, 1)
-			evidence, err := peoplesweep.PersonFactEvidenceInput(seeds[0])
-			require.NoError(t, err)
-			claim.Evidence = []personfacts.EvidenceInput{evidence}
-			input := personFactProjectionInput(person, "second-source", []personfacts.ProposedClaim{claim}, nil)
-			input.ResolvedAt = time.Now().UTC()
-			_, err = s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
-			require.NoError(t, err)
+			addIndependentPolicyEvidence(t, s, person, second.ID, message, "second-room", claim)
 			remove := func(id int64) {
 				t.Helper()
 				if serialized {
@@ -478,7 +438,17 @@ func TestPersonFactEmploymentSourceRemovalPreservesPinnedAndFailed(t *testing.T)
 				require.NoError(t, err)
 				require.NoError(t, s.RemoveSource(source))
 			} else {
-				require.Error(t, s.RemoveSource(-1))
+				before, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+				require.NoError(t, err)
+				_, err = s.db.Exec(`INSERT INTO sync_operations(id, source_id, status) VALUES ('blocking-operation', ?, 'pending')`, source)
+				require.NoError(t, err)
+				_, _, err = s.RemoveSourceSerialized(t.Context(), source)
+				require.ErrorIs(t, err, ErrSyncAlreadyActive)
+				_, err = s.GetSourceByID(source)
+				require.NoError(t, err)
+				after, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
 			}
 			jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 			require.NoError(t, err)
@@ -491,16 +461,23 @@ func TestPersonFactEmploymentSourceRemovalReusedMessageID(t *testing.T) {
 	if IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
 		t.Skip("SQLite row ID reuse")
 	}
-	s, person, source, message, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Reused Company","domain":"reused.example"},"title":"Engineer"}`, nil)
+	s, person, source, message, claim := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Reused Company","domain":"reused.example"},"title":"Engineer"}`, nil)
 	_, err := s.db.Exec(`DELETE FROM messages WHERE id=?`, message)
 	require.NoError(t, err)
 	other, err := s.GetOrCreateSource("slack", "reused-source")
 	require.NoError(t, err)
 	room, err := s.EnsureConversation(t.Context(), other.ID, "reused-room", "Reused Room")
 	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), other.ID, "reused-room", conversationpolicy.Full))
 	replacement, err := s.UpsertMessage(&Message{SourceID: other.ID, SourceMessageID: "replacement", ConversationID: room, MessageType: "chat"})
 	require.NoError(t, err)
 	require.Equal(t, message, replacement)
+	require.NoError(t, s.withTxContext(t.Context(), func(tx *loggedTx) error {
+		eligible, err := s.personFactConversationEligibleTx(t.Context(), tx, claim.Evidence[0])
+		require.NoError(t, err)
+		assert.False(t, eligible)
+		return nil
+	}))
 	require.NoError(t, s.RemoveSource(source))
 	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
@@ -509,8 +486,10 @@ func TestPersonFactEmploymentSourceRemovalReusedMessageID(t *testing.T) {
 
 func TestPersonFactEmploymentSourceRemovalKeepsDeclaredJob(t *testing.T) {
 	s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Inferred Company","domain":"inferred.example"},"title":"Engineer"}`, nil)
-	org := createPersonFactOrganization(t, s, "Declared Company", "declared.example")
-	job, err := s.AddEmploymentContext(t.Context(), EmploymentInput{PersonID: person, OrganizationID: org.ID, Title: new("Advisor"), Source: ProvenanceUser})
+	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	job, err := s.AddEmploymentContext(t.Context(), EmploymentInput{PersonID: person, OrganizationID: jobs[0].OrganizationID, Title: jobs[0].Title, IsCurrent: new(false), StartDate: &PartialDate{Year: new(2010)}, EndDate: &PartialDate{Year: new(2012)}, Source: ProvenanceUser})
 	require.NoError(t, err)
 	require.NoError(t, s.RemoveSource(source))
 	_, err = s.GetEmploymentContext(t.Context(), job.ID)

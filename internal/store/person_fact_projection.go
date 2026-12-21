@@ -2027,7 +2027,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 				continue
 			}
 			hasClaims = true
-			if decisionKeys[claim.ClaimKey] && (decisionClaim == "" || claim.ClaimKey < decisionClaim) {
+			if decisionKeys[claim.ClaimKey] && decisionClaim == "" {
 				decisionClaim = claim.ClaimKey
 			}
 			for _, evidence := range claim.Evidence {

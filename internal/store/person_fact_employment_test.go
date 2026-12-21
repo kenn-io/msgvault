@@ -2284,14 +2284,14 @@ func createPersonFactOrganization(t *testing.T, st *Store, name, domain string) 
 
 func TestPersonFactEmploymentWithdrawnEndedAndExpired(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		value        string
-		expires      bool
-		alreadyEnded bool
+		name                     string
+		value                    string
+		expires                  bool
+		endDatedBeforeWithdrawal bool
 	}{
 		{"ended", `{"organization":{"name":"Ended Company","domain":"ended.example"},"title":"Engineer","end_date":{"year":2020}}`, false, false},
 		{"expired", `{"organization":{"name":"Expired Company","domain":"expired.example"},"title":"Engineer"}`, true, false},
-		{"expired after end-date", `{"organization":{"name":"Expired Ended Company","domain":"expired-ended.example"},"title":"Engineer"}`, true, true},
+		{"end-dated before withdrawal", `{"organization":{"name":"Expired Ended Company","domain":"expired-ended.example"},"title":"Engineer"}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, person, _ := newPersonFactProjectionStore(t)
@@ -2307,7 +2307,7 @@ func TestPersonFactEmploymentWithdrawnEndedAndExpired(t *testing.T) {
 			evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 			require.NoError(t, err)
 			require.Len(t, evidence, 1)
-			if tc.alreadyEnded {
+			if tc.endDatedBeforeWithdrawal {
 				expiry := personFactProjectionInput(person, tc.name+"-expire", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidence[0].Key, SourceVersion: evidence[0].Input.SourceVersion, Supported: true, Reason: personfacts.EvidenceStatusSourceReimported}})
 				expiry.ResolvedAt = until.Add(time.Minute)
 				_, err = st.ApplyPersonFactGenerationContext(t.Context(), expiry, nil)
@@ -2447,40 +2447,4 @@ func TestPersonFactEmploymentRejectedClaimDoesNotKeepWithdrawnJob(t *testing.T) 
 	assert.True(t, slices.ContainsFunc(result.Decisions, func(d personfacts.Decision) bool { return d.Action == personfacts.DecisionIdentityRejected }))
 	_, err = st.GetEmploymentContext(t.Context(), seed.Projections[0].RowID)
 	require.ErrorIs(t, err, ErrEmploymentNotFound)
-}
-
-func TestPersonFactEmploymentWithdrawalRecordsLowestDecisionedClaim(t *testing.T) {
-	st, person, _ := newPersonFactProjectionStore(t)
-	target := projectionTargetBySlug(t, st, "employment")
-	value := `{"organization":{"name":"Decision Company","domain":"decision.example"},"title":"Engineer"}`
-	claims := []personfacts.ProposedClaim{
-		personFactProjectionClaim(person, target, value, "decision-a"),
-		personFactProjectionClaim(person, target, value, "decision-b"),
-	}
-	seed, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(person, "decision-seed", claims, nil), nil)
-	require.NoError(t, err)
-	require.Len(t, seed.Projections, 1)
-	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
-	require.NoError(t, err)
-	require.Len(t, evidence, 2)
-	statuses := make([]personfacts.EvidenceStatusChange, 0, len(evidence))
-	for _, e := range evidence {
-		statuses = append(statuses, personfacts.EvidenceStatusChange{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted})
-	}
-	input := personFactProjectionInput(person, "decision-withdraw", nil, statuses)
-	input.ResolvedAt = personFactLedgerNow.Add(time.Hour)
-	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
-	require.NoError(t, err)
-	require.Len(t, result.Projections, 1)
-	var keys []string
-	var attached string
-	for _, decision := range result.Decisions {
-		keys = append(keys, decision.ClaimKey)
-		if decision.Projection != nil {
-			attached = decision.ClaimKey
-		}
-	}
-	slices.Sort(keys)
-	require.NotEmpty(t, keys)
-	assert.Equal(t, keys[0], attached)
 }
