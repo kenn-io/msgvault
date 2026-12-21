@@ -2263,7 +2263,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 			COALESCE(msg.size_estimate, 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			COALESCE(msg.attachment_count, 0) as attachment_count,
+			%s as attachment_count,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
 			COALESCE(c.title, '') as conv_title
@@ -2273,7 +2273,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY %s
-	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), orderBy)
+	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), e.searchAttachmentCountExpr(), orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 

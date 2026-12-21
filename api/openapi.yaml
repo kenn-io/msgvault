@@ -19855,7 +19855,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.114.0
+  version: 5.115.0
 openapi: 3.1.0
 paths:
   /api/ping:

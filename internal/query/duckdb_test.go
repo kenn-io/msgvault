@@ -4775,6 +4775,11 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		results, err := engine.ListMessages(ctx, MessageFilter{})
 		require.NoError(t, err, "ListMessages with stale Parquet schema")
 		require.Len(t, results, 2)
+		for _, result := range results {
+			if result.ID == 2 {
+				assert.Equal(t, 1, result.AttachmentCount)
+			}
+		}
 	})
 
 	t.Run("SearchFast", func(t *testing.T) {
@@ -4784,6 +4789,14 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		require.Len(t, results, 1)
 		assert.Equal(t, "Stale Goodbye", results[0].Subject)
 		assert.Equal(t, 1, results[0].AttachmentCount)
+	})
+
+	t.Run("SearchFastWithStats", func(t *testing.T) {
+		q := search.Parse("Stale Goodbye")
+		result, err := engine.SearchFastWithStats(ctx, q, "Stale Goodbye", MessageFilter{}, ViewNoStats, 100, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Messages, 1)
+		assert.Equal(t, 1, result.Messages[0].AttachmentCount)
 	})
 
 	t.Run("SearchFastMessageTypeEmail", func(t *testing.T) {
