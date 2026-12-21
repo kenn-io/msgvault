@@ -496,7 +496,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case strings.EqualFold(a.Params.Get("ROLE"), "OPT-PARTICIPANT"):
 			role = "optional"
 		}
-		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.EqualFold(strings.TrimSpace(a.Value), strings.TrimSpace(organizer.Value))) {
+		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
 			role = "organizer"
 		}

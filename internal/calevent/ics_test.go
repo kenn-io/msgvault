@@ -185,6 +185,15 @@ func TestICSDecode(t *testing.T) {
 }
 
 func TestICSAttendeeEmailParameter(t *testing.T) {
+	t.Run("case sensitive URI path", func(t *testing.T) {
+		raw := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM", "ORGANIZER;EMAIL=host@example.org:https://example.org/users/A", 1)
+		raw = strings.Replace(raw, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", "ATTENDEE;EMAIL=guest@example.org:https://example.org/users/a", 1)
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		require.NotEmpty(t, components[0].Event.Attendees)
+		assert.Equal(t, "required", components[0].Event.Attendees[0].Role)
+	})
 	const attendee = "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED"
 	const opaqueAddress = ":urn:uuid:04000000-0000-4000-8000-000000000001"
 	template := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM",
@@ -222,7 +231,7 @@ func TestICSAttendeeEmailParameter(t *testing.T) {
 func TestICSDirectoryOrganizerAttendee(t *testing.T) {
 	for _, tc := range []struct{ name, organizer, attendee, wantOrganizer string }{
 		{"directory email", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE;EMAIL=host@example.org:urn:uuid:5678", ""},
-		{"directory value", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE:URN:UUID:1234", ""},
+		{"directory value", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE:urn:uuid:1234", ""},
 		{"mailto", "ORGANIZER:mailto:host@example.org", "ATTENDEE:mailto:host@example.org", "host@example.org"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

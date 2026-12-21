@@ -474,6 +474,15 @@ func TestICalendarAttendeeEmailSearch(t *testing.T) {
 	_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("to:host@example.org"), 0, 10)
 	require.NoError(t, err)
 	assert.Zero(t, total)
+	st = newRFC822IDBackfillBackendStore(t)
+	source = icsSource(t, st)
+	raw = calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;EMAIL=host@example.org:https://example.org/users/A\r\nATTENDEE;EMAIL=guest@example.org:https://example.org/users/a")
+	raw = []byte(strings.Replace(string(raw), "family@example.com", "case-sensitive@example.com", 1))
+	_, err = importICalendarForTest(t, st, source, raw)
+	require.NoError(t, err)
+	_, total, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("to:guest@example.org"), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
 }
 
 func TestICalendarRejectsInvalidZoneAtomically(t *testing.T) {
