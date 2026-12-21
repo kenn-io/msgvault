@@ -47,10 +47,11 @@ type ExportStats struct {
 	Size  int64
 	// Skipped counts links and invalid content hashes, which no ZIP export
 	// can hold; each also has an entry in Errors.
-	Skipped    int
-	Errors     []string
-	ZipPath    string
-	WriteError bool // true if a write error occurred and the zip was removed
+	Skipped     int
+	Errors      []string
+	ZipPath     string
+	WriteError  bool // true if a write error occurred
+	RemoveError bool // true if the incomplete ZIP could not be removed
 }
 
 // AttachmentOpener opens attachment content by content hash.
@@ -93,8 +94,8 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 		n, err := addAttachmentToZip(zipWriter, open, att, usedNames)
 		if err != nil {
 			stats.Errors = append(stats.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
-			if isWriteError(err) {
-				writeError = true
+			if writeError = isWriteError(err); writeError {
+				break
 			}
 			continue
 		}
@@ -113,7 +114,10 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 	}
 
 	if stats.Count == 0 || writeError {
-		_ = os.Remove(zipFilename)
+		if err := os.Remove(zipFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+			stats.RemoveError = true
+			stats.Errors = append(stats.Errors, fmt.Sprintf("remove incomplete zip %s: %v", zipFilename, err))
+		}
 		stats.WriteError = writeError
 		return stats
 	}
@@ -127,9 +131,11 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 
 // FormatExportResult formats ExportStats into a human-readable string for display.
 func FormatExportResult(stats ExportStats) string {
-	// Write error is fatal - zip was removed regardless of count
 	if stats.WriteError {
-		msg := "Export failed due to write errors. Zip file removed."
+		msg := "Export failed due to write errors."
+		if !stats.RemoveError {
+			msg += " Zip file removed."
+		}
 		if len(stats.Errors) > 0 {
 			msg += "\n\nErrors:\n" + strings.Join(stats.Errors, "\n")
 		}
@@ -181,6 +187,10 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 	err = errors.Join(copyErr, srcFile.Close())
 	if err != nil {
 		return 0, &zipWriteError{fmt.Errorf("zip write error: %w", err)}
+	}
+	// Reject only short reads when a positive recorded size is known.
+	if att.Size > 0 && n < att.Size {
+		return 0, &zipWriteError{fmt.Errorf("zip write error: expected %d bytes, read %d", att.Size, n)}
 	}
 
 	return n, nil
@@ -289,7 +299,7 @@ func AttachmentsToDirWithOpener(outputDir string, attachments []query.Attachment
 		}
 
 		filename := resolveUniqueFilename(att.Filename, att.ContentHash, usedNames)
-		exported, err := exportAttachmentToFile(outputDir, open, att.ContentHash, filename)
+		exported, err := exportAttachmentToFile(outputDir, open, att.ContentHash, filename, att.Size)
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
 			continue
@@ -319,7 +329,7 @@ func looseOpener(attachmentsDir string) AttachmentOpener {
 // exportAttachmentToFile streams a single attachment from the opener to
 // outputDir/filename. Uses O_EXCL to avoid overwriting; appends _1, _2, etc.
 // on conflict.
-func exportAttachmentToFile(outputDir string, open AttachmentOpener, contentHash, filename string) (ExportedFile, error) {
+func exportAttachmentToFile(outputDir string, open AttachmentOpener, contentHash, filename string, size int64) (ExportedFile, error) {
 	if filename == "." || filename == ".." || !filepath.IsLocal(filename) {
 		return ExportedFile{}, fmt.Errorf("invalid output filename %q", filename)
 	}
@@ -345,13 +355,20 @@ func exportAttachmentToFile(outputDir string, open AttachmentOpener, contentHash
 	n, copyErr := io.Copy(dst, src)
 	sourceCloseErr := src.Close()
 	closeErr := dst.Close()
+	var exportErr error
+	// Reject only short reads when a positive recorded size is known.
 	if err := errors.Join(copyErr, sourceCloseErr); err != nil {
-		_ = os.Remove(finalPath)
-		return ExportedFile{}, fmt.Errorf("write: %w", err)
+		exportErr = fmt.Errorf("write: %w", err)
+	} else if closeErr != nil {
+		exportErr = fmt.Errorf("close: %w", closeErr)
+	} else if size > 0 && n < size {
+		exportErr = fmt.Errorf("expected %d bytes, read %d", size, n)
 	}
-	if closeErr != nil {
-		_ = os.Remove(finalPath)
-		return ExportedFile{}, fmt.Errorf("close: %w", closeErr)
+	if exportErr != nil {
+		if err := os.Remove(finalPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			exportErr = errors.Join(exportErr, fmt.Errorf("remove incomplete file %s: %w", finalPath, err))
+		}
+		return ExportedFile{}, exportErr
 	}
 
 	return ExportedFile{Path: finalPath, Size: n}, nil
