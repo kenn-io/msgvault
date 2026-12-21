@@ -1057,9 +1057,19 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
+	// A full walk observes the deletion; the old target is outside reconciliation.
+	ch := f.chat("!e2e:beeper.local")
+	ch.Msgs[5].IsDeleted = true
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
+	require.NoError(err)
+	var deleted sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), "m5").Scan(&deleted))
+	require.True(deleted.Valid)
+	ch.Msgs[5].IsDeleted = false
+
 	// Bob reacts to an old message: the network delivers a REACTION event and
 	// the target's embedded reactions[] now include it.
-	ch := f.chat("!e2e:beeper.local")
 	ch.Msgs[5].Reactions = []map[string]any{
 		{"id": "@signal_bob:beeper.local", "reactionKey": "❤️", "participantID": "@signal_bob:beeper.local", "emoji": true},
 	}
@@ -1072,6 +1082,9 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(1, sum.ReactionsRefreshed)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), "m5").Scan(&deleted))
+	assert.False(deleted.Valid)
 
 	var reactionValue string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -1212,6 +1225,73 @@ func recentChat() *fakeChat {
 	}
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
 	return ch
+}
+
+func TestImportReconcileRestoresReturningMessages(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	ch := recentChat()
+	ch.Msgs[2].LinkedMessageID = "s1"
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	t.Cleanup(done)
+
+	opts := ImportOptions{AccountID: "signal"}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	stored := func() map[string]store.StoredMessage {
+		t.Helper()
+		rows, err := st.StoredMessagesContext(t.Context(), first.SourceID, rawArchiveFormat, []string{"s1", "s2", "s3"})
+		require.NoError(err)
+		require.Len(rows, 3)
+		return rows
+	}
+	original := stored()
+	for i := 1; i <= 3; i++ {
+		ch.Msgs[i].IsDeleted = true
+	}
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	for _, row := range stored() {
+		require.True(row.DeletedFromSourceAt.Valid)
+	}
+
+	// A body failure after the upsert must keep the original body tombstoned.
+	ch.Msgs[2].IsDeleted = false
+	ch.Msgs[2].Text = "edited reply"
+	releaseBody := failWritesWhen(t, st, "message_bodies", "UPDATE", "NEW.message_id = "+strconv.FormatInt(original["s2"].ID, 10))
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(err, "forced write failure")
+	releaseBody()
+	require.True(stored()["s2"].DeletedFromSourceAt.Valid)
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT body_text FROM message_bodies WHERE message_id = ?`), original["s2"].ID).Scan(&body))
+	assert.Equal("steady 2", body)
+
+	// A failed clear must abort the rewrite and leave the reply retryable.
+	release := failWritesWhen(t, st, "messages", "UPDATE",
+		"OLD.deleted_from_source_at IS NOT NULL AND NEW.deleted_from_source_at IS NULL")
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(err, "forced write failure")
+	release()
+	require.True(stored()["s2"].DeletedFromSourceAt.Valid)
+
+	// The parent also returns, with exactly its original JSON.
+	ch.Msgs[1].IsDeleted = false
+	restored, err := imp.Import(t.Context(), opts)
+	require.NoError(err)
+	rows := stored()
+	assert.False(rows["s1"].DeletedFromSourceAt.Valid)
+	assert.False(rows["s2"].DeletedFromSourceAt.Valid)
+	assert.True(rows["s3"].DeletedFromSourceAt.Valid)
+	assert.Equal(original["s1"].ID, rows["s1"].ID)
+	assert.Equal(original["s2"].ID, rows["s2"].ID)
+	assert.EqualValues(2, restored.MessagesUpdated)
+	assert.EqualValues(2, restored.MessagesUnchanged)
 }
 
 func TestImportReconcileSkipsUnchangedMessages(t *testing.T) {
