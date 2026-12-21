@@ -167,8 +167,12 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 	return err
 }
 
-func (i *Importer) importSMS(ctx context.Context, sourceID int64, sms SMS) (int64, bool, error) {
-	msgID := stableID("sms", sms.Address, sms.Timestamp.String(), fmt.Sprint(sms.Type), sms.Body)
+func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (int64, bool, error) {
+	sms, err := i.resolveSMSState(ctx, sourceID, input)
+	if err != nil {
+		return 0, false, err
+	}
+	msgID := sms.key
 	remoteID, err := i.participantID(ctx, sms.Address, sms.ContactName.String)
 	if err != nil {
 		return 0, false, err
@@ -392,11 +396,19 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 	if err != nil {
 		return false, false, fmt.Errorf("marshal raw record: %w", err)
 	}
-	rows, err := i.store.StoredMessagesContext(ctx, expected.SourceID, RawFormat, []string{expected.SourceMessageID})
-	if err != nil {
-		return false, false, err
+	var stored store.StoredMessage
+	if sms, ok := raw.(resolvedSMS); ok && sms.loaded {
+		stored = sms.stored
+		// The message row commits before raw. A sent write interrupted in
+		// that gap can leave a sent flag alongside an earlier SMS snapshot.
+		expected.IsSent.Bool = expected.IsSent.Bool || (stored.IsSent.Valid && stored.IsSent.Bool)
+	} else {
+		rows, err := i.store.StoredMessagesContext(ctx, expected.SourceID, RawFormat, []string{expected.SourceMessageID})
+		if err != nil {
+			return false, false, err
+		}
+		stored = rows[expected.SourceMessageID]
 	}
-	stored := rows[expected.SourceMessageID]
 	expected.ConversationID = stored.ConversationID
 	if !bytes.Equal(stored.Raw, rawJSON) && stored.Raw != nil {
 		oldRaw, newRaw := jsontext.Value(bytes.Clone(stored.Raw)), jsontext.Value(rawJSON)
