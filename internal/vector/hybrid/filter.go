@@ -62,6 +62,13 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 		}
 		f.LabelGroups = groups
 	}
+	for _, label := range q.ExactLabels {
+		group, err := resolveExactLabelIDs(ctx, db, rebind, label)
+		if err != nil {
+			return f, err
+		}
+		f.LabelGroups = append(f.LabelGroups, noMatchGroup(group))
+	}
 
 	if q.HasAttachment != nil {
 		v := *q.HasAttachment

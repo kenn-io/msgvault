@@ -54,6 +54,12 @@ type Query struct {
 	// each group are OR'd; groups are AND'd. The parser never populates it.
 	ListIDExactGroups [][]string
 
+	// ExactLabels carries structured label selections that each require a
+	// case-insensitive exact label name. Only MergeFilterIntoQuery sets it;
+	// the parser never populates it and typed label: operators stay
+	// substring filters in Labels.
+	ExactLabels []string
+
 	// DeletionScope selects which messages the Store and query-engine
 	// lexical search paths cover relative to source deletion
 	// (messages.deleted_from_source_at). It is caller-set context — the
@@ -244,6 +250,7 @@ func (q *Query) IsEmpty() bool {
 		len(q.AccountAddrs) == 0 &&
 		len(q.ReceivedAddrs) == 0 &&
 		len(q.ListIDExactGroups) == 0 &&
+		len(q.ExactLabels) == 0 &&
 		q.HasAttachment == nil &&
 		q.BeforeDate == nil &&
 		q.AfterDate == nil &&
@@ -1000,6 +1007,7 @@ func (q *Query) HasOperators() bool {
 		len(q.BccAddrs) > 0 ||
 		len(q.SubjectTerms) > 0 ||
 		len(q.Labels) > 0 ||
+		len(q.ExactLabels) > 0 ||
 		len(q.Filenames) > 0 ||
 		len(q.ListIDs) > 0 ||
 		len(q.AccountAddrs) > 0 ||

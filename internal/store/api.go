@@ -965,6 +965,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		)`)
 		args = append(args, arg)
 	}
+	for _, lbl := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM message_labels ml2
+			JOIN labels l2 ON l2.id = ml2.label_id
+			WHERE ml2.message_id = m.id
+			AND LOWER(l2.name) = LOWER(?)
+		)`)
+		args = append(args, lbl)
+	}
 
 	// Excluded criteria (-word, -op:value). Placed after positive operators so
 	// preferOperatorLookups still sees positive operators at index 0.

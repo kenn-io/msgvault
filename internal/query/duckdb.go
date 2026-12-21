@@ -2588,6 +2588,14 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 		}
 		conditions = append(conditions, fmt.Sprintf("l.name IN (%s)", strings.Join(placeholders, ",")))
 	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM sqlite_db.message_labels ml_exact
+			JOIN sqlite_db.labels l_exact ON l_exact.id = ml_exact.label_id
+			WHERE ml_exact.message_id = m.id AND LOWER(l_exact.name) = LOWER(?)
+		)`)
+		args = append(args, label)
+	}
 
 	// Subject filter (case-insensitive with ILIKE)
 	if len(q.SubjectTerms) > 0 {
@@ -3745,6 +3753,14 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
+	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM ml
+			JOIN lbl ON lbl.id = ml.label_id
+			WHERE ml.message_id = msg.id AND lbl.name ILIKE ? ESCAPE '\'
+		)`)
+		args = append(args, escapeILIKE(label))
 	}
 
 	// Has attachment filter
