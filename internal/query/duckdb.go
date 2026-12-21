@@ -1576,9 +1576,16 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 			keyColumns: aggregateNameKeyColumns(mrAlias, pAlias),
 		}, nil
 	case ViewRecipients:
+		// One participant can hold several To/Cc/Bcc rows on a message;
+		// collapse them so the message counts once.
 		return aggViewDef{
-			keyExpr:    pAlias + ".email_address",
-			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
+			keyExpr: pAlias + ".email_address",
+			joinClause: fmt.Sprintf(`JOIN (
+					SELECT message_id, participant_id FROM mr
+					WHERE recipient_type IN ('to', 'cc', 'bcc')
+					GROUP BY message_id, participant_id
+				) %s ON %s.message_id = msg.id
+				JOIN p %s ON %s.id = %s.participant_id`, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
 			nullGuard:  pAlias + ".email_address IS NOT NULL",
 			keyColumns: []string{pAlias + ".email_address", pAlias + ".display_name"},
 		}, nil
@@ -3159,7 +3166,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 			COALESCE(msg.size_estimate, 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			COALESCE(att.attachment_count, 0) as attachment_count,
+			msg.attachment_count as attachment_count,
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
@@ -3167,7 +3174,6 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		FROM msg
 		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
-		LEFT JOIN att ON att.message_id = msg.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		WHERE %s
@@ -3361,7 +3367,7 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 			sm.size_estimate,
 			sm.has_attachments,
 			sm.hidden_text_present,
-			COALESCE(att.attachment_count, 0) as attachment_count,
+			sm.attachment_count,
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			sm.deleted_from_source_at,
 			COALESCE(sm.message_type, '') as message_type,
@@ -3370,7 +3376,6 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		JOIN page p ON p.id = sm.id
 		LEFT JOIN msg_sender ms ON ms.message_id = sm.id
 		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
-		LEFT JOIN att ON att.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
 		ORDER BY sm.sent_at DESC, sm.id DESC
@@ -3582,6 +3587,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 			COALESCE(CAST(msg.size_estimate AS BIGINT), 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
+			msg.attachment_count as attachment_count,
 			msg.deleted_from_source_at,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.message_type, '') as message_type

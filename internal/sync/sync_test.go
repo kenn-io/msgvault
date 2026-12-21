@@ -6483,3 +6483,60 @@ func TestIncrementalSyncRepeatedLabelAddAfterIngestThenPurge(t *testing.T) {
 	assert.Zero(summary.MessagesAdded)
 	assert.Empty(env.Mock.GetMessageCalls)
 }
+
+func TestStopOnExpiredHistoryRecovery(t *testing.T) {
+	for _, pinned := range []bool{false, true} {
+		name := "expired"
+		if pinned {
+			name = "pinned"
+		}
+		t.Run(name, func(t *testing.T) {
+			var env *TestEnv
+			var source *store.Source
+			if pinned {
+				env, source, _ = setupInterruptedHistoryRecoveryWithPrefixChange(t)
+			} else {
+				env = newTestEnv(t)
+				seedMessages(env, 2, 1000, "present", "missing")
+				runFullSync(t, env)
+				var err error
+				source, err = env.Store.GetSourceByIdentifier(t.Context(), testEmail)
+				require.NoError(t, err)
+				delete(env.Mock.Messages, "missing")
+				env.Mock.MessagePages = [][]string{{"present"}}
+				env.Mock.Profile.HistoryID = 2000
+				env.Mock.HistoryID = 2000
+				env.Mock.HistoryError = &gmail.NotFoundError{Path: "/history"}
+			}
+			env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = true })
+			env.Mock.ListMessagesCalls = 0
+			env.Mock.SnapshotListCalls = 0
+			for range 2 {
+				called := false
+				_, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, func(bool) { called = true })
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), fmt.Sprintf("msgvault sync --recover-expired-history --source-id %d", source.ID))
+				assert.Contains(t, err.Error(), source.Identifier)
+				assert.NotContains(t, err.Error(), "retry sync")
+				if pinned {
+					assert.Contains(t, err.Error(), "history recovery for "+source.Identifier+" is stopped")
+				}
+				assert.False(t, called)
+				assert.Zero(t, env.Mock.ListMessagesCalls)
+				assert.Zero(t, env.Mock.SnapshotListCalls)
+				fresh, err := env.Store.GetSourceByIDContext(t.Context(), source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, source.SyncCursor.String, fresh.SyncCursor.String)
+			}
+			if !pinned {
+				env.SetOptions(t, func(o *Options) { o.GmailStopOnExpiredHistory = false })
+				_, err := env.Syncer.IncrementalWithHistoryRecovery(t.Context(), source, nil)
+				require.NoError(t, err)
+				assertDeletedFromSource(t, env.Store, "missing", true)
+				fresh, err := env.Store.GetSourceByIDContext(t.Context(), source.ID)
+				require.NoError(t, err)
+				assert.Equal(t, "2000", fresh.SyncCursor.String)
+			}
+		})
+	}
+}

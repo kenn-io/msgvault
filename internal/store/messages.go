@@ -3172,7 +3172,7 @@ func (s *Store) persistMessageWith(
 
 	// A new message already has its room's incremental hint from the upsert.
 	for _, rs := range data.Recipients {
-		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, rs, inserted)
+		change, err := s.replaceMessageRecipientsTx(ctx, tx, messageID, rs, inserted)
 		if err != nil {
 			return 0, fmt.Errorf("store %s recipients: %w", rs.Type, err)
 		}
@@ -3461,7 +3461,7 @@ func (s *Store) ReplaceMessageRecipientSetContext(ctx context.Context, messageID
 		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 			return err
 		}
-		change, err := replaceMessageRecipientsTx(ctx, tx, messageID, recipients, false)
+		change, err := s.replaceMessageRecipientsTx(ctx, tx, messageID, recipients, false)
 		if err != nil {
 			return err
 		}
@@ -3528,8 +3528,9 @@ func markRecipientActivityChangeWith(q querier, conversationID, messageID int64,
 }
 
 // replaceMessageRecipientsTx reports how the sender or mention set changed.
-// A newly inserted message has no rows to compare or delete.
-func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int64, rs RecipientSet, inserted bool) (recipientActivityChange, error) {
+// A newly inserted message has no rows to compare or delete. Other rooms'
+// contexts name participants from these rows, so a changed set invalidates them.
+func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int64, rs RecipientSet, inserted bool) (recipientActivityChange, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
 	recipients := normalizedMessageRecipients(rs)
 	var existing []messageRecipientRow
@@ -3553,6 +3554,9 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 	if rs.Type == recipientTypeFrom || rs.Type == "mention" {
 		change = recipientActivityChangeOf(existing, recipients)
 	}
+	if err := s.invalidateMessageRecipientEvidenceTx(ctx, tx, messageID, existing, recipients); err != nil {
+		return recipientActivityUnchanged, err
+	}
 
 	if len(recipients) == 0 {
 		return change, nil
@@ -3562,8 +3566,101 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 			return recipientActivityUnchanged, err
 		}
 	}
+	return change, insertMessageRecipientRowsTx(q, messageID, rs.Type, recipients)
+}
 
-	err := insertInChunks(q, chunkInsert{
+// invalidateMessageRecipientEvidenceTx skips the check for a message that is
+// not live and Full, since no context can show its recipient rows.
+func (s *Store) invalidateMessageRecipientEvidenceTx(ctx context.Context, tx *loggedTx, messageID int64, before, after []messageRecipientRow) error {
+	visible, err := s.liveFullMessageIDs(ctx, tx, []int64{messageID})
+	if err != nil || len(visible) == 0 {
+		return err
+	}
+	return s.invalidateRecipientEvidenceTx(ctx, tx, before, after)
+}
+
+// liveFullMessageIDs returns the given messages that are live and Full.
+func (s *Store) liveFullMessageIDs(ctx context.Context, tx *loggedTx, ids []int64) (map[int64]struct{}, error) {
+	where := `FROM messages m WHERE ` + FullMessageWhere("m") + ` AND ` + LiveMessagesWhere("m", true) + ` AND m.id `
+	query, args := where+`= ANY(?::bigint[])`, []any{ids}
+	if !s.IsPostgreSQL() {
+		query, args = where+`IN (`+sqlPlaceholders(len(ids))+`)`, make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT m.id `+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	visible := make(map[int64]struct{}, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = struct{}{}
+	}
+	return visible, rows.Err()
+}
+
+// invalidateRecipientEvidenceTx rebuilds the contexts a recipient change can
+// alter. A room's context shows a participant's name or address only while a
+// live Full message's recipient row carries it, so a row matters only when it
+// adds or removes the last such support. Call it with the old rows deleted
+// and the new rows not yet inserted.
+func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx, before, after []messageRecipientRow) error {
+	var changed []int64
+	for _, row := range symmetricRecipientRows(before, after) {
+		for _, support := range []struct{ column, value string }{
+			{"r.display_name", row.displayName},
+			{"LOWER(r.email_address)", strings.ToLower(row.email)},
+		} {
+			if support.value == "" {
+				continue
+			}
+			var unsupported bool
+			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
+				WHERE r.participant_id = ? AND `+support.column+` = ?
+				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
+				row.participantID, support.value).Scan(&unsupported); err != nil {
+				return err
+			}
+			if unsupported {
+				changed = append(changed, row.participantID)
+			}
+		}
+	}
+	return s.invalidateContextualParticipantMessagesTx(ctx, tx, changed)
+}
+
+// symmetricRecipientRows lists the rows in one set but not the other,
+// ignoring relay flags, which no context reads.
+func symmetricRecipientRows(before, after []messageRecipientRow) []messageRecipientRow {
+	type key struct {
+		participantID int64
+		name, email   string
+	}
+	counts := make(map[key]int)
+	for _, row := range before {
+		counts[key{row.participantID, row.displayName, row.email}]++
+	}
+	for _, row := range after {
+		counts[key{row.participantID, row.displayName, row.email}]--
+	}
+	var out []messageRecipientRow
+	for _, row := range slices.Concat(before, after) {
+		if counts[key{row.participantID, row.displayName, row.email}] != 0 {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func insertMessageRecipientRowsTx(q boundQuerier, messageID int64, recipientType string, recipients []messageRecipientRow) error {
+	return insertInChunks(q, chunkInsert{
 		totalRows:    len(recipients),
 		valuesPerRow: 6,
 		prefix:       "INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name, email_address, is_relayed) VALUES ",
@@ -3573,11 +3670,10 @@ func replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, messageID int
 		for i := start; i < end; i++ {
 			values[i-start] = "(?, ?, ?, ?, ?, ?)"
 			row := recipients[i]
-			args = append(args, messageID, row.participantID, rs.Type, row.displayName, nullIfEmpty(row.email), row.isRelayed)
+			args = append(args, messageID, row.participantID, recipientType, row.displayName, nullIfEmpty(row.email), row.isRelayed)
 		}
 		return values, args
 	})
-	return change, err
 }
 
 func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int64, recipientType string) ([]messageRecipientRow, error) {

@@ -65,6 +65,8 @@ func TestQueryEngine_PostgresPortability(t *testing.T) {
 		})
 		setupRequire.NoError(err, "UpsertMessage")
 		if i == 0 {
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET has_attachments = ?, attachment_count = ? WHERE id = ?`), true, 2, mid)
+			setupRequire.NoError(err)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), aliceID, mid)
 			setupRequire.NoError(err)
 		} else {
@@ -80,6 +82,18 @@ func TestQueryEngine_PostgresPortability(t *testing.T) {
 
 	eng := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	ctx := t.Context()
+
+	t.Run("attachment_count", func(t *testing.T) {
+		result, err := eng.SearchFastWithStats(ctx, search.Parse("from:alice"), "from:alice", query.MessageFilter{}, query.ViewNoStats, 100, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Messages, 4)
+		counts := make(map[string]int)
+		for _, message := range result.Messages {
+			counts[message.SourceMessageID] = message.AttachmentCount
+		}
+		assert.Equal(t, 2, counts[gmailSourceID(0)])
+		assert.Equal(t, 0, counts[gmailSourceID(1)])
+	})
 
 	t.Run("sender_search", func(t *testing.T) {
 		rows, err := eng.Search(ctx, search.Parse("from:alice"), 100, 0)

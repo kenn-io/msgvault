@@ -2132,6 +2132,11 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *chatSco
 // or that the current media policy no longer excludes, is treated as changed,
 // so the re-walk keeps retrying the fetch.
 func (imp *Importer) matchesArchive(ctx context.Context, cc *chatScope, m *Message, prior store.StoredMessage) (bool, error) {
+	// A deletion leaves the last live JSON intact, so a returning message
+	// can match it while still needing its tombstone cleared.
+	if prior.DeletedFromSourceAt.Valid {
+		return false, nil
+	}
 	if _, unfinished := cc.cs.Unfinished[m.ID]; unfinished || !persistsMessageRow(m) || !sameJSON(prior.Raw, m.Raw) {
 		return false, nil
 	}
@@ -2390,6 +2395,11 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 	}
 	if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, rawArchiveFormat); err != nil {
 		return fmt.Errorf("archive beeper message raw: %w", err)
+	}
+	if existed {
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, m.ID); err != nil {
+			return fmt.Errorf("clear Beeper message tombstone: %w", err)
+		}
 	}
 	if !unfinished {
 		delete(cc.cs.Unfinished, m.ID)

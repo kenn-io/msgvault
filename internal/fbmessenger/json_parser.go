@@ -199,6 +199,13 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 		}
 		msg.Body = renderJSONBody(m)
 		msg.IdentityBody = msg.Body
+		if m.Type == "" && m.Share != nil {
+			// Key untyped shares by their pre-share-rendering body so
+			// reimports update earlier archived rows in place.
+			legacy := m
+			legacy.Share = nil
+			msg.IdentityBody = renderJSONBody(legacy)
+		}
 		msg.Attachments = resolveAttachments(absRoot, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{
@@ -228,6 +235,11 @@ func renderJSONBody(m rawJSONMessage) string {
 			return "[system]"
 		}
 		return "[system] " + content
+	case "":
+		// Some exports omit type on shares; render a populated share anyway.
+		if m.Share != nil && (m.Share.Link != "" || m.Share.ShareText != "") {
+			return renderShareBody(m, content)
+		}
 	}
 	if content != "" {
 		return content

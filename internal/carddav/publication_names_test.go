@@ -580,3 +580,21 @@ func TestPublicationAcceptedRemoteNameKeepsParameters(t *testing.T) {
 		})
 	}
 }
+
+func TestPreviewPublicationReflectsChangedContactOwnership(t *testing.T) {
+	service, st, owner, _ := seededMutationService(t, &mutationFixture{})
+	participant, err := st.EnsureParticipant("shared@example.test", "Example", "example.test")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipant(participant)
+	require.NoError(t, err)
+	before, err := service.PreviewPublication(t.Context(), person.ID)
+	require.NoError(t, err)
+	assert.Contains(t, before.VCard, "shared@example.test")
+	_, err = st.AddPersonContactPointContext(t.Context(), owner, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: "shared@example.test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}})
+	require.NoError(t, err)
+	after, err := service.PreviewPublication(t.Context(), person.ID)
+	require.NoError(t, err)
+	assert.NotContains(t, after.VCard, "shared@example.test")
+	assert.NotEqual(t, before.ApprovalToken, after.ApprovalToken)
+	require.ErrorIs(t, service.PublishReviewedPerson(t.Context(), person.ID, before.ApprovalToken), store.ErrCardDAVReviewStale)
+}

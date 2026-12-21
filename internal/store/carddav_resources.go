@@ -607,6 +607,11 @@ const cardDAVImportedRowFilter = cardDAVImportedSourceFilter + ` AND active_unti
 
 func (s *Store) cardDAVRebaseDisplacesOwnerTx(ctx context.Context, tx *loggedTx, bookID, personID int64, href string, incoming vcard.ResourceEnvelope, dropped []vcard.NativeMapping) (bool, error) {
 	for _, mapping := range dropped {
+		// Removing a published observation does not overwrite the underlying
+		// participant or a curated profile field.
+		if mapping.Table == "participants" {
+			continue
+		}
 		// A generated scalar FN can be accepted from the address book. Typed
 		// profile names and every other local owner remain protected below.
 		if cardDAVScalarFullNameMapping(mapping, fmt.Sprintf("carddav:%d", bookID), personID) {
@@ -1665,7 +1670,11 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	// Rows still active after superseding this import retain their matched occurrences.
 	skipped := make(map[string]bool)
 	for _, mapping := range incoming.NativeMappings {
-		if mapping.Table == "persons" && mapping.Field == "display_name" || mapping.Table == personNamesTableName && mapping.Field == "derived_fn" {
+		// An unchanged participant address remains observed evidence even
+		// when another property changed on the remote card.
+		if mapping.Table == "participants" ||
+			mapping.Table == "persons" && mapping.Field == "display_name" ||
+			mapping.Table == personNamesTableName && mapping.Field == "derived_fn" {
 			skipped[mapping.Identity.Key()] = true
 			continue
 		}

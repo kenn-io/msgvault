@@ -169,7 +169,10 @@ type Attachment struct {
 	ID          string `json:"id"`
 	ContentType string `json:"contentType"` // "reference" => shared file link
 	ContentURL  string `json:"contentUrl"`
-	Name        string `json:"name"`
+	// Content is the inline payload, such as an Adaptive Card's JSON. Graph
+	// sends it as a JSON-encoded string.
+	Content jsontext.Value `json:"content,omitzero"`
+	Name    string         `json:"name"`
 }
 
 type Mention struct {

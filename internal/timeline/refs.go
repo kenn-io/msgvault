@@ -61,7 +61,8 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 		if err != nil {
 			return anchorRef{}, fmt.Errorf("%w: invalid date anchor", ErrInvalidRequest)
 		}
-		return anchorRef{kind: "date", raw: trimmed, date: trimmed, at: t.Add(12 * time.Hour).UTC()}, nil
+		noon := time.Date(t.Year(), t.Month(), t.Day(), 12, 0, 0, 0, loc)
+		return anchorRef{kind: "date", raw: trimmed, date: trimmed, at: noon.UTC()}, nil
 	}
 	if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
 		return anchorRef{kind: "datetime", raw: trimmed, at: parsed.UTC()}, nil

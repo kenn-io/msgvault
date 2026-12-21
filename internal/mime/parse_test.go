@@ -663,6 +663,16 @@ func TestStripHTML(t *testing.T) {
 		// Preformatted content - whitespace is NOT preserved (documented behavior)
 		// This is acceptable for email preview where code formatting is secondary
 		{"pre_whitespace_collapsed", "<pre>  code  here  </pre>", "code here"},
+
+		// Quoted attribute values may contain '>'
+		{"double_quoted_attr_gt", `<span title="Sales > Target">Forecast</span>`, "Forecast"},
+		{"single_quoted_attr_gt", `<span title='Sales > Target'>Forecast</span>`, "Forecast"},
+		{"spaced_quoted_attr_gt", `<span title = "a > b" data-x='c > d'>Forecast</span>`, "Forecast"},
+		{"entity_attr_gt", `<span title="Sales &gt; Target">Forecast</span>`, "Forecast"},
+		{"block_quoted_attr_gt", `<p title="a > b">One</p><p>Two</p>`, "One\n\nTwo"},
+		{"unquoted_attr_apostrophe", `<img alt=it's>Bob's day`, "Bob's day"},
+		{"unclosed_attr_quote", `<a href="x>Link</a> text`, "Link text"},
+		{"plain_text_lt_apostrophe", "it's 1 < 2, isn't it", "it's 1 < 2, isn't it"},
 	}
 
 	for _, tc := range tests {

@@ -114,8 +114,8 @@ func detectSchema(ctx context.Context, db *sql.DB, dbPath string) (*schema, erro
 		}
 	}
 
-	if version < MinDatabaseVersion {
-		return nil, fmt.Errorf("%w: database version %d predates Signal Android database version %d", ErrUnsupportedDatabase, version, MinDatabaseVersion)
+	if err := checkVersionColumns(version, s.messageColumns); err != nil {
+		return nil, err
 	}
 
 	if s.recipientACI = firstColumn(recipient, "aci", "uuid"); s.recipientACI == "" {
@@ -176,6 +176,18 @@ func detectSchema(ctx context.Context, db *sql.DB, dbPath string) (*schema, erro
 		return nil, fmt.Errorf("%w: mention details are missing", ErrUnsupportedDatabase)
 	}
 	return s, nil
+}
+
+// V302 moved unsends to deleted_by. Falling back to the obsolete zero-valued
+// remote_deleted column would incorrectly restore deleted messages.
+func checkVersionColumns(version uint64, messageColumns map[string]bool) error {
+	if version < MinDatabaseVersion {
+		return fmt.Errorf("%w: database version %d predates Signal Android database version %d", ErrUnsupportedDatabase, version, MinDatabaseVersion)
+	}
+	if version >= 302 && !messageColumns["deleted_by"] {
+		return fmt.Errorf("%w: message.deleted_by is missing for database version %d", ErrUnsupportedDatabase, version)
+	}
+	return nil
 }
 
 // messageColumn returns the column of message row m if the table has it,

@@ -43,6 +43,7 @@ type Message struct {
 	RawDateHeader   string
 	ReceivedDates   []time.Time
 	From            []Address
+	Sender          []Address
 	To              []Address
 	Cc              []Address
 	Bcc             []Address
@@ -154,6 +155,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 
 	// Parse addresses using enmime's AddressList (handles edge cases better)
 	msg.From = parseAddressList(env, "From")
+	msg.Sender = parseAddressList(env, "Sender")
 	msg.To = parseAddressList(env, "To")
 	msg.Cc = parseAddressList(env, "Cc")
 	msg.Bcc = parseAddressList(env, "Bcc")
@@ -240,6 +242,7 @@ func salvageHeaders(raw []byte) *Message {
 		msg.Date = parseDate(dateHeader)
 	}
 	msg.From = parseSalvagedAddressList(joinHeaders(headers, "from"))
+	msg.Sender = parseSalvagedAddressList(joinHeaders(headers, "sender"))
 	msg.To = parseSalvagedAddressList(joinHeaders(headers, "to"))
 	msg.Cc = parseSalvagedAddressList(joinHeaders(headers, "cc"))
 	msg.Bcc = parseSalvagedAddressList(joinHeaders(headers, "bcc"))
@@ -808,14 +811,19 @@ func parseDate(s string) time.Time {
 	return time.Time{}
 }
 
+// tagRest matches the rest of a tag through its closing '>', skipping '>'
+// inside quoted attribute values. A quote that never closes falls back to
+// ending the tag at the first '>'.
+const tagRest = `(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*>`
+
 // Block tags that should create line breaks when stripped.
-var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|blockquote|pre|table|ul|ol|dl|dt|dd)[^>]*>`)
+var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|blockquote|pre|table|ul|ol|dl|dt|dd)` + tagRest)
 
 // Patterns for content-stripping tags (each needs separate pattern due to Go regex limitations).
 var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+var htmlTagRe = regexp.MustCompile(`<` + tagRest)
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.

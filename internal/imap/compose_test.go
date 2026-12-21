@@ -1,6 +1,10 @@
 package imap
 
 import (
+	"bytes"
+	"mime"
+	"net/mail"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,4 +79,42 @@ func TestBuildReplyAllKeepsCcOnlyResult(t *testing.T) {
 	assertions.Empty(draft.Parsed.To)
 	requirements.Len(draft.Parsed.Cc, 1)
 	assertions.Equal("teammate@example.test", draft.Parsed.Cc[0].Email)
+}
+
+func TestBuildComposeFoldsLongEncodedSubject(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	subject := strings.Repeat("月次報告資料", 20)
+	draft, err := BuildCompose(ComposeOptions{
+		From:    "owner@example.test",
+		To:      []string{"to@example.test"},
+		Subject: subject,
+		Body:    "body",
+	}, time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC), "compose@example.test")
+	requirements.NoError(err)
+
+	headers, _, found := strings.Cut(string(draft.Raw), "\r\n\r\n")
+	requirements.True(found)
+	subjectLines := 0
+	inSubject := false
+	for line := range strings.SplitSeq(headers, "\r\n") {
+		assertions.LessOrEqual(len(line), 998, "header line exceeds RFC 5322 limit: %q", line)
+		switch {
+		case strings.HasPrefix(line, "Subject: "):
+			inSubject = true
+			subjectLines++
+		case inSubject && strings.HasPrefix(line, " "):
+			subjectLines++
+		default:
+			inSubject = false
+		}
+	}
+	assertions.Greater(subjectLines, 1)
+
+	message, err := mail.ReadMessage(bytes.NewReader(draft.Raw))
+	requirements.NoError(err)
+	decoded, err := new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
+	requirements.NoError(err)
+	assertions.Equal(subject, decoded)
+	assertions.Equal(subject, draft.Parsed.Subject)
 }

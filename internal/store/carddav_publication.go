@@ -228,32 +228,22 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		if err != nil && !errors.Is(err, ErrCardDAVResourceNotFound) {
 			return err
 		}
-		if plan.SourceFence != nil {
+		if plan.SourceFence != nil || review != nil {
 			source, err := s.loadCardDAVPublicationReviewSourceTx(ctx, tx, plan.PersonID)
 			if err != nil {
 				return err
 			}
-			currentFence := CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
-			if source.Conflict != nil || CardDAVReviewToken(currentFence) != CardDAVReviewToken(*plan.SourceFence) {
+			token := CardDAVReviewToken(CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href))
+			if plan.SourceFence != nil && (source.Conflict != nil || token != CardDAVReviewToken(*plan.SourceFence)) {
 				return ErrCardDAVStalePlan
+			}
+			if review != nil && (source.Conflict != nil || token != review.ApprovalToken ||
+				CardDAVReviewToken(review.Fence) != review.ApprovalToken ||
+				review.Fence.PersonFingerprint != plan.LocalHash || review.Fence.Kind != CardDAVReviewCurrent) {
+				return ErrCardDAVReviewStale
 			}
 		}
 		if review != nil {
-			source, err := s.loadCardDAVPublicationReviewSourceTx(ctx, tx, plan.PersonID)
-			if err != nil {
-				return err
-			}
-			if source.Conflict != nil {
-				return ErrCardDAVReviewStale
-			}
-			fence := CardDAVCurrentReviewFence(source, plan.OutgoingBody, plan.Href)
-			if CardDAVReviewToken(fence) != review.ApprovalToken || CardDAVReviewToken(review.Fence) != review.ApprovalToken ||
-				review.Fence.PersonFingerprint != plan.LocalHash {
-				return ErrCardDAVReviewStale
-			}
-			if review.Fence.Kind != CardDAVReviewCurrent {
-				return ErrCardDAVReviewStale
-			}
 			if err := s.approveCardDAVInferenceTx(ctx, tx, inference, generation, plan.AddressBookID); err != nil {
 				return err
 			}

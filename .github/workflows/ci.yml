@@ -23,7 +23,7 @@ on:
 jobs:
   changes:
     if: ${{ github.event_name == 'pull_request' }}
-    runs-on: namespace-profile-linux-1cpu
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       pull-requests: read

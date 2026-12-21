@@ -467,6 +467,11 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 	owners := serviceFormattedContactOwners{
 		persons: map[string][]contactOwner{}, participants: map[string][]contactOwner{},
 	}
+	return owners, owners.load(ctx, tx, points)
+}
+
+// Only query the owner sets requested by the caller.
+func (owners serviceFormattedContactOwners) load(ctx context.Context, tx *loggedTx, points []personCreateContactPoint) error {
 	// Each kind lists the normalizations whose stored values already match
 	// the canonical form, so the indexed lookup finds them.
 	canonicalNormalizations := map[ContactAddressKind][]any{
@@ -498,13 +503,16 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 				  AND o.active_until IS NULL AND o.superseded_at IS NULL
 				ORDER BY o.participant_id, o.id`},
 		} {
+			if lookup.owners == nil {
+				continue
+			}
 			if err := loadServiceFormattedRowsTx(ctx, tx, lookup.owners, kind,
 				lookup.query, append([]any{kind}, canonical...)); err != nil {
-				return serviceFormattedContactOwners{}, err
+				return err
 			}
 		}
 	}
-	return owners, nil
+	return nil
 }
 
 func loadServiceFormattedRowsTx(

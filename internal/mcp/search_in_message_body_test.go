@@ -39,3 +39,29 @@ func TestSearchInMessageBodyAlternatives(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchInMessageFoldsGreekSigma(t *testing.T) {
+	const body = "Time: χρόνος!"
+	for _, tc := range []struct{ term, want string }{
+		{"ΧΡΌΝΟΣ", "χρόνος"},
+		{"ΧΡΌΝΟ", "χρόνο"},
+		{"χρόνος", "χρόνος"},
+	} {
+		t.Run(tc.term, func(t *testing.T) {
+			h := newTestHandlers(&querytest.MockEngine{
+				Messages: map[int64]*query.MessageDetail{42: {ID: 42, BodyText: body}},
+			})
+			matches := runTool[paginatedInMessageMatches](t, ToolSearchInMessage, h.searchInMessage, map[string]any{
+				"id": float64(42), "query": tc.term,
+			})
+			require.Len(t, matches.Data, 1)
+			require.NotNil(t, matches.Data[0].CharOffset)
+			assert.Equal(t, 6, *matches.Data[0].CharOffset)
+			assert.Equal(t, body, matches.Data[0].Snippet)
+			window := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{
+				"id": float64(42), "offset": float64(*matches.Data[0].CharOffset), "max_chars": float64(len(tc.want)),
+			})
+			assert.Equal(t, tc.want, window.BodyText)
+		})
+	}
+}

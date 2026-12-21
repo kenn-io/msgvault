@@ -374,3 +374,20 @@ func TestColdPolicyWorkerStartedBeforeCleanupCannotUndoReset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, watermark, "discovery restarts from the reset watermark")
 }
+
+func TestPostgresCleanupRejectsPartialDocumentLedger(t *testing.T) {
+	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // These tests only need the backend, store, and context.
+	_, err := st.DB().ExecContext(ctx, `DROP TABLE embedding_document_members`)
+	require.NoError(t, err)
+	_, err = b.PruneIneligibleEmbeddings(ctx)
+	require.ErrorContains(t, err, "partial document ledger")
+}
+
+func TestPostgresCleanupWithoutWatermarkOrEmbeddings(t *testing.T) {
+	b, st, _, _, _, ctx := newPolicyBackend(t) //nolint:dogsled // These tests only need the backend, store, and context.
+	_, err := st.DB().ExecContext(ctx, `DROP TABLE embed_watermark`)
+	require.NoError(t, err)
+	n, err := b.PruneIneligibleEmbeddings(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}

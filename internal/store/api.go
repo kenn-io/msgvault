@@ -99,6 +99,7 @@ type APIMessage struct {
 	Snippet              string
 	Labels               []string
 	HasAttachments       bool
+	AttachmentCount      int
 	HiddenTextPresent    bool
 	SizeEstimate         int64
 	DeletedAt            *time.Time
@@ -933,21 +934,21 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			arg := "%" + escapeLike(strings.ToLower(addr)) + "%"
+			match, arg := recipientAddressMatch(addr)
 			if !rowIDs {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
 					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE LOWER(p2.email_address) LIKE ? ESCAPE '\'
-					AND %s)`, group.role, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
+					(SELECT p2.id FROM participants p2 WHERE %s
+					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
 			}
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
-			AND LOWER(p2.email_address) LIKE ? ESCAPE '\'
 			AND %s
-		)`, group.role, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
+			AND %s
+		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
 			args = append(args, arg)
 		}
 	}
@@ -1075,15 +1076,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			arg := "%" + escapeLike(strings.ToLower(addr)) + "%"
+			match, arg := recipientAddressMatch(addr)
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
-			AND LOWER(p2.email_address) LIKE ? ESCAPE '\'
 			AND %s
-		)`, group.role, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
+			AND %s
+		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
 			args = append(args, arg)
 		}
 	}
@@ -1337,6 +1338,16 @@ func (s *Store) searchMessagesQueryNoFTS(
 	ctx context.Context, q *search.Query, offset, limit int,
 ) ([]APIMessage, int64, error) {
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
+}
+
+// recipientAddressMatch compares participant p2's email address with one
+// to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
+// case; any other value matches as a substring.
+func recipientAddressMatch(addr string) (string, any) {
+	if address, err := search.ParseAccountAddress(addr); err == nil {
+		return "LOWER(p2.email_address) = ?", address
+	}
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(strings.ToLower(addr)) + "%"
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

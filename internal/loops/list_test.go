@@ -182,6 +182,22 @@ func TestListSignatureOnlyReplyKeepsQuestionOpen(t *testing.T) {
 	}
 }
 
+func TestListRecomputesPortLinkCachedAsAQuestion(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "See example.test:8443/report?version=2", SentAt: ago(3 * day)})
+
+	// Version 2 read the query string after a port as a question mark. A list
+	// must replace those retained facts instead of reusing them.
+	const previousVersion = 2<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+	_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), id, previousVersion)
+	require.NoError(err)
+	require.False(hit)
+	require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), id, previousVersion, token, store.LoopMessageEvidence{Asks: true}))
+
+	require.Empty(list(t, f, loops.Options{}).Loops)
+}
+
 func TestListUsesStoredMIMEForAttachmentOnlyRepliesWithoutAttachmentRows(t *testing.T) {
 	const pdfOriginal = "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=proof\r\n\r\n" +

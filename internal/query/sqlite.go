@@ -263,7 +263,12 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 			keyExpr: "p.email_address",
 			joins: `JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type IN ('to', 'cc', 'bcc')
 				JOIN participants p ON p.id = mr.participant_id`,
-			whereExpr: "p.email_address IS NOT NULL AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"),
+			// One participant can hold several To/Cc/Bcc rows on a message;
+			// keep only its first row so the message counts once.
+			whereExpr: "p.email_address IS NOT NULL AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") +
+				` AND NOT EXISTS (SELECT 1 FROM message_recipients mr_dup
+					WHERE mr_dup.message_id = mr.message_id AND mr_dup.participant_id = mr.participant_id
+						AND mr_dup.recipient_type IN ('to', 'cc', 'bcc') AND mr_dup.id < mr.id)`,
 		}, nil
 	case ViewRecipientNames:
 		nameExpr := eligibleRecipientNameExpr("mr", "p")

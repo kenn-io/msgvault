@@ -1107,11 +1107,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err != nil {
 		return 0, false, err
 	}
-	bodyHTML := sql.NullString{}
-	if gm.Body.ContentType == "html" {
-		bodyHTML = sql.NullString{String: gm.Body.Content, Valid: true}
-	}
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML); err != nil {
+	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
 		return messageID, !exists, err
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {

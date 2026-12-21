@@ -1,0 +1,82 @@
+package synctechsms
+
+import (
+	"context"
+	"encoding/json/v2"
+	"strconv"
+	"strings"
+
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func smsHistoricalKey(sms SMS, state SMSType) string {
+	return stableID("sms", sms.Address, sms.Timestamp.String(), strconv.Itoa(int(state)), sms.Body)
+}
+
+func smsOutgoingStage(state SMSType) int {
+	switch state {
+	case SMSTypeQueued:
+		return 1
+	case SMSTypeOutbox:
+		return 2
+	case SMSTypeSent:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
+	original := smsHistoricalKey(sms, sms.Type)
+	effective := sms
+	address := strings.TrimSpace(sms.Address)
+	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
+		strings.EqualFold(address, "null") || address == "insert-address-token" {
+		return original, effective, nil, nil
+	}
+
+	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
+	keys := make([]string, 0, len(states))
+	for _, state := range states {
+		keys = append(keys, smsHistoricalKey(sms, state))
+	}
+	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	if err != nil {
+		return "", SMS{}, nil, err
+	}
+	var selected store.StoredMessage
+	var selectedKey string
+	var selectedPrevious SMS
+	var selectedParsed bool
+	matches := 0
+	for _, key := range keys {
+		stored := rows[key]
+		if stored.ID == 0 {
+			continue
+		}
+		var previous SMS
+		parsed := json.Unmarshal(stored.Raw, &previous) == nil
+		if parsed && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
+			continue
+		}
+		if key == original {
+			if parsed && smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
+				effective = previous
+			}
+			return original, effective, &stored, nil
+		}
+		matches++
+		selectedKey = key
+		selected = stored
+		selectedPrevious = previous
+		selectedParsed = parsed
+	}
+	if matches == 1 {
+		if selectedParsed && smsOutgoingStage(selectedPrevious.Type) > smsOutgoingStage(sms.Type) {
+			effective = selectedPrevious
+		}
+		return selectedKey, effective, &selected, nil
+	}
+	fallback := rows[original]
+	return original, effective, &fallback, nil
+}

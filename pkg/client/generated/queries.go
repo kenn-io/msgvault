@@ -381,6 +381,9 @@ type GetCLIStatsQuery struct {
 }
 
 type SyncCLIQuery struct {
+	// RecoverExpiredHistory Allow recovery when Gmail History expires
+	RecoverExpiredHistory *bool `json:"recover_expired_history,omitempty"`
+
 	// BuildCache Build the analytics cache after sync even inside the interval
 	BuildCache *bool `json:"build-cache,omitempty"`
 

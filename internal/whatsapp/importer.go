@@ -127,6 +127,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	totalLimit := opts.Limit
 	totalAdded := int64(0)
 
+	// STARRED is created on first use so imports without stars add no label.
+	starredLabelID := int64(0)
+
 	for _, chat := range chats {
 		// Clear reply map per chat to prevent unbounded growth.
 		clear(keyIDToMsgID)
@@ -354,6 +357,22 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 				if bodyText.Valid {
 					_ = imp.store.UpsertMessageBodyContext(ctx, messageID, bodyText, sql.NullString{})
+				}
+
+				// Only add STARRED: an unset starred column is not evidence the
+				// message was unstarred, and other labels must stay intact.
+				if waMsg.Starred != 0 {
+					if starredLabelID == 0 {
+						starredLabelID, err = imp.store.EnsureLabel(ctx, source.ID, "STARRED", "STARRED", "system")
+						if err != nil {
+							syncErr = err
+							return nil, fmt.Errorf("ensure starred label: %w", err)
+						}
+					}
+					if err := imp.store.LinkMessageLabel(ctx, messageID, starredLabelID); err != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("label starred message %s: %w", waMsg.KeyID, err))
+					}
 				}
 
 				// Store raw JSON for re-parsing.

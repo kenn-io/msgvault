@@ -46,7 +46,7 @@ var fields = map[string][]fieldSpec{
 		{fieldStatus, "paymentStatus", fieldStatus},
 	},
 	"FlightReservation": {
-		{"confirmation_code", "reservationNumber", fieldText},
+		{"confirmation_code", "reservationNumber|reservationId", fieldText},
 		{fieldStatus, "reservationStatus", fieldStatus},
 		{"flight_number", "reservationFor.flightNumber", fieldText},
 		{"carrier", "reservationFor.airline.name", fieldText},

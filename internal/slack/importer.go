@@ -1384,13 +1384,13 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 	// Keep the shared source-deletion lifecycle in sync without sacrificing
 	// archived Slack content. Tombstones preserve the prior snapshot above,
 	// but still mark it inactive; a live message reappearing later clears a
-	// stale marker, matching the Teams and Discord importers. Newly inserted
-	// live messages start with deleted_from_source_at NULL and need no clear.
+	// stale marker. An offline Slackdump export cannot establish that a
+	// deleted message is live again.
 	if m.Subtype == "tombstone" {
 		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
 			return fmt.Errorf("mark Slack message deleted: %w", err)
 		}
-	} else if p.wasExisting {
+	} else if p.wasExisting && !cc.filesHandledExternally {
 		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
 			return fmt.Errorf("clear Slack message tombstone: %w", err)
 		}

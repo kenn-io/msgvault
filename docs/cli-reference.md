@@ -137,7 +137,7 @@ at the root:
 | `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
 | `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
 | `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
-| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped`, `deletion mark-missing` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped`, `deletion mark`, `deletion mark-missing` |
 | `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment verify`, `attachment purge-excluded`, `attachment archive-remote-images` |
 | `cache <action>` | `cache build`, `cache stats` |
 | `database <action>` | `database init`, `database migrate`, `database version` |
@@ -1277,6 +1277,7 @@ msgvault sync [account] [flags]
 
 | Flag | Description |
 |---|---|
+| `--recover-expired-history` | Allow Gmail History recovery for this sync |
 | `--folder NAME` | Scan this IMAP folder (repeatable) |
 | `--skip-folder NAME` | Skip this IMAP folder (repeatable) |
 | `--source-id ID` | Sync exactly one source by numeric ID; mutually exclusive with the account argument |
@@ -1300,7 +1301,9 @@ those messages as deleted from the source. If saving a label change or
 source-deletion marker fails, the sync returns an error and keeps its previous
 History position. The next sync retries those changes.
 
-If Gmail reports that the saved history cursor has expired, msgvault runs a full
+With `gmail_stop_on_expired_history = true`, daemon and CLI syncs stop when Gmail History expires; run `msgvault sync --recover-expired-history --source-id <id>` by hand to recover.
+
+By default, if Gmail reports that the saved history cursor has expired, msgvault runs a full
 sync, checks which messages are still in the complete mailbox, then applies
 changes made during recovery. The presence check always includes Spam and Trash.
 msgvault marks missing messages as source-deleted only after the presence check
@@ -1308,7 +1311,8 @@ completes.
 
 Recovery saves both its phase and the history cursor captured before
 enumeration. After an interruption, running `sync` or an unfiltered `sync-full`
-resumes recovery. If the presence inventory stops early, msgvault collects it
+resumes recovery. With the stop setting enabled, use `sync --recover-expired-history`
+or an unfiltered `sync-full` to resume. If the presence inventory stops early, msgvault collects it
 again before reconciling absence. Once the catch-up phase is durably
 checkpointed, retries read History from that saved cursor without repeating full
 listings. An interruption between the reconciliation commit and that checkpoint
@@ -3503,9 +3507,9 @@ msgvault import-telegram <export-dir>
 | `--no-resume` | `false` | Scan every chat, ignoring the resume checkpoint |
 | `--no-default-identity` | `false` | Skip automatic account identity creation |
 
-Re-importing adds new messages and fills in missing media while keeping archived
-text and edit flags unchanged. An interrupted import resumes after the last
-completed chat if `result.json` stays in the same directory with unchanged contents. See
+Re-importing adds new messages, fills in missing media, and updates messages
+marked as edited. An interrupted import resumes after the last completed chat
+if `result.json` stays in the same directory with unchanged contents. See
 [Telegram imports](usage/text-messages.md#import-telegram) for export and resume
 behavior.
 
@@ -3979,7 +3983,8 @@ plus `attachment_names` and `attachment_count` when available. Omitted fields
 indicate unavailable metadata, while `[]` and `0` mean known empty values.
 `attachment_names` lists rows currently available, and `attachment_count` can be
 higher while sync is still writing them. FTS adds `match_snippet` when SQLite
-can produce a query-specific excerpt. FTS keeps its bare array JSON output,
+can produce a query-specific excerpt, and `from_phone` when the sender has a
+phone number. FTS keeps its bare array JSON output,
 while vector and hybrid keep an object containing `results`. Every JSON result
 also includes the best-effort `hidden_text_present` flag, where `true` means the
 stored HTML likely hides readable text and `false` does not guarantee all text
@@ -7339,6 +7344,27 @@ database and not attachment files deleted afterward; take a full
 [backup](usage/backup.md) first if you need to restore attachments. After
 purging, rebuild each enabled cache with `msgvault cache build --full-rebuild`
 and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
+
+## deletion mark
+
+Mark messages deleted at the source by internal message ID, without purging
+them. Marked messages leave search at once, and `msgvault gc` purges them
+later, so removals made over time share one database compaction. `--undo`
+clears the mark. The command changes nothing unless every ID names an archived
+message, and it never contacts message providers. Re-syncing live sources whose
+importers restore reappearing messages (such as Slack, Discord, Signal, msmail,
+CalDAV, or inline) clears the mark if the message is synced again before
+`msgvault gc` runs.
+
+```bash
+msgvault deletion mark --ids 101,102,103
+msgvault deletion mark --ids 101 --undo
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--ids` | (required) | Comma-separated internal message IDs to mark |
+| `--undo` | `false` | Clear the mark instead |
 
 ## deletion mark-missing
 

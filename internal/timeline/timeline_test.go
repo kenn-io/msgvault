@@ -1456,3 +1456,40 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, previous.History)
 }
+
+func TestTimelineDateAnchorUsesLocalNoonAcrossDST(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	f := storetest.New(t)
+	src := timeline.Sources{
+		Store:    f.Store,
+		Location: ny,
+		Clock:    func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) },
+	}
+
+	tests := []struct {
+		name string
+		date string
+		want time.Time
+	}{
+		{name: "standard time", date: "2026-03-07", want: time.Date(2026, 3, 7, 17, 0, 0, 0, time.UTC)},
+		{name: "spring forward", date: "2026-03-08", want: time.Date(2026, 3, 8, 16, 0, 0, 0, time.UTC)},
+		{name: "fall back", date: "2026-11-01", want: time.Date(2026, 11, 1, 17, 0, 0, 0, time.UTC)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tl, err := timeline.Build(t.Context(), src, timeline.Request{
+				Around:    tc.date,
+				Before:    0,
+				BeforeSet: true,
+				After:     0,
+				AfterSet:  true,
+				Scope:     timeline.Scope{Owner: true},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, tl.Anchor)
+			assert.Equal(t, tc.want, tl.Anchor.Time.UTC())
+			assert.Equal(t, "12:00", tl.Anchor.Time.In(ny).Format("15:04"))
+		})
+	}
+}

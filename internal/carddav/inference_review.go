@@ -56,8 +56,12 @@ func (s *Service) PreviewPublication(ctx context.Context, personID int64) (*Publ
 		if pendingSource != nil {
 			return pendingPublicationPreview(pendingSource)
 		}
+		initial, err = s.store.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	source, plan, err := s.currentPublicationPlan(ctx, personID)
+	source, plan, err := s.currentPublicationPlanFromSource(ctx, personID, initial)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +109,7 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	if source.Conflict != nil {
 		return s.approveConflictPublicationUnlocked(operationCtx, source.Conflict.ID, token)
 	}
-	return s.publishCurrentUnlocked(operationCtx, personID, token)
+	return s.publishCurrentFromSourceUnlocked(operationCtx, personID, token, source)
 }
 
 func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
@@ -114,6 +118,11 @@ func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*
 	if err != nil {
 		return nil, plan, err
 	}
+	return s.currentPublicationPlanFromSource(ctx, personID, source)
+}
+
+func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID int64, source *store.CardDAVPublicationReviewSource) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
+	var plan store.CardDAVPublicationPlan
 	if err := s.requireOwnBook(ctx, source.Book.ID); err != nil {
 		return nil, plan, err
 	}
@@ -155,7 +164,18 @@ func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*
 }
 
 func (s *Service) publishCurrentUnlocked(ctx context.Context, personID int64, token string) error {
-	source, plan, err := s.currentPublicationPlan(ctx, personID)
+	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
+	if err != nil {
+		if token != "" {
+			return reviewArtifactSourceError(err)
+		}
+		return err
+	}
+	return s.publishCurrentFromSourceUnlocked(ctx, personID, token, source)
+}
+
+func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, personID int64, token string, source *store.CardDAVPublicationReviewSource) error {
+	source, plan, err := s.currentPublicationPlanFromSource(ctx, personID, source)
 	if err != nil {
 		if token != "" && (errors.Is(err, store.ErrCardDAVNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVPublicationPending)) {
 			return store.ErrCardDAVReviewStale

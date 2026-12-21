@@ -471,21 +471,22 @@ type CLICacheBuildEvent struct {
 }
 
 type CLISyncRequest struct {
-	Full          bool
-	BuildCache    bool
-	NoBuildCache  bool
-	Email         string
-	SourceID      int64
-	SourceIDSet   bool
-	Query         string
-	NoResume      bool
-	RefreshLabels bool
-	Before        string
-	After         string
-	Limit         int
-	OperationID   string
-	Folders       []string
-	SkipFolders   []string
+	RecoverExpiredHistory bool
+	Full                  bool
+	BuildCache            bool
+	NoBuildCache          bool
+	Email                 string
+	SourceID              int64
+	SourceIDSet           bool
+	Query                 string
+	NoResume              bool
+	RefreshLabels         bool
+	Before                string
+	After                 string
+	Limit                 int
+	OperationID           string
+	Folders               []string
+	SkipFolders           []string
 }
 
 type CLISyncEvent struct {
@@ -1152,6 +1153,16 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 		Before: values.Get("before"),
 		After:  values.Get("after"),
 	}
+	if raw, present := values["recover_expired_history"]; present {
+		if full || len(raw) != 1 {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history requires incremental sync and one boolean")
+		}
+		value, err := strconv.ParseBool(raw[0])
+		if err != nil {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_recover_expired_history", "recover_expired_history must be a boolean")
+		}
+		req.RecoverExpiredHistory = value
+	}
 	for _, flag := range []struct {
 		name  string
 		value *bool
@@ -1790,7 +1801,7 @@ func cliRunCommandAllowed(args []string) bool {
 		return len(args) >= 2 && args[1] == "fts"
 	}
 	if args[0] == "deletion" {
-		return len(args) >= 2 && args[1] == "mark-missing"
+		return len(args) >= 2 && (args[1] == "mark" || args[1] == "mark-missing")
 	}
 	if args[0] == cliRunPersonCommand {
 		if len(args) < 3 {

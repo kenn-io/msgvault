@@ -3149,6 +3149,9 @@ func cliSyncSubprocessArgs(req api.CLISyncRequest) []string {
 		return args
 	}
 	args := []string{syncIncrementalCmd.Name()}
+	if req.RecoverExpiredHistory {
+		args = append(args, "--recover-expired-history")
+	}
 	if req.BuildCache {
 		args = append(args, "--build-cache")
 	}
@@ -5368,6 +5371,10 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 
 	opts := sync.DefaultOptions()
 	opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, source)
+	if err != nil {
+		return nil, err
+	}
+	opts.GmailStopOnExpiredHistory, err = gmailStopsOnExpiredHistory(ctx, cfg, s, source)
 	if err != nil {
 		return nil, err
 	}

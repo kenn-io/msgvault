@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"golang.org/x/text/cases"
 )
 
 type closeErrorReader struct {
@@ -123,6 +124,96 @@ func TestAttachmentsWithOpenerNeverReplacesAnExistingZip(t *testing.T) {
 	kept, err := os.ReadFile(zipPath)
 	require.NoError(err)
 	assert.Equal("someone else's file", string(kept))
+}
+
+func TestAttachmentsRejectsShortRead(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dir := t.TempDir()
+	full := createAttachmentFile(t, dir, []byte("complete"))
+	short := createAttachmentFile(t, dir, []byte("partial data"))
+	path, err := StoragePath(dir, short)
+	require.NoError(err)
+	require.NoError(os.Truncate(path, 4))
+
+	// Keep a good entry first so that zero successful entries cannot
+	// account for the incomplete ZIP being removed.
+	zipPath := filepath.Join(t.TempDir(), "export.zip")
+	require.NoError(os.WriteFile(zipPath, []byte("existing"), 0o600))
+	stats := Attachments(zipPath, dir, []query.AttachmentInfo{
+		{Filename: "complete.txt", ContentHash: full, Size: 8},
+		{Filename: "truncated.txt", ContentHash: short, Size: 12},
+	})
+
+	assert.True(stats.WriteError)
+	assert.Empty(stats.ZipPath)
+	assert.Equal(1, stats.Count)
+	assert.Equal(int64(8), stats.Size)
+	assert.Equal([]string{"truncated.txt: zip write error: expected 12 bytes, read 4"}, stats.Errors)
+	assert.NoFileExists(filepath.Join(filepath.Dir(zipPath), "export_1.zip"))
+	kept, err := os.ReadFile(zipPath)
+	require.NoError(err)
+	assert.Equal("existing", string(kept))
+}
+
+func TestAttachmentsStopsOpeningAfterShortRead(t *testing.T) {
+	first := strings.Repeat("a", 64)
+	second := strings.Repeat("b", 64)
+	secondCalls := 0
+	stats := AttachmentsWithOpener(filepath.Join(t.TempDir(), "export.zip"), []query.AttachmentInfo{
+		{Filename: "short.txt", ContentHash: first, Size: 10},
+		{Filename: "later.txt", ContentHash: second, Size: 5},
+	}, func(hash string) (io.ReadCloser, error) {
+		if hash == second {
+			secondCalls++
+		}
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	assert.True(t, stats.WriteError)
+	assert.Zero(t, secondCalls)
+}
+
+func TestAttachmentsReportsZipRemovalFailure(t *testing.T) {
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe")
+	require.NoError(t, os.WriteFile(probe, nil, 0o600))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	require.NoError(t, os.Chmod(dir, 0o500))
+	if err := os.Remove(probe); err == nil {
+		t.Skip("directory permissions do not prevent removal")
+	}
+	require.NoError(t, os.Chmod(dir, 0o700))
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	path := filepath.Join(dir, "export.zip")
+	stats := AttachmentsWithOpener(path, []query.AttachmentInfo{{Filename: "short.txt", ContentHash: hash, Size: 10}}, func(string) (io.ReadCloser, error) {
+		require.NoError(t, os.Chmod(dir, 0o500))
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	assert.True(t, stats.WriteError)
+	assert.True(t, stats.RemoveError)
+	assert.Empty(t, stats.ZipPath)
+	assert.Contains(t, strings.Join(stats.Errors, "\n"), "remove incomplete zip")
+	assert.NotContains(t, FormatExportResult(stats), "Zip file removed.")
+	assert.FileExists(t, path)
+}
+
+func TestAttachmentsToDirRejectsShortRead(t *testing.T) {
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	dir := t.TempDir()
+	result := AttachmentsToDirWithOpener(dir, []query.AttachmentInfo{
+		{Filename: "short.txt", ContentHash: hash, Size: 10},
+		{Filename: "good.txt", ContentHash: hash, Size: 5},
+		{Filename: "unknown.txt", ContentHash: hash},
+	}, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	require.Equal(t, []string{"short.txt: expected 10 bytes, read 5"}, result.Errors)
+	assert.NoFileExists(t, filepath.Join(dir, "short.txt"))
+	require.Len(t, result.Files, 2)
+	assert.Equal(t, filepath.Join(dir, "good.txt"), result.Files[0].Path)
+	assert.Equal(t, filepath.Join(dir, "unknown.txt"), result.Files[1].Path)
+	assert.FileExists(t, result.Files[0].Path)
+	assert.FileExists(t, result.Files[1].Path)
 }
 
 func TestContentHashValidation(t *testing.T) {
@@ -610,6 +701,21 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			filenames: []string{"draft.txt", "draft_2.txt", "draft.txt"},
 			wantNames: []string{"draft.txt", "draft_2.txt", "draft_3.txt"},
 		},
+		{
+			name:      "names differ only in case",
+			filenames: []string{"Invoice.txt", "invoice.txt", "INVOICE.TXT"},
+			wantNames: []string{"Invoice.txt", "invoice_2.txt", "INVOICE_3.TXT"},
+		},
+		{
+			name:      "generated name differs only in case",
+			filenames: []string{"Invoice.txt", "invoice.txt", "Invoice_2.txt"},
+			wantNames: []string{"Invoice.txt", "invoice_2.txt", "Invoice_2_2.txt"},
+		},
+		{
+			name:      "final sigma folds with capital sigma",
+			filenames: []string{"Σ.txt", "ς.txt", "σ.txt"},
+			wantNames: []string{"Σ.txt", "ς_2.txt", "σ_3.txt"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -637,8 +743,12 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			require.Len(reader.File, len(contents))
 
 			entries := make(map[string]*zip.File, len(reader.File))
+			folded := make(map[string]bool, len(reader.File))
+			fold := cases.Fold()
 			for _, file := range reader.File {
-				assert.NotContains(entries, file.Name, "duplicate ZIP entry name")
+				key := fold.String(file.Name)
+				assert.False(folded[key], "ZIP entry %q collides on a case-insensitive volume", file.Name)
+				folded[key] = true
 				entries[file.Name] = file
 			}
 

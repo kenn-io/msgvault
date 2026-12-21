@@ -997,3 +997,19 @@ func TestSyncFullGraphAccountPointsToSync(t *testing.T) {
 	require.Error(err)
 	assert.Contains(err.Error(), "msgvault sync --source-id "+strconv.FormatInt(src.ID, 10))
 }
+
+func TestSyncRecoveryRejectsNonGmailSource(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	syncRecoverExpiredHistory = true
+	dir := t.TempDir()
+	cfg := &config.Config{HomeDir: dir, Data: config.DataConfig{DataDir: dir}}
+	s := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	source, err := s.GetOrCreateSource(sourceTypeIMAP, "user@example.com")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	cmd := &cobra.Command{Use: "sync", RunE: runSyncIncrementalLocal}
+	cmd.Flags().Int64("source-id", 0, "Source ID")
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--source-id", strconv.FormatInt(source.ID, 10)})
+	require.ErrorContains(t, cmd.Execute(), "requires one Gmail source")
+}

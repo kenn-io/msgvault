@@ -2669,10 +2669,16 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			`); err != nil {
 					return err
 				}
-				_, err := tx.ExecContext(ctx, `
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_deleted_at
 				    ON messages(deleted_at)
 				    WHERE deleted_at IS NOT NULL
+			`); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_scoped_stats
+				    ON messages(source_id, deleted_from_source_at, deleted_at, conversation_id)
 			`)
 				return err
 			}); err != nil {

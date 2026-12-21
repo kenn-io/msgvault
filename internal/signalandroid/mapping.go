@@ -58,8 +58,6 @@ func skipReason(m sigMessage) string {
 		return "event"
 	case m.StoryType != 0 || m.ParentStoryID > 0:
 		return "story"
-	case m.RemoteDeleted != 0:
-		return "deleted"
 	case m.ScheduledDate > 0:
 		return "scheduled"
 	}

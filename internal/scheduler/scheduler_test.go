@@ -2356,8 +2356,8 @@ func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 		continuation bool
 	}{
 		{merge: "none", continuation: true},
-		{merge: "while running", continuation: false},
-		{merge: "while follow-up waits", continuation: false},
+		{merge: "while running"},
+		{merge: "while follow-up waits"},
 	} {
 		t.Run(tc.merge, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

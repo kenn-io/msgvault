@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,12 +182,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		}
 	}
 
-	isFromMe := false
-	if len(parsed.From) > 0 {
-		if strings.EqualFold(parsed.From[0].Email, identifier) {
-			isFromMe = true
-		}
-	}
+	isFromMe := isOwnerAuthored(parsed, identifier)
 
 	if threadID == "" {
 		threadID = threadKey(parsed, rawHash)
@@ -279,6 +275,16 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		return err
 	}
 	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, subject, bodyText, bodyHTML, log, images, strict, requireImages)
+}
+
+// isOwnerAuthored reports whether the owner wrote the message: as its first
+// author, or as its explicit Sender when the owner is also a listed author.
+func isOwnerAuthored(parsed *mime.Message, identifier string) bool {
+	isOwner := func(addr mime.Address) bool { return strings.EqualFold(addr.Email, identifier) }
+	if len(parsed.From) > 0 && isOwner(parsed.From[0]) {
+		return true
+	}
+	return len(parsed.Sender) == 1 && isOwner(parsed.Sender[0]) && slices.ContainsFunc(parsed.From, isOwner)
 }
 
 func sanitizeMessageAddresses(parsed *mime.Message) {

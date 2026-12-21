@@ -2145,6 +2145,7 @@ func TestStoreAPIAdapterRunCLISyncDefersPacking(t *testing.T) {
 }
 
 func TestCLISyncSubprocessArgs(t *testing.T) {
+	assert.Equal(t, []string{"sync", "--recover-expired-history", "--source-id", "42"}, cliSyncSubprocessArgs(api.CLISyncRequest{RecoverExpiredHistory: true, SourceID: 42, SourceIDSet: true}))
 	assert := assert.New(t)
 	assert.Equal(
 		[]string{"sync", "--folder", "INBOX", "--folder", "Archive", "--skip-folder", "Trash", "--", "alice@example.com"},

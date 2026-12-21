@@ -941,6 +941,15 @@ func TestHandleCLISyncFullStreamsOutput(t *testing.T) {
 	assert.Equal(CLISyncEvent{Type: cliStreamEventTypeComplete}, events[2], "complete event")
 }
 
+func TestHandleCLISyncRecoveryOption(t *testing.T) {
+	var got CLISyncRequest
+	st := &mockStore{syncFunc: func(_ context.Context, req CLISyncRequest, _ func(CLISyncEvent) error) error { got = req; return nil }}
+	resp := servePOSTTestRequest(t.Context(), newCLIHandlerTestServer(st), "/api/v1/cli/sync?source_id=42&recover_expired_history=true")
+	requireNDJSONResponse(t, resp)
+	assert.True(t, got.RecoverExpiredHistory)
+	assert.Equal(t, int64(42), got.SourceID)
+}
+
 func TestHandleCLISyncAcceptsFolderFilters(t *testing.T) {
 	t.Parallel()
 	var gotReq CLISyncRequest
@@ -5165,11 +5174,12 @@ func TestMessageSummaryNilSlices(t *testing.T) {
 	assert.Empty(labels, "expected empty 'labels' array")
 }
 
-func TestQueryMessageSummaryPreservesSourceID(t *testing.T) {
+func TestQueryMessageSummaryPreservesSourceIDAndZeroAttachmentCount(t *testing.T) {
 	t.Parallel()
 	summary := toMessageSummaryFromQuery(query.MessageSummary{ID: 1, SourceID: 42})
 
 	assert.Equal(t, int64(42), summary.SourceID)
+	assert.Equal(t, new(0), summary.AttachmentCount)
 }
 
 func TestMessageSummaryCcBccInResponse(t *testing.T) {

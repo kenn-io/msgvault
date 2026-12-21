@@ -1424,6 +1424,30 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 	assert.ElementsMatch([]string{"msg1", "msg2"}, targets)
 }
 
+func TestDuckDBSearchStoredAttachmentCount(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	b.AddSource("reader@example.test")
+	withFiles := b.AddMessage(MessageOpt{Subject: "Seaglass", HasAttachments: true})
+	// A partial import can record the count before individual attachment rows exist.
+	b.messages[0].AttachmentCount = 2
+	empty := b.AddMessage(MessageOpt{Subject: "Seaglass"})
+	engine := b.BuildEngine()
+
+	check := func(messages []MessageSummary) {
+		t.Helper()
+		require.Len(t, messages, 2)
+		counts := make(map[int64]int)
+		for _, message := range messages {
+			counts[message.ID] = message.AttachmentCount
+		}
+		assert.Equal(t, map[int64]int{withFiles: 2, empty: 0}, counts)
+	}
+	check(searchFast(t, engine, "seaglass", MessageFilter{}))
+	result, err := engine.SearchFastWithStats(t.Context(), search.Parse("seaglass"), "seaglass", MessageFilter{}, ViewNoStats, 10, 0)
+	require.NoError(t, err)
+	check(result.Messages)
+}
+
 // TestDuckDBEngine_SearchFast verifies SearchFast with various query types,
 // filters, and context filters using table-driven subtests.
 func TestDuckDBEngine_SearchFast(t *testing.T) {
@@ -4924,4 +4948,31 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	agg, err := engine.Aggregate(t.Context(), ViewSenders, opts)
 	require.NoError(err)
 	assertAggregateCounts(t, agg, map[string]int64{"alice@example.com": 1})
+}
+
+func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
+	reader := b.AddParticipant("reader@example.net", "example.net", "Reader")
+	toOnly := b.AddMessage(MessageOpt{Subject: "To only", SentAt: makeDate(6, 1), SizeEstimate: 500})
+	toAndCc := b.AddMessage(MessageOpt{Subject: "To and Cc", SentAt: makeDate(6, 2), SizeEstimate: 500})
+	b.AddFrom(toOnly, sender, "Sender")
+	b.AddTo(toOnly, reader, "Reader")
+	b.AddFrom(toAndCc, sender, "Sender")
+	b.AddTo(toAndCc, reader, "Reader")
+	b.AddCc(toAndCc, reader, "Reader")
+	engine := b.BuildEngine()
+
+	listed, err := engine.ListMessages(t.Context(), MessageFilter{Recipient: "reader@example.net"})
+	require.NoError(t, err, "ListMessages(recipient)")
+	require.Len(t, listed, 2)
+
+	rows, err := engine.Aggregate(t.Context(), ViewRecipients, DefaultAggregateOptions())
+	require.NoError(t, err, "Aggregate(ViewRecipients)")
+	require.Len(t, rows, 1)
+	assert.Equal(t, "reader@example.net", rows[0].Key)
+	assert.Equal(t, int64(len(listed)), rows[0].Count)
+	assert.Equal(t, int64(1000), rows[0].TotalSize)
 }

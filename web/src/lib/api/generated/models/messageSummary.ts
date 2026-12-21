@@ -3,6 +3,7 @@
  */
 
 export interface MessageSummary {
+  attachment_count?: number;
   bcc?: string[];
   cc?: string[];
   conversation_id?: number;

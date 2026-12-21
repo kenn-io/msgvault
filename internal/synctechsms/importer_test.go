@@ -400,6 +400,98 @@ func TestImporterReadStatusDoesNotCountAsNew(t *testing.T) {
 	assert.Equal(t, 1, added)
 }
 
+func TestImporterRepairsMMSRecipientRoles(t *testing.T) {
+	st := storetest.New(t).Store
+	dir := t.TempDir()
+	write := func(lastRole string) {
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="2" m_id="mms-roles">
+<parts><part ct="text/plain" text="meeting" /></parts><addrs>
+<addr address="+15550000002" type="151" />
+<addr address="+15550000002" type="130" />
+<addr address="+15550000002" type="130" />
+<addr address="+15550000003" type="999" />
+<addr address="+15550000004" />
+<addr address="+15550000005" type="`+lastRole+`" />
+</addrs></mms></smses>`)
+	}
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	write("129")
+	first, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Equal(t, 1, first.MMSImported)
+	require.Len(t, first.MessageIDs, 1)
+	id := first.MessageIDs[0]
+	initial, err := st.GetMessageContext(t.Context(), id)
+	require.NoError(t, err)
+	checkRoles := func(cc, bcc []string) {
+		t.Helper()
+		detail, err := st.GetMessageContext(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, initial.ConversationID, detail.ConversationID)
+		assert.Equal(t, []string{"+15550000002", "+15550000003", "+15550000004"}, detail.To)
+		assert.Equal(t, cc, detail.Cc)
+		assert.Equal(t, bcc, detail.Bcc)
+	}
+	checkRoles([]string{"+15550000002"}, []string{"+15550000005"})
+
+	// Simulate an earlier importer that put every address into To.
+	var oldTo []int64
+	for _, address := range []string{"+15550000002", "+15550000003", "+15550000004", "+15550000005"} {
+		participantID, err := imp.participantID(t.Context(), address, "")
+		require.NoError(t, err)
+		oldTo = append(oldTo, participantID)
+	}
+	require.NoError(t, st.ReplaceMessageRecipientSetContext(t.Context(), id, store.RecipientSet{Type: "to", ParticipantIDs: oldTo}))
+	require.NoError(t, st.ReplaceMessageRecipientSetContext(t.Context(), id, store.RecipientSet{Type: "cc"}))
+	require.NoError(t, st.ReplaceMessageRecipientSetContext(t.Context(), id, store.RecipientSet{Type: "bcc"}))
+
+	repaired, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, repaired.MessageIDs)
+	assert.Zero(t, repaired.MMSImported)
+	checkRoles([]string{"+15550000002"}, []string{"+15550000005"})
+
+	write("130")
+	changed, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, changed.MessageIDs)
+	assert.Zero(t, changed.MMSImported)
+	checkRoles([]string{"+15550000002", "+15550000005"}, nil)
+	stable, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, stable.MessageIDs)
+	assertMessageCount(t, st, 1)
+}
+
+func TestImporterMMSRecipientFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, recipient string
+		to, cc, bcc     []string
+	}{
+		{name: "no recipient", to: []string{"Me <+15550000001>"}},
+		{name: "cc only", recipient: `<addr address="+15550000003" type="130" />`, cc: []string{"+15550000003"}},
+		{name: "bcc only", recipient: `<addr address="+15550000003" type="129" />`, bcc: []string{"+15550000003"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="1" m_id="mms-fallback">
+<addrs><addr address="+15550000002" type="137" /><addr address="insert-address-token" /><addr address="" />`+tc.recipient+`</addrs>
+</mms></smses>`)
+			imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+			summary, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, summary.MessageIDs, 1)
+			detail, err := st.GetMessageContext(t.Context(), summary.MessageIDs[0])
+			require.NoError(t, err)
+			assert.Equal(t, "+15550000002", detail.FromPhone)
+			assert.Equal(t, tc.to, detail.To)
+			assert.Equal(t, tc.cc, detail.Cc)
+			assert.Equal(t, tc.bcc, detail.Bcc)
+		})
+	}
+}
+
 func TestImporterRestoresMMSSubjectAfterPartialUpdate(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
@@ -443,6 +535,34 @@ func TestImporterClearsRemovedMMSText(t *testing.T) {
 	assert.Zero(t, repeated.MMSImported)
 	assert.Zero(t, repeated.AttachmentsImported)
 	assert.Empty(t, repeated.MessageIDs)
+}
+
+func TestImporterExcludesSMILFromMMSBody(t *testing.T) {
+	const textPart = `<part seq="0" ct="text/plain" cl="note.txt" text="Meet at noon" />`
+	smil := func(ct string) string {
+		return `<part seq="-1" ct="` + ct + `" cl="smil.xml" text="&lt;smil&gt;&lt;body&gt;&lt;par&gt;&lt;text src=&quot;note.txt&quot;/&gt;&lt;/par&gt;&lt;/body&gt;&lt;/smil&gt;" />`
+	}
+	for name, parts := range map[string]string{
+		"without SMIL":         textPart,
+		"application/smil":     smil("application/smil") + textPart,
+		"parameterized SMIL":   smil("Application/SMIL; charset=utf-8") + textPart,
+		"application/smil+xml": smil("application/smil+xml") + textPart,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="1" m_id="mms-1"><parts>`+parts+`</parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`)
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+			summary, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, summary.MessageIDs, 1)
+			var body, snippet sql.NullString
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), summary.MessageIDs[0]).Scan(&body))
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT snippet FROM messages WHERE id = ?`), summary.MessageIDs[0]).Scan(&snippet))
+			assert.Equal(t, "Meet at noon", body.String)
+			assert.Equal(t, "Meet at noon", snippet.String)
+		})
+	}
 }
 
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {

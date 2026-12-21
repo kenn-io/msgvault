@@ -967,6 +967,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return []*huma.Param{queryBooleanParam("full_rebuild", "Rebuild all cache files from scratch")}
 	case "syncCLI":
 		return []*huma.Param{
+			queryBooleanParam("recover_expired_history", "Allow recovery when Gmail History expires"),
 			queryBooleanParam("build-cache", "Build the analytics cache after sync even inside the interval"),
 			queryBooleanParam("no-build-cache", "Skip the analytics cache refresh after sync"),
 			queryStringParam("email", "Account email or display name to sync", false),

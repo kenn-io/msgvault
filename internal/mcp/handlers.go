@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -1764,6 +1765,7 @@ type getMessageResponse struct {
 	DeletedAt            *time.Time                `json:"deleted_at,omitempty"`
 	SizeEstimate         int64                     `json:"size_estimate"`
 	HasAttachments       bool                      `json:"has_attachments"`
+	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when the account owner or a confirmed alias sent this message."`
 	From                 []query.Address           `json:"from"`
 	To                   []query.Address           `json:"to"`
 	Cc                   []query.Address           `json:"cc"`
@@ -1871,6 +1873,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		DeletedAt:            msg.DeletedAt,
 		SizeEstimate:         msg.SizeEstimate,
 		HasAttachments:       msg.HasAttachments,
+		IsFromMe:             msg.IsFromMe,
 		From:                 msg.From,
 		To:                   msg.To,
 		Cc:                   msg.Cc,
@@ -2082,32 +2085,58 @@ func automaticMessageBody(msg *query.MessageDetail) (string, string) {
 	return msg.BodyText, bodyFormatText
 }
 
+// findTermMatches compares runes in the original body under Unicode simple
+// case folding, so offsets, lines, and snippets point at the original bytes
+// and every sigma form (Σ, σ, ς) matches the others.
 func findTermMatches(body, term string) []messageMatch {
 	if body == "" || term == "" {
 		return nil
 	}
-	lowerBody := strings.ToLower(body)
-	lowerTerm := strings.ToLower(term)
-	termLen := len(term)
 	var matches []messageMatch
-	searchFrom := 0
-	for {
-		idx := strings.Index(lowerBody[searchFrom:], lowerTerm)
-		if idx < 0 {
-			break
+	for pos := 0; pos < len(body); {
+		if n := foldPrefixLen(body[pos:], term); n > 0 {
+			start, end := contextWindow(len(body), pos, n, searchContextChars)
+			charOffset := pos
+			line := lineNumberAt(body, pos)
+			matches = append(matches, messageMatch{
+				CharOffset: &charOffset,
+				Snippet:    bodyByteSlice(body, start, end),
+				Line:       &line,
+			})
 		}
-		pos := searchFrom + idx
-		searchFrom = pos + 1
-		start, end := contextWindow(len(body), pos, termLen, searchContextChars)
-		charOffset := pos
-		line := lineNumberAt(body, pos)
-		matches = append(matches, messageMatch{
-			CharOffset: &charOffset,
-			Snippet:    bodyByteSlice(body, start, end),
-			Line:       &line,
-		})
+		_, size := utf8.DecodeRuneInString(body[pos:])
+		pos += size
 	}
 	return matches
+}
+
+// foldPrefixLen returns the byte length of the prefix of s that equals term
+// under Unicode simple case folding, or 0 when s does not start with term.
+func foldPrefixLen(s, term string) int {
+	n := 0
+	for _, want := range term {
+		if n >= len(s) {
+			return 0
+		}
+		got, size := utf8.DecodeRuneInString(s[n:])
+		if !runesEqualFold(got, want) {
+			return 0
+		}
+		n += size
+	}
+	return n
+}
+
+func runesEqualFold(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
+		if r == b {
+			return true
+		}
+	}
+	return false
 }
 
 const maxAttachmentSize = 50 * 1024 * 1024 // 50MB

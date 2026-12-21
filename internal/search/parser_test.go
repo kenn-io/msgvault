@@ -1032,3 +1032,74 @@ func TestParseNegationRepeatedBoundsOrderIndependent(t *testing.T) {
 		assert.Equal(t, want, *q2.Exclude.AfterDate)
 	})
 }
+
+// TestParse_RelativeMonthsClampToMonthEnd covers kenn-io/msgvault#3014:
+// subtracting months or years from a day the target month lacks must clamp
+// to the end of that month instead of rolling forward into the next month or
+// keeping now's clock, so a cutoff never moves backwards as now advances.
+func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
+	receipt := time.Date(2026, 2, 28, 12, 0, 0, 0, time.UTC)
+	marchFirst := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	days := []struct {
+		now        time.Time
+		wantCutoff time.Time
+	}{
+		{time.Date(2026, 3, 28, 9, 30, 0, 0, time.UTC), time.Date(2026, 2, 28, 9, 30, 0, 0, time.UTC)},
+		{time.Date(2026, 3, 28, 23, 59, 59, 0, time.UTC), time.Date(2026, 2, 28, 23, 59, 59, 0, time.UTC)},
+		{time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 30, 18, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 30, 23, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 1, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 3, 31, 9, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC), marchFirst},
+		{time.Date(2026, 4, 2, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)},
+		{time.Date(2026, 4, 3, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC)},
+	}
+	var hits []bool
+	var prev time.Time
+	for _, d := range days {
+		p := &Parser{Now: func() time.Time { return d.now }}
+		q := p.Parse("newer_than:1m")
+		require.NoError(t, q.Err())
+		require.NotNil(t, q.AfterDate)
+		assert.Equal(t, d.wantCutoff, *q.AfterDate, "now=%s", d.now)
+		assert.False(t, q.AfterDate.Before(prev), "cutoff moved backwards at now=%s", d.now)
+		prev = *q.AfterDate
+		hits = append(hits, !receipt.Before(*q.AfterDate))
+	}
+	assert.Equal(t, []bool{true, false, false, false, false, false, false, false, false, false, false}, hits)
+
+	tests := []struct {
+		name  string
+		now   time.Time
+		query string
+		want  Query
+	}{
+		{
+			name:  "31st into 30-day month",
+			now:   time.Date(2025, 5, 31, 9, 30, 0, 0, time.UTC),
+			query: "newer_than:1m",
+			want:  Query{AfterDate: new(ptr.Date(2025, 5, 1))},
+		},
+		{
+			name:  "leap day minus one year",
+			now:   time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC),
+			query: "older_than:1y",
+			want:  Query{BeforeDate: new(ptr.Date(2023, 3, 1))},
+		},
+		{
+			name:  "months crossing a year into leap February",
+			now:   time.Date(2024, 12, 31, 0, 0, 0, 0, time.UTC),
+			query: "older_than:10m",
+			want:  Query{BeforeDate: new(ptr.Date(2024, 3, 1))},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Parser{Now: func() time.Time { return tt.now }}
+			got := p.Parse(tt.query)
+			assertQueryEqual(t, *got, tt.want)
+		})
+	}
+}

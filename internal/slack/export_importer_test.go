@@ -528,6 +528,149 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 	assert.Equal("updated second day reply", body)
 }
 
+func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := copySlackdumpFixture(t)
+	opts := SlackdumpImportOptions{Me: "UALICE", AttachmentsDir: t.TempDir()}
+	secondDay := filepath.Join(root, "general", "2024-01-02.json")
+
+	const reply = `{"type":"message","ts":"1704153600.000002","user":"UBOB",`
+	const latest = reply + `"thread_ts":"1704067200.000001","text":"latest reply","edited":{"ts":"1704153601.100000"},
+		"files":[{"id":"F_META","name":"report.pdf","size":42,"permalink":"https://example.com/report"}],"extra":true}`
+	require.NoError(os.WriteFile(secondDay, []byte(`[`+latest+`]`), 0o644))
+	first, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	// One microsecond older, with a different parent, sparse metadata and a removed file.
+	const older = reply + `"thread_ts":"1704067200.000099","text":"older reply","edited":{"ts":"1704153601.099999"},
+		"files":[{"id":"F_META"},{"id":"F_STD"}]}`
+	require.NoError(os.WriteFile(secondDay, []byte(`[`+older+`]`), 0o644))
+	second, err := ImportSlackdump(t.Context(), st, zipSlackdumpFixtureReverseOrder(t, root), opts)
+	require.NoError(err)
+	assert.Zero(second.AttachmentsDownloaded)
+
+	const parentID, replyID = "C001:1704067200.000001", "C001:1704153600.000002"
+	stored, err := st.StoredMessagesContext(t.Context(), first.SourceID, "slack_json", []string{parentID, replyID})
+	require.NoError(err)
+	require.Len(stored, 2)
+	body, err := st.InspectBodyText(replyID)
+	require.NoError(err)
+	assert.Equal("latest reply", body)
+	wantRaw := []byte(latest)
+	assert.Equal(wantRaw, stored[replyID].Raw)
+	assert.Equal(stored[parentID].ID, stored[replyID].ReplyToMessageID.Int64)
+	files, err := st.MessageSlackAttachmentsContext(t.Context(), stored[replyID].ID)
+	require.NoError(err)
+	assert.NotContains(files, "slack:F_STD")
+	assert.Equal("report.pdf", files["slack:F_META"].Filename)
+	assert.Equal("https://example.com/report", files["slack:F_META"].StoragePath)
+	assert.Equal(42, files["slack:F_META"].Size)
+}
+
+func TestImportSlackdumpRetainedEditCountsOnce(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := copySlackdumpFixture(t)
+	opts := SlackdumpImportOptions{Me: "UALICE", Limit: 1}
+	firstDay := filepath.Join(root, "general", "2024-01-01.json")
+	const message = `{"type":"message","ts":"1704067200.000001","user":"UALICE",`
+	const edited = message + `"text":"edited","edited":{"ts":"1704067201.1"}}`
+	require.NoError(os.WriteFile(firstDay, []byte(`[`+edited+`]`), 0o644))
+	_, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+
+	const original = message + `"text":"original"}`
+	const later = message + `"text":"later","edited":{"ts":"1704067201.2"}}`
+	require.NoError(os.WriteFile(firstDay, []byte(`[`+original+`,`+later+`]`), 0o644))
+	limited, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+	assert.Equal(5, limited.MessagesProcessed)
+	assert.Equal(5, limited.MessagesUpdated)
+	body, err := st.InspectBodyText("C001:1704067200.000001")
+	require.NoError(err)
+	assert.Equal("edited", body)
+
+	opts.Limit = 0
+	full, err := ImportSlackdump(t.Context(), st, root, opts)
+	require.NoError(err)
+	body, err = st.InspectBodyText("C001:1704067200.000001")
+	require.NoError(err)
+	assert.Equal("later", body)
+	assert.Equal(6, full.MessagesProcessed)
+	assert.Equal(1, full.MessagesAdded)
+	assert.Equal(5, full.MessagesUpdated)
+	run, err := st.GetLatestSync(full.SourceID)
+	require.NoError(err)
+	assert.EqualValues(full.MessagesProcessed, run.MessagesProcessed)
+	assert.EqualValues(full.MessagesAdded, run.MessagesAdded)
+	assert.EqualValues(full.MessagesUpdated, run.MessagesUpdated)
+}
+
+func TestImportSlackdumpTombstoneSurvivesReimport(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	root := copySlackdumpFixture(t)
+	importRoot := func(fields string) *store.MessageInspection {
+		t.Helper()
+		data := `[{"type":"message","ts":"1704067200.000001","user":"UALICE",` + fields + `}]`
+		require.NoError(os.WriteFile(filepath.Join(root, "general", "2024-01-01.json"), []byte(data), 0o644))
+		_, err := ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
+		require.NoError(err)
+		msg, err := st.InspectMessage("C001:1704067200.000001")
+		require.NoError(err)
+		return msg
+	}
+
+	importRoot(`"text":"edited","edited":{"ts":"1704067201.100000"}`)
+	deleted := importRoot(`"subtype":"tombstone","text":"This message was deleted."`)
+	require.True(deleted.DeletedFromSourceAt.Valid)
+	assert.Equal("edited", deleted.BodyText)
+
+	original := importRoot(`"text":"original"`)
+	assert.Equal("edited", original.BodyText)
+	assert.Equal(deleted.DeletedFromSourceAt, original.DeletedFromSourceAt)
+
+	malformed := importRoot(`"text":"bad timestamp","edited":{"ts":"1704067202.bad"}`)
+	assert.Equal("edited", malformed.BodyText)
+
+	equal := importRoot(`"text":"same edit refreshed","edited":{"ts":"1704067201.1"}`)
+	assert.Equal("same edit refreshed", equal.BodyText)
+	assert.Equal(deleted.DeletedFromSourceAt, equal.DeletedFromSourceAt)
+
+	newer := importRoot(`"text":"later edit","edited":{"ts":"1704067201.100001"}`)
+	assert.Equal("later edit", newer.BodyText)
+	assert.Equal(deleted.DeletedFromSourceAt, newer.DeletedFromSourceAt)
+}
+
+func TestImportSlackdumpCompletesMessageWithoutRaw(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(sourceTypeSlackdump, "T_TEST:UALICE")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithType(source.ID, "C001", "channel", "#general")
+	require.NoError(err)
+	const smid = "C001:1704067200.000001"
+	_, err = st.UpsertMessage(&store.Message{
+		ConversationID: convID, SourceID: source.ID, SourceMessageID: smid, MessageType: "slack",
+	})
+	require.NoError(err)
+
+	_, err = ImportSlackdump(t.Context(), st, slackdumpFixture, SlackdumpImportOptions{Me: "UALICE"})
+	require.NoError(err)
+	msg, err := st.InspectMessage(smid)
+	require.NoError(err)
+	assert.True(t, msg.RawDataExists)
+	assert.Equal(t, "first day @Bob Test", msg.BodyText)
+}
+
 func assertSlackdumpStoredAttachment(
 	t *testing.T,
 	st *store.Store,

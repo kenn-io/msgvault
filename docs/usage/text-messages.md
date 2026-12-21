@@ -238,17 +238,21 @@ a phone number, their archived messages and group membership follow that contact
 
 Run the command with each newer backup. A rerun adds
 new messages and updates existing edits and reactions. It reuses archived
-attachments and stores newly available files. Each rerun replaces a message's reactions with
-the ones in the backup, and a message whose text was removed loses its archived
-text.
+attachments and stores newly available files. For messages still present in
+Signal, each rerun replaces the archived reactions with the ones in the backup
+and clears any text removed by an edit.
 
 Missing, oversized, or failed attachment files leave message text available and count as missing or skipped attachments. File storage failures also count as errors. Reruns store files that become available later.
 If the import fails or is interrupted, rerun it to finish.
 The message summary separates new messages from those already archived, including unchanged messages.
 The unresolved reply count covers messages written in that run.
 
-Messages deleted in Signal stay in your archive. If a later backup marks a message
-as deleted for everyone, rerunning the import keeps its earlier archived text.
+If a backup marks an archived message as deleted for everyone, msgvault marks
+it as deleted from Signal and keeps its earlier archived text, attachments,
+reactions, and reply links. If you later import a backup that still has the
+original message, msgvault clears the deletion mark only when it can match both
+the conversation and the message in the archive.
+msgvault never marks a message as deleted just because it is missing from a backup.
 
 ### Format limits
 
@@ -262,8 +266,9 @@ These are left out:
 - SMS and MMS that Signal stored as the phone's SMS app, and calls. Import those
   from an SMS backup with [`import-synctech-sms`](#import-synctech-sms).
 - Group and safety-number updates, timer changes, payments, and other events.
-- Stories and group story replies, messages deleted for everyone, scheduled messages
-  that were not sent yet, and earlier versions of edited messages.
+- Messages deleted for everyone that were never archived.
+- Stories and group story replies, scheduled messages that were not sent yet,
+  and earlier versions of edited messages.
 - MMS groups, story distribution lists, and call links.
 - Signal Desktop and iOS databases.
 
@@ -732,12 +737,21 @@ The importer skips service messages, unsupported entries, and polls, locations,
 or contacts that have no text or media, and counts missing media in the import
 summary.
 
-A later or overlapping export adds new messages and fills media slots that
-still lack bytes, while archived messages keep their original text, sender,
-timestamp, and edit flag. Media you already stored does not change. Replies
-link once their parent arrives in a later export. Telegram export users link to
-Beeper users who share the same numeric Telegram user ID; for Beeper users
-already in your archive, the link appears when a sync revisits their chat
+A later export adds new messages and fills in missing media. For messages
+marked as edited, msgvault updates the archived text and search results.
+If the archive and the incoming message both have a positive `edited_unixtime`,
+msgvault ignores older edits, including their media. Original senders, sent
+times, stored media, and messages missing from the export stay in the archive.
+
+Messages archived before msgvault supported Telegram edits have no stored
+edit time. Start with your newest export. The first time an export marks
+one of these messages as edited, msgvault saves its JSON and counts it as
+updated even if the text is unchanged. An older export can overwrite newer
+text on that first import. Re-import the newer export to restore it.
+
+Replies link once their parent arrives in a later export. Telegram export users
+link to Beeper users who share the same numeric Telegram user ID. For Beeper
+users already in your archive, the link appears when a sync revisits their chat
 (`sync-beeper --full` covers quiet chats).
 
 To download new messages from your account without an export, use
