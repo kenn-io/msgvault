@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-12"
+last_edited: "2026-12-21"
 title: Inline
 description: Archive all accessible Inline chats through OAuth MCP or the authenticated Inline CLI, with optional chat filters.
 ---
@@ -129,12 +129,14 @@ msgvault saves progress after storing messages, so an interrupted run resumes
 where it left off. Limited runs rotate through the current chat selection using
 that checkpoint, so arrivals in an earlier chat do not prevent later chats from
 being archived. Within a limited run, unfinished older history takes priority
-over new arrivals. After that backlog finishes, incremental scans capture newer
-messages, and later runs capture new messages without repeating completed
-history. In all-chat mode, a later run reads only the chats whose newest message
-or title differs from the archive, using the newest message ID that discovery
-lists for each chat. A chat filter, or a connection whose catalog does not list
-newest message IDs, reads every selected chat on each run.
+over new arrivals.
+
+In all-chat mode, msgvault reads a chat again when the MCP catalog lists a
+newer message ID or a changed title. For quiet chats, it checks for edits on
+the first sync about a day after it last read the newest messages.
+If an older checkpoint has no check time, the next sync checks the chat.
+A chat filter or a catalog without newest message IDs makes msgvault read
+every selected chat on each run.
 
 ```bash
 # Sync every registered Inline account.
@@ -143,7 +145,7 @@ msgvault sync-inline
 # Sync one verified account.
 msgvault sync-inline 'api.inline.chat:user:42'
 
-# Refresh existing messages, including older edits still served by Inline.
+# Refresh all available messages, including older edits and reaction changes.
 msgvault sync-inline --full
 
 # Archive messages now and defer their media.
@@ -154,12 +156,23 @@ msgvault sync-inline --build-cache
 msgvault backfill-inline-media --no-build-cache
 ```
 
-Incremental sync does not continuously revisit older messages for edits or
-other changes. To refresh the surviving messages Inline currently serves, run
-`--full`. msgvault keeps captured messages after they disappear from Inline and
-does not infer deletion from a missing page result. Content deleted before
-capture and earlier versions of an edited message cannot be recovered from this
-connection.
+Normal and scheduled syncs capture new messages and check for recent edits.
+In each chat it reads, msgvault checks a range of 50 IDs ending at the newest
+message it had already archived. If that ID is 120, the check covers IDs 71
+through 120, even if some are missing.
+
+Both connections refresh searchable text and available reactions when the
+edit timestamp changes. The CLI also reports revision numbers, so msgvault
+can capture bot edits and repeat edits within the same second. Bot edits
+have no edit timestamp, so they don't show an edited marker.
+
+Run `--full` for older edits and reaction-only changes. With MCP, also use
+`--full` for bot edits and repeat edits within the same second.
+
+Inline history does not report deleted message IDs. msgvault keeps archived
+messages when they disappear from history and never infers deletion from
+absence. This connection cannot recover content deleted before capture or
+earlier versions of an edited message.
 
 To sync on a schedule, enable `[inline]` and set its cron schedule. Account
 entries hold the optional chat filter and connection choice; see

@@ -6,22 +6,31 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
+)
+
+const (
+	editRescanSpan    = 50 // One MCP page of contiguous chat IDs, including the archived head.
+	editCheckInterval = 20 * time.Hour
 )
 
 type Importer struct {
 	store          *store.Store
 	client         Client
 	mediaTransport http.RoundTripper
+	now            func() time.Time
 }
 
 func NewImporter(st *store.Store, client Client) *Importer {
-	return &Importer{store: st, client: client}
+	return &Importer{store: st, client: client, now: time.Now}
 }
 
 type messageMetadata struct {
@@ -29,6 +38,7 @@ type messageMetadata struct {
 	ReplyToMessageID    int64     `json:"reply_to_message_id,omitempty"`
 	ReferencedMessageID string    `json:"referenced_message_id,omitempty"`
 	EditedAt            time.Time `json:"edited_at,omitzero"`
+	Revision            int64     `json:"rev,omitzero"`
 	Media               []Media   `json:"media,omitempty"`
 	RawFormat           string    `json:"raw_format"`
 	ProjectionFormat    string    `json:"projection_format"`
@@ -198,7 +208,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	if err != nil {
 		return sum, err
 	}
-	scoped := &Importer{store: imp.store.ScopedToSync(source.ID, runID), client: imp.client, mediaTransport: imp.mediaTransport}
+	scoped := &Importer{store: imp.store.ScopedToSync(source.ID, runID), client: imp.client, mediaTransport: imp.mediaTransport, now: imp.now}
 	defer func() {
 		if err != nil {
 			// Only an interruption keeps the pass: after a failure, the next
@@ -239,10 +249,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		// Per-message and failure checkpoints retain this rotation while each
 		// chat's existing history, scan and repair cursors retain its debt.
 		state.NextChatID = chatIDs[(index+1)%len(chatIDs)]
-		// A scan captures only messages newer than the archived head, so a
-		// chat whose listed newest message is already archived has nothing
-		// to read. --full still revisits it through its repair walk.
-		if unchangedSinceArchive(catalog[chatID], state.chat(chatID), titles) {
+		if scoped.unchangedSinceArchive(catalog[chatID], state.chat(chatID), titles) {
 			continue
 		}
 		var conversation Conversation
@@ -270,9 +277,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 			canScan := opts.Limit == 0 || (chat.HistoryDone && sum.MessagesProcessed < opts.Limit)
 			if err == nil && chat.Initialized && canScan {
+				// Head stays pinned until completion. Recompute even on resume:
+				// older scans stopped at Head, before checking any edits.
+				chat.ScanFloor = max(chat.Head-editRescanSpan, 0)
 				if !chat.ScanActive {
 					chat.ScanActive = true
-					chat.ScanFloor = chat.Head
 					chat.ScanBefore = 0
 					chat.ScanHead = 0
 					if err = scoped.checkpoint(ctx, runID, state, sum); err != nil {
@@ -332,16 +341,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	return sum, err
 }
 
-// unchangedSinceArchive reports whether a catalog entry shows nothing a scan
-// would capture: the chat's history is complete with no scan or repair in
-// progress, its listed newest message is already archived, and its archived
-// title matches. A catalog without lastMessageId never qualifies.
-func unchangedSinceArchive(listed Conversation, chat *ChatState, titles map[string]string) bool {
+// The catalog shows arrivals and renames but not edits. Revisit quiet chats
+// daily, starting on the next sync for checkpoints without a check time.
+func (imp *Importer) unchangedSinceArchive(listed Conversation, chat *ChatState, titles map[string]string) bool {
 	if !listed.LastMessageKnown || !chat.Initialized || !chat.HistoryDone || chat.ScanActive || chat.RepairActive {
 		return false
 	}
 	title, archived := titles[chatKey(listed.ID)]
-	return archived && title == listed.Title && listed.LastMessageID <= chat.Head
+	age := imp.now().Sub(time.Unix(chat.EditCheckedAt, 0))
+	return archived && title == listed.Title && listed.LastMessageID <= chat.Head &&
+		chat.EditCheckedAt != 0 && age >= 0 && age < editCheckInterval
 }
 
 func (imp *Importer) persistConversation(ctx context.Context, sourceID int64, conversation Conversation, account Account) (int64, error) {
@@ -389,6 +398,13 @@ func (imp *Importer) persistConversation(ctx context.Context, sourceID int64, co
 	return id, err
 }
 
+func (prior *messageMetadata) editChanged(message Message) bool {
+	// History owns unarchived rows. CLI revisions also catch edits with a
+	// suppressed or unchanged timestamp. MCP exposes only the timestamp.
+	return prior != nil && (message.Revision > prior.Revision ||
+		(!message.EditedAt.IsZero() && !prior.EditedAt.Equal(message.EditedAt)))
+}
+
 func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID int64, conversation Conversation, chat *ChatState, state *SyncState, sum *ImportSummary, opts ImportOptions, phase string) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -411,6 +427,10 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 		if err = validatePage(page, conversation.ID, before); err != nil {
 			return err
 		}
+		// Only a head read starts the clock. Resuming older pages can take days.
+		if before == 0 {
+			chat.EditCheckedAt = imp.now().Unix()
+		}
 		if len(page.Messages) > 0 {
 			switch phase {
 			case "scan":
@@ -423,14 +443,45 @@ func (imp *Importer) walk(ctx context.Context, sourceID, runID, conversationID i
 				}
 			}
 		}
-		for _, message := range page.Messages {
-			if phase == "scan" && message.ID <= chat.ScanFloor {
-				return imp.finishWalk(ctx, runID, chat, state, sum, phase)
+		// IDs strictly decrease and the next page starts below the last ID.
+		if phase == "scan" {
+			if cut := slices.IndexFunc(page.Messages, func(m Message) bool { return m.ID <= chat.ScanFloor }); cut >= 0 {
+				page.Messages = page.Messages[:cut]
+			}
+			if page.NextBeforeID <= chat.ScanFloor+1 {
+				page.HasMore = false
+			}
+		}
+		keys := make([]string, len(page.Messages))
+		for i, message := range page.Messages {
+			keys[i] = messageKey(message.ChatID, message.ID)
+		}
+		archived, err := imp.store.MessageMetadataBatch(ctx, sourceID, keys)
+		if err != nil {
+			return err
+		}
+		for i, message := range page.Messages {
+			var prior *messageMetadata
+			record, ok := archived[keys[i]]
+			if ok {
+				prior = &messageMetadata{}
+				if record.Metadata.Valid {
+					if err := json.Unmarshal([]byte(record.Metadata.String), prior); err != nil {
+						return fmt.Errorf("decode archived Inline message %d: %w", record.ID, err)
+					}
+				}
+			}
+			if phase == "scan" && message.ID <= chat.Head && !prior.editChanged(message) {
+				// Skips advance the cursor without spending the message budget.
+				// Pending media retries through backfill, not incremental sync.
+				chat.ScanBefore = message.ID
+				continue
 			}
 			if opts.Limit > 0 && sum.MessagesProcessed >= opts.Limit {
 				return nil
 			}
-			if err = imp.persistMessage(ctx, sourceID, conversationID, conversation, message, opts, sum); err != nil {
+			stored := &store.Message{ID: record.ID, SourceID: sourceID, ConversationID: conversationID, SourceMessageID: keys[i]}
+			if err = imp.persistMessage(ctx, stored, conversation, message, prior, opts, sum); err != nil {
 				return err
 			}
 			switch phase {
@@ -479,7 +530,7 @@ func (imp *Importer) finishWalk(ctx context.Context, runID int64, chat *ChatStat
 	return imp.checkpoint(ctx, runID, state, sum)
 }
 
-func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationID int64, conversation Conversation, message Message, opts ImportOptions, sum *ImportSummary) error {
+func (imp *Importer) persistMessage(ctx context.Context, stored *store.Message, conversation Conversation, message Message, prior *messageMetadata, opts ImportOptions, sum *ImportSummary) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -491,44 +542,37 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 			return errors.New("inline message media belongs to another message")
 		}
 	}
-	key := messageKey(message.ChatID, message.ID)
-	existing, err := imp.store.MessageExistsBatchContext(ctx, sourceID, []string{key})
-	if err != nil {
-		return err
-	}
 	senderID, err := imp.store.EnsureParticipantByIdentifierContext(ctx, SourceType, fmt.Sprintf("%s:user:%d", ProductionOrigin, message.SenderID), message.SenderName)
 	if err != nil {
 		return err
 	}
-	metadata := messageMetadata{ChatID: message.ChatID, ReplyToMessageID: message.ReplyToMessageID, EditedAt: message.EditedAt, Media: message.Media, RawFormat: message.RawFormat, ProjectionFormat: message.RawFormat}
+	metadata := messageMetadata{ChatID: message.ChatID, ReplyToMessageID: message.ReplyToMessageID, EditedAt: message.EditedAt, Revision: message.Revision, Media: message.Media, RawFormat: message.RawFormat, ProjectionFormat: message.RawFormat}
 	if message.ReplyToMessageID > 0 {
 		metadata.ReferencedMessageID = messageKey(message.ChatID, message.ReplyToMessageID)
 	}
 	raw := []byte(message.Raw)
-	if oldID := existing[key]; oldID != 0 {
-		prior, readErr := imp.store.GetMessageMetadataContext(ctx, oldID)
-		if readErr != nil {
-			return readErr
+	attachments := make(map[string]store.AttachmentRef)
+	if prior != nil {
+		// Commit the retained byte counts with the edit. A retry after
+		// cancellation skips a revision that has already been archived.
+		attachments, err = imp.store.MessageInlineProviderAttachments(ctx, stored.ID)
+		if err != nil {
+			return err
 		}
-		if prior.Valid {
-			var old messageMetadata
-			if err = json.Unmarshal([]byte(prior.String), &old); err != nil {
-				return err
-			}
-			if old.RawFormat == RawCLIFormat && message.RawFormat == RawMCPFormat {
-				metadata.RawFormat = old.RawFormat
-				raw = nil
-			}
-			// Provider projections and source removals must not erase archived
-			// attachment provenance needed to retry a previously captured file.
-			seenMedia := map[string]bool{}
-			for _, media := range metadata.Media {
-				seenMedia[media.ID] = true
-			}
-			for _, media := range old.Media {
-				if !seenMedia[media.ID] {
-					metadata.Media = append(metadata.Media, media)
-				}
+		metadata.Revision = max(metadata.Revision, prior.Revision)
+		if prior.RawFormat == RawCLIFormat && message.RawFormat == RawMCPFormat {
+			metadata.RawFormat = prior.RawFormat
+			raw = nil
+		}
+		// Provider projections and source removals must not erase archived
+		// attachment provenance needed to retry a previously captured file.
+		seenMedia := map[string]bool{}
+		for _, media := range metadata.Media {
+			seenMedia[media.ID] = true
+		}
+		for _, media := range prior.Media {
+			if !seenMedia[media.ID] {
+				metadata.Media = append(metadata.Media, media)
 			}
 		}
 	}
@@ -544,19 +588,46 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 	if len(preview) > 100 {
 		preview = preview[:100]
 	}
-	stored := store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: key, MessageType: SourceType, SentAt: sql.NullTime{Time: message.SentAt, Valid: true}, ReceivedAt: sql.NullTime{Time: message.SentAt, Valid: true}, SenderID: sql.NullInt64{Int64: senderID, Valid: true}, IsFromMe: message.SenderID == opts.Account.UserID, Snippet: sql.NullString{String: string(preview), Valid: body != ""}, SizeEstimate: messageSizeEstimate(body, metadata.Media), PreserveAttachmentStats: true}
-	metaValue := sql.NullString{String: string(encoded), Valid: true}
-	messageID, err := imp.store.PersistMessageContext(ctx, &store.MessagePersistData{Message: &stored, Metadata: &metaValue, BodyText: sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: message.RawFormat, PreserveLabels: true, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{message.SenderName}}}, FTS: &store.FTSDoc{Body: body, FromAddr: message.SenderName}})
+	stored.MessageType = SourceType
+	stored.SentAt = sql.NullTime{Time: message.SentAt, Valid: true}
+	stored.ReceivedAt = stored.SentAt
+	stored.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
+	stored.IsFromMe = message.SenderID == opts.Account.UserID
+	stored.Snippet = sql.NullString{String: string(preview), Valid: body != ""}
+	previousAttachments := maps.Clone(attachments)
+	eligible, seen, providerMessageID, evaluate, err := prepareMedia(conversation, message.Media, attachments, opts, sum)
 	if err != nil {
 		return err
 	}
-	if err = imp.store.EnsureConversationParticipantContext(ctx, conversationID, senderID, "member"); err != nil {
-		return err
-	}
-	if !message.EditedAt.IsZero() {
-		if err = imp.store.SetMessageEditedContext(ctx, messageID); err != nil {
-			return err
+	for key, priorRef := range previousAttachments {
+		if priorRef.SourcePartKey == "" {
+			attachments[key] = priorRef
 		}
+	}
+	stored.SizeEstimate = int64(len(body))
+	for _, ref := range attachments {
+		if ref.Size > 0 && int64(ref.Size) <= math.MaxInt64-stored.SizeEstimate {
+			stored.SizeEstimate += int64(ref.Size)
+		}
+	}
+	stored.PreserveAttachmentStats = true
+	metaValue := sql.NullString{String: string(encoded), Valid: true}
+	data := &store.MessagePersistData{
+		Message:        stored,
+		Metadata:       &metaValue,
+		BodyText:       sql.NullString{String: body, Valid: body != ""},
+		RawMIME:        raw,
+		RawFormat:      message.RawFormat,
+		PreserveLabels: true,
+		Recipients:     []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{message.SenderName}}},
+		FTS:            &store.FTSDoc{Body: body, FromAddr: message.SenderName},
+		Edited:         !message.EditedAt.IsZero(),
+	}
+	for _, ref := range refsSlice(attachments) {
+		if priorRef, ok := previousAttachments[ref.SourceAttachmentID]; ok && (priorRef.ContentHash != "" || priorRef.State == attachmentpolicy.StateUnavailable || priorRef.SourcePartKey == "") {
+			continue
+		}
+		data.Attachments = append(data.Attachments, store.AttachmentWrite{Filename: ref.Filename, MIMEType: ref.MimeType, StoragePath: ref.StoragePath, ContentHash: ref.ContentHash, Size: int64(ref.Size), SourceAttachmentID: ref.SourceAttachmentID, MediaType: ref.MediaType, Width: ref.Width, Height: ref.Height, DurationMS: ref.DurationMS, Metadata: ref.Metadata, Role: ref.Role, RoleSource: ref.RoleSource, SourcePartKey: ref.SourcePartKey, ContentID: ref.ContentID, State: ref.State, SkipReason: ref.SkipReason})
 	}
 	if message.Reactions != nil {
 		refs := make([]store.ReactionRef, 0, len(message.Reactions))
@@ -570,18 +641,23 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, conversationI
 			}
 			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: reaction.Emoji, CreatedAt: reaction.CreatedAt})
 		}
-		if err = imp.store.ReplaceReactionsContext(ctx, messageID, refs); err != nil {
-			return err
-		}
+		data.Reactions = &refs
 	}
-	if err = imp.persistMedia(ctx, messageID, body, conversation, message.Media, opts, sum); err != nil {
+	messageID, err := imp.store.PersistMessageContext(ctx, data)
+	if err != nil {
 		return err
 	}
-	if err = imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, key); err != nil {
+	if err = imp.store.EnsureConversationParticipantContext(ctx, stored.ConversationID, senderID, "member"); err != nil {
+		return err
+	}
+	if err = imp.downloadPreparedMedia(ctx, messageID, body, conversation, attachments, opts, sum, eligible, seen, providerMessageID, evaluate); err != nil {
+		return err
+	}
+	if err = imp.store.ClearMessageDeletedFromSourceContext(ctx, stored.SourceID, stored.SourceMessageID); err != nil {
 		return err
 	}
 	sum.MessagesProcessed++
-	if existing[key] > 0 {
+	if prior != nil {
 		sum.MessagesUpdated++
 	} else {
 		sum.MessagesAdded++
