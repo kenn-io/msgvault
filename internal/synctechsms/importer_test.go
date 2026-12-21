@@ -537,6 +537,34 @@ func TestImporterClearsRemovedMMSText(t *testing.T) {
 	assert.Empty(t, repeated.MessageIDs)
 }
 
+func TestImporterExcludesSMILFromMMSBody(t *testing.T) {
+	const textPart = `<part seq="0" ct="text/plain" cl="note.txt" text="Meet at noon" />`
+	smil := func(ct string) string {
+		return `<part seq="-1" ct="` + ct + `" cl="smil.xml" text="&lt;smil&gt;&lt;body&gt;&lt;par&gt;&lt;text src=&quot;note.txt&quot;/&gt;&lt;/par&gt;&lt;/body&gt;&lt;/smil&gt;" />`
+	}
+	for name, parts := range map[string]string{
+		"without SMIL":         textPart,
+		"application/smil":     smil("application/smil") + textPart,
+		"parameterized SMIL":   smil("Application/SMIL; charset=utf-8") + textPart,
+		"application/smil+xml": smil("application/smil+xml") + textPart,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><mms date="1717214460000" msg_box="1" m_id="mms-1"><parts>`+parts+`</parts><addrs><addr address="+15551234567" type="137" /></addrs></mms></smses>`)
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+			summary, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			require.Len(t, summary.MessageIDs, 1)
+			var body, snippet sql.NullString
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), summary.MessageIDs[0]).Scan(&body))
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT snippet FROM messages WHERE id = ?`), summary.MessageIDs[0]).Scan(&snippet))
+			assert.Equal(t, "Meet at noon", body.String)
+			assert.Equal(t, "Meet at noon", snippet.String)
+		})
+	}
+}
+
 func TestImporterSkipsEquivalentRawJSON(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()

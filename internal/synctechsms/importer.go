@@ -228,7 +228,9 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	body := mmsText(mms)
 	srcIDPart := mms.MessageID.String
 	if srcIDPart == "" {
-		srcIDPart = body
+		// Hash every text part, SMIL included, so MMS without m_id keep
+		// the IDs earlier imports gave them.
+		srcIDPart = mmsPartsText(mms, true)
 	}
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
@@ -618,14 +620,26 @@ func textRecipientSets(senderID int64, to []int64) []store.RecipientSet {
 	}
 }
 
+// mmsText returns the readable MMS body. SMIL parts only lay out the
+// slideshow, so they stay in the raw source but not in the body.
 func mmsText(m MMS) string {
+	return mmsPartsText(m, false)
+}
+
+func mmsPartsText(m MMS, includeSMIL bool) string {
 	var parts []string
 	for _, p := range m.Parts {
-		if p.Text.Valid {
+		if p.Text.Valid && (includeSMIL || !isSMIL(p.ContentType)) {
 			parts = append(parts, p.Text.String)
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+func isSMIL(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	return strings.EqualFold(mediaType, "application/smil") || strings.EqualFold(mediaType, "application/smil+xml")
 }
 
 func callTypeLabel(t CallType) string {
