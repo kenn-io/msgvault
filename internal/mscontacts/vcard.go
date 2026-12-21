@@ -735,6 +735,14 @@ func emailRank(rank int) int {
 	return rank
 }
 
+func emailCounts(emails []emailAddress) map[string]int {
+	counts := make(map[string]int)
+	for _, email := range emails {
+		counts[strings.ToLower(email.Address)]++
+	}
+	return counts
+}
+
 func placeEmails(c, current *contact) {
 	placeEmailsForCard(c, current, true)
 }
@@ -753,11 +761,25 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 			reordered = sent.keepEmailOrder || !slices.EqualFunc(current.EmailAddresses, sent.EmailAddresses, func(a, b emailAddress) bool { return strings.EqualFold(a.Address, b.Address) })
 			c.keepEmailOrder = reordered
 		}
+		sentCounts := emailCounts(sent.EmailAddresses)
+		currentCounts := emailCounts(current.EmailAddresses)
+		cardCounts := emailCounts(c.EmailAddresses)
+		pinnedCounts := make(map[string]int)
+		for _, pin := range sent.pinnedEmails {
+			pinnedCounts[strings.ToLower(pin)]++
+		}
+		emitted := make(map[string]int)
 		for _, email := range current.EmailAddresses {
-			known := slices.ContainsFunc(sent.EmailAddresses, func(e emailAddress) bool { return strings.EqualFold(e.Address, email.Address) })
-			pinned := slices.ContainsFunc(sent.pinnedEmails, func(e string) bool { return strings.EqualFold(e, email.Address) })
-			if (err != nil || !known || pinned) && slices.ContainsFunc(c.EmailAddresses, func(e emailAddress) bool { return strings.EqualFold(e.Address, email.Address) }) {
+			key := strings.ToLower(email.Address)
+			wanted := 0
+			if err != nil || currentCounts[key] > sentCounts[key] {
+				wanted = min(currentCounts[key], cardCounts[key])
+			} else if pinnedCounts[key] > 0 {
+				wanted = min(pinnedCounts[key], currentCounts[key], cardCounts[key])
+			}
+			for emitted[key] < wanted {
 				c.pinnedEmails = append(c.pinnedEmails, email.Address)
+				emitted[key]++
 			}
 		}
 	}
@@ -774,10 +796,7 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 	if reconstruct && readable && c.clearedEmails > 0 {
 		if body, err := current.body(current.uid()); err == nil {
 			if prev, _, err := decodeVCard(body); err == nil {
-				counts := make(map[string]int)
-				for _, email := range prev.EmailAddresses {
-					counts[strings.ToLower(email.Address)]++
-				}
+				counts := emailCounts(prev.EmailAddresses)
 				for _, i := range order {
 					key := strings.ToLower(c.EmailAddresses[i].Address)
 					if counts[key] > 0 {
@@ -818,24 +837,47 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 	}
 	for _, i := range order {
 		if added[i] && !slices.Contains(selected, i) && len(selected) < 3 {
-			if len(selected) >= limit {
+			filled := len(selected) >= limit
+			if filled {
 				c.clearedEmails--
 			}
 			selected = append(selected, i)
+			if filled {
+				address := c.EmailAddresses[i].Address
+				selectedCount, pinCount := 0, 0
+				for _, index := range selected {
+					if strings.EqualFold(c.EmailAddresses[index].Address, address) {
+						selectedCount++
+					}
+				}
+				for _, pin := range c.pinnedEmails {
+					if strings.EqualFold(pin, address) {
+						pinCount++
+					}
+				}
+				for pinCount < selectedCount {
+					c.pinnedEmails = append(c.pinnedEmails, address)
+					pinCount++
+				}
+			}
 		}
 	}
 	if reordered {
-		slices.SortStableFunc(selected, func(a, b int) int {
-			index := func(i int) int {
-				for j, e := range current.EmailAddresses {
-					if strings.EqualFold(e.Address, c.EmailAddresses[i].Address) {
-						return j
-					}
+		ordered := make([]int, 0, len(selected))
+		for _, email := range current.EmailAddresses {
+			for _, i := range selected {
+				if !slices.Contains(ordered, i) && strings.EqualFold(email.Address, c.EmailAddresses[i].Address) {
+					ordered = append(ordered, i)
+					break
 				}
-				return len(current.EmailAddresses)
 			}
-			return index(a) - index(b)
-		})
+		}
+		for _, i := range selected {
+			if !slices.Contains(ordered, i) {
+				ordered = append(ordered, i)
+			}
+		}
+		selected = ordered
 	}
 	emails := make([]emailAddress, 0, len(selected))
 	for _, i := range selected {

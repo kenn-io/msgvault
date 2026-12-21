@@ -2142,3 +2142,109 @@ func TestOutlookClearedEmailSlotsAcceptLocalAdditions(t *testing.T) {
 		})
 	}
 }
+
+func TestOutlookLastClearedEmailKeepsLocalAddition(t *testing.T) {
+	for _, address := range []string{"new@example.test", "main@example.test"} {
+		t.Run(address, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", "EMAIL:"+address+"\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			before := slices.Clone(f.fake.published()[0].EmailAddresses)
+			require.Len(t, before, 3)
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			assert.Equal(t, before, f.fake.published()[0].EmailAddresses)
+		})
+	}
+}
+
+func TestOutlookDuplicateReplacementStaysPinned(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;PREF=4:d@example.test\r\nEND:VCARD\r\n"
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+	id := f.fake.published()[0].ID
+	f.fake.edit(id, func(c *contact) { c.EmailAddresses[2].Address = "a@example.test" })
+	for _, name := range []string{"Anne", "Annie"} {
+		resource, missing, err := f.remote.Get(t.Context(), href)
+		require.NoError(t, err)
+		require.False(t, missing)
+		assert.Contains(t, string(resource.RemoteBody), "d@example.test")
+		changed := strings.Replace(string(resource.RemoteBody), "FN:"+f.fake.published()[0].DisplayName, "FN:"+name, 1)
+		require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+		var addresses []string
+		for _, e := range f.fake.published()[0].EmailAddresses {
+			addresses = append(addresses, e.Address)
+		}
+		assert.Equal(t, []string{"a@example.test", "b@example.test", "a@example.test"}, addresses)
+	}
+}
+
+func TestOutlookDuplicatePinReleased(t *testing.T) {
+	for _, removal := range []string{"card", "outlook", "replacement"} {
+		t.Run(removal, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=1:a@example.test\r\nEMAIL;PREF=2:b@example.test\r\nEMAIL;PREF=3:c@example.test\r\nEMAIL;PREF=4:d@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			replacement := "a@example.test"
+			if removal == "replacement" {
+				replacement = "new@example.test"
+			}
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses[2].Address = replacement })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			require.NoError(t, f.remote.Put(t.Context(), href, resource.RemoteBody, resource.RemoteETag, false))
+			if removal == "outlook" {
+				f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			}
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := string(resource.RemoteBody)
+			if removal == "card" {
+				changed = strings.Replace(changed, "EMAIL:a@example.test\r\n", "", 1)
+			}
+			changed = strings.Replace(changed, "FN:Ann", "FN:Anne", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			got := f.fake.published()[0]
+			counts := emailCounts(got.EmailAddresses)
+			if removal == "replacement" {
+				assert.Equal(t, 1, counts[replacement])
+			} else {
+				assert.Equal(t, 1, counts["a@example.test"])
+			}
+			sent, err := got.sent()
+			require.NoError(t, err)
+			if removal != "replacement" {
+				pinCount := 0
+				for _, pin := range sent.pinnedEmails {
+					if pin == "a@example.test" {
+						pinCount++
+					}
+				}
+				assert.LessOrEqual(t, pinCount, 1)
+			}
+			if removal == "outlook" {
+				assert.Len(t, got.EmailAddresses, 2)
+				assert.Equal(t, 1, sent.clearedEmails)
+			}
+		})
+	}
+}
