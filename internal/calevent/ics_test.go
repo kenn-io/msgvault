@@ -208,6 +208,31 @@ func TestICSNULFields(t *testing.T) {
 	}
 }
 
+func TestICSOrganizerPercentEncodedPlus(t *testing.T) {
+	parse := func(method, organizer string) ICSComponent {
+		t.Helper()
+		raw := strings.Replace(icsExample, "METHOD:REQUEST", "METHOD:"+method, 1)
+		raw = strings.Replace(raw, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM", "ORGANIZER:"+organizer, 1)
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		return components[0]
+	}
+	request := parse("REQUEST", "mailto:team+calendar@example.org")
+	cancel := parse("CANCEL", "mailto:team%2Bcalendar@example.org")
+	other := parse("CANCEL", "mailto:team%2Bother@example.org")
+	invalid := parse("CANCEL", "mailto:team%zzcalendar@example.org")
+	nonUTF8 := parse("CANCEL", "mailto:team%FFcalendar@example.org")
+
+	assert.Equal(t, "team+calendar@example.org", request.OrganizerEmail)
+	assert.Equal(t, request.OrganizerEmail, cancel.OrganizerEmail)
+	assert.Equal(t, request.Event.ProviderEventID, cancel.Event.ProviderEventID)
+	assert.Equal(t, "team+other@example.org", other.OrganizerEmail)
+	assert.NotEqual(t, request.Event.ProviderEventID, other.Event.ProviderEventID)
+	assert.Equal(t, "team%zzcalendar@example.org", invalid.OrganizerEmail)
+	assert.Equal(t, "team%ffcalendar@example.org", nonUTF8.OrganizerEmail)
+}
+
 func TestICSStatus(t *testing.T) {
 	for _, tc := range []struct{ status, want string }{
 		{"TENTATIVE", "tentative"},
