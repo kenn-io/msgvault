@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/text/cases"
+
 	"go.kenn.io/msgvault/internal/fileutil"
 
 	"go.kenn.io/msgvault/internal/query"
@@ -190,9 +192,11 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 		filename = contentHash
 	}
 
-	// Key by lowercased name so entries that differ only in case do not
+	// Key by case-folded name so entries that differ only in case do not
 	// replace each other when extracted on a case-insensitive volume.
-	baseKey := strings.ToLower(filename)
+	// cases.Caser is not safe for concurrent use, so keep it local.
+	fold := cases.Fold()
+	baseKey := fold.String(filename)
 	count := usedNames[baseKey]
 	for {
 		candidate := filename
@@ -201,7 +205,7 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 			base := filename[:len(filename)-len(ext)]
 			candidate = fmt.Sprintf("%s_%d%s", base, count+1, ext)
 		}
-		key := strings.ToLower(candidate)
+		key := fold.String(candidate)
 		if _, exists := usedNames[key]; !exists {
 			usedNames[key] = 1
 			usedNames[baseKey] = count + 1

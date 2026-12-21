@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"golang.org/x/text/cases"
 )
 
 type closeErrorReader struct {
@@ -620,6 +621,11 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			filenames: []string{"Invoice.txt", "invoice.txt", "Invoice_2.txt"},
 			wantNames: []string{"Invoice.txt", "invoice_2.txt", "Invoice_2_2.txt"},
 		},
+		{
+			name:      "final sigma folds with capital sigma",
+			filenames: []string{"Σ.txt", "ς.txt", "σ.txt"},
+			wantNames: []string{"Σ.txt", "ς_2.txt", "σ_3.txt"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -648,8 +654,9 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 
 			entries := make(map[string]*zip.File, len(reader.File))
 			folded := make(map[string]bool, len(reader.File))
+			fold := cases.Fold()
 			for _, file := range reader.File {
-				key := strings.ToLower(file.Name)
+				key := fold.String(file.Name)
 				assert.False(folded[key], "ZIP entry %q collides on a case-insensitive volume", file.Name)
 				folded[key] = true
 				entries[file.Name] = file
