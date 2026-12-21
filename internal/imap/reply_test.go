@@ -111,6 +111,7 @@ func TestBuildReplyDecodesParentSenderCharsets(t *testing.T) {
 	for _, from := range []string{
 		"=?windows-1252?Q?Jos=E9?= <author@example.org>",
 		"=?UTF-8?Q?Jos=C3=A9?= <author@example.org>",
+		"=?CP850?Q?Jos=82?= <author@example.org>",
 	} {
 		t.Run(from, func(t *testing.T) {
 			parent := "From: " + from + "\r\nMessage-ID: <parent@example.com>\r\n\r\nbody"

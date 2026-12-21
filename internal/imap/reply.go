@@ -12,17 +12,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/net/html/charset"
+	"github.com/emersion/go-message/charset"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 // parentAddressParser decodes RFC 2047 display names in legacy charsets such
-// as windows-1252, which net/mail rejects by default, so replies accept the
-// same senders the archive parser reads.
+// as windows-1252 or CP850, which net/mail rejects by default, so replies
+// accept the same senders the archive parser reads.
 var parentAddressParser = mail.AddressParser{
-	WordDecoder: &stdmime.WordDecoder{CharsetReader: charset.NewReaderLabel},
+	WordDecoder: &stdmime.WordDecoder{CharsetReader: charset.Reader},
 }
 
 // ReplyDraft is the composed RFC822 message and its parsed representation.
