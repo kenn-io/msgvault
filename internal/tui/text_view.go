@@ -563,10 +563,15 @@ func (m Model) textTimelineView() string {
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group
 			// and truncate the label to keep the timestamp visible.
+			avail := max(bodyWidth-len(timeStr)-2, 1)
 			if title := textutil.SanitizeTerminal(msg.ConversationTitle); title != "" {
-				from += " · " + title
+				// Shorten a long sender first so the title keeps room.
+				const sep = " · "
+				titleRoom := min(runewidth.StringWidth(title), avail/2)
+				senderMax := max(avail-runewidth.StringWidth(sep)-titleRoom, 1)
+				from = truncateRunes(from, senderMax) + sep + title
 			}
-			from = truncateRunes(from, max(bodyWidth-len(timeStr)-2, 1))
+			from = truncateRunes(from, avail)
 		}
 		// Right-justify timestamp: sender on left, time on right
 		gap := max(bodyWidth-runewidth.StringWidth(from)-len(timeStr), 2)

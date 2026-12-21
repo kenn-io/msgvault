@@ -213,6 +213,7 @@ func (globalSearchTitleTextEngine) TextSearch(
 		{ID: 2, FromName: "Ben", ConversationTitle: "School council", Snippet: "Budget vote 1", SentAt: sentAt},
 		{ID: 3, FromName: "Cy", Snippet: "Budget vote 2", SentAt: sentAt},
 		{ID: 4, FromName: "Dee", ConversationTitle: strings.Repeat("Long title ", 20), Snippet: "Budget vote 3", SentAt: sentAt},
+		{ID: 5, FromName: strings.Repeat("Eve ", 20), ConversationTitle: "Garden club", Snippet: "Budget vote 4", SentAt: sentAt},
 	}, nil
 }
 
@@ -244,7 +245,7 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 	require.NotNil(cmd)
 	model = sendMsg(t, model, cmd())
 	require.True(model.textState.globalSearchTimeline)
-	require.Len(model.textState.messages, 4)
+	require.Len(model.textState.messages, 5)
 
 	view := stripANSI(model.renderTextView())
 	assert.Contains(lineContaining(t, view, "Ana"), "Ana · Garden club")
@@ -262,6 +263,11 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 	assert.Contains(long, "...")
 	assert.Contains(long, "2026-08-20 12:30", "long titles must not hide the timestamp")
 	assert.LessOrEqual(lipgloss.Width(long), model.width)
+
+	longSender := lineContaining(t, view, "Eve Eve")
+	assert.Contains(longSender, "... · Garden club", "a long sender must not hide the conversation title")
+	assert.Contains(longSender, "2026-08-20 12:30")
+	assert.LessOrEqual(lipgloss.Width(longSender), model.width)
 }
 
 func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
