@@ -356,6 +356,9 @@ func TestPersonFactEmploymentSourceRemovalPreservesIndependentEvidence(t *testin
 			second, err := s.GetOrCreateSource("slack", "second-source")
 			require.NoError(t, err)
 			addIndependentPolicyEvidence(t, s, person, second.ID, message, "second-room", claim)
+			original, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+			require.NoError(t, err)
+			require.Len(t, original, 1)
 			remove := func(id int64) {
 				t.Helper()
 				if serialized {
@@ -369,6 +372,7 @@ func TestPersonFactEmploymentSourceRemovalPreservesIndependentEvidence(t *testin
 			jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 			require.NoError(t, err)
 			require.Len(t, jobs, 1)
+			assert.Equal(t, original[0].ID, jobs[0].ID)
 			remove(second.ID)
 			jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 			require.NoError(t, err)
@@ -516,7 +520,21 @@ func TestPersonFactEmploymentRemovingRetirementSourceRestoresJob(t *testing.T) {
 	jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
-	assert.NotEqual(t, jobID, jobs[0].ID)
+	assert.Equal(t, jobID, jobs[0].ID)
 	assert.True(t, jobs[0].IsCurrent)
 	assert.Nil(t, jobs[0].EndDate)
+}
+
+func TestPersonFactEmploymentSourceRemovalFinishesRefreshAfterCancellation(t *testing.T) {
+	base, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Canceled Company","domain":"canceled.example"},"title":"Engineer"}`, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	gate := &meetingProjectionGate{committed: func(bool) { cancel() }}
+	s := gatedMeetingProjectionStore(t, base, gate)
+	_, _, err := s.RemoveSourceSerialized(ctx, source)
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	jobs, err := base.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	assert.Empty(t, jobs)
 }

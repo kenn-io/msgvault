@@ -325,7 +325,8 @@ func (s *Store) RemoveSourceSerialized(
 	var evidence []int64
 	hadActiveSync, packedMappingsRemoved, err = s.removeSourceSerialized(ctx, sourceID, &evidence)
 	if err == nil {
-		s.refreshRemovedSourceEvidence(ctx, evidence)
+		// The committed deletion needs its refresh even if the request ends.
+		s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
 	}
 	return
 }
