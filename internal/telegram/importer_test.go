@@ -1166,6 +1166,7 @@ func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
 	}
 	rows, err := st.DB().QueryContext(t.Context(), "SELECT filename FROM attachments ORDER BY filename")
 	require.NoError(err)
+	defer func() { _ = rows.Close() }()
 	var names []string
 	for rows.Next() {
 		var name string
@@ -1173,7 +1174,6 @@ func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
 		names = append(names, name)
 	}
 	require.NoError(rows.Err())
-	require.NoError(rows.Close())
 	assert.Equal([]string{"Lease-draft.pdf", "Lease-signed.pdf"}, names)
 	found, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease-signed.pdf"), 0, 10)
 	require.NoError(err)
