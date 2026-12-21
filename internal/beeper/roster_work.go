@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -294,7 +293,7 @@ func (imp *Importer) rosterKeys(items []Participant) []string {
 	return keys
 }
 
-func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, evidence store.MessagingRouteEvidence, items []Participant, keys []string, owners map[string]int64, membership chatMembership) error {
+func (imp *Importer) publishRosterEvidence(ctx context.Context, sourceID, convID int64, evidence store.MessagingRouteEvidence, items []Participant, keys []string, owners map[string]int64, membership chatMembership) error {
 	evidence.MembershipComplete = membership.known && len(owners) == membership.count
 	for i, key := range keys {
 		if id := owners[key]; id != 0 {
@@ -304,7 +303,7 @@ func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, ev
 			}
 		}
 	}
-	return imp.setRouteEvidence(ctx, convID, evidence)
+	return imp.setRouteEvidence(ctx, sourceID, convID, evidence)
 }
 
 func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID int64, provider string, detail *Chat, items []Participant, keys []string, accountID string, evidence store.MessagingRouteEvidence, membership chatMembership, work *rosterWork) (bool, error) {
@@ -359,7 +358,7 @@ func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID in
 			work.Next = min(work.Next, i)
 		}
 	}
-	return true, imp.publishRosterEvidence(ctx, convID, evidence, items, keys, owners, membership)
+	return true, imp.publishRosterEvidence(ctx, sourceID, convID, evidence, items, keys, owners, membership)
 }
 
 // rosterInputsRevision changes when member resolution starts recording
@@ -387,16 +386,12 @@ func rosterMemberInputs(p *Participant, detail *Chat, accountID, bridgePrefix st
 	return inputs + rosterInputsRevision
 }
 
-func (imp *Importer) setRouteEvidence(ctx context.Context, convID int64, evidence store.MessagingRouteEvidence) error {
+func (imp *Importer) setRouteEvidence(ctx context.Context, sourceID, convID int64, evidence store.MessagingRouteEvidence) error {
 	if err := imp.store.SetConversationMessagingRouteEvidence(ctx, convID, evidence); err != nil {
 		return err
 	}
 	if evidence.Merged && !evidence.Gone && evidence.ChatID != "" && len(evidence.MemberChatIDs) > 0 {
-		now := evidence.ObservedAt
-		if now.IsZero() {
-			now = time.Now().UTC()
-		}
-		return imp.store.MarkMergedMemberRoutesContext(ctx, evidence.ChatID, evidence.MemberChatIDs, now)
+		return imp.store.MarkMergedMemberRoutesContext(ctx, sourceID, evidence.ChatID, evidence.MemberChatIDs)
 	}
 	return nil
 }

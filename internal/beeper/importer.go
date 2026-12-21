@@ -1299,7 +1299,7 @@ func (imp *Importer) ensureConversation(
 				anchored.SelfParticipantIDs = append(anchored.SelfParticipantIDs, pid)
 			}
 		}
-		if err := imp.setRouteEvidence(ctx, convID, anchored); err != nil {
+		if err := imp.setRouteEvidence(ctx, sourceID, convID, anchored); err != nil {
 			return 0, false, chatMembership{}, err
 		}
 		if _, err := imp.store.RefreshConversationPolicy(ctx, []int64{convID}, time.Now()); err != nil {
@@ -1340,7 +1340,7 @@ func (imp *Importer) ensureConversation(
 			if err != nil {
 				return convID, false, membership, err
 			}
-			if err := imp.publishRosterEvidence(ctx, convID, routeEvidence, items, keys, owners, membership); err != nil {
+			if err := imp.publishRosterEvidence(ctx, sourceID, convID, routeEvidence, items, keys, owners, membership); err != nil {
 				return convID, false, membership, err
 			}
 			work.Verified = true
@@ -1426,7 +1426,7 @@ func (imp *Importer) refreshConversationPolicyAndRoster(ctx context.Context, sou
 	if err == nil {
 		var owners map[string]int64
 		if owners, err = imp.replaceRosterMembership(ctx, sourceID, convID, provider, keys, items, opts); err == nil {
-			err = imp.publishRosterEvidence(ctx, convID, roster.routeEvidence, items, keys, owners, membership)
+			err = imp.publishRosterEvidence(ctx, sourceID, convID, roster.routeEvidence, items, keys, owners, membership)
 		}
 	}
 	if err == nil {
