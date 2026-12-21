@@ -57,8 +57,40 @@ func TestRenderText(t *testing.T) {
 
 func TestMentionedUserIDs(t *testing.T) {
 	t.Parallel()
-	m := Message{Text: "<@UALICE> meet <@WBOB|bob>, again <@UALICE>; not <#C1|chan> or <!here>"}
-	assert.Equal(t, []string{"UALICE", "WBOB"}, m.MentionedUserIDs())
+	section := func(text string) []Block {
+		return []Block{{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: text}}}
+	}
+	tests := []struct {
+		name string
+		msg  Message
+		want []string
+	}{
+		{
+			name: "top-level text",
+			msg:  Message{Text: "<@UALICE> meet <@WBOB|bob>, again <@UALICE>; not <#C1|chan> or <!here>"},
+			want: []string{"UALICE", "WBOB"},
+		},
+		{
+			name: "section block with empty text",
+			msg:  Message{BotID: "B1", Blocks: section("Review <@U123>")},
+			want: []string{"U123"},
+		},
+		{
+			name: "section mention repeated in fallback text",
+			msg:  Message{BotID: "B1", Text: "Review <@U123>", Blocks: section("Review <@U123>")},
+			want: []string{"U123"},
+		},
+		{
+			name: "user message with text ignores unrendered blocks",
+			msg:  Message{User: "U1", Text: "hi <@UALICE>", Blocks: section("<@WBOB>")},
+			want: []string{"UALICE"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.msg.MentionedUserIDs())
+		})
+	}
 }
 
 func TestTsTimeAndOrdering(t *testing.T) {
