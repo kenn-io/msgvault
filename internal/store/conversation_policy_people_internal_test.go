@@ -393,6 +393,9 @@ func TestPersonFactEmploymentGCWithdrawsSupport(t *testing.T) {
 func TestPersonFactEmploymentPurgeWithdrawsSupport(t *testing.T) {
 	for _, channel := range []bool{false, true} {
 		t.Run(strconv.FormatBool(channel), func(t *testing.T) {
+			if !channel {
+				dbtest.SkipIfPostgres(t, "message purge is SQLite-only")
+			}
 			s, person, source, message, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Purge Company","domain":"purge.example"},"title":"Engineer"}`, nil)
 			if channel {
 				require.NoError(t, s.PurgeChannelContext(t.Context(), source, "policy-room"))
