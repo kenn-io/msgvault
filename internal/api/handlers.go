@@ -1023,7 +1023,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), parsedQuery.AllMessageTypes(), parsedQuery.IncludeCold); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), parsedQuery.AllMessageTypes()); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
@@ -2100,7 +2100,7 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 	} else if ok && hasAttachment {
 		filter.HasAttachment = &hasAttachment
 	}
-	if apiErr := s.absentMessageTypesError(r.Context(), filter.MessageTypes, false); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), filter.MessageTypes); apiErr != nil {
 		return filter, apiErr
 	}
 
@@ -3903,7 +3903,7 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), []string{filter.MessageType}, false); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), []string{filter.MessageType}); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
@@ -4836,7 +4836,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType), q.IncludeCold); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType)); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
@@ -4932,7 +4932,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType), q.IncludeCold); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), append(q.AllMessageTypes(), filter.MessageType)); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}

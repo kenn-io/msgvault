@@ -1979,5 +1979,6 @@ func (s *Server) handleNotFound(w http.ResponseWriter, r *http.Request) {
 
 // MessageTypeLister provides the caller's searchable message types.
 type MessageTypeLister interface {
-	MessageTypesContext(ctx context.Context, includeCold bool) ([]string, error)
+	MessageTypesContext(ctx context.Context) ([]string, error)
+	HasMessageTypeContext(ctx context.Context, typ string) (bool, error)
 }

@@ -1512,6 +1512,18 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 		writeError(w, http.StatusBadRequest, errExploreIncludeColdUnsupported.code, errExploreIncludeColdUnsupported.message)
 		return query.SearchSpec{}, "", false
 	}
+	filters, err := exploreContext(request.Filters)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+		return query.SearchSpec{}, "", false
+	}
+	parsedTypes := search.ParseWithOR(request.Query, request.SearchMode == exploreSearchModeFullText)
+	if parsedTypes.Err() == nil {
+		if apiErr := s.absentMessageTypesError(ctx, append(parsedTypes.AllMessageTypes(), filters.MessageTypes...)); apiErr != nil {
+			writeAPIHTTPError(w, apiErr)
+			return query.SearchSpec{}, "", false
+		}
+	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
 		return s.resolveExploreVectorSearch(ctx, w, request)
 	}
@@ -1521,11 +1533,6 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	}
 	if s.store == nil {
 		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
-		return query.SearchSpec{}, "", false
-	}
-	filters, err := exploreContext(request.Filters)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
 	}
 	parsed, failure := validateExploreSearchDefinition(request, filters)

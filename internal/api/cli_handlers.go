@@ -2477,7 +2477,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if apiErr := s.absentMessageTypesError(r.Context(), parsed.AllMessageTypes(), parsed.IncludeCold); apiErr != nil {
+	if apiErr := s.absentMessageTypesError(r.Context(), parsed.AllMessageTypes()); apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
 		return
 	}

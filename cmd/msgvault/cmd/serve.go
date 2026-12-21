@@ -5552,6 +5552,10 @@ func (a *storeAPIAdapter) PersonInSources(ctx context.Context, participants, sou
 
 var _ api.MessageTypeLister = (*storeAPIAdapter)(nil)
 
-func (a *storeAPIAdapter) MessageTypesContext(ctx context.Context, includeCold bool) ([]string, error) {
-	return a.store.MessageTypesContext(ctx, includeCold)
+func (a *storeAPIAdapter) MessageTypesContext(ctx context.Context) ([]string, error) {
+	return a.store.MessageTypesContext(ctx)
+}
+
+func (a *storeAPIAdapter) HasMessageTypeContext(ctx context.Context, typ string) (bool, error) {
+	return a.store.HasMessageTypeContext(ctx, typ)
 }
