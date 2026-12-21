@@ -808,14 +808,19 @@ func parseDate(s string) time.Time {
 	return time.Time{}
 }
 
+// tagRest matches the rest of a tag through its closing '>', skipping '>'
+// inside quoted attribute values. A quote that never closes falls back to
+// ending the tag at the first '>'.
+const tagRest = `(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*>`
+
 // Block tags that should create line breaks when stripped.
-var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|blockquote|pre|table|ul|ol|dl|dt|dd)[^>]*>`)
+var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|blockquote|pre|table|ul|ol|dl|dt|dd)` + tagRest)
 
 // Patterns for content-stripping tags (each needs separate pattern due to Go regex limitations).
 var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
-var htmlTagRe = regexp.MustCompile(`<[^>]*>`)
+var htmlTagRe = regexp.MustCompile(`<` + tagRest)
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.
