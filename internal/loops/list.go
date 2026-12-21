@@ -49,7 +49,7 @@ func OverrideListEvidenceBudgetForTest(budget int) func() {
 }
 
 // loopEvidenceRuleVersion changes when detection or body classification changes.
-const loopEvidenceRuleVersion = 2
+const loopEvidenceRuleVersion = 3
 
 // evidenceVersion packs detector, text preprocessing, and MIME producer
 // versions into separate 10-bit fields. Keep each value below 1024.
