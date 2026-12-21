@@ -1005,9 +1005,16 @@ func (c *Client) indexTextFile(
 	}
 	defer func() { _ = f.Close() }()
 
-	messages, groupParticipants, err := parseTextHTML(f)
+	messages, groupParticipants, unreadableTimestamps, err := parseTextHTML(f)
 	if err != nil {
 		return nil, err
+	}
+	for _, raw := range unreadableTimestamps {
+		c.logger.Warn(
+			"skipped text message with unreadable timestamp",
+			"file", filepath.Base(filePath),
+			"timestamp", raw,
+		)
 	}
 
 	var result []indexEntry
@@ -1111,7 +1118,7 @@ func (c *Client) getCachedMessages(
 	}
 	defer func() { _ = f.Close() }()
 
-	messages, groupParticipants, err := parseTextHTML(f)
+	messages, groupParticipants, _, err := parseTextHTML(f)
 	if err != nil {
 		return nil, nil, err
 	}
