@@ -47,12 +47,13 @@ type contact struct {
 
 	// untypedPhones are vCard TEL values without a home, work or cell TYPE.
 	// placePhones assigns them to Graph fields.
-	untypedPhones  []string `json:"-"`
-	emailRanks     []int    `json:"-"`
-	emailSlots     []int    `json:"-"`
-	pinnedEmails   []string `json:"-"`
-	keepEmailOrder bool     `json:"-"`
-	clearedEmails  int      `json:"-"`
+	untypedPhones  []string         `json:"-"`
+	emailRanks     []int            `json:"-"`
+	emailProps     []vcard.Property `json:"-"`
+	emailSlots     []int            `json:"-"`
+	pinnedEmails   []string         `json:"-"`
+	keepEmailOrder bool             `json:"-"`
+	clearedEmails  int              `json:"-"`
 	// sources records the saved line of each value, for overflowLines only.
 	sources *lineSources `json:"-"`
 }
@@ -103,7 +104,7 @@ func (c contact) uid() string { return c.property(uidProperty) }
 func (c contact) fields() contact {
 	c.ID, c.ETag, c.ParentFolderID, c.CreatedDateTime, c.Properties = "", "", "", "", nil
 	c = c.vcardText()
-	c.emailRanks, c.emailSlots, c.pinnedEmails, c.keepEmailOrder, c.clearedEmails = nil, nil, nil, false, 0
+	c.emailRanks, c.emailProps, c.emailSlots, c.pinnedEmails, c.keepEmailOrder, c.clearedEmails = nil, nil, nil, nil, false, 0
 	emails := make([]emailAddress, 0, len(c.EmailAddresses))
 	for _, email := range c.EmailAddresses {
 		emails = append(emails, emailAddress{Address: email.Address})
@@ -797,8 +798,26 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 	if reconstruct && readable && c.clearedEmails > 0 {
 		if body, err := current.body(current.uid()); err == nil {
 			if prev, _, err := decodeVCard(body); err == nil {
-				counts := emailCounts(prev.EmailAddresses)
+				matched := make([]bool, len(c.emailProps))
+				used := make([]bool, len(prev.emailProps))
+				for i, prop := range c.emailProps {
+					for j, old := range prev.emailProps {
+						if !used[j] && reflect.DeepEqual(prop, old) {
+							matched[i], used[j] = true, true
+							break
+						}
+					}
+				}
+				counts := make(map[string]int)
+				for j, email := range prev.EmailAddresses {
+					if !used[j] {
+						counts[strings.ToLower(email.Address)]++
+					}
+				}
 				for _, i := range order {
+					if matched[i] {
+						continue
+					}
 					key := strings.ToLower(c.EmailAddresses[i].Address)
 					if counts[key] > 0 {
 						counts[key]--
@@ -809,23 +828,47 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 			}
 		}
 	}
-	selected := make([]int, 0, min(limit, len(order)))
-	for _, pin := range c.pinnedEmails {
-		for _, i := range order {
-			if len(selected) < limit && !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, pin) {
-				selected = append(selected, i)
-				break
+	var prevSelected []vcard.Property
+	if readable {
+		if write, ok := current.lastWrite(); ok {
+			previous, _ := mapCard(write.document.Cards[0], nil)
+			var usedSlots []int
+			for _, slot := range sent.emailSlots {
+				if slot >= 0 && slot < len(previous.emailProps) && !slices.Contains(usedSlots, slot) {
+					prevSelected = append(prevSelected, previous.emailProps[slot])
+					usedSlots = append(usedSlots, slot)
+				}
 			}
 		}
 	}
-	if c.clearedEmails > 0 {
-		for _, email := range current.EmailAddresses {
+	selected := make([]int, 0, min(limit, len(order)))
+	usedPrevious := make([]bool, len(prevSelected))
+	selectAddress := func(address string) {
+		if len(selected) >= limit {
+			return
+		}
+		for j, prop := range prevSelected {
 			for _, i := range order {
-				if len(selected) < limit && !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, email.Address) {
+				if !usedPrevious[j] && i < len(c.emailProps) && !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, address) && reflect.DeepEqual(c.emailProps[i], prop) {
 					selected = append(selected, i)
-					break
+					usedPrevious[j] = true
+					return
 				}
 			}
+		}
+		for _, i := range order {
+			if !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, address) {
+				selected = append(selected, i)
+				return
+			}
+		}
+	}
+	for _, pin := range c.pinnedEmails {
+		selectAddress(pin)
+	}
+	if c.clearedEmails > 0 {
+		for _, email := range current.EmailAddresses {
+			selectAddress(email.Address)
 		}
 	}
 	for _, i := range order {
@@ -892,7 +935,7 @@ func placeEmailsForCard(c, current *contact, reconstruct bool) {
 // second FN, N, NICKNAME, TITLE, ORG, NOTE or BDAY.
 func mapVCard(body []byte) (contact, []string, error) {
 	c, dropped, err := decodeVCard(body)
-	c.emailRanks, c.emailSlots = nil, nil
+	c.emailRanks, c.emailProps, c.emailSlots = nil, nil, nil
 	return c, dropped, err
 }
 
@@ -979,6 +1022,7 @@ func mapCard(card vcard.Card, sources *lineSources) (contact, []string) {
 					rank = vcard.Preference(property)
 				}
 				c.emailRanks = append(c.emailRanks, rank)
+				c.emailProps = append(c.emailProps, property)
 				s.emails = append(s.emails, i)
 			}
 		case "TEL":

@@ -2144,6 +2144,44 @@ func TestOutlookClearedEmailSlotsAcceptLocalAdditions(t *testing.T) {
 	}
 }
 
+func TestClearedDuplicateEmailPreservesOriginal(t *testing.T) {
+	for _, tc := range []struct {
+		name, added string
+		editName    bool
+	}{
+		{"preferred", "EMAIL;TYPE=work;PREF=1:a@example.test", false},
+		{"plain", "EMAIL:a@example.test", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;TYPE=home;PREF=4:a@example.test\r\nEMAIL;PREF=1:b@example.test\r\nEMAIL;PREF=2:c@example.test\r\nEMAIL;PREF=3:d@example.test\r\nEND:VCARD\r\n"
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(body), "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err := f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			changed := strings.Replace(string(resource.RemoteBody), "END:VCARD", tc.added+"\r\nEND:VCARD", 1)
+			require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			if tc.editName {
+				resource, missing, err = f.remote.Get(t.Context(), href)
+				require.NoError(t, err)
+				require.False(t, missing)
+				changed = strings.Replace(string(resource.RemoteBody), "FN:Ann", "FN:Anne", 1)
+				require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+			}
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:2] })
+			resource, missing, err = f.remote.Get(t.Context(), href)
+			require.NoError(t, err)
+			require.False(t, missing)
+			assert.Contains(t, string(resource.RemoteBody), "EMAIL;TYPE=home;PREF=4:a@example.test")
+			assert.NotContains(t, string(resource.RemoteBody), tc.added+"\r\n")
+		})
+	}
+}
+
 func TestOutlookLastClearedEmailKeepsLocalAddition(t *testing.T) {
 	for _, address := range []string{"new@example.test", "main@example.test"} {
 		t.Run(address, func(t *testing.T) {
