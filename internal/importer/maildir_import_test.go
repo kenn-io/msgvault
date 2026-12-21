@@ -175,3 +175,33 @@ func TestImportMaildirFolderNamedLikeFlagLabel(t *testing.T) {
 	require.NoError(rows.Err())
 	assert.Equal([]string{"TRASH", "UNREAD"}, labels)
 }
+
+func TestImportMaildirJointAuthorDirectionUsesSender(t *testing.T) {
+	cases := []struct {
+		name   string
+		sender string
+		from   string
+		want   bool
+	}{
+		{"owner sender, owner listed first", "Sender: owner@example.org\r\n", "owner@example.org, alex@example.org", true},
+		{"owner sender, owner listed second", "Sender: owner@example.org\r\n", "alex@example.org, owner@example.org", true},
+		{"other sender, owner listed second", "Sender: alex@example.org\r\n", "alex@example.org, owner@example.org", false},
+		{"no sender, owner listed second", "", "alex@example.org, owner@example.org", false},
+		{"owner sender, owner not an author", "Sender: owner@example.org\r\n", "alex@example.org", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			root := filepath.Join(tmp, "mail")
+			email.Maildir(t, root)
+			raw := "From: " + tc.from + "\r\n" + tc.sender +
+				"To: robin@example.org\r\nSubject: Joint note\r\nMessage-ID: <joint@example.org>\r\n\r\nbody\r\n"
+			require.NoError(t, os.WriteFile(filepath.Join(root, "cur", "joint"), []byte(raw), 0600))
+			_, err := ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: "owner@example.org"})
+			require.NoError(t, err)
+			var fromMe bool
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT is_from_me FROM messages`).Scan(&fromMe))
+			assert.Equal(t, tc.want, fromMe)
+		})
+	}
+}

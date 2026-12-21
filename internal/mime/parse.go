@@ -43,6 +43,7 @@ type Message struct {
 	RawDateHeader   string
 	ReceivedDates   []time.Time
 	From            []Address
+	Sender          []Address
 	To              []Address
 	Cc              []Address
 	Bcc             []Address
@@ -154,6 +155,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 
 	// Parse addresses using enmime's AddressList (handles edge cases better)
 	msg.From = parseAddressList(env, "From")
+	msg.Sender = parseAddressList(env, "Sender")
 	msg.To = parseAddressList(env, "To")
 	msg.Cc = parseAddressList(env, "Cc")
 	msg.Bcc = parseAddressList(env, "Bcc")
@@ -240,6 +242,7 @@ func salvageHeaders(raw []byte) *Message {
 		msg.Date = parseDate(dateHeader)
 	}
 	msg.From = parseSalvagedAddressList(joinHeaders(headers, "from"))
+	msg.Sender = parseSalvagedAddressList(joinHeaders(headers, "sender"))
 	msg.To = parseSalvagedAddressList(joinHeaders(headers, "to"))
 	msg.Cc = parseSalvagedAddressList(joinHeaders(headers, "cc"))
 	msg.Bcc = parseSalvagedAddressList(joinHeaders(headers, "bcc"))
