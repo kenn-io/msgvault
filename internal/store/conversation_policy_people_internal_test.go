@@ -25,10 +25,11 @@ func policyFactFixture(t *testing.T) (*Store, int64, int64, int64, personfacts.P
 func policyFactFixtureFor(t *testing.T, slug, value string, policy *personfacts.PolicyContext) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
 	t.Helper()
 	s, person, _ := newPersonFactProjectionStore(t)
-	return policyFactFixtureForPerson(t, s, person, slug, value, policy)
+	source, id, claim := policyFactFixtureForPerson(t, s, person, slug, value, policy)
+	return s, person, source, id, claim
 }
 
-func policyFactFixtureForPerson(t *testing.T, s *Store, person int64, slug, value string, policy *personfacts.PolicyContext) (*Store, int64, int64, int64, personfacts.ProposedClaim) {
+func policyFactFixtureForPerson(t *testing.T, s *Store, person int64, slug, value string, policy *personfacts.PolicyContext) (int64, int64, personfacts.ProposedClaim) {
 	t.Helper()
 	pid, err := s.EnsureParticipant("policy@example.test", "Policy Person", "example.test")
 	require.NoError(t, err)
@@ -61,7 +62,7 @@ func policyFactFixtureForPerson(t *testing.T, s *Store, person int64, slug, valu
 	result, err := s.ApplyPersonFactGenerationContext(t.Context(), input, PersonSweepEvidenceAligner{Store: s})
 	require.NoError(t, err)
 	require.NotEmpty(t, result.Projections)
-	return s, person, source.ID, id, claim
+	return source.ID, id, claim
 }
 func addIndependentPolicyEvidence(t *testing.T, s *Store, person, source, original int64, roomKey string, claim personfacts.ProposedClaim) {
 	t.Helper()
@@ -283,7 +284,7 @@ func TestConversationPolicyPeopleEmploymentLockOrderPostgres(t *testing.T) {
 	t.Cleanup(gate.release)
 	s := newPersonFactEmploymentPostgresGateStore(t, gate)
 	person, _, _ := newPersonFactEmploymentLockOrderFixture(t, s, "policy-refresh")
-	_, _, source, _, _ := policyFactFixtureForPerson(t, s, person, "employment", `{"organization":{"name":"Lock Company","domain":"lock.example"},"title":"Engineer"}`, nil)
+	source, _, _ := policyFactFixtureForPerson(t, s, person, "employment", `{"organization":{"name":"Lock Company","domain":"lock.example"},"title":"Engineer"}`, nil)
 	evidence, err := s.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
 	require.NoError(t, err)
 	require.Len(t, evidence, 1)
