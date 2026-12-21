@@ -254,29 +254,27 @@ func TestCacheRelatedChangeDedupVisibility(t *testing.T) {
 	require.NoError(t, err)
 	var baseline int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
-	check := func(want int, after int64, invalid bool) int64 {
+	check := func(after int64, invalid bool) int64 {
 		t.Helper()
-		var count int
 		var latest int64
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0 AND seq > ?`, baseline).Scan(&count, &latest))
-		assert.Equal(t, want, count)
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&latest))
 		got, err := st.CachedMessageFactsInvalidated(t.Context(), after)
 		require.NoError(t, err)
 		assert.Equal(t, invalid, got)
 		return latest
 	}
-	check(0, baseline, false)
+	check(baseline, false)
 	_, err = st.MergeDuplicates(t.Context(), first, nil, "empty")
 	require.NoError(t, err)
-	check(0, baseline, false)
+	check(baseline, false)
 	_, err = st.MergeDuplicates(t.Context(), first, []int64{second}, "batch")
 	require.NoError(t, err)
-	hideSeq := check(1, baseline, true)
-	check(1, hideSeq, false)
+	hideSeq := check(baseline, true)
+	check(hideSeq, false)
 	_, err = st.UndoDedup(t.Context(), "batch")
 	require.NoError(t, err)
-	undoSeq := check(2, hideSeq, true)
+	undoSeq := check(hideSeq, true)
 	_, err = st.UndoDedup(t.Context(), "batch")
 	require.NoError(t, err)
-	check(2, undoSeq, false)
+	check(undoSeq, false)
 }

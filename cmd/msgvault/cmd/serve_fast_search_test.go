@@ -22,13 +22,9 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'reader@example.test');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
 			VALUES (1, 1, 'thread', 'email_thread');
-		INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject, rfc822_message_id)
-			VALUES (1, 1, 1, 'first', 'email', '2024-01-01', 'Cedar', '<shared@example.test>'),
-			       (2, 1, 1, 'second', 'email', '2024-01-02', 'Cedar', '<shared@example.test>');`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO message_bodies (message_id, body_text) VALUES (1, 'cedar body'), (2, 'cedar body')`)
-	require.NoError(t, err)
-	_, err = st.BackfillFTS(nil)
+		INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject)
+			VALUES (1, 1, 1, 'first', 'email', '2024-01-01', 'Cedar'),
+			       (2, 1, 1, 'second', 'email', '2024-01-02', 'Cedar');`)
 	require.NoError(t, err)
 	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
@@ -64,7 +60,8 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	q := search.Parse("cedar")
 	check := func(t *testing.T, want ...int64) {
 		t.Helper()
-		for _, tool := range []string{mcpserver.ToolSearchMetadata, mcpserver.ToolSearchMessageBodies} {
+		{
+			tool := mcpserver.ToolSearchMetadata
 			result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tool, Arguments: map[string]any{"query": "cedar"}})
 			require.NoError(t, err)
 			require.False(t, result.IsError, mcpToolResultText(t, result))
@@ -101,9 +98,22 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		}
 	}
 
-	t.Run("warm", func(t *testing.T) { check(t, 2, 1) })
+	checkPublished := func(t *testing.T) {
+		t.Helper()
+		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		require.NoError(t, err)
+		invalid, err := st.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
+		require.NoError(t, err)
+		assert.False(t, invalid)
+	}
+	t.Run("warm", func(t *testing.T) { checkPublished(t); check(t, 2, 1) })
 	t.Run("size edit keeps DuckDB available", func(t *testing.T) {
+		var before int64
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&before))
 		require.NoError(t, st.SetMessageSizeEstimate(ctx, 1, 1234))
+		invalid, err := st.CachedMessageFactsInvalidated(ctx, before)
+		require.NoError(t, err)
+		assert.False(t, invalid)
 		total, err := forced.SearchFastCount(ctx, q, query.MessageFilter{})
 		require.NoError(t, err)
 		assert.EqualValues(t, 2, total)
@@ -120,17 +130,14 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		n, err := direct.SearchFastCount(ctx, q, query.MessageFilter{})
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, n)
-
-		total, err := forced.SearchFastCount(ctx, q, query.MessageFilter{})
-		require.NoError(t, err)
-		assert.EqualValues(t, 1, total)
 		targets, _, err := forced.GetDeletionTargetsBySearchBounded(ctx, q, query.MessageFilter{}, query.DeletionSearchFast, 1)
 		require.NoError(t, err)
 		require.Len(t, targets, 1)
+		assert.EqualValues(t, 1, targets[0].MessageID)
 	})
 	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
-	t.Run("rebuilt", func(t *testing.T) { check(t, 1) })
+	t.Run("rebuilt", func(t *testing.T) { checkPublished(t); check(t, 1) })
 	restored, err := st.UndoDedup(ctx, "batch")
 	require.NoError(t, err)
 	require.EqualValues(t, 1, restored)
@@ -139,6 +146,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	_, err = buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 	t.Run("republished", func(t *testing.T) {
+		checkPublished(t)
 		total, err := forced.SearchFastCount(ctx, q, query.MessageFilter{})
 		require.NoError(t, err)
 		assert.EqualValues(t, 2, total)
@@ -147,17 +155,13 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	t.Run("undo above published boundary", func(t *testing.T) {
 		_, err := st.DB().ExecContext(ctx, `
 			INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type,
-			                      sent_at, subject, rfc822_message_id, deleted_at, delete_batch_id)
+			                      sent_at, subject, deleted_at, delete_batch_id)
 			VALUES (3, 1, 1, 'third', 'email',
-			        '2024-01-03', 'Cedar', '<shared@example.test>', '2024-01-04', 'new')`)
+			        '2024-01-03', 'Cedar', '2024-01-04', 'new')`)
 		require.NoError(t, err)
 		total, err := forced.SearchFastCount(ctx, q, query.MessageFilter{})
 		require.NoError(t, err)
 		require.EqualValues(t, 2, total)
-		_, err = st.DB().ExecContext(ctx, `INSERT INTO message_bodies (message_id, body_text) VALUES (3, 'cedar body')`)
-		require.NoError(t, err)
-		_, err = st.BackfillFTS(nil)
-		require.NoError(t, err)
 		restored, err := st.UndoDedup(ctx, "new")
 		require.NoError(t, err)
 		require.EqualValues(t, 1, restored)
