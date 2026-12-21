@@ -15,6 +15,15 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 )
 
+func mcpToolResultText(t *testing.T, res *sdkmcp.CallToolResult) string {
+	t.Helper()
+	require.NotNil(t, res)
+	require.NotEmpty(t, res.Content)
+	tc, ok := res.Content[0].(*sdkmcp.TextContent)
+	require.True(t, ok, "expected text content, got %T", res.Content[0])
+	return tc.Text
+}
+
 func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	ctx := t.Context()
 	c, st := openTestDaemonAnalyticsStore(t)
