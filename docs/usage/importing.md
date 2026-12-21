@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-19"
+last_edited: "2026-12-21"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -213,6 +213,10 @@ To add new messages and labels or resume an interrupted run, run the same
 command again. Filename changes do not create duplicate copies. Reruns do not
 remove messages or labels you already archived, so this builds an accumulating
 archive rather than mirroring the current mailbox state.
+
+To remove mail you deleted from the Maildir, run
+[`msgvault deletion mark-missing`](../cli-reference.md#deletion-mark-missing)
+with a listing of the messages it still holds.
 
 See the [command reference](../cli-reference.md#import-maildir) for flags,
 label mappings, message size limits, and attachment failure behavior.

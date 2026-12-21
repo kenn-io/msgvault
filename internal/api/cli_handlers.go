@@ -1801,7 +1801,7 @@ func cliRunCommandAllowed(args []string) bool {
 		return len(args) >= 2 && args[1] == "fts"
 	}
 	if args[0] == "deletion" {
-		return len(args) >= 2 && args[1] == "mark"
+		return len(args) >= 2 && (args[1] == "mark" || args[1] == "mark-missing")
 	}
 	if args[0] == cliRunPersonCommand {
 		if len(args) < 3 {
