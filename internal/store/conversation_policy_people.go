@@ -174,7 +174,11 @@ func (s *Store) refreshPersonFactsForEvidenceContext(ctx context.Context, person
 			if err := s.lockPersonFactRefreshTx(ctx, tx, person); err != nil {
 				return err
 			}
-			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "source-removal", cursor)
+			var latest int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM person_fact_generations WHERE person_id=?`, person).Scan(&latest); err != nil {
+				return fmt.Errorf("load latest fact generation: %w", err)
+			}
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "source-removal", cursor+"@"+strconv.FormatInt(latest, 10))
 		})
 	})
 	return err

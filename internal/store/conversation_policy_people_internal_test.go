@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,38 @@ func TestPersonFactEmploymentSourceRemovalRefresh(t *testing.T) {
 			jobs, err := s.ListEmploymentsContext(ctx, EmploymentFilter{PersonID: person})
 			require.NoError(t, err)
 			assert.Empty(t, jobs)
+		})
+	}
+}
+
+func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
+	for _, serialized := range []bool{false, true} {
+		t.Run(strconv.FormatBool(serialized), func(t *testing.T) {
+			s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Source Company","domain":"source.example"},"title":"Engineer"}`, nil)
+			require.NoError(t, s.PurgeChannelContext(t.Context(), source, "policy-room"))
+			jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+			require.NoError(t, err)
+			require.Len(t, jobs, 1)
+			remove := func(id int64) {
+				if serialized {
+					_, _, err := s.RemoveSourceSerialized(t.Context(), id)
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, s.RemoveSource(id))
+				}
+			}
+			remove(source)
+			jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+			require.NoError(t, err)
+			require.Empty(t, jobs)
+			var before int64
+			require.NoError(t, s.db.QueryRow(`SELECT MAX(id) FROM person_fact_generations WHERE person_id=?`, person).Scan(&before))
+			other, err := s.GetOrCreateSource("slack", "empty-source")
+			require.NoError(t, err)
+			remove(other.ID)
+			var after int64
+			require.NoError(t, s.db.QueryRow(`SELECT MAX(id) FROM person_fact_generations WHERE person_id=?`, person).Scan(&after))
+			require.Greater(t, after, before)
 		})
 	}
 }
