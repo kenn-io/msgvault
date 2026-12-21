@@ -44,28 +44,39 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 	if err != nil {
 		return "", SMS{}, nil, err
 	}
-	selected := store.StoredMessage{}
-	// Prefer the incoming stage's key when historical duplicates already exist.
-	if rows[original].ID != 0 {
-		keys = append([]string{original}, keys...)
-	}
+	var selected store.StoredMessage
+	var selectedKey string
+	var selectedPrevious SMS
+	var selectedParsed bool
+	matches := 0
 	for _, key := range keys {
 		stored := rows[key]
 		if stored.ID == 0 {
 			continue
 		}
 		var previous SMS
-		if json.Unmarshal(stored.Raw, &previous) == nil {
-			if key != original && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
-				continue
-			}
-			if smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
+		parsed := json.Unmarshal(stored.Raw, &previous) == nil
+		if parsed && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
+			continue
+		}
+		if key == original {
+			if parsed && smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
 				effective = previous
 			}
+			return original, effective, &stored, nil
 		}
-		original = key
+		matches++
+		selectedKey = key
 		selected = stored
-		break
+		selectedPrevious = previous
+		selectedParsed = parsed
 	}
-	return original, effective, &selected, nil
+	if matches == 1 {
+		if selectedParsed && smsOutgoingStage(selectedPrevious.Type) > smsOutgoingStage(sms.Type) {
+			effective = selectedPrevious
+		}
+		return selectedKey, effective, &selected, nil
+	}
+	fallback := rows[original]
+	return original, effective, &fallback, nil
 }

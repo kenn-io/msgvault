@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -171,17 +172,17 @@ func TestImportSMSCollisionsAndOtherStates(t *testing.T) {
 	st := storetest.New(t).Store
 	dir := t.TempDir()
 	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
-	var records string
+	var records strings.Builder
 	for _, state := range []SMSType{SMSTypeQueued, SMSTypeSent} {
 		for id := 1; id <= 3; id++ {
-			records += fmt.Sprintf(`<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" _id="%d" />`, state, id)
+			fmt.Fprintf(&records, `<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" _id="%d" />`, state, id)
 		}
 	}
 	for _, state := range []SMSType{SMSTypeDraft, SMSTypeFailed, SMSTypeInbox} {
-		records += fmt.Sprintf(`<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" />`, state)
+		fmt.Fprintf(&records, `<sms address="+12025550101" date="1717214460123" type="%d" body="Shuttle arriving" />`, state)
 	}
-	records += `<sms address="+12025550101" date="1717214460124" type="2" body="Later" />`
-	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+records+"</smses>")
+	records.WriteString(`<sms address="+12025550101" date="1717214460124" type="2" body="Later" />`)
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+records.String()+"</smses>")
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, 5, summary.SMSImported)
@@ -234,4 +235,50 @@ func TestImportSMSOutgoingStateRepairsMissingRawAtEarlierKey(t *testing.T) {
 	_, raw := archivedSMS(t, st, id)
 	assert.Equal(t, SMSTypeSent, raw.Type)
 	assertMessageCount(t, st, 1)
+}
+
+func TestImportSMSOutgoingStateAmbiguousSIM(t *testing.T) {
+	st, run := smsStateFixture(t)
+	queued := run(SMSTypeQueued, `sub_id="1"`)
+	outbox := run(SMSTypeOutbox, `sub_id="2"`)
+	sent := run(SMSTypeSent, ``)
+	require.Len(t, queued.MessageIDs, 1)
+	require.Len(t, outbox.MessageIDs, 1)
+	require.Len(t, sent.MessageIDs, 1)
+	assertMessageCount(t, st, 3)
+	for _, tc := range []struct {
+		id    int64
+		state SMSType
+		sim   string
+		valid bool
+	}{
+		{queued.MessageIDs[0], SMSTypeQueued, "1", true},
+		{outbox.MessageIDs[0], SMSTypeOutbox, "2", true},
+		{sent.MessageIDs[0], SMSTypeSent, "", false},
+	} {
+		_, raw := archivedSMS(t, st, tc.id)
+		assert.Equal(t, tc.state, raw.Type)
+		assert.Equal(t, tc.valid, raw.SubID.Valid)
+		assert.Equal(t, tc.sim, raw.SubID.String)
+	}
+}
+
+func TestImportSMSOutgoingStateConflictingOriginalSIM(t *testing.T) {
+	st, run := smsStateFixture(t)
+	queued := run(SMSTypeQueued, `sub_id="1"`)
+	sentOther := run(SMSTypeSent, `sub_id="2"`)
+	sent := run(SMSTypeSent, `sub_id="1"`)
+	require.Len(t, queued.MessageIDs, 1)
+	require.Len(t, sentOther.MessageIDs, 1)
+	assert.Equal(t, queued.MessageIDs, sent.MessageIDs)
+	assertMessageCount(t, st, 2)
+	for _, tc := range []struct {
+		id  int64
+		sim string
+	}{{queued.MessageIDs[0], "1"}, {sentOther.MessageIDs[0], "2"}} {
+		stored, raw := archivedSMS(t, st, tc.id)
+		assert.True(t, stored.IsSent.Bool)
+		assert.Equal(t, SMSTypeSent, raw.Type)
+		assert.Equal(t, tc.sim, raw.SubID.String)
+	}
 }
