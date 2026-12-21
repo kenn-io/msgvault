@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1146,4 +1147,39 @@ func recordBridgeTelegramIdentity(t *testing.T, st *store.Store, bridge int64, k
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
 	})
 	require.NoError(t, err)
+}
+
+func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1610909872","text":"draft","file":"files/Lease-draft.pdf","file_name":"Lease-draft.pdf","media_type":"document"}`,
+		`{"id":2,"type":"message","date_unixtime":"1610909873","text":"signed","file":"(File exceeds maximum size. Change data exporting settings to download.)","file_name":"Lease-signed.pdf","media_type":"document"}`,
+	)
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: t.TempDir()}
+	for range 2 {
+		summary, err := Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(summary.AttachmentsStored)
+	}
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT filename FROM attachments ORDER BY filename")
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		require.NoError(rows.Scan(&name))
+		names = append(names, name)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]string{"Lease-draft.pdf", "Lease-signed.pdf"}, names)
+	found, _, err := st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease-signed.pdf"), 0, 10)
+	require.NoError(err)
+	require.Len(found, 1)
+	assert.Equal("signed", found[0].Snippet)
+	found, _, err = st.SearchMessagesQueryContext(t.Context(), search.Parse("filename:Lease"), 0, 10)
+	require.NoError(err)
+	assert.Len(found, 2)
 }
