@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- ZIP export now reports an error and removes the new ZIP if an attachment contains fewer bytes than recorded in the archive.
+- Attachment exports reject files shorter than their recorded size and report any failure to remove incomplete output.

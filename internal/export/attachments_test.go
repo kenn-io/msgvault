@@ -155,6 +155,49 @@ func TestAttachmentsRejectsShortRead(t *testing.T) {
 	assert.Equal("existing", string(kept))
 }
 
+func TestAttachmentsReportsZipRemovalFailure(t *testing.T) {
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe")
+	require.NoError(t, os.WriteFile(probe, nil, 0o600))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	require.NoError(t, os.Chmod(dir, 0o500))
+	if err := os.Remove(probe); err == nil {
+		t.Skip("directory permissions do not prevent removal")
+	}
+	require.NoError(t, os.Chmod(dir, 0o700))
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	path := filepath.Join(dir, "export.zip")
+	stats := AttachmentsWithOpener(path, []query.AttachmentInfo{{Filename: "short.txt", ContentHash: hash, Size: 10}}, func(string) (io.ReadCloser, error) {
+		require.NoError(t, os.Chmod(dir, 0o500))
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	assert.True(t, stats.WriteError)
+	assert.True(t, stats.RemoveError)
+	assert.Empty(t, stats.ZipPath)
+	assert.Contains(t, strings.Join(stats.Errors, "\n"), "remove incomplete zip")
+	assert.NotContains(t, FormatExportResult(stats), "Zip file removed.")
+	assert.FileExists(t, path)
+}
+
+func TestAttachmentsToDirRejectsShortRead(t *testing.T) {
+	const hash = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+	dir := t.TempDir()
+	result := AttachmentsToDirWithOpener(dir, []query.AttachmentInfo{
+		{Filename: "short.txt", ContentHash: hash, Size: 10},
+		{Filename: "good.txt", ContentHash: hash, Size: 5},
+		{Filename: "unknown.txt", ContentHash: hash},
+	}, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	require.Equal(t, []string{"short.txt: expected 10 bytes, read 5"}, result.Errors)
+	assert.NoFileExists(t, filepath.Join(dir, "short.txt"))
+	require.Len(t, result.Files, 2)
+	assert.Equal(t, filepath.Join(dir, "good.txt"), result.Files[0].Path)
+	assert.Equal(t, filepath.Join(dir, "unknown.txt"), result.Files[1].Path)
+	assert.FileExists(t, result.Files[0].Path)
+	assert.FileExists(t, result.Files[1].Path)
+}
+
 func TestContentHashValidation(t *testing.T) {
 	tests := []struct {
 		name    string
