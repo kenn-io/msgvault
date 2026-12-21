@@ -210,6 +210,7 @@ func (s *Store) ExecuteGCContext(
 	expected.Labels = normalizedLabels
 
 	var deleted int64
+	var evidence []int64
 	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		actual, err := s.planGCWith(q, GCFilter{Labels: normalizedLabels})
@@ -223,12 +224,13 @@ func (s *Store) ExecuteGCContext(
 				actual,
 			)
 		}
-		deleted, err = s.purgeMessagesTx(ctx, tx, targetSQL, targetArgs, expected.SourceDeleted, nil)
+		deleted, err = s.purgeMessagesTx(ctx, tx, targetSQL, targetArgs, expected.SourceDeleted, &evidence)
 		return err
 	})
 	if err != nil {
 		return 0, err
 	}
+	s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
 	return deleted, nil
 }
 

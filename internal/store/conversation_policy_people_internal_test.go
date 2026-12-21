@@ -371,6 +371,23 @@ func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
 	}
 }
 
+func TestPersonFactEmploymentGCWithdrawsSupport(t *testing.T) {
+	s, person, source, _, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"GC Company","domain":"gc.example"},"title":"Engineer"}`, nil)
+	require.NoError(t, s.MarkMessageDeleted(source, "fact-message"))
+	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	plan, err := s.PlanGCContext(t.Context(), GCFilter{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, plan.SourceDeleted)
+	deleted, err := s.ExecuteGCContext(t.Context(), plan)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+	jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+}
+
 func TestPersonFactEmploymentPurgeWithdrawsSupport(t *testing.T) {
 	for _, channel := range []bool{false, true} {
 		t.Run(strconv.FormatBool(channel), func(t *testing.T) {
