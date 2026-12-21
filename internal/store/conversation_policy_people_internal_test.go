@@ -366,7 +366,7 @@ func TestPersonFactEmploymentPurgeThenSourceRemoval(t *testing.T) {
 			remove(other.ID)
 			var after int64
 			require.NoError(t, s.db.QueryRow(`SELECT MAX(id) FROM person_fact_generations WHERE person_id=?`, person).Scan(&after))
-			require.Greater(t, after, before)
+			require.Equal(t, before, after)
 		})
 	}
 }

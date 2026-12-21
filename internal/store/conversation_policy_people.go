@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -177,6 +178,17 @@ func (s *Store) refreshPersonFactsForEvidenceContext(ctx context.Context, person
 			var latest int64
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM person_fact_generations WHERE person_id=?`, person).Scan(&latest); err != nil {
 				return fmt.Errorf("load latest fact generation: %w", err)
+			}
+			if latest != 0 {
+				generation, err := s.loadPersonFactGenerationByIDTx(ctx, tx, latest)
+				if err != nil {
+					return err
+				}
+				for _, previous := range generation.SourceCursors {
+					if previous.Lane == "source-removal" && strings.HasPrefix(previous.Start, cursor+"@") {
+						return nil
+					}
+				}
 			}
 			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "source-removal", cursor+"@"+strconv.FormatInt(latest, 10))
 		})

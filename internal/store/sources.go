@@ -450,7 +450,7 @@ func (s *Store) removeSourceSerialized(
 	if err := s.invalidateEmailPushBinding(ctx, conn, sourceID); err != nil {
 		return hadActiveSync, 0, err
 	}
-	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, conn)
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, conn, sourceID)
 	if err != nil {
 		return hadActiveSync, 0, err
 	}
@@ -573,7 +573,7 @@ func (s *Store) removeSourceExec(
 	if err := s.invalidateEmailPushBinding(ctx, tx, sourceID); err != nil {
 		return err
 	}
-	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, tx.callerTransaction())
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, tx.callerTransaction(), sourceID)
 	if err != nil {
 		return err
 	}

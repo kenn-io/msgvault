@@ -38,11 +38,11 @@ type archiveEvidenceCitation struct {
 // Running after the DELETE closes the race with a concurrent sweep commit; see
 // checkCitedMessageTx.
 func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx) error {
-	_, err := s.eraseAndFindDeletedMessageEvidence(ctx, q)
+	_, err := s.eraseAndFindDeletedMessageEvidence(ctx, q, 0)
 	return err
 }
 
-func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx) ([]int64, error) {
+func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx, sourceID int64) ([]int64, error) {
 	citations, err := s.archiveEvidenceCitations(ctx, q)
 	if err != nil || len(citations) == 0 {
 		return nil, err
@@ -52,7 +52,7 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 		messageIDs = append(messageIDs, id)
 	}
 	slices.Sort(messageIDs)
-	var erase []int64
+	var erase, affected []int64
 	for chunk := range slices.Chunk(messageIDs, personFactEvidenceEraseChunk) {
 		live, err := s.liveCitedMessages(ctx, q, chunk)
 		if err != nil {
@@ -64,6 +64,9 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 				// row ID after it is deleted, so a later import can hold it.
 				if !slices.Contains(live[messageID], citation.cited) {
 					erase = append(erase, citation.evidenceID)
+					if sourceID != 0 && citation.cited.sourceID == sourceID {
+						affected = append(affected, citation.evidenceID)
+					}
 				}
 			}
 		}
@@ -75,7 +78,7 @@ func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q Conver
 			return nil, fmt.Errorf("erase person fact evidence text: %w", err)
 		}
 	}
-	return erase, nil
+	return affected, nil
 }
 
 // archiveEvidenceCitations maps cited message IDs to the archive evidence rows
