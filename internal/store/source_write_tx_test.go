@@ -604,3 +604,37 @@ func TestResolveConversationParticipantsBatch(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first, second)
 }
+
+func TestPersistMessagesClearEditedMatchesSingle(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "clear-edited")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "clear-edited", "general")
+	require.NoError(t, err)
+
+	data := func(id string, edited, clear bool) *store.MessagePersistData {
+		return &store.MessagePersistData{
+			Message: &store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: id, MessageType: "slack"},
+			Edited:  edited, ClearEdited: clear, PreserveLabels: true,
+		}
+	}
+	batchID, err := st.PersistMessageContext(t.Context(), data("batch", true, false))
+	require.NoError(t, err)
+	singleID, err := st.PersistMessageContext(t.Context(), data("single", true, false))
+	require.NoError(t, err)
+	for _, id := range []int64{batchID, singleID} {
+		var edited bool
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_edited FROM messages WHERE id = ?`), id).Scan(&edited))
+		require.True(t, edited)
+	}
+	_, err = st.PersistMessagesContext(t.Context(), []*store.MessagePersistData{data("batch", false, true), data("other", false, false)})
+	require.NoError(t, err)
+	_, err = st.PersistMessageContext(t.Context(), data("single", false, true))
+	require.NoError(t, err)
+	for _, id := range []int64{batchID, singleID} {
+		var edited bool
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_edited FROM messages WHERE id = ?`), id).Scan(&edited))
+		assert.False(t, edited)
+	}
+}
