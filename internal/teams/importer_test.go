@@ -4650,6 +4650,11 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		"body":{"contentType":"html","content":"<attachment id=\"a1\"></attachment>"},
 		"attachments":[{"id":"a1","contentType":"application/vnd.microsoft.card.adaptive","content":` +
 		jsonString(t, northgateCard) + `}]}`
+	mixed := `{"id":"m3","createdDateTime":"2025-01-01T00:00:02Z","lastModifiedDateTime":"2025-01-01T00:00:02Z",
+		"body":{"contentType":"html","content":"<p>Dock note</p><attachment id=\"a2\"></attachment>"},
+		"attachments":[{"id":"a2","contentType":"application/vnd.microsoft.card.adaptive","content":` +
+		jsonString(t, `{"type":"AdaptiveCard","body":[{"type":"TextBlock","text":"Bay 7 & <loading>"},`+
+			`{"type":"TextBlock","text":"Forklift ready"}]}`) + `}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
@@ -4661,7 +4666,7 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
-			_, _ = w.Write([]byte(`{"value":[` + paragraph + `,` + card + `]}`))
+			_, _ = w.Write([]byte(`{"value":[` + paragraph + `,` + card + `,` + mixed + `]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
 		}
@@ -4673,13 +4678,34 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 	require.NoError(err)
 
-	var bodyText string
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
-		SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id
-		WHERE m.source_message_id = ?`), chatSourceMessageID("19:card@thread.v2", "m2")).Scan(&bodyText))
-	assert.Equal("Northgate pickup cancelled\nDriver notified\nGate 4", bodyText)
+	body := func(id string) (int64, sql.NullString, sql.NullString) {
+		var messageID int64
+		var text, html sql.NullString
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT m.id, mb.body_text, mb.body_html FROM message_bodies mb JOIN messages m ON m.id = mb.message_id
+			WHERE m.source_message_id = ?`), chatSourceMessageID("19:card@thread.v2", id)).Scan(&messageID, &text, &html))
+		return messageID, text, html
+	}
 
-	for query, want := range map[string]int{"Northgate": 2, "Gate": 1, "draft": 0} {
+	// A card-only post stores no HTML body, so viewers show the card text.
+	cardID, cardText, cardHTML := body("m2")
+	assert.Equal("Northgate pickup cancelled\nDriver notified\nGate 4", cardText.String)
+	assert.False(cardHTML.Valid, "placeholder-only HTML body should not be stored: %q", cardHTML.String)
+
+	// HTML with its own content keeps it and gains the escaped card text.
+	mixedID, mixedText, mixedHTML := body("m3")
+	assert.Equal("Dock note\nBay 7 & <loading>\nForklift ready", mixedText.String)
+	assert.Equal(`<p>Dock note</p><attachment id="a2"></attachment>`+
+		`<p>Bay 7 &amp; &lt;loading&gt;<br>Forklift ready</p>`, mixedHTML.String)
+
+	// The archived provider JSON keeps the original body and card.
+	for id, msg := range map[int64]string{cardID: card, mixedID: mixed} {
+		raw, err := st.GetMessageRawContext(t.Context(), id)
+		require.NoError(err)
+		assert.JSONEq(msg, string(raw))
+	}
+
+	for query, want := range map[string]int{"Northgate": 2, "Gate": 1, "draft": 0, "Forklift": 1, "Dock": 1} {
 		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
 		require.NoError(err)
 		assert.Len(matches, want, "search %q", query)

@@ -3,6 +3,7 @@ package teams
 import (
 	"database/sql"
 	"encoding/json/v2"
+	"html"
 	"net/url"
 	"strings"
 
@@ -82,6 +83,37 @@ func adaptiveCardText(att Attachment) string {
 	}
 	walk(card.Body, 0)
 	return strings.Join(lines, "\n")
+}
+
+// bodyHTML returns the HTML body to store for gm. Adaptive Card text lives in
+// attachments, not in the HTML, which holds only an <attachment> placeholder:
+// when the HTML has no other content it is dropped so viewers show the text
+// body, and otherwise the escaped card text is appended to it.
+func bodyHTML(gm *ChatMessage) sql.NullString {
+	if gm.Body.ContentType != "html" {
+		return sql.NullString{}
+	}
+	content := gm.Body.Content
+	var cards []string
+	for _, att := range gm.Attachments {
+		if t := adaptiveCardText(att); t != "" {
+			cards = append(cards, t)
+		}
+	}
+	if len(cards) == 0 {
+		return sql.NullString{String: content, Valid: true}
+	}
+	if htmlToText(content) == "" && !strings.Contains(strings.ToLower(content), "<img") {
+		return sql.NullString{}
+	}
+	var b strings.Builder
+	b.WriteString(content)
+	for _, t := range cards {
+		b.WriteString("<p>")
+		b.WriteString(strings.ReplaceAll(html.EscapeString(t), "\n", "<br>"))
+		b.WriteString("</p>")
+	}
+	return sql.NullString{String: b.String(), Valid: true}
 }
 
 // mapMessage converts a Graph API ChatMessage into a store.Message and the
