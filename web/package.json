@@ -24,7 +24,7 @@
     "dompurify": "3.5.1",
     "linkify-it": "5.0.2",
     "marked": "18.0.7",
-    "papaparse": "5.7.0",
+    "papaparse": "5.7.1",
     "pdfjs-dist": "5.4.296",
     "shiki": "4.3.1"
   },
