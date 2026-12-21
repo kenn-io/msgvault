@@ -52,3 +52,14 @@ func TestCheckIgnoresQuotedPlaceholders(t *testing.T) {
 	require.Len(t, r.Warnings, 1)
 	assert.Equal(t, CodeUnresolvedPlaceholder, r.Warnings[0].Code)
 }
+
+func TestCheckEmailEmptyAuthoredText(t *testing.T) {
+	quoted := "> Can we move the visit?\n"
+	r := Check(Input{Kind: "reply", Channel: "email", Body: quoted})
+	require.Len(t, r.Warnings, 1)
+	assert.Equal(t, CodeEmptyBody, r.Warnings[0].Code)
+	assert.True(t, r.Blocking())
+
+	assert.Empty(t, Check(Input{Kind: "reply", Channel: "email", Body: "Yes\n" + quoted}).Warnings)
+	assert.Empty(t, Check(Input{Kind: "forward", Channel: "email", Body: quoted}).Warnings)
+}

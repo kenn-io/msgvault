@@ -12,15 +12,15 @@ var placeholder = regexp.MustCompile(`\{\{[\pL_][\pL\pN_]*\}\}|\{[\pL_][\pL\pN_]
 
 func Check(in Input) Result {
 	var r Result
-	if strings.TrimSpace(in.Body) == "" && in.Kind != "forward" {
-		r.Warnings = append(r.Warnings, Warning{Code: CodeEmptyBody, Severity: "error", Message: "The draft has no authored body text."})
-	}
-	runes := 0
-	offset := 0
 	scan := in.Body
 	if in.Channel == "email" {
 		scan = preprocess.MaskDraftReplyQuotes(scan)
 	}
+	if strings.TrimSpace(scan) == "" && in.Kind != "forward" {
+		r.Warnings = append(r.Warnings, Warning{Code: CodeEmptyBody, Severity: "error", Message: "The draft has no authored body text."})
+	}
+	runes := 0
+	offset := 0
 	for _, loc := range placeholder.FindAllStringIndex(scan, -1) {
 		start := runes + utf8.RuneCountInString(in.Body[offset:loc[0]])
 		end := start + utf8.RuneCountInString(in.Body[loc[0]:loc[1]])
