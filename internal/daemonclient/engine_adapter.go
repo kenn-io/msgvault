@@ -437,6 +437,7 @@ func fastSearchQuery(queryStr string, filter query.MessageFilter, statsGroupBy q
 		Label:           fields.Label,
 		ListID:          fields.ListID,
 		AccountScopes:   fields.AccountScopes,
+		MessageType:     fields.MessageType,
 		TimePeriod:      fields.TimePeriod,
 		TimeGranularity: fields.TimeGranularity,
 		ConversationID:  fields.ConversationID,
@@ -467,20 +468,8 @@ func fastSearchScopedQueryString(q *search.Query, queryStr string, filter query.
 	if q != nil {
 		queryTypes = q.MessageTypes
 	}
-	messageTypes, noMatches := query.ScopedMessageTypes(queryTypes, filter.MessageType)
-	if noMatches {
-		return "", true
-	}
-	if q == nil {
-		if baseQueryStr == "" {
-			return "message_type:" + filter.MessageType, false
-		}
-		return strings.TrimSpace("message_type:" + filter.MessageType + " " + baseQueryStr), false
-	}
-
-	scoped := *q
-	scoped.MessageTypes = messageTypes
-	return search.Format(&scoped), false
+	_, noMatches := query.ScopedMessageTypes(queryTypes, filter.MessageType)
+	return baseQueryStr, noMatches
 }
 
 func deepSearchQuery(queryStr string, q *search.Query, limit, offset int) (*generated.DeepSearchQuery, error) {

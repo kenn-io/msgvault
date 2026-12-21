@@ -2190,7 +2190,7 @@ func TestEngineSearchFastWithStatsUsesGeneratedClientAdapter(t *testing.T) {
 		assert.Contains(gotQuery, "message_type:sms", "q should preserve message type filters")
 		assert.Equal("alice@example.com", r.URL.Query().Get("sender"), "sender")
 		assert.Equal("<dev_1@example.test>", r.URL.Query().Get("list_id"), "list_id")
-		assert.Empty(r.URL.Query()["message_type"], "message_type filter param is unsupported by fast search")
+		assert.Empty(r.URL.Query().Get("message_type"))
 		assert.Equal("true", r.URL.Query().Get("hide_deleted"), "hide_deleted")
 		assert.Equal("5", r.URL.Query().Get("offset"), "offset")
 		assert.Equal("10", r.URL.Query().Get("limit"), "limit")
@@ -2528,7 +2528,7 @@ func TestEngineSearchFastWithStatsUsesCanonicalParsedQuery(t *testing.T) {
 	assert.Equal(int64(2048), result.Stats.TotalSize)
 }
 
-func TestEngineSearchFastWithStatsMergesFilterMessageTypeIntoQuery(t *testing.T) {
+func TestEngineSearchFastWithStatsForwardsFilterMessageType(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -2536,8 +2536,8 @@ func TestEngineSearchFastWithStatsMergesFilterMessageTypeIntoQuery(t *testing.T)
 		assert.Equal("/api/v1/search/fast", r.URL.Path, "path")
 		gotQuery := r.URL.Query().Get("q")
 		assert.Contains(gotQuery, "lunch", "q should preserve text terms")
-		assert.Contains(gotQuery, "message_type:sms", "q should carry filter-only message type")
-		assert.Empty(r.URL.Query()["message_type"], "message_type filter param is unsupported by fast search")
+		assert.NotContains(gotQuery, "message_type:", "q must contain only explicit query filters")
+		assert.Equal("sms", r.URL.Query().Get("message_type"))
 		writeJSONResponse(t, w, map[string]any{
 			"query":       "message_type:sms lunch",
 			"total_count": 1,

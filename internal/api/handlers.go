@@ -4824,7 +4824,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	queryStr := r.URL.Query().Get("q")
-	if queryStr == "" {
+	if queryStr == "" && r.URL.Query().Get("message_type") == "" {
 		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}

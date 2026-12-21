@@ -25,5 +25,16 @@ func TestFastSearchScopedQueryStringIncludesMessageTypes(t *testing.T) {
 		query.MessageFilter{MessageType: "sms"},
 	)
 	assert.False(noMatches)
-	assert.Equal("lunch message_type:sms", withFilter)
+	assert.Equal("lunch", withFilter)
+}
+
+func TestFastSearchScopedQueryStringEmptyQuery(t *testing.T) {
+	for _, q := range []*search.Query{nil, search.Parse("")} {
+		got, noMatches := fastSearchScopedQueryString(q, "", query.MessageFilter{MessageType: "email"})
+		assert.False(t, noMatches)
+		assert.Empty(t, got)
+		if q != nil {
+			assert.Empty(t, q.MessageTypes)
+		}
+	}
 }
