@@ -5,21 +5,21 @@ import (
 	"fmt"
 )
 
-// SourceMessagePresence is one live message of a source with its RFC 822
+// SourceMessagePresence is one archived message of a source with its RFC 822
 // Message-ID (empty when the message has none) and deleted-from-source state.
 type SourceMessagePresence struct {
-	SourceMessageID string
+	ID              int64
 	RFC822MessageID string
 	DeletedAtSource bool
 }
 
-// ListSourceMessagePresence returns every live message of a source, for
-// reconciling it against a complete listing of what the source still holds.
-// History kept only in the archive after a source merge is left out, as
-// ReconcileSourceMessageSnapshot never marks it.
+// ListSourceMessagePresence returns a source's archived messages, for comparing
+// them with a complete listing of what the source still holds. History kept
+// only in the archive after a source merge is left out, because the source
+// never held it.
 func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) ([]SourceMessagePresence, error) {
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
-		SELECT source_message_id, COALESCE(rfc822_message_id, ''), deleted_from_source_at IS NOT NULL
+		SELECT id, COALESCE(rfc822_message_id, ''), deleted_from_source_at IS NOT NULL
 		FROM messages
 		WHERE source_id = ? AND deleted_at IS NULL
 		  AND NOT EXISTS (
@@ -34,7 +34,7 @@ func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) (
 	var out []SourceMessagePresence
 	for rows.Next() {
 		var p SourceMessagePresence
-		if err := rows.Scan(&p.SourceMessageID, &p.RFC822MessageID, &p.DeletedAtSource); err != nil {
+		if err := rows.Scan(&p.ID, &p.RFC822MessageID, &p.DeletedAtSource); err != nil {
 			return nil, fmt.Errorf("list source message presence: %w", err)
 		}
 		out = append(out, p)

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-21"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -7368,28 +7368,45 @@ msgvault deletion mark --ids 101 --undo
 
 ## deletion mark-missing
 
-Mark messages of a file-imported mail source (Maildir, mbox, EML) deleted at
-the source when their Message-ID is no longer in the mail store. Pass a file
-listing every Message-ID the source still holds, one per line; angle brackets
-and a notmuch `id:` prefix are accepted. Marked messages leave search, and
-`msgvault gc` purges them later. A marked message whose Message-ID is listed
-again is unmarked. Messages without a Message-ID are never marked.
+Mark messages of a file-imported mail source (Maildir, mbox, EML, or Apple Mail)
+deleted at the source when their Message-ID is no longer in the mail store. Pass
+a file that lists every Message-ID the source still holds, one per line; angle
+brackets and a notmuch `id:` prefix are accepted. Marked messages leave search,
+and `msgvault gc` purges them later. A marked message whose Message-ID is listed
+again is unmarked, including one you marked with `deletion mark`.
 
-The run refuses to mark more than `--max-fraction` of the source's live
-messages, so a truncated listing cannot mark everything; a refused run changes
-nothing. `--max-fraction` is above `0` and at most `1` (no limit). History kept
-only in the archive after a source merge is neither counted nor marked.
+The listing must cover every folder and file ever imported into the source. If
+you imported two mbox files under one identifier and list only one, the messages
+from the other are marked. Import first, then make the listing, then run this
+command, so mail that arrives in between is not marked.
+
+With [notmuch](https://notmuchmail.org/), pass `--exclude=false`. By default
+`notmuch search` leaves out mail tagged `deleted` or `spam`, even though the
+files are still there:
 
 ```bash
-notmuch search --output=messages '*' > present.txt
+notmuch new
+notmuch search --exclude=false --output=messages '*' > present.txt
 msgvault deletion mark-missing present.txt --source-id 1 --dry-run
 ```
 
+`--dry-run` lists the ID, date, and subject of every message that would be
+marked. A real run lists the first 20. To clear a wrong mark before you run
+`msgvault gc`, pass the ID to `msgvault deletion mark --undo --ids`, or run
+again with a complete listing.
+
+Messages without a Message-ID are never marked, and neither are messages whose
+Message-ID is longer than 189 bytes and not in the listing, because notmuch
+lists those under a hash. History kept only in the archive after a source merge
+is neither counted nor marked. The run refuses to mark more than
+`--max-fraction` of the source's live messages, so a truncated listing cannot
+mark everything; a refused run changes nothing.
+
 | Flag | Default | Description |
 |---|---|---|
-| `--source-id` | (required) | Source to reconcile (see `msgvault account list`) |
-| `--dry-run` | `false` | Report counts without changing anything |
-| `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1`) |
+| `--source-id` | (required) | Source to compare (see `msgvault account list`) |
+| `--dry-run` | `false` | List every message that would be marked, without changing anything |
+| `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1` for no limit) |
 
 ## gc
 

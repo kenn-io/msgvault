@@ -1,13 +1,22 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// markMissingSampleSize is how many missing messages a real or refused run
+// names. A dry run names them all.
+const markMissingSampleSize = 20
 
 func newMarkMissingCmd() *cobra.Command {
 	var sourceID int64
@@ -16,22 +25,25 @@ func newMarkMissingCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mark-missing <message-ids-file>",
 		Short: "Mark imported mail deleted when its Message-ID is no longer at the source",
-		Long: `Reconcile a file-imported mail source (Maildir, mbox, EML) against a complete
-listing of the Message-IDs the source still holds, one per line (angle brackets
-and a notmuch "id:" prefix are accepted). Messages whose Message-ID is absent
-are marked deleted at the source: search stops showing them, and 'msgvault gc'
-purges them later. A marked message whose Message-ID is listed again is
-unmarked. Messages without a Message-ID are never marked.
+		Long: `Compare a file-imported mail source (Maildir, mbox, EML, or Apple Mail) with a
+complete listing of the Message-IDs the source still holds, one per line (angle
+brackets and a notmuch "id:" prefix are accepted). Messages whose Message-ID is
+absent are marked deleted at the source: search stops showing them, and
+'msgvault gc' purges them later. A marked message whose Message-ID is listed
+again is unmarked. Messages without a Message-ID are never marked.
+
+The listing must cover every folder and file ever imported into the source.
+Import first, then make the listing, then run this command, so mail that
+arrives in between is not marked.
 
 The run refuses to mark more than --max-fraction of the source's live messages,
 so a truncated listing cannot mark everything; a refused run changes nothing.
---max-fraction is above 0 and at most 1 (no limit). Use --dry-run to see the
-counts.
-
-Example:
-  notmuch search --output=messages '*' > present.txt
-  msgvault deletion mark-missing present.txt --source-id 1 --dry-run
-`,
+--max-fraction is above 0 and at most 1 (no limit). Use --dry-run to list every
+message that would be marked. To clear a wrong mark before 'msgvault gc', use
+'msgvault deletion mark --undo' or run again with a complete listing.`,
+		Example: `  notmuch new
+  notmuch search --exclude=false --output=messages '*' > present.txt
+  msgvault deletion mark-missing present.txt --source-id 1 --dry-run`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {
@@ -61,23 +73,78 @@ Example:
 				return err
 			}
 			defer cleanup()
-			res, err := importer.MarkMissingByMessageID(cmd.Context(), s, sourceID, listed,
-				importer.PresenceOptions{DryRun: dryRun, MaxFraction: maxFraction})
-			if err != nil && !errors.Is(err, importer.ErrTooManyMissing) {
-				return err
-			}
-			summary := "%d live messages (%d without a Message-ID); marked %d deleted, restored %d\n"
-			if dryRun || err != nil {
-				summary = "%d live messages (%d without a Message-ID); would mark %d deleted, restore %d; nothing changed\n"
-			}
-			if _, werr := fmt.Fprintf(cmd.OutOrStdout(), summary, res.Live, res.NoMessageID, res.Missing, res.Restored); werr != nil {
-				return fmt.Errorf("write mark-missing summary: %w", werr)
+			changed, err := markMissing(cmd.Context(), cmd.OutOrStdout(), s, sourceID, listed, maxFraction, dryRun)
+			if changed {
+				err = errors.Join(err, rebuildCacheAfterWrite(cmd.Context(), state.cfg.DatabaseDSN(), state))
 			}
 			return err
 		},
 	}
-	cmd.Flags().Int64Var(&sourceID, "source-id", 0, "source to reconcile (see account list)")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report counts without changing anything")
+	cmd.Flags().Int64Var(&sourceID, "source-id", 0, "source to compare (see account list)")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "list every message that would be marked, without changing anything")
 	cmd.Flags().Float64Var(&maxFraction, "max-fraction", 0.02, "refuse to mark more than this share of live messages (above 0, at most 1)")
 	return cmd
+}
+
+// markMissing reports what the listing changes and, unless dryRun is set,
+// applies it. changed is true once a write was attempted.
+func markMissing(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, listed map[string]struct{}, maxFraction float64, dryRun bool) (changed bool, err error) {
+	plan, planErr := importer.PlanMissingByMessageID(ctx, s, sourceID, listed, maxFraction)
+	if planErr != nil && !errors.Is(planErr, importer.ErrTooManyMissing) {
+		return false, planErr
+	}
+	limit := markMissingSampleSize
+	if dryRun && planErr == nil {
+		limit = len(plan.Missing)
+	}
+	if err := writeMissingMessages(ctx, out, s, plan, limit); err != nil {
+		return false, err
+	}
+	summary := "%d live messages (%d without a usable Message-ID); marked %d deleted, restored %d\n"
+	if dryRun || planErr != nil {
+		summary = "%d live messages (%d without a usable Message-ID); would mark %d deleted, restore %d; nothing changed\n"
+	} else {
+		changed = len(plan.Missing)+len(plan.Restored) > 0
+		if err := plan.Apply(ctx, s); err != nil {
+			return changed, err
+		}
+	}
+	if _, err := fmt.Fprintf(out, summary, plan.Live, plan.Unverifiable, len(plan.Missing), len(plan.Restored)); err != nil {
+		return changed, fmt.Errorf("write mark-missing summary: %w", err)
+	}
+	return changed, planErr
+}
+
+func writeMissingMessages(ctx context.Context, out io.Writer, s *store.Store, plan importer.PresencePlan, limit int) error {
+	if _, err := fmt.Fprintf(out, "Source %d: %s %s\n", plan.Source.ID, plan.Source.SourceType, textutil.SanitizeTerminal(plan.Source.Identifier)); err != nil {
+		return fmt.Errorf("write mark-missing source: %w", err)
+	}
+	if len(plan.Missing) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(out, "Missing from the listing (ID, date, subject):"); err != nil {
+		return fmt.Errorf("write missing messages: %w", err)
+	}
+	shown := plan.Missing[:min(limit, len(plan.Missing))]
+	for ids := range slices.Chunk(shown, 500) {
+		messages, err := s.GetArchivedMessagesSummariesByIDsContext(ctx, ids)
+		if err != nil {
+			return fmt.Errorf("load missing messages: %w", err)
+		}
+		for _, m := range messages {
+			date := "undated"
+			if !m.SentAt.IsZero() {
+				date = m.SentAt.Format("2006-01-02")
+			}
+			if _, err := fmt.Fprintf(out, "  %d  %s  %s\n", m.ID, date, textutil.SanitizeTerminal(m.Subject)); err != nil {
+				return fmt.Errorf("write missing messages: %w", err)
+			}
+		}
+	}
+	if more := len(plan.Missing) - len(shown); more > 0 {
+		if _, err := fmt.Fprintf(out, "  and %d more\n", more); err != nil {
+			return fmt.Errorf("write missing messages: %w", err)
+		}
+	}
+	return nil
 }

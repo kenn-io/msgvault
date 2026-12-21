@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-30"
+last_edited: "2026-12-21"
 title: Deleting Email
 description: Stage messages for deletion, review manifests, and delete mail from Gmail, IMAP, or Microsoft Graph mail.
 ---
@@ -261,6 +261,15 @@ database with `VACUUM`, sweeps unreferenced loose attachment blobs, and triggers
 automatic repack maintenance for packed blobs. Take a full
 [backup](backup.md) first if you need to restore deleted attachment files. To
 remove an entire imported source instead, run `msgvault account remove`.
+
+## Mark mail you deleted from a local mail store
+
+Maildir, mbox, EML, and Apple Mail imports never remove archived messages, so
+mail you delete from the mail store stays in search. Use
+[`msgvault deletion mark-missing`](../cli-reference.md#deletion-mark-missing)
+with a listing of the messages the mail store still holds. Run it with
+`--dry-run` first and check the messages it names, because `gc` removes marked
+messages for good.
 
 ## Permanently purge source-deleted mail from the local archive
 
