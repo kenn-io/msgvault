@@ -106,3 +106,29 @@ func TestParseMessageIDHeader(t *testing.T) {
 		assertions.Error(err, bad)
 	}
 }
+
+func TestBuildReplyDecodesParentSenderCharsets(t *testing.T) {
+	for _, from := range []string{
+		"=?windows-1252?Q?Jos=E9?= <author@example.org>",
+		"=?UTF-8?Q?Jos=C3=A9?= <author@example.org>",
+	} {
+		t.Run(from, func(t *testing.T) {
+			parent := "From: " + from + "\r\nMessage-ID: <parent@example.com>\r\n\r\nbody"
+			draft, err := BuildReply([]byte(parent), "alice@example.com", "body", time.Now(), "reply@example.com")
+			require.NoError(t, err)
+			require.Len(t, draft.Parsed.To, 1)
+			assert.Equal(t, "author@example.org", draft.Parsed.To[0].Email)
+			assert.Equal(t, "José", draft.Parsed.To[0].Name)
+		})
+	}
+}
+
+func TestBuildReplyRejectsMalformedParentSender(t *testing.T) {
+	for _, parent := range []string{
+		"From: =?windows-1252?Q?Jos=E9?= <author@>\r\n\r\nbody",
+		"From: user@example.com\r\nReply-To: =?windows-1252?Q?Jos=E9?= author\r\n\r\nbody",
+	} {
+		_, err := BuildReply([]byte(parent), "alice@example.com", "body", time.Now(), "reply@example.com")
+		require.ErrorContains(t, err, "parent has invalid From or Reply-To")
+	}
+}
