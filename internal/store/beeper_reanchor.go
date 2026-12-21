@@ -823,8 +823,7 @@ func (s *Store) ApplyBeeperReanchor(
 			if !owned {
 				return fmt.Errorf("gone conversation %d not found on source %d", convID, sourceID)
 			}
-			inv := routeInvalidation{gone: true}
-			if err := s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, convID, false, inv.apply); err != nil {
+			if err := s.invalidateMessagingRouteEvidenceWith(boundQuerier{ctx: ctx, q: tx}, convID, ""); err != nil {
 				return fmt.Errorf("invalidate route evidence for gone conversation %d: %w", convID, err)
 			}
 		}

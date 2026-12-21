@@ -47,87 +47,6 @@ func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conve
 	})
 }
 
-// MarkMergedMemberRoutesContext records that Beeper merged these chats into
-// container. It never makes a request; it reads only archived metadata.
-func (s *Store) MarkMergedMemberRoutesContext(ctx context.Context, sourceID int64, container string, members []string) error {
-	if sourceID <= 0 || container == "" || len(members) == 0 {
-		return nil
-	}
-	filtered := make([]string, 0, min(len(members), maxRouteEvidenceIDs))
-	seen := make(map[string]bool)
-	for _, member := range members {
-		if member == "" || member == container || seen[member] {
-			continue
-		}
-		seen[member] = true
-		filtered = append(filtered, member)
-		if len(filtered) == maxRouteEvidenceIDs {
-			break
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	args := make([]any, 1, len(filtered)+1)
-	args[0] = sourceID
-	for _, member := range filtered {
-		args = append(args, member)
-	}
-	rows, err := s.DB().QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c WHERE c.source_id=? AND c.source_conversation_id IN (`+sqlPlaceholders(len(filtered))+`)`), args...)
-	if err != nil {
-		return err
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err = rows.Scan(&id); err != nil {
-			break
-		}
-		ids = append(ids, id)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		err = s.updateConversationMetadataContext(ctx, id, markMergedRoute(container))
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func markMergedRoute(container string) func(map[string]jsontext.Value) (bool, error) {
-	return func(metadata map[string]jsontext.Value) (bool, error) {
-		value := metadata["messaging_route"]
-		if len(value) == 0 || string(value) == "null" {
-			value = jsontext.Value("{}")
-		}
-		var route map[string]jsontext.Value
-		if err := json.Unmarshal(value, &route); err != nil {
-			return false, err
-		}
-		var evidence MessagingRouteEvidence
-		if err := json.Unmarshal(value, &evidence); err != nil {
-			return false, err
-		}
-		if evidence.MergedIntoChatID != "" {
-			return false, nil
-		}
-		encoded, err := json.Marshal(container)
-		if err != nil {
-			return false, err
-		}
-		route["merged_into_chat_id"] = encoded
-		metadata["messaging_route"], err = json.Marshal(route, json.Deterministic(true))
-		return err == nil, err
-	}
-}
-
 // SetSourceMessagingRouteFailureContext records an account-level route proof
 // failure so quiet conversations from that source fail closed too. An empty
 // failure clears the marker after the account response provides valid proof.
@@ -172,11 +91,19 @@ func (s *Store) SetSourceMessagingRouteFailureContext(ctx context.Context, sourc
 // InvalidateConversationMessagingRouteEvidence marks the last captured roster
 // incomplete while preserving the remaining provider evidence.
 func (s *Store) InvalidateConversationMessagingRouteEvidence(ctx context.Context, conversationID int64) error {
-	return s.updateConversationMetadataContext(ctx, conversationID, routeInvalidation{}.apply)
+	return s.invalidateConversationMessagingRouteEvidence(ctx, conversationID, "")
+}
+
+func (s *Store) invalidateConversationMessagingRouteEvidence(ctx context.Context, conversationID int64, failure string) error {
+	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
+		return invalidateMessagingRouteMembership(metadata, failure)
+	})
 }
 
 func (s *Store) invalidateMessagingRouteEvidenceWith(q querier, conversationID int64, failure string) error {
-	return s.updateConversationMetadataWith(q, conversationID, false, routeInvalidation{failure: failure}.apply)
+	return s.updateConversationMetadataWith(q, conversationID, false, func(metadata map[string]jsontext.Value) (bool, error) {
+		return invalidateMessagingRouteMembership(metadata, failure)
+	})
 }
 
 // invalidateEmptiedConversationRouteWith keeps the source-deletion signal after
@@ -196,9 +123,9 @@ func (s *Store) invalidateEmptiedConversationRouteWith(q querier, conversationID
 }
 
 // InvalidateSourceConversationMessagingRouteEvidenceContext marks route proof
-// incomplete while a chat is missing or awaiting a refresh.
+// incomplete after the provider confirms a known chat no longer exists.
 func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID string) error {
-	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{})
+	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, "")
 }
 
 // InvalidateSourceConversationMessagingRouteEvidenceWithFailureContext marks
@@ -208,72 +135,29 @@ func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceWithFailureCon
 	if failure != "membership_fetch_failed" {
 		return errors.New("invalid source conversation route evidence failure")
 	}
-	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{failure: failure})
+	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, failure)
 }
 
-// MarkSourceConversationMessagingRouteGoneContext records a confirmed 404.
-func (s *Store) MarkSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string) error {
-	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{gone: true})
-}
-
-// RetiredSourceConversationIDs returns chats whose retirement needs clearing when relisted.
-func (s *Store) RetiredSourceConversationIDs(ctx context.Context, sourceID int64) (map[string]bool, error) {
-	rows, err := s.DB().QueryContext(ctx, s.Rebind(`SELECT c.source_conversation_id FROM conversations c WHERE c.source_id=? AND c.source_conversation_id IS NOT NULL AND `+s.routeFlagSQL("gone")), sourceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := map[string]bool{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids[id] = true
-	}
-	return ids, rows.Err()
-}
-
-// ClearSourceConversationMessagingRouteGoneContext removes only the retirement
-// marker. A listing alone cannot certify complete membership.
-func (s *Store) ClearSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string) error {
-	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{relisted: true})
-}
-
-func (s *Store) updateSourceConversationRouteContext(ctx context.Context, sourceID int64, providerChatID string, invalidation routeInvalidation) error {
+func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID, failure string) error {
 	if sourceID <= 0 || providerChatID == "" {
 		return errors.New("invalid source conversation route evidence identity")
 	}
 	var conversationID int64
-	query := `SELECT id FROM conversations c WHERE source_id=? AND source_conversation_id=?`
-	if invalidation.relisted {
-		// Most listings need no metadata write or membership invalidation.
-		query += ` AND ` + s.routeFlagSQL("gone")
-	}
-	err := s.DB().QueryRowContext(ctx, s.Rebind(query), sourceID, providerChatID).Scan(&conversationID)
+	err := s.DB().QueryRowContext(ctx, s.Rebind(
+		`SELECT id FROM conversations WHERE source_id=? AND source_conversation_id=?`,
+	), sourceID, providerChatID).Scan(&conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("find conversation for Beeper chat route evidence: %w", err)
 	}
-	return s.updateConversationMetadataContext(ctx, conversationID, invalidation.apply)
-}
-
-type routeInvalidation struct {
-	failure        string
-	gone, relisted bool
+	return s.invalidateConversationMessagingRouteEvidence(ctx, conversationID, failure)
 }
 
 func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, failure string) (bool, error) {
-	return routeInvalidation{failure: failure}.apply(metadata)
-}
-
-func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, error) {
 	value, ok := metadata["messaging_route"]
-	if inv.gone && (!ok || string(value) == "null") {
-		value = jsontext.Value("{}")
-	} else if !ok {
+	if !ok {
 		return false, nil
 	}
 	route := map[string]jsontext.Value{}
@@ -284,24 +168,13 @@ func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, er
 		return false, nil
 	}
 	changed := false
-	if inv.relisted {
-		if route["gone"] == nil {
-			return false, nil
-		}
-		delete(route, "gone")
-		changed = true
-	}
-	if inv.gone && string(route["gone"]) != "true" {
-		route["gone"] = jsontext.Value("true")
-		changed = true
-	}
 	falseValue := jsontext.Value("false")
 	if existing, exists := route["membership_complete"]; !exists || !sameJSONValue(existing, falseValue) {
 		route["membership_complete"] = falseValue
 		changed = true
 	}
-	if inv.failure != "" {
-		encodedFailure, err := json.Marshal(inv.failure, json.Deterministic(true))
+	if failure != "" {
+		encodedFailure, err := json.Marshal(failure, json.Deterministic(true))
 		if err != nil {
 			return false, fmt.Errorf("encode route evidence failure: %w", err)
 		}

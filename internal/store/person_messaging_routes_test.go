@@ -662,107 +662,6 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 	}
 }
 
-func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
-	t.Parallel()
-	st := testutil.NewTestStore(t)
-	person, peer := messagingPerson(t, st, "sender")
-	source, old := messagingConversation(t, st, "signal", "old", "direct_chat", peer)
-	e := store.MessagingRouteEvidence{ChatID: "old", AccountID: "beeper", Network: "signal", ProviderType: "single", Merged: true, ObservedAt: time.Now().UTC(), ParticipantIDs: []int64{peer}}
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, e))
-	require.NoError(t, st.MarkSourceConversationMessagingRouteGoneContext(t.Context(), source, "old"))
-	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
-	read := func() store.MessagingRoutePage {
-		t.Helper()
-		page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-		require.NoError(t, err)
-		return page.Routes
-	}
-	sole := read()
-	require.Len(t, sole.Items, 1)
-	assert.Equal(t, "unresolved", sole.Items[0].Status)
-	assert.Contains(t, sole.Items[0].Reasons, "chat_gone")
-	assert.NotContains(t, sole.Items[0].Reasons, "merged_container_not_network_endpoint")
-
-	add := func(chat string, roster bool) int64 {
-		t.Helper()
-		id, err := st.EnsureConversationWithType(source, chat, "direct_chat", chat)
-		require.NoError(t, err)
-		next := e
-		next.ChatID = chat
-		if chat == "retired" {
-			next.Network = ""
-		}
-		if chat == "outgoing" {
-			// Other metadata may use the same key without retiring the route.
-			require.NoError(t, st.SetConversationMetadataContext(t.Context(), id, sql.NullString{Valid: true, String: `{"provider":{"gone":true}}`}))
-		}
-		if roster {
-			require.NoError(t, st.EnsureConversationParticipant(id, peer, "member"))
-		} else {
-			next.ParticipantIDs = nil
-		}
-		require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), id, next))
-		_, err = st.UpsertMessageContext(t.Context(), &store.Message{SourceID: source, SourceMessageID: chat, ConversationID: id, MessageType: "beeper",
-			SenderID: sql.NullInt64{Int64: peer, Valid: !roster}, IsFromMe: roster})
-		require.NoError(t, err)
-		return id
-	}
-	current := add("incoming", false)
-	outgoing := add("outgoing", true)
-	secondOld := add("retired", true)
-	require.NoError(t, st.MarkSourceConversationMessagingRouteGoneContext(t.Context(), source, "retired"))
-
-	q.Network = "signal"
-	require.NoError(t, st.RefreshChatMembersContext(t.Context()))
-	for i, want := range []int64{current, outgoing, old, secondOld} {
-		page := read()
-		require.Len(t, page.Items, 1)
-		route := page.Items[0]
-		assert.Equal(t, want, route.ConversationID)
-		assert.Equal(t, want, page.NextAfterID)
-		assert.Equal(t, i < 3, page.HasMore)
-		switch want {
-		case current:
-			assert.Equal(t, "merged_container", route.Status)
-			assert.Contains(t, route.Reasons, "sender_only")
-			assert.NotContains(t, route.Reasons, "self_only")
-		case outgoing:
-			assert.Equal(t, "merged_container", route.Status)
-			assert.NotContains(t, route.Reasons, "sender_only")
-		default:
-			assert.Equal(t, "unresolved", route.Status)
-			assert.Contains(t, route.Reasons, "chat_gone")
-		}
-		q.AfterConversationID = page.NextAfterID
-	}
-	assert.Empty(t, read().Items)
-	q.AfterConversationID = 0
-	q.Network = "whatsapp"
-	q.Limit = 10
-	filtered := read()
-	require.Len(t, filtered.Items, 1)
-	assert.Equal(t, secondOld, filtered.Items[0].ConversationID, "unknown networks remain visible")
-	assert.Contains(t, filtered.Items[0].Reasons, "chat_gone")
-	q.Network = ""
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, e))
-	relisted := read()
-	require.NotEmpty(t, relisted.Items)
-	assert.Equal(t, old, relisted.Items[0].ConversationID, "fresh evidence returns the old chat to the current group")
-	assert.NotContains(t, relisted.Items[0].Reasons, "chat_gone")
-
-	// Paging is live. If the cursor itself retires, resume among retired
-	// routes, and restart to see current chats that crossed the cursor.
-	q.AfterConversationID = old
-	require.NoError(t, st.MarkSourceConversationMessagingRouteGoneContext(t.Context(), source, "old"))
-	resumed := read()
-	require.Len(t, resumed.Items, 1)
-	assert.Equal(t, secondOld, resumed.Items[0].ConversationID)
-	q.AfterConversationID = 0
-	restarted := read()
-	require.Len(t, restarted.Items, 4)
-	assert.Equal(t, current, restarted.Items[0].ConversationID)
-}
-
 func TestMessagingRoutesReadOnlyPendingSender(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "archive.db")
@@ -816,71 +715,74 @@ func TestMessagingRoutesActivityPaging(t *testing.T) {
 	require.Len(t, page.Routes.Items, 1)
 	assert.Equal(t, third, page.Routes.Items[0].ConversationID)
 }
-
-func TestMarkMergedMemberRoutesPaging(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	person, peer := messagingPerson(t, st, "member")
-	sourceID, old := messagingConversation(t, st, "signal", "old", "direct_chat", peer)
-	_, current := messagingConversation(t, st, "signal", "current", "direct_chat", peer)
-	now := time.Now().UTC()
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, store.MessagingRouteEvidence{ChatID: "old", Network: "signal", MembershipComplete: true, ObservedAt: now}))
-	require.NoError(t, st.MarkMergedMemberRoutesContext(t.Context(), sourceID, "current", []string{"old"}))
-	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
-	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	assert.Equal(t, current, page.Routes.Items[0].ConversationID)
-	q.AfterConversationID = page.Routes.NextAfterID
-	page, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	assert.Equal(t, old, page.Routes.Items[0].ConversationID)
-	assert.Equal(t, "current", page.Routes.Items[0].MergedIntoChatID)
-}
-
-func TestMarkMergedMemberRoutesEvidence(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_, peer := messagingPerson(t, st, "member")
-	sourceID, stale := messagingConversation(t, st, "signal", "stale", "direct_chat", peer)
-	_, healthy := messagingConversation(t, st, "signal", "healthy", "direct_chat", peer)
-	_, marked := messagingConversation(t, st, "signal", "marked", "direct_chat", peer)
-	_, omitted := messagingConversation(t, st, "signal", "omitted", "direct_chat", peer)
-	now := time.Now().UTC()
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), stale, store.MessagingRouteEvidence{}))
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), healthy, store.MessagingRouteEvidence{MembershipComplete: true, ObservedAt: now}))
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), marked, store.MessagingRouteEvidence{MergedIntoChatID: "other"}))
-	members := []string{"stale", "healthy", "marked"}
-	for len(members) < 100 {
-		members = append(members, fmt.Sprintf("missing-%d", len(members)))
-	}
-	members = append(members, "omitted")
-	require.NoError(t, st.MarkMergedMemberRoutesContext(t.Context(), sourceID, "current", members))
-	read := func(id int64) string {
-		var value sql.NullString
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT json_extract(metadata, '$.messaging_route.merged_into_chat_id') FROM conversations WHERE id=?`), id).Scan(&value))
-		return value.String
-	}
-	assert.Equal(t, "current", read(stale))
-	assert.Equal(t, "current", read(healthy))
-	assert.Equal(t, "other", read(marked))
-	assert.Empty(t, read(omitted))
-}
-
-func TestMarkMergedMemberRoutesSourceIsolation(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	_, peer := messagingPerson(t, st, "scope")
-	sourceID, a := messagingConversation(t, st, "account-a", "shared", "direct_chat", peer)
-	_, b := messagingConversation(t, st, "account-b", "shared", "direct_chat", peer)
-	for _, id := range []int64{a, b} {
-		require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), id, store.MessagingRouteEvidence{}))
-	}
-	require.NoError(t, st.MarkMergedMemberRoutesContext(t.Context(), sourceID, "account-a-current", []string{"shared"}))
-	for _, tc := range []struct {
-		id   int64
-		want string
-	}{{a, "account-a-current"}, {b, ""}} {
-		var got sql.NullString
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT json_extract(metadata, '$.messaging_route.merged_into_chat_id') FROM conversations WHERE id=?`), tc.id).Scan(&got))
-		assert.Equal(t, tc.want, got.String)
+func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
+	for _, containerFirst := range []bool{false, true} {
+		for _, inbound := range []bool{false, true} {
+			t.Run(fmt.Sprintf("containerFirst=%t/inbound=%t", containerFirst, inbound), func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				person, peer := messagingPerson(t, st, "sender")
+				source, err := st.GetOrCreateSource("beeper", "signal")
+				require.NoError(t, err)
+				var old, container int64
+				addOld := func() {
+					old, err = st.EnsureConversationWithType(source.ID, "old", "direct_chat", "old")
+					require.NoError(t, err)
+					require.NoError(t, st.EnsureConversationParticipant(old, peer, "member"))
+				}
+				addContainer := func() {
+					container, err = st.EnsureConversationWithType(source.ID, "container", "direct_chat", "container")
+					require.NoError(t, err)
+				}
+				if containerFirst {
+					addContainer()
+					addOld()
+				} else {
+					addOld()
+					addContainer()
+				}
+				evidence := store.MessagingRouteEvidence{ChatID: "container", AccountID: "signal", Network: "signal", ProviderType: "single", Merged: true, MemberChatIDs: []string{"old"}, ObservedAt: time.Now().UTC()}
+				require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), container, evidence))
+				if inbound {
+					_, err = st.UpsertMessageContext(t.Context(), &store.Message{SourceID: source.ID, SourceMessageID: "incoming", ConversationID: container, MessageType: "beeper", SenderID: sql.NullInt64{Int64: peer, Valid: true}})
+					require.NoError(t, err)
+				}
+				other, err := st.GetOrCreateSource("beeper", "other")
+				require.NoError(t, err)
+				otherOld, err := st.EnsureConversationWithType(other.ID, "old", "direct_chat", "old")
+				require.NoError(t, err)
+				require.NoError(t, st.EnsureConversationParticipant(otherOld, peer, "member"))
+				require.NoError(t, st.RefreshChatMembersContext(t.Context()))
+				read := func() []int64 {
+					t.Helper()
+					q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
+					var ids []int64
+					for {
+						page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+						require.NoError(t, err)
+						for _, route := range page.Routes.Items {
+							ids = append(ids, route.ConversationID)
+						}
+						if !page.Routes.HasMore {
+							break
+						}
+						q.AfterConversationID = page.Routes.NextAfterID
+					}
+					return ids
+				}
+				ids := read()
+				assert.Contains(t, ids, otherOld)
+				if inbound {
+					assert.Contains(t, ids, container)
+					assert.NotContains(t, ids, old)
+				} else {
+					assert.Contains(t, ids, old)
+					assert.NotContains(t, ids, container)
+				}
+				require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, store.MessagingRouteEvidence{ChatID: "old"}))
+				if inbound {
+					assert.NotContains(t, read(), old)
+				}
+			})
+		}
 	}
 }

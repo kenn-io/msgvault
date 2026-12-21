@@ -418,9 +418,7 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
 	assertions.True(latestBeeperState(t, imp).Chats[quiet.ID].Gone)
-	route := quietRoute()
-	assertions.Equal("unresolved", route.Status)
-	assertions.Contains(route.Reasons, "chat_gone")
+	assertions.Equal("unresolved", quietRoute().Status)
 	var raw string
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT CAST(metadata AS TEXT) FROM conversations WHERE id = ?`), conversationID).Scan(&raw))
 	var metadata struct {

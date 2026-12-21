@@ -431,7 +431,7 @@ func (imp *Importer) refreshChatContext(
 	}
 	chat, gerr := imp.client.GetChat(ctx, chatID)
 	if errors.Is(gerr, ErrNotFound) {
-		return &chatRefresh{}, imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID)
+		return &chatRefresh{}, nil
 	}
 	if gerr != nil {
 		if ctx.Err() != nil {

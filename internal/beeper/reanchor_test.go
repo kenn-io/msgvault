@@ -2433,7 +2433,6 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 	require.NoError(err)
 	require.Len(afterApply.Routes.Items, 1)
 	assert.Equal("unresolved", afterApply.Routes.Items[0].Status, "gone chat must not return archive_verified after re-anchor clears warning")
-	assert.Contains(afterApply.Routes.Items[0].Reasons, "chat_gone")
 	assert.NotContains(afterApply.Routes.Items[0].Reasons, "source_reanchor_required")
 }
 

@@ -901,9 +901,7 @@ an incoming message from a participant bound to the person can identify the
 new container even when its roster omits that participant. Look for
 `sender_only` in the route's `reasons`.
 
-Only incoming messages already archived in the new chat can identify a missing
-roster member. When Beeper confirms a chat is gone, its roster route appears
-after current chats, along with chats Beeper merged into another chat (`merged_into_chat_id`). Each group sorts by conversation ID. Live sync can stamp `gone` or `merged_into_chat_id` between pages, skipping or repeating a row; restart paging if a chat changes. A departed roster member can be found again after a later inbound message.
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Chats named in a sender-found merged container's `member_chat_ids` on the same source are omitted.
 
 Other reasons explain missing metadata, incomplete membership, stale sources,
 and failures. Curated phone numbers, names, provider IDs, and unreviewed
