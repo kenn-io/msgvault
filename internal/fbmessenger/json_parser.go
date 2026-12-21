@@ -199,6 +199,13 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 		}
 		msg.Body = renderJSONBody(m)
 		msg.IdentityBody = msg.Body
+		if m.Type == "" && m.Share != nil {
+			// Key untyped shares by their pre-share-rendering body so
+			// reimports update earlier archived rows in place.
+			legacy := m
+			legacy.Share = nil
+			msg.IdentityBody = renderJSONBody(legacy)
+		}
 		msg.Attachments = resolveAttachments(absRoot, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{
