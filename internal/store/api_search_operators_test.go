@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,15 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	requirements.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), chat, ids[11])
 	requirements.NoError(err)
+	ann := f.EnsureParticipant("ann@example.org", "Ann", "example.org")
+	joann := f.EnsureParticipant("joann@example.org", "Joann", "example.org")
+	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[20], "to", []int64{ann}, nil))
+	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[21], "to", []int64{joann}, nil))
+	except := func(skip ...int64) []int64 {
+		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return slices.Contains(skip, id) })
+	}
+	// A leading smaller: condition keeps adaptive search from replacing the
+	// recipient EXISTS predicate with an operator lookup.
 	for _, tc := range []struct {
 		input string
 		want  []int64
@@ -56,6 +66,13 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"label:work_", []int64{ids[0]}},
 		{"label:100%", []int64{ids[0]}},
 		{"to:absent", []int64{}},
+		{"to:ann@example.org", []int64{ids[20]}},
+		{"to:Ann@Example.org", []int64{ids[20]}},
+		{"to:ann", []int64{ids[20], ids[21]}},
+		{"smaller:2K to:Ann@Example.org", []int64{ids[20]}},
+		{"smaller:2K to:ann", []int64{ids[20], ids[21]}},
+		{"-to:ann@example.org", except(ids[20])},
+		{"-to:ann", except(ids[20], ids[21])},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			require := require.New(t)
