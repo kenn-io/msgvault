@@ -253,7 +253,69 @@ func isAuthoredMessageType(messageType int) bool {
 	}
 }
 
+// resolveDiscordMarkup resolves mentions and custom emoji outside Markdown
+// code, leaving inline code spans and fenced blocks exactly as written.
 func resolveDiscordMarkup(content string, message *Message) string {
+	var b strings.Builder
+	for content != "" {
+		start, end := nextCodeSpan(content)
+		if start < 0 {
+			b.WriteString(resolveDiscordText(content, message))
+			break
+		}
+		b.WriteString(resolveDiscordText(content[:start], message))
+		b.WriteString(content[start:end])
+		content = content[end:]
+	}
+	return b.String()
+}
+
+// nextCodeSpan returns the byte range of the first code span in s: a run of
+// backticks closed by the next run of the same length, which also covers
+// fenced blocks. A run with no matching closer stays literal text, and a
+// backtick after an odd number of backslashes is escaped and opens nothing.
+// Backslashes inside an open span are literal, so they never escape a closer.
+func nextCodeSpan(s string) (start, end int) {
+	for i := 0; i < len(s); {
+		if s[i] != '`' || escapedAt(s, i) {
+			i++
+			continue
+		}
+		n := backtickRunLen(s[i:])
+		for j := i + n; j < len(s); {
+			if s[j] != '`' {
+				j++
+				continue
+			}
+			m := backtickRunLen(s[j:])
+			if m == n {
+				return i, j + m
+			}
+			j += m
+		}
+		i += n
+	}
+	return -1, -1
+}
+
+// escapedAt reports whether s[i] follows an odd number of backslashes.
+func escapedAt(s string, i int) bool {
+	n := 0
+	for i-n > 0 && s[i-n-1] == '\\' {
+		n++
+	}
+	return n%2 == 1
+}
+
+func backtickRunLen(s string) int {
+	n := 0
+	for n < len(s) && s[n] == '`' {
+		n++
+	}
+	return n
+}
+
+func resolveDiscordText(content string, message *Message) string {
 	resolved := content
 	for _, user := range message.Mentions {
 		name := userDisplayName(user)

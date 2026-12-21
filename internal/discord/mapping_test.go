@@ -354,3 +354,75 @@ func TestMapDiscordVoiceMessageMetadata(t *testing.T) {
 		assert.Empty(mapped.Attachments[0].Metadata)
 	}
 }
+
+func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
+	message := &Message{
+		Mentions:        []User{{ID: "401", Username: "casey"}},
+		MentionChannels: []ChannelMention{{ID: "500", Name: "general"}},
+	}
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "inline code",
+			content: "<@401> please document `<@401>`",
+			want:    "@casey please document `<@401>`",
+		},
+		{
+			name:    "double backtick code containing a backtick",
+			content: "use ``<#500> and ` <:wave:600>`` in <#500>",
+			want:    "use ``<#500> and ` <:wave:600>`` in #general",
+		},
+		{
+			name:    "fenced code block",
+			content: "<@!401> see\n```\nping <@401> in <#500>\n```\nthanks <@401>",
+			want:    "@casey see\n```\nping <@401> in <#500>\n```\nthanks @casey",
+		},
+		{
+			name:    "unmatched backtick before a mention",
+			content: "a stray ` then <@401> in <#500> <:wave:600>",
+			want:    "a stray ` then @casey in #general :wave:",
+		},
+		{
+			name:    "unmatched run before a later code span",
+			content: "``` oops <@401> then `<@401>`",
+			want:    "``` oops @casey then `<@401>`",
+		},
+		{
+			name:    "escaped backticks before a mention",
+			content: "\\`hello\\` <@401>",
+			want:    "\\`hello\\` @casey",
+		},
+		{
+			name:    "escaped backticks around a mention",
+			content: "\\`<@401>\\`",
+			want:    "\\`@casey\\`",
+		},
+		{
+			name:    "even backslashes before a code span",
+			content: "\\\\`<@401>`",
+			want:    "\\\\`<@401>`",
+		},
+		{
+			name:    "backslash before a code span closer",
+			content: "`<@401>\\` <@401>",
+			want:    "`<@401>\\` @casey",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveDiscordMarkup(tt.content, message))
+		})
+	}
+
+	t.Run("mapped body and snippet", func(t *testing.T) {
+		got, err := mapMessage(&Message{
+			ID: "300", Content: "<@401> please document `<@401>`", Mentions: message.Mentions,
+		}, 10, 20)
+		require.NoError(t, err)
+		assert.Equal(t, "@casey please document `<@401>`", got.BodyText)
+		assert.Equal(t, "@casey please document `<@401>`", got.Message.Snippet.String)
+	})
+}
