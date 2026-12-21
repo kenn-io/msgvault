@@ -3,14 +3,13 @@ package daemonclient_test
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
-	"io"
 	"log/slog"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,7 +33,7 @@ func TestEngineSearchFastWithStatsEmailOnChatOnlyArchive(t *testing.T) {
 	require.NoError(t, err)
 	srv := api.NewServerWithOptions(api.ServerOptions{
 		Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "key"}},
-		Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler),
 	})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	httpServer := httptest.NewServer(srv.Router())
@@ -73,7 +72,7 @@ func TestEngineSearchFastWithStatsEmailOnChatOnlyArchive(t *testing.T) {
 
 func TestEngineSearchEmailValidationAcrossModes(t *testing.T) {
 	for _, both := range []bool{false, true} {
-		t.Run(fmt.Sprint(both), func(t *testing.T) {
+		t.Run(strconv.FormatBool(both), func(t *testing.T) {
 			mainPath := filepath.Join(t.TempDir(), "archive.db")
 			st := testutil.NewSQLiteTestStoreAt(t, mainPath)
 			src, err := st.GetOrCreateSource("chat", "owner@example.test")
@@ -84,7 +83,7 @@ func TestEngineSearchEmailValidationAcrossModes(t *testing.T) {
 			require.NoError(t, err)
 			srv := api.NewServerWithOptions(api.ServerOptions{
 				Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "key"}},
-				Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler),
 			})
 			_, err = st.RebuildFTSContext(t.Context(), nil)
 			require.NoError(t, err)

@@ -72,6 +72,7 @@ func TestSearchRejectsMessageTypeWithNoMessages(t *testing.T) {
 
 type messageTypesFailureStore struct {
 	MessageStore
+
 	calls        int
 	existenceErr bool
 	found        bool

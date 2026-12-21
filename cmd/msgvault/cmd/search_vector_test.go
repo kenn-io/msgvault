@@ -21,7 +21,65 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestHybridSearchExplicitEmailTransport(t *testing.T) {
+	for _, text := range []string{"hello", "message_type:sms hello", "message_type:email hello", "after:invalid hello", `"hello`} {
+		t.Run(text, func(t *testing.T) {
+			srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+				parsed := search.Parse(r.URL.Query().Get("q"))
+				original := search.Parse(text)
+				assert.Equal(t, original.TextTerms, parsed.TextTerms)
+				assert.Equal(t, original.Err(), parsed.Err())
+				assert.Contains(t, parsed.MessageTypes, "email")
+				for _, typ := range original.MessageTypes {
+					assert.Contains(t, parsed.MessageTypes, typ)
+				}
+				assert.Equal(t, "sms, EMAIL", r.URL.Query().Get("message_type"))
+				writeVectorSearchResponse(t, w, "alice@example.test", "", 0)
+			})
+			ctx, restore := configureVectorSearchHTTPTest(t, t.TempDir(), false, srv.URL)
+			defer restore()
+			searchMessageTypes = []string{"sms, EMAIL "}
+			root := newTestRootCmd()
+			root.SetContext(ctx)
+			done := captureStdout(t)
+			err := runHybridSearch(root, text, "hybrid", false)
+			_ = done()
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestHybridSearchExplicitEmailAbsent(t *testing.T) {
+	for _, mode := range []string{"vector", "hybrid"} {
+		for _, types := range []string{"email", "sms,email"} {
+			t.Run(mode+"/"+types, func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				src, err := st.GetOrCreateSource("chat", "owner@example.test")
+				require.NoError(t, err)
+				room, err := st.EnsureConversation(t.Context(), src.ID, "room", "room")
+				require.NoError(t, err)
+				_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "sms", MessageType: "sms"})
+				require.NoError(t, err)
+				dataDir := t.TempDir()
+				startStoreQueryAPIDaemon(t, dataDir, st)
+				ctx, restore := configureVectorSearchHTTPTest(t, dataDir, true, "")
+				defer restore()
+				root := newTestRootCmd()
+				root.SetContext(ctx)
+				root.AddCommand(searchCmd)
+				root.SetArgs([]string{"search", "--mode", mode, "--message-type", types, "hello"})
+				var apiErr *daemonclient.APIError
+				require.ErrorAs(t, root.Execute(), &apiErr)
+				assert.Equal(t, "unknown_message_type", apiErr.Code)
+			})
+		}
+	}
+}
 
 func TestWriteHybridResultsTableFallsBackToMessageSnippet(t *testing.T) {
 	sentAt := time.Date(2026, 8, 18, 14, 47, 41, 0, time.UTC)

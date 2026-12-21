@@ -2153,7 +2153,7 @@ func (s *Store) MessageTypesContext(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	types := []string{}
 	for rows.Next() {
 		var typ string

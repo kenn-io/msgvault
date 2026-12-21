@@ -50,8 +50,20 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 	)
 	started := time.Now()
 
+	transportQuery := queryStr
+	if strings.TrimSpace(queryStr) != "" {
+		for _, raw := range searchMessageTypes {
+			for typ := range strings.SplitSeq(raw, ",") {
+				if strings.EqualFold(strings.TrimSpace(typ), "email") {
+					// Mark the CLI flag as explicit; the URL filter also serves
+					// automatic Email views, which may validly match nothing.
+					transportQuery = "message_type:email " + queryStr
+				}
+			}
+		}
+	}
 	resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
-		Query:        queryStr,
+		Query:        transportQuery,
 		Account:      searchAccount,
 		Collection:   searchCollection,
 		MessageTypes: searchMessageTypes,
