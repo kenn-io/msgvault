@@ -2263,7 +2263,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 			COALESCE(msg.size_estimate, 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			%s as attachment_count,
+			COALESCE(msg.attachment_count, 0) as attachment_count,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
 			COALESCE(c.title, '') as conv_title
@@ -2273,7 +2273,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		ORDER BY %s
-	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), e.searchAttachmentCountExpr(), orderBy)
+	`, e.parquetCTEs(), where, orderBy, duckDBSenderCTEs("filtered_msgs"), orderBy)
 
 	args = append(args, limit, filter.Pagination.Offset)
 
@@ -3094,15 +3094,6 @@ func duckDBSenderCTEs(scope string) string {
 		)`
 }
 
-// Only legacy caches without a stored count need to count attachment rows.
-// Partial imports can have fewer rows than the message reports.
-func (e *DuckDBEngine) searchAttachmentCountExpr() string {
-	if e.hasCol(datasetMessages, "attachment_count") {
-		return "msg.attachment_count"
-	}
-	return "COALESCE((SELECT attachment_count FROM att WHERE att.message_id = msg.id), 0)"
-}
-
 // SearchFast searches message metadata in Parquet files (no body text).
 // This is much faster than FTS search for large archives.
 // Searches subject, snippet, and sender/recipient metadata (case-insensitive).
@@ -3168,7 +3159,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 			COALESCE(msg.size_estimate, 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			`+e.searchAttachmentCountExpr()+` as attachment_count,
+			msg.attachment_count as attachment_count,
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
@@ -3589,7 +3580,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 			COALESCE(CAST(msg.size_estimate AS BIGINT), 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			`+e.searchAttachmentCountExpr()+` as attachment_count,
+			msg.attachment_count as attachment_count,
 			msg.deleted_from_source_at,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.message_type, '') as message_type

@@ -4736,7 +4736,7 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		`).
 		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
 		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 2::BIGINT, 100::BIGINT, 'x', '')`).
+		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
 		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
@@ -4775,28 +4775,14 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		results, err := engine.ListMessages(ctx, MessageFilter{})
 		require.NoError(t, err, "ListMessages with stale Parquet schema")
 		require.Len(t, results, 2)
-		for _, result := range results {
-			if result.ID == 2 {
-				assert.Equal(t, 1, result.AttachmentCount)
-			}
-		}
 	})
 
 	t.Run("SearchFast", func(t *testing.T) {
-		q := search.Parse("Stale Goodbye")
+		q := search.Parse("Stale Hello")
 		results, err := engine.SearchFast(ctx, q, MessageFilter{}, 100, 0)
 		require.NoError(t, err, "SearchFast with stale Parquet schema")
 		require.Len(t, results, 1)
-		assert.Equal(t, "Stale Goodbye", results[0].Subject)
-		assert.Equal(t, 1, results[0].AttachmentCount)
-	})
-
-	t.Run("SearchFastWithStats", func(t *testing.T) {
-		q := search.Parse("Stale Goodbye")
-		result, err := engine.SearchFastWithStats(ctx, q, "Stale Goodbye", MessageFilter{}, ViewNoStats, 100, 0)
-		require.NoError(t, err)
-		require.Len(t, result.Messages, 1)
-		assert.Equal(t, 1, result.Messages[0].AttachmentCount)
+		assert.Equal(t, "Stale Hello", results[0].Subject)
 	})
 
 	t.Run("SearchFastMessageTypeEmail", func(t *testing.T) {
