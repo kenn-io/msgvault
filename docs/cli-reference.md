@@ -4292,8 +4292,9 @@ msgvault export-attachments <message-id> [flags]
 | `-o`, `--output <dir>` | Output directory (default: current directory) |
 
 You can pass an internal numeric ID or a provider message ID. If the provider
-ID matches several messages, the export stops before writing files.
-Retry with the numeric `id` from `search --json`. See
+ID matches several messages, including copies hidden by deduplication, the
+export stops before writing files. Retry with the numeric `id` from
+`search --json`. See
 [Exporting Data](/docs/usage/exporting/) for usage examples.
 
 ---
@@ -6725,7 +6726,8 @@ msgvault show <id> --body-only --strip-quoted
 | `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
 
 A numeric ID selects the matching internal message first. If a provider ID
-matches several messages, use the numeric `id` from `search --json`.
+matches several messages, including copies hidden by deduplication, use the
+numeric `id` from `search --json`.
 
 Default output prints the full message. `--strip-quoted` is a display-only
 heuristic that never alters the archive: it strips `>` lines, complete
