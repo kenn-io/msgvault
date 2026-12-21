@@ -2081,3 +2081,27 @@ func TestOutlookEmailPreferenceRepublish(t *testing.T) {
 	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
 	assert.False(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
 }
+
+func TestOutlookClearedEmailSlotsStayEmpty(t *testing.T) {
+	for _, remaining := range []int{2, 0} {
+		t.Run("remaining_"+strconv.Itoa(remaining), func(t *testing.T) {
+			f := newFixture(t)
+			href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+			require.NoError(t, err)
+			body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n")
+			require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+			id := f.fake.published()[0].ID
+			f.fake.edit(id, func(c *contact) { c.EmailAddresses = c.EmailAddresses[:remaining] })
+			for _, name := range []string{"Anne", "Annie"} {
+				resource, missing, err := f.remote.Get(t.Context(), href)
+				require.NoError(t, err)
+				require.False(t, missing)
+				assert.Contains(t, string(resource.RemoteBody), "old@example.test")
+				changed := strings.Replace(string(resource.RemoteBody), "FN:"+f.fake.published()[0].DisplayName, "FN:"+name, 1)
+				require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+				assert.Len(t, f.fake.published()[0].EmailAddresses, remaining)
+				assert.Equal(t, changed, f.fake.published()[0].property(vcardProperty))
+			}
+		})
+	}
+}

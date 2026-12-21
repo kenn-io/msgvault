@@ -52,6 +52,7 @@ type contact struct {
 	emailSlots     []int    `json:"-"`
 	pinnedEmails   []string `json:"-"`
 	keepEmailOrder bool     `json:"-"`
+	clearedEmails  int      `json:"-"`
 	// sources records the saved line of each value, for overflowLines only.
 	sources *lineSources `json:"-"`
 }
@@ -102,7 +103,7 @@ func (c contact) uid() string { return c.property(uidProperty) }
 func (c contact) fields() contact {
 	c.ID, c.ETag, c.ParentFolderID, c.CreatedDateTime, c.Properties = "", "", "", "", nil
 	c = c.vcardText()
-	c.emailRanks, c.emailSlots, c.pinnedEmails, c.keepEmailOrder = nil, nil, nil, false
+	c.emailRanks, c.emailSlots, c.pinnedEmails, c.keepEmailOrder, c.clearedEmails = nil, nil, nil, false, 0
 	emails := make([]emailAddress, 0, len(c.EmailAddresses))
 	for _, email := range c.EmailAddresses {
 		emails = append(emails, emailAddress{Address: email.Address})
@@ -253,13 +254,13 @@ func (c contact) body(uid string) ([]byte, error) {
 // as sent and the Graph fields as sent.
 func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	properties := []singleValueExtendedProperty{{ID: vcardProperty, Value: string(body)}}
-	extended := len(c.pinnedEmails) > 0 || c.keepEmailOrder
+	extended := len(c.pinnedEmails) > 0 || c.keepEmailOrder || c.clearedEmails > 0
 	for i, slot := range c.emailSlots {
 		extended = extended || slot != i
 	}
 	var record any = c.fields()
 	if extended {
-		record = sentRecord{contact: c.fields(), PinnedEmails: c.pinnedEmails, EmailSlots: c.emailSlots, KeepEmailOrder: c.keepEmailOrder}
+		record = sentRecord{contact: c.fields(), PinnedEmails: c.pinnedEmails, EmailSlots: c.emailSlots, KeepEmailOrder: c.keepEmailOrder, ClearedEmails: c.clearedEmails}
 	}
 	if sent, err := json.Marshal(record); err == nil {
 		value := string(sent)
@@ -277,6 +278,7 @@ type sentRecord struct {
 	PinnedEmails   []string `json:"pinnedEmails,omitzero"`
 	EmailSlots     []int    `json:"emailSlots,omitzero"`
 	KeepEmailOrder bool     `json:"keepEmailOrder,omitzero"`
+	ClearedEmails  int      `json:"clearedEmails,omitzero"`
 }
 
 // sent returns the Graph fields of the last write, which every write saves.
@@ -290,6 +292,7 @@ func (c contact) sent() (contact, error) {
 	record.contact.pinnedEmails = record.PinnedEmails
 	record.contact.emailSlots = record.EmailSlots
 	record.contact.keepEmailOrder = record.KeepEmailOrder
+	record.contact.clearedEmails = record.ClearedEmails
 	return record.contact, err
 }
 
@@ -734,10 +737,13 @@ func emailRank(rank int) int {
 func placeEmails(c, current *contact) {
 	var sent contact
 	var reordered bool
+	limit := 3
 	if current != nil {
 		var err error
 		sent, err = current.sent()
 		if err == nil {
+			c.clearedEmails = min(max(sent.clearedEmails+len(sent.EmailAddresses)-len(current.EmailAddresses), 0), 3)
+			limit = 3 - c.clearedEmails
 			reordered = sent.keepEmailOrder || !slices.EqualFunc(current.EmailAddresses, sent.EmailAddresses, func(a, b emailAddress) bool { return strings.EqualFold(a.Address, b.Address) })
 			c.keepEmailOrder = reordered
 		}
@@ -758,17 +764,17 @@ func placeEmails(c, current *contact) {
 			return emailRank(c.emailRanks[a]) - emailRank(c.emailRanks[b])
 		})
 	}
-	selected := make([]int, 0, min(3, len(order)))
+	selected := make([]int, 0, min(limit, len(order)))
 	for _, pin := range c.pinnedEmails {
 		for _, i := range order {
-			if len(selected) < 3 && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, pin) {
+			if len(selected) < limit && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, pin) {
 				selected = append(selected, i)
 				break
 			}
 		}
 	}
 	for _, i := range order {
-		if len(selected) == 3 {
+		if len(selected) == limit {
 			break
 		}
 		if !slices.Contains(selected, i) {
@@ -788,7 +794,7 @@ func placeEmails(c, current *contact) {
 			return index(a) - index(b)
 		})
 	}
-	var emails []emailAddress
+	emails := make([]emailAddress, 0, len(selected))
 	for _, i := range selected {
 		emails = append(emails, c.EmailAddresses[i])
 	}
