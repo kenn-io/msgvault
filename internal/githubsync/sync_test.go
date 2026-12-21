@@ -96,6 +96,49 @@ func TestSyncIssueThread(t *testing.T) {
 	assert.Equal(t, sql.NullInt64{Int64: preexisting, Valid: true}, sender)
 }
 
+func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events":       body(`[{"type":"PullRequestEvent","repo":{"id":123},"payload":{"action":"opened","number":8}}]`),
+		"/repositories/123/issues/8": body(`{"id":20,"number":8,"title":"Guide edits","body":"Opening","user":{"login":"author"},"pull_request":{"url":"https://example.test/pulls/8"},"created_at":"2026-01-01T00:00:00Z"}`),
+		"/repositories/123/pulls/8":  body(`{}`),
+		"/repositories/123/pulls/8/comments": body(`[
+			{"id":31,"path":"guide/woodbridge.md","line":15,"body":"Update timetable here","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:00Z"},
+			{"id":32,"path":"guide/lakeside.md","line":39,"body":"Update timetable here","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:01Z"},
+			{"id":33,"path":"guide/harbor.md","subject_type":"file","body":"Rename this file","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:02Z"}]`),
+	})
+	st := testutil.NewTestStore(t)
+	_, err := NewSyncer(st, client).Sync(t.Context())
+	require.NoError(t, err)
+
+	for query, want := range map[string][]string{
+		"woodbridge": {"review_comment:31"},
+		"lakeside":   {"review_comment:32"},
+		"harbor":     {"review_comment:33"},
+		"timetable":  {"review_comment:31", "review_comment:32"},
+	} {
+		found, _, err := st.SearchMessagesContext(t.Context(), query, 0, 10)
+		require.NoError(t, err, query)
+		var got []string
+		for _, message := range found {
+			got = append(got, message.SourceMessageID)
+		}
+		slices.Sort(got)
+		assert.Equal(t, want, got, query)
+	}
+
+	bodies := map[string]string{}
+	for _, key := range []string{"review_comment:31", "review_comment:32", "review_comment:33"} {
+		var text string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = ?)`), key).Scan(&text))
+		bodies[key] = strings.TrimSpace(text)
+	}
+	assert.Equal(t, map[string]string{
+		"review_comment:31": "guide/woodbridge.md:15\n\nUpdate timetable here",
+		"review_comment:32": "guide/lakeside.md:39\n\nUpdate timetable here",
+		"review_comment:33": "guide/harbor.md\n\nRename this file",
+	}, bodies)
+}
+
 func TestSyncPreservesIdentityChoices(t *testing.T) {
 	for _, keepOther := range []bool{false, true} {
 		t.Run(fmt.Sprintf("keepOther=%t", keepOther), func(t *testing.T) {

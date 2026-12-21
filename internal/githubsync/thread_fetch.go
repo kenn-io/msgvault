@@ -90,7 +90,16 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 				if err := json.Unmarshal(row, &comment); err != nil {
 					return err
 				}
-				messages = append(messages, threadMessage{key: fmt.Sprintf("review_comment:%d", comment.GetID()), kind: "github_comment", body: comment.GetBody(), sender: comment.User, sent: comment.GetCreatedAt().Time, raw: row})
+				// Lead with the reviewed file so readers and search can tell inline comments apart.
+				location := comment.GetPath()
+				if line := comment.GetLine(); line != 0 {
+					location = fmt.Sprintf("%s:%d", location, line)
+				}
+				text := comment.GetBody()
+				if location != "" {
+					text = location + "\n\n" + text
+				}
+				messages = append(messages, threadMessage{key: fmt.Sprintf("review_comment:%d", comment.GetID()), kind: "github_comment", body: text, sender: comment.User, sent: comment.GetCreatedAt().Time, raw: row})
 			}
 			return nil
 		})
