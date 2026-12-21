@@ -3,14 +3,14 @@ package cmd
 import (
 	"context"
 	"encoding/json/v2"
-	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
-	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"testing"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 )

@@ -3584,13 +3584,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	// so it decides whether the already materialized temp table still
 	// represents the current Parquet data.
 	if e.analyticsDir == "" {
-		state, err = ReadCacheSyncState(e.analyticsDir)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
-			return nil, &CacheUnavailableError{Readiness: CacheInterrupted}
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read search cache revision: %w", err)
-		}
+		return nil, &CacheUnavailableError{Readiness: CacheInterrupted}
 	}
 	cacheKey := searchCacheKeyFor(conditions, args, e.currentCacheFingerprint()+"|"+state.Revision())
 	if cacheKey == e.searchCacheKey && e.searchCacheTable != "" {
