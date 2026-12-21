@@ -146,7 +146,10 @@ func (e textEntity) String() string {
 	return e.Text
 }
 
-func (m *Message) isMessage() bool { return m.Type == "message" && len(m.RichMessage) == 0 }
+// isMessage reports an ordinary message; a JSON null rich_message counts as absent.
+func (m *Message) isMessage() bool {
+	return m.Type == "message" && (m.RichMessage.Kind() == 0 || m.RichMessage.Kind() == 'n')
+}
 
 func (m *Message) supported() bool {
 	if !m.isMessage() {
