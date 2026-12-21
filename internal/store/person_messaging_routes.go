@@ -504,7 +504,7 @@ func (s *Store) readMessagingRoutes(
 	var retired map[int64]map[string]bool
 	for _, item := range archived {
 		page.Routes.NextAfterID = item.route.ConversationID
-		if item.route.SourceType == "beeper" && retired == nil {
+		if item.route.SourceType == sourceTypeBeeper && retired == nil {
 			retired, err = s.retiredMergedMembers(ctx, tx, page.PersonID)
 			if err != nil {
 				return err
@@ -649,7 +649,7 @@ func applyRouteEvidence(
 	default:
 		r.Reasons = append(r.Reasons, "provider_metadata_unavailable")
 	}
-	if e.Gone && r.SourceType == "beeper" {
+	if e.Gone && r.SourceType == sourceTypeBeeper {
 		r.Reasons = append(r.Reasons, "chat_gone")
 		return nil
 	}
