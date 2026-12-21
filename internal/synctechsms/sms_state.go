@@ -9,16 +9,6 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// resolvedSMS retains the selected archive row for completeness checks.
-// Only the embedded SMS is serialized as raw.
-type resolvedSMS struct {
-	SMS
-
-	key    string
-	stored store.StoredMessage
-	loaded bool
-}
-
 func smsHistoricalKey(sms SMS, state SMSType) string {
 	return stableID("sms", sms.Address, sms.Timestamp.String(), strconv.Itoa(int(state)), sms.Body)
 }
@@ -36,13 +26,13 @@ func smsOutgoingStage(state SMSType) int {
 	}
 }
 
-func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (resolvedSMS, error) {
+func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
-	resolved := resolvedSMS{SMS: sms, key: original}
+	effective := sms
 	address := strings.TrimSpace(sms.Address)
 	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
 		strings.EqualFold(address, "null") || address == "insert-address-token" {
-		return resolved, nil
+		return original, effective, nil, nil
 	}
 
 	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
@@ -52,9 +42,9 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 	}
 	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
 	if err != nil {
-		return resolvedSMS{}, err
+		return "", SMS{}, nil, err
 	}
-	resolved.loaded = true
+	selected := store.StoredMessage{}
 	// Prefer the incoming stage's key when historical duplicates already exist.
 	if rows[original].ID != 0 {
 		keys = append([]string{original}, keys...)
@@ -65,16 +55,17 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 			continue
 		}
 		var previous SMS
-		if json.Unmarshal(stored.Raw, &previous) != nil || smsOutgoingStage(previous.Type) == 0 {
-			if key != original {
+		if json.Unmarshal(stored.Raw, &previous) == nil {
+			if key != original && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
 				continue
 			}
-		} else if smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
-			resolved.SMS = previous
+			if smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
+				effective = previous
+			}
 		}
-		resolved.key = key
-		resolved.stored = stored
+		original = key
+		selected = stored
 		break
 	}
-	return resolved, nil
+	return original, effective, &selected, nil
 }

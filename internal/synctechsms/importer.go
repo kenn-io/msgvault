@@ -168,11 +168,10 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 }
 
 func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (int64, bool, error) {
-	sms, err := i.resolveSMSState(ctx, sourceID, input)
+	msgID, sms, preloaded, err := i.resolveSMSState(ctx, sourceID, input)
 	if err != nil {
 		return 0, false, err
 	}
-	msgID := sms.key
 	remoteID, err := i.participantID(ctx, sms.Address, sms.ContactName.String)
 	if err != nil {
 		return 0, false, err
@@ -190,7 +189,10 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (in
 		recipientIDs = []int64{remoteID}
 	}
 	expected := textMessage(sourceID, msgID, "sms", senderID, fromMe, !SMSUnsent(sms.Type), sms.Timestamp, sms.Body, sms.Body, 0)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, sms, recipientIDs, nil, nil)
+	if smsOutgoingStage(input.Type) > 0 {
+		expected.IsSent.Bool = expected.IsSent.Bool || (preloaded != nil && preloaded.IsSent.Valid && preloaded.IsSent.Bool)
+	}
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, sms, recipientIDs, nil, nil, preloaded)
 	if err != nil {
 		return 0, isNew, err
 	}
@@ -237,7 +239,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipientIDs, &mms, nil)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipientIDs, &mms, nil, nil)
 	if err != nil || unchanged {
 		return 0, 0, isNew, err
 	}
@@ -285,7 +287,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		connected = call.DurationSeconds
 	}
 	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, call, recipientIDs, nil, &connected)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, call, recipientIDs, nil, &connected, nil)
 	if err != nil {
 		return 0, isNew, err
 	}
@@ -391,17 +393,14 @@ func textMessage(sourceID int64, sourceMessageID, messageType string, senderID i
 	}
 }
 
-func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message, raw any, recipients []int64, mms *MMS, connected *int) (bool, bool, error) {
+func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message, raw any, recipients []int64, mms *MMS, connected *int, preloaded *store.StoredMessage) (bool, bool, error) {
 	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
 	if err != nil {
 		return false, false, fmt.Errorf("marshal raw record: %w", err)
 	}
 	var stored store.StoredMessage
-	if sms, ok := raw.(resolvedSMS); ok && sms.loaded {
-		stored = sms.stored
-		// The message row commits before raw. A sent write interrupted in
-		// that gap can leave a sent flag alongside an earlier SMS snapshot.
-		expected.IsSent.Bool = expected.IsSent.Bool || (stored.IsSent.Valid && stored.IsSent.Bool)
+	if preloaded != nil {
+		stored = *preloaded
 	} else {
 		rows, err := i.store.StoredMessagesContext(ctx, expected.SourceID, RawFormat, []string{expected.SourceMessageID})
 		if err != nil {

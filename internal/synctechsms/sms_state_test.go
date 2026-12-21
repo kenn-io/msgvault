@@ -191,3 +191,47 @@ func TestImportSMSCollisionsAndOtherStates(t *testing.T) {
 	assert.Zero(t, summary.SMSImported)
 	assertMessageCount(t, st, 5)
 }
+
+func TestImportSMSOutgoingStateSIMs(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial string
+		count         int
+	}{
+		{"different SIMs", `sub_id="2"`, 2},
+		{"unknown SIM", `sub_id="-1"`, 1},
+		{"missing SIM", ``, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, run := smsStateFixture(t)
+			first := run(SMSTypeQueued, tc.initial)
+			require.Len(t, first.MessageIDs, 1)
+			sent := run(SMSTypeSent, `sub_id="1"`)
+			require.Len(t, sent.MessageIDs, 1)
+			if tc.count == 1 {
+				assert.Equal(t, first.MessageIDs, sent.MessageIDs)
+			} else {
+				assert.NotEqual(t, first.MessageIDs, sent.MessageIDs)
+				_, queued := archivedSMS(t, st, first.MessageIDs[0])
+				assert.Equal(t, SMSTypeQueued, queued.Type)
+			}
+			_, raw := archivedSMS(t, st, sent.MessageIDs[0])
+			assert.Equal(t, SMSTypeSent, raw.Type)
+			assertMessageCount(t, st, tc.count)
+		})
+	}
+}
+
+func TestImportSMSOutgoingStateRepairsMissingRawAtEarlierKey(t *testing.T) {
+	st, run := smsStateFixture(t)
+	first := run(SMSTypeQueued, `sub_id="1"`)
+	require.Len(t, first.MessageIDs, 1)
+	id := first.MessageIDs[0]
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), id)
+	require.NoError(t, err)
+	sent := run(SMSTypeSent, `sub_id="1"`)
+	assert.Zero(t, sent.SMSImported)
+	assert.Equal(t, []int64{id}, sent.MessageIDs)
+	_, raw := archivedSMS(t, st, id)
+	assert.Equal(t, SMSTypeSent, raw.Type)
+	assertMessageCount(t, st, 1)
+}
