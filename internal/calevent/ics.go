@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -536,5 +537,12 @@ func icsEmail(p *ical.Prop) string {
 	if p == nil || !strings.HasPrefix(strings.ToLower(p.Value), "mailto:") {
 		return ""
 	}
-	return textutil.ReplaceNUL(strings.ToLower(strings.TrimSpace(p.Value[len("mailto:"):])))
+	addr := strings.TrimSpace(p.Value[len("mailto:"):])
+	// RFC 6068 percent-encodes mailbox characters such as "+" as %2B, so decode
+	// them to keep one mailbox under one spelling. A malformed escape or one
+	// that decodes to invalid UTF-8 keeps the address as written.
+	if decoded, err := url.PathUnescape(addr); err == nil && utf8.ValidString(decoded) {
+		addr = decoded
+	}
+	return textutil.ReplaceNUL(strings.ToLower(addr))
 }
