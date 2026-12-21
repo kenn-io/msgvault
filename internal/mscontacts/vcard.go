@@ -48,6 +48,8 @@ type contact struct {
 	// untypedPhones are vCard TEL values without a home, work or cell TYPE.
 	// placePhones assigns them to Graph fields.
 	untypedPhones []string `json:"-"`
+	emailRanks    []int    `json:"-"`
+	pinnedEmails  []string `json:"-"`
 	// sources records the saved line of each value, for overflowLines only.
 	sources *lineSources `json:"-"`
 }
@@ -98,6 +100,7 @@ func (c contact) uid() string { return c.property(uidProperty) }
 func (c contact) fields() contact {
 	c.ID, c.ETag, c.ParentFolderID, c.CreatedDateTime, c.Properties = "", "", "", "", nil
 	c = c.vcardText()
+	c.emailRanks, c.pinnedEmails = nil, nil
 	emails := make([]emailAddress, 0, len(c.EmailAddresses))
 	for _, email := range c.EmailAddresses {
 		emails = append(emails, emailAddress{Address: email.Address})
@@ -248,7 +251,10 @@ func (c contact) body(uid string) ([]byte, error) {
 // as sent and the Graph fields as sent.
 func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	properties := []singleValueExtendedProperty{{ID: vcardProperty, Value: string(body)}}
-	if sent, err := json.Marshal(c.fields()); err == nil {
+	if sent, err := json.Marshal(struct {
+		contact
+		PinnedEmails []string `json:"pinnedEmails,omitzero"`
+	}{c.fields(), c.pinnedEmails}); err == nil {
 		properties = append(properties, singleValueExtendedProperty{ID: sentProperty, Value: string(sent)})
 	}
 	return properties
@@ -256,9 +262,13 @@ func (c contact) saved(body []byte) []singleValueExtendedProperty {
 
 // sent returns the Graph fields of the last write, which every write saves.
 func (c contact) sent() (contact, error) {
-	var sent contact
-	err := json.Unmarshal([]byte(c.property(sentProperty)), &sent)
-	return sent, err
+	var record struct {
+		contact
+		PinnedEmails []string `json:"pinnedEmails,omitzero"`
+	}
+	err := json.Unmarshal([]byte(c.property(sentProperty)), &record)
+	record.contact.pinnedEmails = record.PinnedEmails
+	return record.contact, err
 }
 
 // overflowLines maps the saved lines as the write did and reports the EMAIL,
@@ -275,15 +285,29 @@ func overflowLines(lines []vcard.Property, sent contact) []bool {
 		c, _ := mapCard(vcard.Card{Properties: lines}, &s)
 		placePhones(&c, current)
 		c.sources = nil
-		if reflect.DeepEqual(c.fields(), sent.fields()) {
+		c.EmailAddresses = nil
+		phoneSent := sent.fields()
+		phoneSent.EmailAddresses = nil
+		if reflect.DeepEqual(c.fields(), phoneSent) {
 			for _, i := range slices.Concat(s.business, s.home, s.held) {
 				kept[i] = true
 			}
 			break
 		}
 	}
-	for _, i := range s.emails {
-		kept[i] = true
+	for _, email := range sent.EmailAddresses {
+		best := -1
+		for _, i := range s.emails {
+			if kept[i] || lineKey(lines[i]) != "EMAIL\x00"+strings.ToLower(email.Address) {
+				continue
+			}
+			if best < 0 || emailRank(vcard.Preference(lines[i])) < emailRank(vcard.Preference(lines[best])) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			kept[best] = true
+		}
 	}
 	for _, i := range s.held {
 		kept[i] = kept[i] || strings.EqualFold(lines[i].Name, "ADR")
@@ -352,6 +376,7 @@ func (c contact) mapsTo(properties []vcard.Property) bool {
 		return false
 	}
 	placePhones(&mapped, &c)
+	placeEmails(&mapped, &c)
 	return reflect.DeepEqual(mapped.fields(), c.fields())
 }
 
@@ -676,12 +701,65 @@ func placePhones(c, current *contact) {
 		}
 	}
 	c.untypedPhones, s.untyped = nil, nil
-	c.EmailAddresses = c.EmailAddresses[:min(len(c.EmailAddresses), 3)]
 	c.BusinessPhones = c.BusinessPhones[:min(len(c.BusinessPhones), 2)]
 	c.HomePhones = c.HomePhones[:min(len(c.HomePhones), 2)]
-	s.emails = s.emails[:min(len(s.emails), 3)]
 	s.business = s.business[:min(len(s.business), 2)]
 	s.home = s.home[:min(len(s.home), 2)]
+}
+
+func emailRank(rank int) int {
+	if rank == 0 {
+		return 101
+	}
+	return rank
+}
+
+func placeEmails(c, current *contact) {
+	if current != nil {
+		sent, err := current.sent()
+		for _, email := range current.EmailAddresses {
+			known := slices.ContainsFunc(sent.EmailAddresses, func(e emailAddress) bool { return strings.EqualFold(e.Address, email.Address) })
+			pinned := slices.ContainsFunc(sent.pinnedEmails, func(e string) bool { return strings.EqualFold(e, email.Address) })
+			if (err != nil || !known || pinned) && slices.ContainsFunc(c.EmailAddresses, func(e emailAddress) bool { return strings.EqualFold(e.Address, email.Address) }) {
+				c.pinnedEmails = append(c.pinnedEmails, email.Address)
+			}
+		}
+	}
+	if len(c.EmailAddresses) <= 3 {
+		return
+	}
+	order := make([]int, len(c.EmailAddresses))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return emailRank(c.emailRanks[a]) - emailRank(c.emailRanks[b]) })
+	selected := make([]bool, len(order))
+	count := 0
+	for _, pin := range c.pinnedEmails {
+		for _, i := range order {
+			if !selected[i] && strings.EqualFold(c.EmailAddresses[i].Address, pin) && count < 3 {
+				selected[i] = true
+				count++
+				break
+			}
+		}
+	}
+	for _, i := range order {
+		if count == 3 {
+			break
+		}
+		if !selected[i] {
+			selected[i] = true
+			count++
+		}
+	}
+	var emails []emailAddress
+	for i, email := range c.EmailAddresses {
+		if selected[i] {
+			emails = append(emails, email)
+		}
+	}
+	c.EmailAddresses = emails
 }
 
 // mapVCard maps a vCard to the Graph contact fields and also returns the
@@ -765,6 +843,7 @@ func mapCard(card vcard.Card, sources *lineSources) (contact, []string) {
 		case "EMAIL":
 			if address := withoutScheme(text(property), "mailto:"); address != "" {
 				c.EmailAddresses = append(c.EmailAddresses, emailAddress{Address: address})
+				c.emailRanks = append(c.emailRanks, vcard.Preference(property))
 				s.emails = append(s.emails, i)
 			}
 		case "TEL":

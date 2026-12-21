@@ -1430,6 +1430,7 @@ func TestOutlookEditKeepsSavedLines(t *testing.T) {
 			c, err := contactFromVCard(saved)
 			require.NoError(t, err)
 			placePhones(&c, nil)
+			placeEmails(&c, nil)
 			c.Properties = c.saved(saved)
 			tc.edit(t, &c)
 
@@ -2020,4 +2021,46 @@ func TestRetriedListingCountsTowardTheSyncLimit(t *testing.T) {
 	_, err := f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, _ := carddav.SyncFailure(err)
 	assert.Equal(t, "safety_limit", code)
+}
+
+func TestOutlookEmailPreferenceRepublish(t *testing.T) {
+	f := newFixture(t)
+	href, err := f.remote.CreateHref(f.book.CanonicalURL, "alice")
+	require.NoError(t, err)
+	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Ann\r\nEMAIL;PREF=2:desk@example.test\r\nEMAIL;PREF=3:team@example.test\r\nEMAIL;PREF=4:old@example.test\r\nEMAIL;PREF=1:main@example.test\r\nEND:VCARD\r\n")
+	require.NoError(t, f.remote.Put(t.Context(), href, body, "", true))
+	published := f.fake.published()[0]
+	assert.Equal(t, "main@example.test", published.EmailAddresses[2].Address)
+	f.fake.edit(published.ID, func(c *contact) {
+		c.EmailAddresses[2].Address = "old@example.test"
+		for _, p := range c.saved(body) {
+			for i := range c.Properties {
+				if c.Properties[i].ID == p.ID {
+					c.Properties[i] = p
+				}
+			}
+		}
+	})
+	resource, missing, err := f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, missing)
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(strings.ReplaceAll(string(body), "FN:Ann", "FN:Anne")), resource.RemoteETag, false))
+	assert.Equal(t, "main@example.test", f.fake.published()[0].EmailAddresses[2].Address)
+	f.fake.edit(published.ID, func(c *contact) { c.EmailAddresses[2].Address = "new@example.test" })
+	resource, found, err := f.remote.Get(t.Context(), href)
+	require.NoError(t, err)
+	require.False(t, found)
+	assert.Contains(t, string(resource.RemoteBody), "old@example.test")
+	changed := strings.ReplaceAll(string(resource.RemoteBody), "old@example.test", "corrected@example.test")
+	for range 2 {
+		require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+		assert.True(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
+		resource, found, err = f.remote.Get(t.Context(), href)
+		require.NoError(t, err)
+		require.False(t, found)
+		changed = strings.ReplaceAll(changed, "FN:Ann", "FN:Anne")
+	}
+	changed = strings.ReplaceAll(changed, "EMAIL:new@example.test\r\n", "")
+	require.NoError(t, f.remote.Put(t.Context(), href, []byte(changed), resource.RemoteETag, false))
+	assert.False(t, slices.ContainsFunc(f.fake.published()[0].EmailAddresses, func(e emailAddress) bool { return e.Address == "new@example.test" }))
 }

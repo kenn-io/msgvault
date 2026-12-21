@@ -423,9 +423,11 @@ func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string,
 	}
 	if found {
 		placePhones(&fields, &current)
+		placeEmails(&fields, &current)
 		keepEmailNames(&fields, &current)
 	} else {
 		placePhones(&fields, nil)
+		placeEmails(&fields, nil)
 	}
 	if create {
 		book, kind, uid, err := r.parseHref(href)
