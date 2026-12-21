@@ -602,9 +602,9 @@ contacts are senders bound to no saved person and show `(participant <id>)`;
 promote one with `msgvault person promote <participant-id>`. The topic is plain
 words; search operators such as `from:` are refused.
 
-The search pulls up to 200 active messages matching the topic via full-text
-search (falling back to subjects and snippets if FTS is unavailable). Each
-counted message weighs its recency, which halves every 180 days and stops at
+The search uses the 200 best active matches that count, found via full-text
+search (falling back to subjects and snippets if FTS is unavailable). It looks
+through at most 2,000 matches to find them. Each counted message weighs its recency, which halves every 180 days and stops at
 0.1, measured from today or from `--before` when that date is in the past. In
 each conversation, the best message contributes full weight and each additional
 message contributes one tenth, rewarding evidence across threads. The message

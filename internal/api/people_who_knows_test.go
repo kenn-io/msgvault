@@ -317,3 +317,42 @@ func TestWhoKnowsUsesFallbackDatesForRankingAndCitations(t *testing.T) {
 	require.Len(body.UnsavedContacts[1].Citations, 1)
 	assert.Nil(body.UnsavedContacts[1].Citations[0].SentAt)
 }
+
+func TestWhoKnowsPoolLooksPastSendersThatDoNotCount(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewSQLiteTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(ctx, src.ID, "c1", "Kubernetes")
+	require.NoError(err)
+	addMsg := func(key, from string) int64 {
+		sender, err := st.EnsureParticipant(from, "", "example.test")
+		require.NoError(err)
+		id, err := st.UpsertMessage(&store.Message{
+			ConversationID: convID, SourceID: src.ID, SourceMessageID: key, MessageType: "email",
+			SenderID: sql.NullInt64{Int64: sender, Valid: true},
+			SentAt:   sql.NullTime{Time: time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC), Valid: true},
+		})
+		require.NoError(err)
+		return id
+	}
+	var ids []int64
+	for _, key := range []string{"n1", "n2", "n3"} {
+		ids = append(ids, addMsg(key, "noreply@example.test"))
+	}
+	alice, bob := addMsg("a1", "alice@example.test"), addMsg("b1", "bob@example.test")
+	ids = append(ids, alice, bob, addMsg("c1", "carol@example.test"))
+
+	kept, authors, err := whoKnowsPool(ctx, st, ids, nil, 2)
+	require.NoError(err)
+	assert.Equal(ids[:5], kept, "the pool stops at the message that fills it")
+	var wrote []int64
+	for _, c := range buildWhoKnowsCandidates(kept, authors) {
+		for _, m := range c.messages {
+			wrote = append(wrote, m.citation.MessageID)
+		}
+	}
+	assert.Equal([]int64{alice, bob}, wrote)
+}

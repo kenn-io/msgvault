@@ -240,8 +240,8 @@ optional `limit` (1–50, default 10), `evidence` (1–10, default 3), and `afte
 / `before` (RFC3339 or YYYY-MM-DD).
 
 The response holds `topic`, `people`, `unsaved_contacts`, and `limits`
-(`pool_full` when more matching messages exist beyond the 200-message search
-pool, `partial_index` when full-text search was unavailable and fell back to
+(`pool_full` when more matching messages exist beyond the 200 best ones that
+contacts wrote, or beyond the 2,000 examined to find them, `partial_index` when full-text search was unavailable and fell back to
 subjects and snippets, and `declared_truncated` when more than 5,000 declared
 `ask_me_about` values exist). Each entry splits `score` into `message_score`
 and `declared_boost`, reports `authored_messages` and `citations`, and sets

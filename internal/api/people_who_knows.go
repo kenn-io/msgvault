@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -25,6 +26,10 @@ const (
 	WhoKnowsDefaultEvidence = 3
 	WhoKnowsMaxEvidence     = 10
 	WhoKnowsSearchPool      = 200
+
+	// whoKnowsSearchScan caps how many matches one request examines to fill
+	// the pool.
+	whoKnowsSearchScan = 2000
 
 	whoKnowsHalfLifeDays  = 180.0
 	whoKnowsRecencyFloor  = 0.1
@@ -215,7 +220,7 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to look up topic authors")
 		return
 	}
-	ids, total, usedFTS, err := reader.SearchTopicMessageIDsContext(ctx, params.terms, params.after, params.before, WhoKnowsSearchPool)
+	ids, total, usedFTS, err := reader.SearchTopicMessageIDsContext(ctx, params.terms, params.after, params.before, whoKnowsSearchScan)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -224,7 +229,7 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "who_knows_failed", "Failed to search topic messages")
 		return
 	}
-	authors, err := reader.TopicAuthorsContext(ctx, ids, owner)
+	ids, authors, err := whoKnowsPool(ctx, reader, ids, owner, WhoKnowsSearchPool)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -277,6 +282,33 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 		People:          people,
 		UnsavedContacts: contacts,
 	})
+}
+
+// whoKnowsPool keeps the matches, best first, up to the one that fills the pool
+// with messages contacts wrote. Newsletters, notifications, and your own
+// messages do not use up the pool.
+func whoKnowsPool(
+	ctx context.Context, reader WhoKnowsStore, ids, owner []int64, pool int,
+) ([]int64, map[int64]store.TopicAuthor, error) {
+	authors := make(map[int64]store.TopicAuthor, len(ids))
+	counted := 0
+	for start := 0; start < len(ids); start += pool {
+		batch := ids[start:min(start+pool, len(ids))]
+		found, err := reader.TopicAuthorsContext(ctx, batch, owner)
+		if err != nil {
+			return nil, nil, err
+		}
+		maps.Copy(authors, found)
+		for i, id := range batch {
+			if !found[id].Counts {
+				continue
+			}
+			if counted++; counted == pool {
+				return ids[:start+i+1], authors, nil
+			}
+		}
+	}
+	return ids, authors, nil
 }
 
 func buildWhoKnowsCandidates(ids []int64, authors map[int64]store.TopicAuthor) []whoKnowsCandidate {
