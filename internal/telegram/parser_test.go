@@ -125,3 +125,25 @@ func TestExportReaderMalformed(t *testing.T) {
 		})
 	}
 }
+
+func TestExportReaderRichMessageEligibility(t *testing.T) {
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1","text":"Ready"}`,
+		`{"id":2,"type":"message","date_unixtime":"1","text":"Ready","rich_message":null}`,
+		`{"id":3,"type":"message","date_unixtime":"1","text":"Ready","rich_message":{"blocks":[]}}`,
+	)
+	reader, err := OpenExport(t.Context(), root)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, reader.Close()) }()
+	require.NoError(t, reader.Chats(t.Context(), func(chat *Chat) error {
+		require.Len(t, chat.Messages, 3)
+		for _, m := range chat.Messages[:2] {
+			assert.True(t, m.supported(), "message %d", m.ID)
+			assert.Equal(t, "Ready", m.Text, "message %d", m.ID)
+		}
+		assert.False(t, chat.Messages[2].supported())
+		assert.Empty(t, chat.Messages[2].Text)
+		return nil
+	}))
+}
