@@ -2490,6 +2490,7 @@ func TestPersonFactEmploymentWithdrawnDatedClaimKeepsUndatedCurrentSupport(t *te
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
 	assert.True(t, jobs[0].IsCurrent)
+	assert.Nil(t, jobs[0].StartDate)
 }
 
 func TestPersonFactEmploymentWithdrawnUndatedPastStint(t *testing.T) {
@@ -2606,5 +2607,46 @@ func TestPersonFactEmploymentEndDatedWithdrawalKeepsUndatedSupport(t *testing.T)
 	jobs, err = st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
 	require.NoError(t, err)
 	require.Len(t, jobs, 1)
+	assert.True(t, jobs[0].IsCurrent)
+	assert.True(t, jobs[0].IsPrimary)
+	assert.Nil(t, jobs[0].EndDate)
+	assert.Nil(t, jobs[0].StartDate)
 	assert.Equal(t, seed.Projections[0].RowID, jobs[0].ID)
+}
+
+func TestPersonFactEmploymentWithdrawnEndOnlyCorrectionRestoresPriorStint(t *testing.T) {
+	st, person, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, "employment")
+	org := createPersonFactOrganization(t, st, "Historical Company", "historical.example")
+	value := func(start string) string {
+		return fmt.Sprintf(`{"organization":{"id":%d,"name":"Historical Company","domain":"historical.example"},"title":"Engineer"%s,"end_date":{"year":2020}}`, org.ID, start)
+	}
+	for i, start := range []string{`,"start_date":{"year":2018}`, ""} {
+		suffix := fmt.Sprintf("historical-correction-%d", i)
+		input := personFactProjectionInput(person, suffix, []personfacts.ProposedClaim{personFactProjectionClaim(person, target, value(start), suffix)}, nil)
+		input.ResolvedAt = personFactLedgerNow.Add(time.Duration(i) * time.Hour)
+		_, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+		require.NoError(t, err)
+	}
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), person, personfacts.EvidenceFilter{})
+	require.NoError(t, err)
+	require.Len(t, evidence, 2)
+	found := false
+	for _, e := range evidence {
+		if strings.HasSuffix(e.Input.SourceURL, "historical-correction-1") {
+			found = true
+			input := personFactProjectionInput(person, "withdraw-end-only", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+			input.ResolvedAt = personFactLedgerNow.Add(2 * time.Hour)
+			_, err = st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+			require.NoError(t, err)
+		}
+	}
+	require.True(t, found)
+	jobs, err := st.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	require.NotNil(t, jobs[0].StartDate)
+	assert.Equal(t, 2018, *jobs[0].StartDate.Year)
+	require.NotNil(t, jobs[0].EndDate)
+	assert.Equal(t, 2020, *jobs[0].EndDate.Year)
 }
