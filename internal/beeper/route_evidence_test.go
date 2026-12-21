@@ -984,6 +984,17 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 			assertions.Equal("unresolved", after.Routes.Items[0].Status)
 			assertions.False(after.Routes.Items[0].MembershipComplete)
 			assertions.Contains(after.Routes.Items[0].Reasons, test.wantReason)
+			if !test.chat {
+				chat := budgetTestChat(chatID, 1, time.Now())
+				chat.AccountID = "account-a"
+				f.addChat(chat)
+				_, err = imp.enumerateChats(t.Context(), 0, source.ID, ImportOptions{AccountID: "account-a", NoMedia: true}, NewSyncState(), time.Time{}, true, &ImportSummary{})
+				requirements.NoError(err)
+				relisted, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
+				requirements.NoError(err)
+				requirements.Len(relisted.Routes.Items, 1)
+				assertions.NotContains(relisted.Routes.Items[0].Reasons, "chat_gone")
+			}
 		})
 	}
 }

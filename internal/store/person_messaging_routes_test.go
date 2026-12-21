@@ -595,7 +595,7 @@ func TestMessagingRoutesKeepDeletionSignalAfterArchiveGC(t *testing.T) {
 
 func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"left", "self", "unbound", "deleted", "remote deletion", "plain", "group", "missing", "mismatch", "truncated", "owner history"} {
+	for _, kind := range []string{"left", "left before", "left after", "self", "unbound", "deleted", "remote deletion", "plain", "group", "missing", "mismatch", "truncated", "owner history"} {
 		t.Run(kind, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			person, peer := messagingPerson(t, st, "sender")
@@ -607,7 +607,7 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 			e := store.MessagingRouteEvidence{ChatID: kind, AccountID: "beeper", Network: "signal", ProviderType: "single", Merged: true, ObservedAt: time.Now().UTC()}
 			sender := peer
 			switch kind {
-			case "left":
+			case "left", "left before", "left after":
 				require.NoError(t, st.EnsureConversationParticipant(id, peer, "member"))
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversation_participants SET left_at=CURRENT_TIMESTAMP WHERE conversation_id=?`), id)
 				require.NoError(t, err)
@@ -629,6 +629,13 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 			}
 			message := &store.Message{SourceID: src.ID, SourceMessageID: kind, ConversationID: id, MessageType: "beeper",
 				SenderID: sql.NullInt64{Int64: sender, Valid: true}}
+			if kind == "left before" || kind == "left after" {
+				delta := -time.Hour
+				if kind == "left after" {
+					delta = time.Hour
+				}
+				message.SentAt = sql.NullTime{Time: time.Now().UTC().Add(delta), Valid: true}
+			}
 			mid, err := st.UpsertMessageContext(t.Context(), message)
 			require.NoError(t, err)
 			switch kind {
@@ -645,7 +652,12 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 			}
 			page, err := st.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: person.VCardUID})
 			require.NoError(t, err)
-			assert.Empty(t, page.Routes.Items)
+			if kind == "left after" {
+				require.Len(t, page.Routes.Items, 1)
+				assert.Contains(t, page.Routes.Items[0].Reasons, "sender_only")
+			} else {
+				assert.Empty(t, page.Routes.Items)
+			}
 		})
 	}
 }
@@ -781,32 +793,26 @@ func TestMessagingRoutesActivityPaging(t *testing.T) {
 	t.Parallel()
 	st := testutil.NewTestStore(t)
 	person, peer := messagingPerson(t, st, "activity")
-	add := func(chat, at string) int64 {
-		t.Helper()
-		_, id := messagingConversation(t, st, "signal", chat, "direct_chat", peer)
-		if at != "" {
-			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET last_message_at=? WHERE id=?`), at, id)
-			require.NoError(t, err)
-		}
-		return id
-	}
-	empty := add("empty", "")
-	older := add("older", "2026-01-02T00:00:00+02:00")
-	newest := add("newest", "2026-01-01T23:00:00Z")
-	tied := add("tied", "2026-01-01T18:00:00-05:00")
+	_, first := messagingConversation(t, st, "signal", "first", "direct_chat", peer)
+	_, second := messagingConversation(t, st, "signal", "second", "direct_chat", peer)
+	_, third := messagingConversation(t, st, "signal", "third", "direct_chat", peer)
 	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
-	for _, want := range []int64{newest, tied, older, empty} {
-		page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-		require.NoError(t, err)
-		require.Len(t, page.Routes.Items, 1)
-		require.Equal(t, want, page.Routes.Items[0].ConversationID)
-		q.AfterConversationID = page.Routes.NextAfterID
-	}
-
-	// An ID-only fallback would silently skip the older and undated chats.
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversations WHERE id=?`), newest)
+	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
 	require.NoError(t, err)
-	q.AfterConversationID = newest
-	_, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
-	assert.ErrorIs(t, err, store.ErrInvalidContactLookup)
+	require.Len(t, page.Routes.Items, 1)
+	require.Equal(t, first, page.Routes.Items[0].ConversationID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET last_message_at=? WHERE id=?`), "2026-01-01T23:00:00Z", second)
+	require.NoError(t, err)
+	q.AfterConversationID = first
+	page, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Routes.Items, 1)
+	assert.Equal(t, second, page.Routes.Items[0].ConversationID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversations WHERE id=?`), second)
+	require.NoError(t, err)
+	q.AfterConversationID = second
+	page, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Routes.Items, 1)
+	assert.Equal(t, third, page.Routes.Items[0].ConversationID)
 }

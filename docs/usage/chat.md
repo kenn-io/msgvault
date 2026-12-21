@@ -903,10 +903,7 @@ new container even when its roster omits that participant. Look for
 
 Only incoming messages already archived in the new chat can identify a missing
 roster member. When Beeper confirms a chat is gone, its roster route appears
-after current chats with status `unresolved` and reason `chat_gone`. Each group
-sorts by the archived `last_message_at` value, newest first. On SQLite, messages
-with different UTC offsets in the same chat can cause that value to point to
-an older message.
+after current chats with status `unresolved` and reason `chat_gone`. Each group sorts by conversation ID. A departed roster member can be found again after a later inbound message.
 
 Other reasons explain missing metadata, incomplete membership, stale sources,
 and failures. Curated phone numbers, names, provider IDs, and unreviewed

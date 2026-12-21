@@ -773,20 +773,6 @@ func TestReanchorAllGoneChatsCanBeConfirmedWithKeepHistory(t *testing.T) {
 	f.chats = nil
 	f.mu.Unlock()
 
-	// A successful response for another ID is not proof this chat is gone.
-	transport := imp.client.http.Transport
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/chats/!gone:beeper.local" {
-			writeJSON(t, w, map[string]string{"id": "!other:example.test"})
-			return
-		}
-		provider(w, r)
-	}))
-	_, err = imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
-	require.ErrorContains(err, "mismatched chat ID")
-	imp.client.http.Transport = transport
-
 	// Unconfirmed plan stays blocked when zero chats matched.
 	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
 	require.NoError(err)

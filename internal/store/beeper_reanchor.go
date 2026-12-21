@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -613,13 +612,17 @@ func (s *Store) ApplyBeeperReanchor(
 		seenLive[rk.NewSourceMessageID] = struct{}{}
 	}
 
-	goneConvIDs := slices.Clone(req.GoneConversationIDs)
-	slices.Sort(goneConvIDs)
-	goneConvIDs = slices.Compact(goneConvIDs)
-	for _, convID := range goneConvIDs {
+	seenGoneConv := make(map[int64]struct{}, len(req.GoneConversationIDs))
+	goneConvIDs := make([]int64, 0, len(req.GoneConversationIDs))
+	for _, convID := range req.GoneConversationIDs {
 		if convID <= 0 {
 			return result, fmt.Errorf("invalid gone conversation ID %d in re-anchor plan", convID)
 		}
+		if _, dup := seenGoneConv[convID]; dup {
+			continue
+		}
+		seenGoneConv[convID] = struct{}{}
+		goneConvIDs = append(goneConvIDs, convID)
 	}
 
 	// Acquire the source's sync execution lock so genuinely active sync workers

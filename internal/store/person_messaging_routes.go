@@ -331,11 +331,15 @@ func (s *Store) messagingRouteSelectSQL() string {
 	return s.messagingRouteSelectWithSenderSQL("FALSE")
 }
 
-func (s *Store) messagingRouteSelectWithSenderSQL(bySender string) string {
-	metadataBytes := `LENGTH(CAST(c.metadata AS BLOB))`
+func (s *Store) routeMetadataBytesSQL() string {
 	if s.IsPostgreSQL() {
-		metadataBytes = `OCTET_LENGTH(CAST(c.metadata AS TEXT))`
+		return `OCTET_LENGTH(CAST(c.metadata AS TEXT))`
 	}
+	return `LENGTH(CAST(c.metadata AS BLOB))`
+}
+
+func (s *Store) messagingRouteSelectWithSenderSQL(bySender string) string {
+	metadataBytes := s.routeMetadataBytesSQL()
 	return `SELECT ` + bySender + `, c.id,COALESCE(c.source_conversation_id,''),c.source_id,src.source_type,src.identifier,
  c.conversation_type,
  src.last_sync_at,
@@ -353,15 +357,21 @@ func (s *Store) messagingRouteSelectWithSenderSQL(bySender string) string {
 const messagingRouteTypesSQL = `c.conversation_type NOT IN ('email_thread','email','meeting','calendar','calendar_event')`
 
 func (s *Store) inboundSenderSQL() string {
+	later := "julianday(m.sent_at) > julianday(cp.left_at)"
+	if s.IsPostgreSQL() {
+		later = "m.sent_at > cp.left_at"
+	}
 	return `m.sender_id IN (SELECT participant_id FROM person_participants WHERE person_id=?)
  AND m.is_from_me=FALSE AND COALESCE(m.source_is_from_me,FALSE)=FALSE
  AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=m.conversation_id
+ AND cp.participant_id=m.sender_id AND cp.left_at IS NOT NULL AND NOT COALESCE(` + later + `, FALSE))
  AND ` + s.nonOwnerChatMemberSQL("m.sender_id", "m.source_id")
 }
 
 // A pending membership refresh can omit a new sender. Include dirty chats
 // without refreshing them, then require live evidence for every sender match.
-// Even a departed roster entry rules out sender discovery.
+// Departed members need later inbound evidence.
 const routeCandidatesSQL = `WITH roster AS (
  SELECT cp.conversation_id, MAX(CASE WHEN cp.left_at IS NULL THEN 1 ELSE 0 END) AS active
  FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id=cp.participant_id
@@ -374,16 +384,16 @@ const routeCandidatesSQL = `WITH roster AS (
  SELECT conversation_id, FALSE AS by_sender FROM roster WHERE active=1
  UNION ALL
  SELECT p.conversation_id, TRUE FROM possible_senders p
- WHERE NOT EXISTS (SELECT 1 FROM roster WHERE roster.conversation_id=p.conversation_id)
+ WHERE NOT EXISTS (SELECT 1 FROM roster WHERE roster.conversation_id=p.conversation_id AND roster.active=1)
 ) `
 
 // Match only a boolean in the route evidence, never an unrelated provider
 // field. SQLite archives can have non-JSON metadata.
 func (s *Store) routeFlagSQL(field string) string {
 	if s.IsPostgreSQL() {
-		return `c.metadata -> 'messaging_route' -> '` + field + `' = 'true'::jsonb`
+		return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN c.metadata -> 'messaging_route' -> '` + field + `' = 'true'::jsonb END`
 	}
-	return `CASE WHEN json_valid(c.metadata) THEN json_type(c.metadata, '$.messaging_route.` + field + `') = 'true' END`
+	return `CASE WHEN ` + s.routeMetadataBytesSQL() + `<=65536 THEN CASE WHEN json_valid(c.metadata) THEN json_type(c.metadata, '$.messaging_route.` + field + `') = 'true' END END`
 }
 
 func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int64, item *archivedMessagingRoute) (bool, error) {
@@ -409,15 +419,8 @@ func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int6
 func (s *Store) readMessagingRoutes(
 	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
 ) error {
-	// The public cursor remains a conversation ID. Recover its position in
-	// this snapshot. Negate Julian days so newer instants sort first and
-	// missing dates sort last, with the same ascending key for pagination.
-	activity := `COALESCE(-julianday(c.last_message_at), 0)`
-	if s.IsPostgreSQL() {
-		activity = `COALESCE(-EXTRACT(JULIAN FROM c.last_message_at AT TIME ZONE 'UTC')::double precision, 0)`
-	}
 	rank := `CASE WHEN src.source_type='beeper' AND ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END`
-	key := rank + ", " + activity + ", c.id"
+	key := rank + ", c.id"
 	query := routeCandidatesSQL + s.messagingRouteSelectWithSenderSQL("candidate.by_sender") + `
  JOIN candidates candidate ON candidate.conversation_id=c.id
  WHERE ` + messagingRouteTypesSQL + `
@@ -427,18 +430,13 @@ func (s *Store) readMessagingRoutes(
 	args := []any{page.PersonID, page.PersonID, page.PersonID}
 	if q.AfterConversationID > 0 {
 		var afterRank int
-		var afterActivity float64
-		err := tx.QueryRowContext(ctx, `SELECT `+rank+`, `+activity+`
- FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`,
-			q.AfterConversationID).Scan(&afterRank, &afterActivity)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%w: after_conversation_id no longer exists, restart paging", ErrInvalidContactLookup)
-		}
-		if err != nil {
+		err := tx.QueryRowContext(ctx, `SELECT `+rank+`
+ FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, q.AfterConversationID).Scan(&afterRank)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read messaging route cursor: %w", err)
 		}
-		query += ` AND (` + key + `) > (?, ?, ?)`
-		args = append(args, afterRank, afterActivity, q.AfterConversationID)
+		query += ` AND (` + key + `) > (?, ?)`
+		args = append(args, afterRank, q.AfterConversationID)
 	}
 	if q.SourceID > 0 {
 		query += ` AND c.source_id=?`

@@ -761,20 +761,26 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 	if !tailScan {
 		params.LastActivityAfter = activityCutoff
 	}
+	retired, err := imp.store.RetiredSourceConversationIDs(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired Beeper chats: %w", err)
+	}
 	var chats []chatVisit
 	probeTimedOut := false
 	seen := map[string]bool{}
 	requestCtx, cancel := opts.requestContext(ctx)
 	defer cancel()
-	err := imp.client.AllChats(requestCtx, params, func(ch Chat) error {
+	err = imp.client.AllChats(requestCtx, params, func(ch Chat) error {
 		if opts.stopRequested() {
 			sum.Stopped = true
 			return errBeeperEnumerationStopped
 		}
 		seen[ch.ID] = true
 		// Media backfill can observe a 404 independently of the checkpoint.
-		if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
-			return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+		if retired[ch.ID] {
+			if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
+				return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+			}
 		}
 		if cs := state.Chats[ch.ID]; cs != nil {
 			cs.Gone = false

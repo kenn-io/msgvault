@@ -2977,7 +2977,7 @@ the available proof:
 
 A merged Beeper chat can appear with `sender_only` when an undeleted incoming
 message comes from a participant bound to the person but the roster omits them.
-An explicit departure prevents this fallback. A sender match does not verify
+An explicit departure prevents this fallback until a later inbound message. A sender match does not verify
 the chat as a direct endpoint. Messages from the account owner do not qualify.
 When Beeper confirms a chat is gone, its roster route stays visible as
 `unresolved` with the reason `chat_gone`. Relisting clears that reason even
@@ -2997,11 +2997,7 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `after_id`, while each route section returns `items`, `has_more`, and
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
-The route cursor visits current conversations first, then `chat_gone` routes,
-ordered by the archive's `last_message_at` timestamp, newest first within each
-group. Missing timestamps sort last. Ties use ascending conversation ID.
-SQLite compares timestamp text when computing this value. If messages in a
-chat use different UTC offsets, the stored value can refer to an older message.
+The route cursor visits current conversations first, then `chat_gone` routes, ordered by ascending conversation ID within each group. New messages do not change the cursor position.
 
 The cursor advances over inspected conversations, so a page can be empty with
 `has_more=true`. Keep following the cursor until exhausted. Optional `network`
@@ -3011,10 +3007,7 @@ routes are filtered after reading their route metadata. Unknown-network routes
 stay visible as unresolved. Optional `source_id` narrows route sources. Neither
 filter narrows the contact or suggestion sections.
 
-Restart if a chat disappears, reappears, or receives new messages between pages.
-Those changes can move routes across the cursor, skipping or repeating them.
-If the conversation named by `after_conversation_id` no longer exists in the
-archive, the API returns `400 invalid_contact_lookup`. Restart without the cursor.
+A missing cursor continues from its conversation ID among current routes. Restart if a chat disappears or reappears between pages, since retirement can move routes across the cursor.
 Also restart after a person or identity revision changes.
 Reconcile the first page when observations or rosters change, since those
 changes do not always advance the identity revision. Every response sets

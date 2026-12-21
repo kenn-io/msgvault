@@ -135,6 +135,24 @@ func (s *Store) MarkSourceConversationMessagingRouteGoneContext(ctx context.Cont
 	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{gone: true})
 }
 
+// RetiredSourceConversationIDs returns chats whose retirement needs clearing when relisted.
+func (s *Store) RetiredSourceConversationIDs(ctx context.Context, sourceID int64) (map[string]bool, error) {
+	rows, err := s.DB().QueryContext(ctx, s.Rebind(`SELECT c.source_conversation_id FROM conversations c WHERE c.source_id=? AND c.source_conversation_id IS NOT NULL AND `+s.routeFlagSQL("gone")), sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
 // ClearSourceConversationMessagingRouteGoneContext removes only the retirement
 // marker. A listing alone cannot certify complete membership.
 func (s *Store) ClearSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string) error {
