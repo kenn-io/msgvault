@@ -507,7 +507,8 @@ import (
 // 5.113.0 lets entry exploration and Saved Views sort oldest first (occurred_at asc).
 // 5.114.0 adds explicit Gmail History recovery to CLI sync.
 // 5.115.0 adds attachment counts to message summaries.
-const APISchemaVersion = "5.115.0"
+// 5.116.0 rejects ambiguous provider message IDs on CLI message reads.
+const APISchemaVersion = "5.116.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

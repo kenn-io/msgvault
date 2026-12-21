@@ -153,11 +153,14 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 }
 
 func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
+	conditions, args := e.appendIncomingScope(ctx, []string{store.LiveMessagesWhere("m", false)}, nil)
+	return resolveMessageRecordShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", ref, sourceIDs, conditions, args)
+}
+
+func resolveMessageRecordShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, ref MessageRef, sourceIDs []int64, conditions []string, args []any) (*MessageRecord, error) {
 	if (ref.ID == 0) == (ref.SourceMessageID == "") || ref.ID < 0 {
 		return nil, ErrInvalidMessageRef
 	}
-	conditions := []string{store.LiveMessagesWhere("m", false)}
-	var args []any
 	if ref.ID != 0 {
 		conditions = append(conditions, "m.id = ?")
 		args = append(args, ref.ID)
@@ -171,16 +174,15 @@ func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef,
 	}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	rows, err := e.queryContext(ctx, `
+	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.conversation_id, 0),
 		       COALESCE(conv.source_conversation_id, ''),
 		       s.id, s.identifier, s.source_type, s.last_sync_at
-		FROM messages m
-		JOIN sources s ON s.id = m.source_id
-		LEFT JOIN conversations conv ON conv.id = m.conversation_id
+		FROM %smessages m
+		JOIN %ssources s ON s.id = m.source_id
+		LEFT JOIN %sconversations conv ON conv.id = m.conversation_id
 		WHERE `+strings.Join(conditions, " AND ")+`
-		ORDER BY m.id`, args...)
+		ORDER BY m.id`, tablePrefix, tablePrefix, tablePrefix)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("resolve message: %w", err)
 	}

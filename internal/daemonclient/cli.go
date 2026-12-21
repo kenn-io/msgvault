@@ -1406,7 +1406,7 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 		},
 	)
 	if err != nil {
-		return nil, err
+		return nil, originalExportError(err)
 	}
 	message := cliMessageDetailFromGenerated(resp.JSON200)
 	if message != nil {
