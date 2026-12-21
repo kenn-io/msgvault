@@ -104,7 +104,8 @@ func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
 		"/repositories/123/pulls/8/comments": body(`[
 			{"id":31,"path":"guide/woodbridge.md","line":15,"body":"Update timetable here","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:00Z"},
 			{"id":32,"path":"guide/lakeside.md","line":39,"body":"Update timetable here","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:01Z"},
-			{"id":33,"path":"guide/harbor.md","subject_type":"file","body":"Rename this file","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:02Z"}]`),
+			{"id":33,"path":"guide/harbor.md","subject_type":"file","body":"Rename this file","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:02Z"},
+			{"id":34,"path":"guide/outdated.md","original_line":22,"body":"Fix ferry schedule","user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:03Z"}]`),
 	})
 	st := testutil.NewTestStore(t)
 	_, err := NewSyncer(st, client).Sync(t.Context())
@@ -114,6 +115,7 @@ func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
 		"woodbridge": {"review_comment:31"},
 		"lakeside":   {"review_comment:32"},
 		"harbor":     {"review_comment:33"},
+		"outdated":   {"review_comment:34"},
 		"timetable":  {"review_comment:31", "review_comment:32"},
 	} {
 		found, _, err := st.SearchMessagesContext(t.Context(), query, 0, 10)
@@ -127,7 +129,7 @@ func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
 	}
 
 	bodies := map[string]string{}
-	for _, key := range []string{"review_comment:31", "review_comment:32", "review_comment:33"} {
+	for _, key := range []string{"review_comment:31", "review_comment:32", "review_comment:33", "review_comment:34"} {
 		var text string
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id = ?)`), key).Scan(&text))
 		bodies[key] = strings.TrimSpace(text)
@@ -136,6 +138,7 @@ func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
 		"review_comment:31": "guide/woodbridge.md:15\n\nUpdate timetable here",
 		"review_comment:32": "guide/lakeside.md:39\n\nUpdate timetable here",
 		"review_comment:33": "guide/harbor.md\n\nRename this file",
+		"review_comment:34": "guide/outdated.md:22\n\nFix ferry schedule",
 	}, bodies)
 }
 

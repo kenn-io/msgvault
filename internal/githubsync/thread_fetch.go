@@ -1,6 +1,7 @@
 package githubsync
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -92,7 +93,8 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 				}
 				// Lead with the reviewed file so readers and search can tell inline comments apart.
 				location := comment.GetPath()
-				if line := comment.GetLine(); line != 0 {
+				// Outdated comments drop line but keep original_line.
+				if line := cmp.Or(comment.GetLine(), comment.GetOriginalLine()); location != "" && line != 0 {
 					location = fmt.Sprintf("%s:%d", location, line)
 				}
 				text := comment.GetBody()
