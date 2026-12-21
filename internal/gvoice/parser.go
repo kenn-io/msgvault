@@ -187,7 +187,6 @@ func parseTextHTML(r io.Reader) ([]textMessage, []string, []string, error) {
 // parseMessageDiv extracts a single textMessage from a div.message node,
 // along with the raw timestamp title it found.
 func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
-
 	walkNodes(div, func(n *html.Node) bool {
 		if n.Type != html.ElementNode {
 			return false
