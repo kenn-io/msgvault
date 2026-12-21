@@ -61,9 +61,28 @@ func TestMarkMissingByMessageID(t *testing.T) {
 	require.Error(err)
 	assert.Equal(t, []string{"m1"}, deleted())
 
-	// b is back: its mark is cleared.
+	// b is back while c goes missing in the same run: b stays restored and only c is marked.
+	res, err = MarkMissingByMessageID(t.Context(), st, sourceID, listing("a@example.com", "b@example.com"), opts)
+	require.NoError(err)
+	assert.Equal(t, 1, res.Restored)
+	assert.Equal(t, 1, res.Missing)
+	assert.Equal(t, []string{"m2"}, deleted())
+
+	// c is back too: all marks are cleared.
 	res, err = MarkMissingByMessageID(t.Context(), st, sourceID, listing("a@example.com", "b@example.com", "c@example.com"), opts)
 	require.NoError(err)
 	assert.Equal(t, 1, res.Restored)
 	assert.Empty(t, deleted())
+
+	// Invalid --max-fraction values are rejected instead of disabling the cap.
+	for _, bad := range []float64{0, -0.1, 1.5} {
+		_, err = MarkMissingByMessageID(t.Context(), st, sourceID, listing("a@example.com"), PresenceOptions{MaxFraction: bad})
+		require.ErrorContains(err, "--max-fraction")
+	}
+
+	// Non-file-import sources (such as Gmail) are refused.
+	gmailSrc, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(err)
+	_, err = MarkMissingByMessageID(t.Context(), st, gmailSrc.ID, listing("a@example.com"), opts)
+	require.ErrorContains(err, "file-imported mail sources")
 }

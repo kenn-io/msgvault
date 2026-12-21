@@ -5,10 +5,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
 )
+
+func isFileMailSourceType(sourceType string) bool {
+	switch sourceType {
+	case "maildir", "mbox", "eml", "emlx", "apple-mail", "hey", "google-groups", "pst":
+		return true
+	default:
+		return false
+	}
+}
 
 // PresenceOptions configures MarkMissingByMessageID.
 type PresenceOptions struct {
@@ -50,6 +60,19 @@ func listedMessageID(s string) string {
 // what the source still holds, and clears the mark when one is listed again.
 func MarkMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64, listed map[string]struct{}, opts PresenceOptions) (PresenceResult, error) {
 	var result PresenceResult
+	if math.IsNaN(opts.MaxFraction) || opts.MaxFraction <= 0 || opts.MaxFraction > 1 {
+		return result, fmt.Errorf("--max-fraction must be in (0, 1], got %g", opts.MaxFraction)
+	}
+	src, err := st.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return result, fmt.Errorf("load source %d: %w", sourceID, err)
+	}
+	if src == nil {
+		return result, fmt.Errorf("source %d not found", sourceID)
+	}
+	if !isFileMailSourceType(src.SourceType) {
+		return result, fmt.Errorf("source %d has type %q; mark-missing only supports file-imported mail sources", sourceID, src.SourceType)
+	}
 	messages, err := st.ListSourceMessagePresence(ctx, sourceID)
 	if err != nil {
 		return result, err
@@ -62,6 +85,7 @@ func MarkMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 		case m.DeletedAtSource:
 			if m.RFC822MessageID != "" && inListing {
 				restore = append(restore, m.SourceMessageID)
+				present[m.SourceMessageID] = struct{}{}
 			}
 			continue
 		case m.RFC822MessageID == "":
@@ -75,15 +99,15 @@ func MarkMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 		result.Live++
 	}
 	result.Restored = len(restore)
-	if opts.MaxFraction > 0 && float64(result.Missing) > opts.MaxFraction*float64(result.Live) {
+	if float64(result.Missing) > opts.MaxFraction*float64(result.Live) {
 		return result, fmt.Errorf("%d of %d live messages are missing from the listing (more than %.1f%%); "+
 			"check the listing, or raise --max-fraction", result.Missing, result.Live, 100*opts.MaxFraction)
 	}
 	if opts.DryRun {
 		return result, nil
 	}
-	for _, id := range restore {
-		if err := st.ClearMessageDeletedFromSourceContext(ctx, sourceID, id); err != nil {
+	if len(restore) > 0 {
+		if err := st.ClearMessagesDeletedFromSourceBatchContext(ctx, sourceID, restore); err != nil {
 			return result, fmt.Errorf("clear deleted mark: %w", err)
 		}
 	}
