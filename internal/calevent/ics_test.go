@@ -184,6 +184,39 @@ func TestICSDecode(t *testing.T) {
 	})
 }
 
+func TestICSAttendeeEmailParameter(t *testing.T) {
+	const attendee = "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED"
+	const opaqueAddress = ":urn:uuid:04000000-0000-4000-8000-000000000001"
+	template := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM",
+		"ORGANIZER;EMAIL=host@example.org:urn:uuid:04000000-0000-4000-8000-000000000002", 1)
+	for _, tc := range []struct{ name, paramsAndValue, wantEmail string }{
+		{"valid", `;EMAIL=" Guest@Example.ORG "` + opaqueAddress, "guest@example.org"},
+		{"absent", opaqueAddress, ""},
+		{"invalid", ";EMAIL=invalid" + opaqueAddress, ""},
+		{"display name", `;EMAIL="Guest <guest@example.org>"` + opaqueAddress, ""},
+		{"escaped caret", ";EMAIL=robin^^guest@example.org" + opaqueAddress, "robin^guest@example.org"},
+		{"escaped newline", ";EMAIL=robin^nguest@example.org" + opaqueAddress, ""},
+		{"leading escaped newline", ";EMAIL=^nguest@example.org" + opaqueAddress, ""},
+		{"NUL", ";EMAIL=guest\x00@example.org" + opaqueAddress, ""},
+		{"multiple values", ";EMAIL=one@example.org,two@example.org" + opaqueAddress, ""},
+		{"multiple parameters", ";EMAIL=one@example.org;EMAIL=two@example.org" + opaqueAddress, ""},
+		{"mailto takes precedence", ";EMAIL=other@example.org:MAILTO:Guest@Example.ORG", "guest@example.org"},
+		{"empty mailto", ";EMAIL=other@example.org:mailto:", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(template, attendee+":mailto:guest@example.org", attendee+tc.paramsAndValue, 1)
+			components, err := ParseICS([]byte(raw), "", "")
+
+			require.NoError(t, err)
+			require.Len(t, components, 1)
+			assert.Empty(t, components[0].OrganizerEmail)
+			require.Len(t, components[0].Event.Attendees, 2)
+			assert.Equal(t, Attendee{Email: tc.wantEmail, DisplayName: "Guest", Role: "optional", RSVP: "accepted"},
+				components[0].Event.Attendees[0])
+		})
+	}
+}
+
 func TestICSNULFields(t *testing.T) {
 	for _, tc := range []struct{ name, property, wantName, wantEmail, wantSummary string }{
 		{"summary", "SUMMARY:Before\x00after", "", "", "Before\uFFFDafter"},
