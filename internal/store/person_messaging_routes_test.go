@@ -816,3 +816,32 @@ func TestMessagingRoutesKeepVerifiedMergedMember(t *testing.T) {
 	}
 	assert.True(t, found, "verified member endpoint must remain listed")
 }
+
+func TestMessagingRoutesGoneLastAndRelisted(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	person, peer := messagingPerson(t, st, "gone-route")
+	source, gone := messagingConversation(t, st, "signal", "gone", "direct_chat", peer)
+	_, current := messagingConversation(t, st, "signal", "current", "direct_chat", peer)
+	require.NoError(t, st.MarkSourceConversationMessagingRouteGoneContext(t.Context(), source, "gone"))
+	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
+	first, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, first.Routes.Items, 1)
+	assert.Equal(t, current, first.Routes.Items[0].ConversationID)
+	q.AfterConversationID = first.Routes.NextAfterID
+	second, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, second.Routes.Items, 1)
+	assert.Equal(t, gone, second.Routes.Items[0].ConversationID)
+	assert.Contains(t, second.Routes.Items[0].Reasons, "chat_gone")
+	q.AfterConversationID = 999999999
+	_, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.NoError(t, st.ClearSourceConversationMessagingRouteGoneContext(t.Context(), source, "gone"))
+	q.AfterConversationID = 0
+	relisted, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, relisted.Routes.Items, 1)
+	assert.Equal(t, gone, relisted.Routes.Items[0].ConversationID)
+	assert.NotContains(t, relisted.Routes.Items[0].Reasons, "chat_gone")
+}

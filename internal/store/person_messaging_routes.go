@@ -31,6 +31,7 @@ type MessagingRouteEvidence struct {
 	MemberChatIDs              []string  `json:"member_chat_ids"`
 	MergedIntoChatID           string    `json:"merged_into_chat_id"`
 	Merged                     bool      `json:"merged"`
+	Gone                       bool      `json:"gone,omitzero"`
 	Truncated                  bool      `json:"truncated"`
 	Failure                    string    `json:"failure"`
 }
@@ -401,7 +402,7 @@ func (s *Store) routeFlagSQL(field string) string {
 
 func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int64, item *archivedMessagingRoute) (bool, error) {
 	e := item.metadata.Route
-	if item.invalidMetadata || e == nil || !e.Merged || e.ProviderType != "single" || e.ChatID == "" ||
+	if item.invalidMetadata || e == nil || !e.Merged || e.Gone || e.ProviderType != "single" || e.ChatID == "" ||
 		e.ChatID != item.route.ProviderChatID || e.Truncated || len(e.SelfParticipantIDs) > maxRouteEvidenceIDs {
 		return false, nil
 	}
@@ -420,7 +421,7 @@ func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int6
 }
 
 func (s *Store) mergedSenderWhereSQL() string {
-	return messagingRouteTypesSQL + ` AND src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + ` AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND ` + s.inboundSenderSQL() + `)`
+	return messagingRouteTypesSQL + ` AND src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + ` AND CASE WHEN ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END = 0 AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND ` + s.inboundSenderSQL() + `)`
 }
 
 func (s *Store) retiredMergedMembers(ctx context.Context, tx *loggedTx, personID int64) (map[int64]map[string]bool, error) {
@@ -451,13 +452,20 @@ func (s *Store) retiredMergedMembers(ctx context.Context, tx *loggedTx, personID
 func (s *Store) readMessagingRoutes(
 	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
 ) error {
+	rank := `CASE WHEN src.source_type='beeper' AND ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END`
+	key := rank + ", c.id"
 	query := s.routeCandidatesSQL() + s.messagingRouteSelectWithSenderSQL("candidate.by_sender") + `
  JOIN candidates candidate ON candidate.conversation_id=c.id
  WHERE ` + messagingRouteTypesSQL + ` AND (NOT candidate.by_sender OR (` + s.mergedSenderWhereSQL() + `))`
 	args := []any{page.PersonID, page.PersonID, page.PersonID}
 	if q.AfterConversationID > 0 {
-		query += ` AND c.id>?`
-		args = append(args, q.AfterConversationID)
+		var afterRank int
+		err := tx.QueryRowContext(ctx, `SELECT `+rank+` FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, q.AfterConversationID).Scan(&afterRank)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read messaging route cursor: %w", err)
+		}
+		query += ` AND (` + key + `) > (?, ?)`
+		args = append(args, afterRank, q.AfterConversationID)
 	}
 	if q.SourceID > 0 {
 		query += ` AND c.source_id=?`
@@ -483,7 +491,7 @@ func (s *Store) readMessagingRoutes(
 		query += ` AND (` + clause + `)`
 	}
 	// Bound the number of inspected rows as well as emitted rows.
-	query += ` ORDER BY c.id LIMIT ?`
+	query += ` ORDER BY ` + key + ` LIMIT ?`
 	args = append(args, limit+1)
 	archived, err := readContactLookupRows(ctx, tx, query, scanArchivedMessagingRoute, args...)
 	if err != nil {
@@ -641,6 +649,10 @@ func applyRouteEvidence(
 	default:
 		r.Reasons = append(r.Reasons, "provider_metadata_unavailable")
 	}
+	if e.Gone && r.SourceType == "beeper" {
+		r.Reasons = append(r.Reasons, "chat_gone")
+		return nil
+	}
 	if !e.Merged {
 		return nil
 	}
@@ -770,7 +782,7 @@ func appendRouteSourceReasons(r *MessagingRoute, item *archivedMessagingRoute, n
 }
 
 func finalizeRouteStatus(r *MessagingRoute) {
-	if r.Status != "merged_container" && (r.ConversationType == "group_chat" || r.ConversationType == "channel") {
+	if r.Status != "merged_container" && !slices.Contains(r.Reasons, "chat_gone") && (r.ConversationType == "group_chat" || r.ConversationType == "channel") {
 		r.Status = "group_context"
 		r.Reasons = append(r.Reasons, "group_membership_is_not_a_direct_endpoint")
 	}
