@@ -92,8 +92,8 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 		n, err := addAttachmentToZip(zipWriter, open, att, usedNames)
 		if err != nil {
 			stats.Errors = append(stats.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
-			if isWriteError(err) {
-				writeError = true
+			if writeError = isWriteError(err); writeError {
+				break
 			}
 			continue
 		}

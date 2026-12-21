@@ -2,6 +2,7 @@ package tui
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -465,7 +466,7 @@ func TestPeopleFilesPageDeduplicatesAndUsesAttachmentExportPath(t *testing.T) {
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
 		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
-			contentHash: []byte("attachment bytes"),
+			contentHash: bytes.Repeat([]byte("a"), 2048),
 		}},
 	})
 

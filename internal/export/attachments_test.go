@@ -155,6 +155,23 @@ func TestAttachmentsRejectsShortRead(t *testing.T) {
 	assert.Equal("existing", string(kept))
 }
 
+func TestAttachmentsStopsOpeningAfterShortRead(t *testing.T) {
+	first := strings.Repeat("a", 64)
+	second := strings.Repeat("b", 64)
+	secondCalls := 0
+	stats := AttachmentsWithOpener(filepath.Join(t.TempDir(), "export.zip"), []query.AttachmentInfo{
+		{Filename: "short.txt", ContentHash: first, Size: 10},
+		{Filename: "later.txt", ContentHash: second, Size: 5},
+	}, func(hash string) (io.ReadCloser, error) {
+		if hash == second {
+			secondCalls++
+		}
+		return io.NopCloser(strings.NewReader("short")), nil
+	})
+	assert.True(t, stats.WriteError)
+	assert.Zero(t, secondCalls)
+}
+
 func TestAttachmentsReportsZipRemovalFailure(t *testing.T) {
 	dir := t.TempDir()
 	probe := filepath.Join(dir, "probe")
