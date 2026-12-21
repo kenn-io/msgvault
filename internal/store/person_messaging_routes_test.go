@@ -786,3 +786,35 @@ func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestMessagingRoutesRetireMergedMembers(t *testing.T) {
+	for _, roster := range []bool{true, false} {
+		t.Run(fmt.Sprintf("roster=%t", roster), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			person, peer := messagingPerson(t, st, "merged-member")
+			source, err := st.GetOrCreateSource("beeper", "signal")
+			require.NoError(t, err)
+			old, err := st.EnsureConversationWithType(source.ID, "old", "direct_chat", "old")
+			require.NoError(t, err)
+			if roster {
+				require.NoError(t, st.EnsureConversationParticipant(old, peer, "member"))
+			} else {
+				require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, store.MessagingRouteEvidence{ChatID: "old", ProviderType: "single", Merged: true}))
+				_, err = st.UpsertMessageContext(t.Context(), &store.Message{SourceID: source.ID, SourceMessageID: "old-message", ConversationID: old, MessageType: "beeper", SenderID: sql.NullInt64{Int64: peer, Valid: true}})
+				require.NoError(t, err)
+			}
+			container, err := st.EnsureConversationWithType(source.ID, "new", "direct_chat", "new")
+			require.NoError(t, err)
+			if roster {
+				require.NoError(t, st.EnsureConversationParticipant(container, peer, "member"))
+			}
+			require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), container, store.MessagingRouteEvidence{ChatID: "new", ProviderType: "single", Merged: true, MemberChatIDs: []string{"old"}}))
+			_, err = st.UpsertMessageContext(t.Context(), &store.Message{SourceID: source.ID, SourceMessageID: "new-message", ConversationID: container, MessageType: "beeper", SenderID: sql.NullInt64{Int64: peer, Valid: true}})
+			require.NoError(t, err)
+			page, err := st.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: person.VCardUID})
+			require.NoError(t, err)
+			require.Len(t, page.Routes.Items, 1)
+			assert.Equal(t, container, page.Routes.Items[0].ConversationID)
+		})
+	}
+}

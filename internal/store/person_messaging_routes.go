@@ -420,7 +420,7 @@ func (s *Store) hasMergedSender(ctx context.Context, tx *loggedTx, personID int6
 }
 
 func (s *Store) mergedSenderWhereSQL() string {
-	return `candidate.by_sender AND ` + messagingRouteTypesSQL + ` AND src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + ` AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND ` + s.inboundSenderSQL() + `)`
+	return messagingRouteTypesSQL + ` AND src.source_type='beeper' AND ` + s.routeFlagSQL("merged") + ` AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND ` + s.inboundSenderSQL() + `)`
 }
 
 func (s *Store) retiredMergedMembers(ctx context.Context, tx *loggedTx, personID int64) (map[int64]map[string]bool, error) {
@@ -502,7 +502,7 @@ func (s *Store) readMessagingRoutes(
 				return err
 			}
 		}
-		if !item.bySender && retired[item.route.SourceID][item.route.ProviderChatID] {
+		if retired[item.route.SourceID][item.route.ProviderChatID] {
 			continue
 		}
 		if item.bySender {

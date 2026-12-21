@@ -901,7 +901,7 @@ an incoming message from a participant bound to the person can identify the
 new container even when its roster omits that participant. Look for
 `sender_only` in the route's `reasons`.
 
-Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Chats named in a sender-found merged container's `member_chat_ids` on the same source are omitted.
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Chats named in a merged container's `member_chat_ids` on the same source are omitted.
 
 Other reasons explain missing metadata, incomplete membership, stale sources,
 and failures. Curated phone numbers, names, provider IDs, and unreviewed
