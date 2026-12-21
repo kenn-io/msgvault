@@ -2183,7 +2183,7 @@ func (s *Store) HasMessageTypeContext(ctx context.Context, typ string) (bool, er
 		args = append(args, scopeArgs...)
 		args = append(args, incomingArgs...)
 		var found int
-		err := s.db.QueryRowContext(ctx, s.Rebind("SELECT 1 FROM messages m WHERE "+predicate+" AND "+LiveMessagesWhere("m", false)+" AND "+LexicalMessageWhere("m", true)+scope+incoming+" LIMIT 1"), args...).Scan(&found)
+		err := s.db.QueryRowContext(ctx, "SELECT 1 FROM messages m WHERE "+predicate+" AND "+LiveMessagesWhere("m", false)+" AND "+LexicalMessageWhere("m", true)+scope+incoming+" LIMIT 1", args...).Scan(&found)
 		if err == nil {
 			return true, nil
 		}

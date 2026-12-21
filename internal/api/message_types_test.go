@@ -60,6 +60,7 @@ func TestSearchRejectsMessageTypeWithNoMessages(t *testing.T) {
 	}
 
 	for _, body := range []string{
+		`{"filters":[{"dimension":"message_type","values":["whatsapp"]}]}`,
 		`{"query":"message_type:whatsapp","search_mode":"full_text"}`,
 		`{"query":"message_type:teams | message_type:mms","search_mode":"full_text"}`,
 		`{"query":"hello","search_mode":"full_text","filters":[{"dimension":"message_type","values":["whatsapp"]}]}`,
