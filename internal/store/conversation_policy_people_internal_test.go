@@ -496,3 +496,27 @@ func TestPersonFactEmploymentSourceRemovalKeepsDeclaredJob(t *testing.T) {
 	_, err = s.GetEmploymentContext(t.Context(), job.ID)
 	require.NoError(t, err)
 }
+
+func TestPersonFactEmploymentRemovingRetirementSourceRestoresJob(t *testing.T) {
+	s, person, _, message, claim := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Source Retirement Company","domain":"source-retirement.example"},"title":"Engineer"}`, nil)
+	jobs, err := s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	jobID := jobs[0].ID
+	retirementSource, err := s.GetOrCreateSource("slack", "retirement-source")
+	require.NoError(t, err)
+	claim.Relation = personfacts.RelationSupersede
+	retiredAt := time.Now().UTC()
+	claim.ValidFrom = &retiredAt
+	addIndependentPolicyEvidence(t, s, person, retirementSource.ID, message, "retirement-room", claim)
+	job, err := s.GetEmploymentContext(t.Context(), jobID)
+	require.NoError(t, err)
+	require.False(t, job.IsCurrent)
+	require.NoError(t, s.RemoveSource(retirementSource.ID))
+	jobs, err = s.ListEmploymentsContext(t.Context(), EmploymentFilter{PersonID: person})
+	require.NoError(t, err)
+	require.Len(t, jobs, 1)
+	assert.Equal(t, jobID, jobs[0].ID)
+	assert.True(t, jobs[0].IsCurrent)
+	assert.Nil(t, jobs[0].EndDate)
+}

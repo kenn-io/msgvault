@@ -36,11 +36,12 @@ type personFactAttributeProjector struct {
 }
 
 type personFactEmploymentProjector struct {
-	store             *Store
-	tx                *loggedTx
-	lock              bool
-	organizationLocks *personFactOrganizationLockSet
-	consumed          map[int64]struct{}
+	store                *Store
+	tx                   *loggedTx
+	lock                 bool
+	organizationLocks    *personFactOrganizationLockSet
+	consumed             map[int64]struct{}
+	withdrawnRetirements map[string]bool
 }
 
 type personFactRetiredProjection struct {
@@ -696,6 +697,18 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		ctx, tx, generation.PersonID, descriptor, generation.ResolvedAt)
 	if err != nil {
 		return false, err
+	}
+	if employment, ok := projector.(*personFactEmploymentProjector); ok {
+		employment.withdrawnRetirements = make(map[string]bool)
+		for _, claim := range resolvedClaims {
+			if claim.Claim.Relation != personfacts.RelationContradict && claim.Claim.Relation != personfacts.RelationSupersede {
+				continue
+			}
+			supported, valid := resolver.ClaimEvidenceSupport(generation.PersonID, claim)
+			if claim.Failure != nil || !supported || !valid {
+				employment.withdrawnRetirements[claim.ClaimKey] = true
+			}
+		}
 	}
 	resolverInputClaims := resolvedClaims
 	var retirementBarriers map[string]personFactClaimChronology
@@ -1660,11 +1673,11 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 		if identity == "" || !samePersonFactChronology(chronology[claim.ClaimKey], latest[identity]) {
 			continue
 		}
+		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
 		if claim.Claim.Relation != personfacts.RelationSupport {
-			latestHasNegative[identity] = true
+			latestHasNegative[identity] = latestHasNegative[identity] || (supported && valid)
 			continue
 		}
-		supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
 		latestHasSupport[identity] = latestHasSupport[identity] || (supported && valid)
 	}
 	fallback := make(map[string]personFactClaimChronology)
@@ -1703,7 +1716,7 @@ func (s *Store) reconcilePersonFactEmploymentClaimsTx(
 		if !samePersonFactChronology(claimChronology, latest[identity]) {
 			// Keep the withdrawn or rejected newest claim in the ledger while
 			// the resolver considers its older supported replacement.
-			if !samePersonFactChronology(claimChronology, originalLatest[identity]) || claim.Claim.Relation != personfacts.RelationSupport {
+			if !samePersonFactChronology(claimChronology, originalLatest[identity]) {
 				continue
 			}
 			supported, valid := resolver.ClaimEvidenceSupport(personID, claim)
@@ -2295,7 +2308,7 @@ func (p *personFactEmploymentProjector) project(
 		p.consumed = make(map[int64]struct{})
 	}
 	ref, err := p.store.projectEmploymentFactTx(
-		ctx, p.tx, plan, resolved, p.organizationLocks, p.consumed, decisionKey, transactionTime)
+		ctx, p.tx, plan, resolved, p.organizationLocks, p.consumed, p.withdrawnRetirements, decisionKey, transactionTime)
 	if ref != nil {
 		p.consumed[ref.RowID] = struct{}{}
 	}
@@ -2317,7 +2330,7 @@ func retractEmploymentProjectionTx(ctx context.Context, tx *loggedTx, employment
 func (s *Store) projectEmploymentFactTx(
 	ctx context.Context, tx *loggedTx, plan personfacts.ProjectionPlan,
 	resolved personfacts.ResolvedClaim, organizationLocks *personFactOrganizationLockSet,
-	consumed map[int64]struct{}, decisionKey string, transactionTime time.Time,
+	consumed map[int64]struct{}, withdrawnRetirements map[string]bool, decisionKey string, transactionTime time.Time,
 ) (*personfacts.ProjectionRef, error) {
 	if transactionTime.IsZero() || decisionKey == "" {
 		return nil, errors.New("employment fact projection metadata is required")
@@ -2432,8 +2445,8 @@ func (s *Store) projectEmploymentFactTx(
 			} else if !errors.Is(currentErr, sql.ErrNoRows) {
 				return nil, fmt.Errorf("find correctable employment: %w", currentErr)
 			} else {
-				// Reuse this claim's projection when a later claim only ended it
-				// because its validity expired.
+				// Reuse this claim's projection when its later retirement was
+				// withdrawn or a later claim's validity expired.
 				projected, err := loadProjectedPersonFactEmploymentClaimsTx(ctx, tx, claim.PersonID)
 				if err != nil {
 					return nil, err
@@ -2444,17 +2457,19 @@ func (s *Store) projectEmploymentFactTx(
 						return nil, loadErr
 					}
 					if loadErr == nil && !previous.IsCurrent && previous.PersonID == claim.PersonID && previous.OrganizationID == organization.ID && NormalizeEmploymentTitle(previous.Title) == NormalizeEmploymentTitle(input.Title) && previous.SourceRef != nil && strings.HasPrefix(*previous.SourceRef, personFactDecisionSourceRefPrefix) {
-						var expired bool
-						err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM person_fact_decisions WHERE person_id=? AND decision_key=? AND reason=?)`, claim.PersonID, strings.TrimPrefix(*previous.SourceRef, personFactDecisionSourceRefPrefix), personfacts.ReasonOutsideValidity).Scan(&expired)
-						if err != nil {
+						var reason personfacts.DecisionReason
+						var retirementKey sql.NullString
+						err := tx.QueryRowContext(ctx, `SELECT d.reason, c.claim_key FROM person_fact_decisions d LEFT JOIN person_fact_claims c ON c.id=d.claim_id WHERE d.person_id=? AND d.decision_key=?`, claim.PersonID, strings.TrimPrefix(*previous.SourceRef, personFactDecisionSourceRefPrefix)).Scan(&reason, &retirementKey)
+						if err != nil && !errors.Is(err, sql.ErrNoRows) {
 							return nil, err
 						}
+						restorable := err == nil && (reason == personfacts.ReasonOutsideValidity || (retirementKey.Valid && withdrawnRetirements[retirementKey.String]))
 						ref := personfacts.ProjectionRef{Kind: personFactProjectionKindEmployment, RowID: previous.ID}
 						owned, err := ownsPersonFactProjectionTx(ctx, tx, claim.PersonID, ref)
 						if err != nil {
 							return nil, err
 						}
-						if expired && owned {
+						if restorable && owned {
 							if _, used := consumed[previous.ID]; !used {
 								primary, err := s.resolveEmploymentPrimaryTx(ctx, tx, input, true, previous.ID)
 								if err != nil {
