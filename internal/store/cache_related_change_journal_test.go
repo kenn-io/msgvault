@@ -243,3 +243,40 @@ func TestCacheMessageFactsJournalColumns(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheRelatedChangeDedupVisibility(t *testing.T) {
+	testutil.SkipIfPostgres(t, "analytics cache journal is SQLite-only")
+	f := storetest.New(t)
+	st := f.Store
+	first, err := st.UpsertMessage(f.NewMessage().WithSourceMessageID("first").Build())
+	require.NoError(t, err)
+	second, err := st.UpsertMessage(f.NewMessage().WithSourceMessageID("second").Build())
+	require.NoError(t, err)
+	var baseline int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&baseline))
+	check := func(want int, after int64, invalid bool) int64 {
+		t.Helper()
+		var count int
+		var latest int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM cache_related_change_journal WHERE dataset = 'message_facts' AND message_id = 0 AND seq > ?`, baseline).Scan(&count, &latest))
+		assert.Equal(t, want, count)
+		got, err := st.CachedMessageFactsInvalidated(t.Context(), after)
+		require.NoError(t, err)
+		assert.Equal(t, invalid, got)
+		return latest
+	}
+	check(0, baseline, false)
+	_, err = st.MergeDuplicates(t.Context(), first, nil, "empty")
+	require.NoError(t, err)
+	check(0, baseline, false)
+	_, err = st.MergeDuplicates(t.Context(), first, []int64{second}, "batch")
+	require.NoError(t, err)
+	hideSeq := check(1, baseline, true)
+	check(1, hideSeq, false)
+	_, err = st.UndoDedup(t.Context(), "batch")
+	require.NoError(t, err)
+	undoSeq := check(2, hideSeq, true)
+	_, err = st.UndoDedup(t.Context(), "batch")
+	require.NoError(t, err)
+	check(2, undoSeq, false)
+}
