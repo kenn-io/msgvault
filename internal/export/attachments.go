@@ -180,6 +180,9 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 	if err != nil {
 		return 0, &zipWriteError{fmt.Errorf("zip write error: %w", err)}
 	}
+	if att.Size > 0 && n < att.Size {
+		return 0, &zipWriteError{fmt.Errorf("zip write error: expected %d bytes, read %d", att.Size, n)}
+	}
 
 	return n, nil
 }

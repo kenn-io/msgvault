@@ -125,6 +125,36 @@ func TestAttachmentsWithOpenerNeverReplacesAnExistingZip(t *testing.T) {
 	assert.Equal("someone else's file", string(kept))
 }
 
+func TestAttachmentsRejectsShortRead(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dir := t.TempDir()
+	full := createAttachmentFile(t, dir, []byte("complete"))
+	short := createAttachmentFile(t, dir, []byte("partial data"))
+	path, err := StoragePath(dir, short)
+	require.NoError(err)
+	require.NoError(os.Truncate(path, 4))
+
+	// Keep a good entry first so that zero successful entries cannot
+	// account for the incomplete ZIP being removed.
+	zipPath := filepath.Join(t.TempDir(), "export.zip")
+	require.NoError(os.WriteFile(zipPath, []byte("existing"), 0o600))
+	stats := Attachments(zipPath, dir, []query.AttachmentInfo{
+		{Filename: "complete.txt", ContentHash: full, Size: 8},
+		{Filename: "truncated.txt", ContentHash: short, Size: 12},
+	})
+
+	assert.True(stats.WriteError)
+	assert.Empty(stats.ZipPath)
+	assert.Equal(1, stats.Count)
+	assert.Equal(int64(8), stats.Size)
+	assert.Equal([]string{"truncated.txt: zip write error: expected 12 bytes, read 4"}, stats.Errors)
+	assert.NoFileExists(filepath.Join(filepath.Dir(zipPath), "export_1.zip"))
+	kept, err := os.ReadFile(zipPath)
+	require.NoError(err)
+	assert.Equal("existing", string(kept))
+}
+
 func TestContentHashValidation(t *testing.T) {
 	tests := []struct {
 		name    string
