@@ -80,6 +80,21 @@ func TestMarkMissingByMessageID(t *testing.T) {
 		require.ErrorContains(err, "--max-fraction")
 	}
 
+	// A refused run is reported as ErrTooManyMissing.
+	_, err = MarkMissingByMessageID(t.Context(), st, sourceID, listing("x@example.com"), opts)
+	require.ErrorIs(err, ErrTooManyMissing)
+
+	// History kept only in the archive after a source merge is not counted:
+	// with m0 archive-only, the same listing stays under the limit.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
+		`INSERT INTO source_merge_archive_only_messages (message_id)
+		 SELECT id FROM messages WHERE source_id = ? AND subject = 'm0'`), sourceID)
+	require.NoError(err)
+	res, err = MarkMissingByMessageID(t.Context(), st, sourceID, listing("b@example.com"), opts)
+	require.NoError(err)
+	assert.Equal(t, PresenceResult{Live: 3, NoMessageID: 1, Missing: 1}, res)
+	assert.Equal(t, []string{"m2"}, deleted())
+
 	// Non-file-import sources (such as Gmail) are refused.
 	gmailSrc, err := st.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err)

@@ -3,6 +3,7 @@ package importer
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,6 +28,9 @@ type PresenceOptions struct {
 	// messages in one run, so a truncated listing cannot tombstone everything.
 	MaxFraction float64
 }
+
+// ErrTooManyMissing reports a run refused by PresenceOptions.MaxFraction.
+var ErrTooManyMissing = errors.New("nothing changed")
 
 // PresenceResult reports what a reconciliation found and did.
 type PresenceResult struct {
@@ -100,8 +104,8 @@ func MarkMissingByMessageID(ctx context.Context, st *store.Store, sourceID int64
 	}
 	result.Restored = len(restore)
 	if float64(result.Missing) > opts.MaxFraction*float64(result.Live) {
-		return result, fmt.Errorf("%d of %d live messages are missing from the listing (more than %.1f%%); "+
-			"check the listing, or raise --max-fraction", result.Missing, result.Live, 100*opts.MaxFraction)
+		return result, fmt.Errorf("%w: %d of %d live messages are missing from the listing (more than %.1f%%); "+
+			"check the listing, or raise --max-fraction", ErrTooManyMissing, result.Missing, result.Live, 100*opts.MaxFraction)
 	}
 	if opts.DryRun {
 		return result, nil

@@ -24,7 +24,9 @@ purges them later. A marked message whose Message-ID is listed again is
 unmarked. Messages without a Message-ID are never marked.
 
 The run refuses to mark more than --max-fraction of the source's live messages,
-so a truncated listing cannot mark everything. Use --dry-run to see the counts.
+so a truncated listing cannot mark everything; a refused run changes nothing.
+--max-fraction is above 0 and at most 1 (no limit). Use --dry-run to see the
+counts.
 
 Example:
   notmuch search --output=messages '*' > present.txt
@@ -61,17 +63,21 @@ Example:
 			defer cleanup()
 			res, err := importer.MarkMissingByMessageID(cmd.Context(), s, sourceID, listed,
 				importer.PresenceOptions{DryRun: dryRun, MaxFraction: maxFraction})
-			verb := "marked"
-			if dryRun {
-				verb = "would mark"
+			if err != nil && !errors.Is(err, importer.ErrTooManyMissing) {
+				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d live messages (%d without a Message-ID); %s %d deleted, restore %d\n",
-				res.Live, res.NoMessageID, verb, res.Missing, res.Restored)
+			summary := "%d live messages (%d without a Message-ID); marked %d deleted, restored %d\n"
+			if dryRun || err != nil {
+				summary = "%d live messages (%d without a Message-ID); would mark %d deleted, restore %d; nothing changed\n"
+			}
+			if _, werr := fmt.Fprintf(cmd.OutOrStdout(), summary, res.Live, res.NoMessageID, res.Missing, res.Restored); werr != nil {
+				return fmt.Errorf("write mark-missing summary: %w", werr)
+			}
 			return err
 		},
 	}
 	cmd.Flags().Int64Var(&sourceID, "source-id", 0, "source to reconcile (see account list)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "report counts without changing anything")
-	cmd.Flags().Float64Var(&maxFraction, "max-fraction", 0.02, "refuse to mark more than this share of live messages")
+	cmd.Flags().Float64Var(&maxFraction, "max-fraction", 0.02, "refuse to mark more than this share of live messages (above 0, at most 1)")
 	return cmd
 }

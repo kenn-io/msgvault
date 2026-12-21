@@ -15,11 +15,17 @@ type SourceMessagePresence struct {
 
 // ListSourceMessagePresence returns every live message of a source, for
 // reconciling it against a complete listing of what the source still holds.
+// History kept only in the archive after a source merge is left out, as
+// ReconcileSourceMessageSnapshot never marks it.
 func (s *Store) ListSourceMessagePresence(ctx context.Context, sourceID int64) ([]SourceMessagePresence, error) {
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
 		SELECT source_message_id, COALESCE(rfc822_message_id, ''), deleted_from_source_at IS NOT NULL
 		FROM messages
 		WHERE source_id = ? AND deleted_at IS NULL
+		  AND NOT EXISTS (
+		    SELECT 1 FROM source_merge_archive_only_messages am
+		    WHERE am.message_id = messages.id
+		  )
 	`), sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("list source message presence: %w", err)

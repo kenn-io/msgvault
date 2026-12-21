@@ -7350,7 +7350,9 @@ and a notmuch `id:` prefix are accepted. Marked messages leave search, and
 again is unmarked. Messages without a Message-ID are never marked.
 
 The run refuses to mark more than `--max-fraction` of the source's live
-messages, so a truncated listing cannot mark everything.
+messages, so a truncated listing cannot mark everything; a refused run changes
+nothing. `--max-fraction` is above `0` and at most `1` (no limit). History kept
+only in the archive after a source merge is neither counted nor marked.
 
 ```bash
 notmuch search --output=messages '*' > present.txt
@@ -7361,7 +7363,7 @@ msgvault deletion mark-missing present.txt --source-id 1 --dry-run
 |---|---|---|
 | `--source-id` | (required) | Source to reconcile (see `msgvault account list`) |
 | `--dry-run` | `false` | Report counts without changing anything |
-| `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages |
+| `--max-fraction` | `0.02` | Refuse to mark more than this share of live messages (above `0`, at most `1`) |
 
 ## gc
 
