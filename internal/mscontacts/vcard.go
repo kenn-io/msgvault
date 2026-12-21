@@ -102,8 +102,7 @@ func (c contact) uid() string { return c.property(uidProperty) }
 func (c contact) fields() contact {
 	c.ID, c.ETag, c.ParentFolderID, c.CreatedDateTime, c.Properties = "", "", "", "", nil
 	c = c.vcardText()
-	c.emailRanks, c.emailSlots, c.pinnedEmails = nil, nil, nil
-	c.keepEmailOrder = false
+	c.emailRanks, c.emailSlots, c.pinnedEmails, c.keepEmailOrder = nil, nil, nil, false
 	emails := make([]emailAddress, 0, len(c.EmailAddresses))
 	for _, email := range c.EmailAddresses {
 		emails = append(emails, emailAddress{Address: email.Address})
@@ -260,12 +259,7 @@ func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	}
 	var record any = c.fields()
 	if extended {
-		record = struct {
-			contact
-			PinnedEmails   []string `json:"pinnedEmails,omitzero"`
-			EmailSlots     []int    `json:"emailSlots,omitzero"`
-			KeepEmailOrder bool     `json:"keepEmailOrder,omitzero"`
-		}{c.fields(), c.pinnedEmails, c.emailSlots, c.keepEmailOrder}
+		record = sentRecord{contact: c.fields(), PinnedEmails: c.pinnedEmails, EmailSlots: c.emailSlots, KeepEmailOrder: c.keepEmailOrder}
 	}
 	if sent, err := json.Marshal(record); err == nil {
 		value := string(sent)
@@ -277,20 +271,18 @@ func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	return properties
 }
 
+type sentRecord struct {
+	contact
+	Version        int      `json:"version,omitzero"`
+	PinnedEmails   []string `json:"pinnedEmails,omitzero"`
+	EmailSlots     []int    `json:"emailSlots,omitzero"`
+	KeepEmailOrder bool     `json:"keepEmailOrder,omitzero"`
+}
+
 // sent returns the Graph fields of the last write, which every write saves.
 func (c contact) sent() (contact, error) {
-	var record struct {
-		contact
-		Version        int      `json:"version,omitzero"`
-		PinnedEmails   []string `json:"pinnedEmails,omitzero"`
-		EmailSlots     []int    `json:"emailSlots,omitzero"`
-		KeepEmailOrder bool     `json:"keepEmailOrder,omitzero"`
-	}
-	raw := c.property(sentProperty)
-	extended := strings.HasPrefix(raw, "v2\n")
-	if extended {
-		raw = strings.TrimPrefix(raw, "v2\n")
-	}
+	var record sentRecord
+	raw, extended := strings.CutPrefix(c.property(sentProperty), "v2\n")
 	err := json.Unmarshal([]byte(raw), &record)
 	if err == nil && record.Version != 0 && (!extended || record.Version != 2) {
 		err = fmt.Errorf("unsupported sent record version %d", record.Version)
@@ -315,10 +307,8 @@ func overflowLines(lines []vcard.Property, sent contact) []bool {
 		c, _ := mapCard(vcard.Card{Properties: lines}, &s)
 		placePhones(&c, current)
 		c.sources = nil
-		c.EmailAddresses = nil
-		phoneSent := sent.fields()
-		phoneSent.EmailAddresses = nil
-		if reflect.DeepEqual(c.fields(), phoneSent) {
+		c.EmailAddresses = sent.EmailAddresses
+		if reflect.DeepEqual(c.fields(), sent.fields()) {
 			for _, i := range slices.Concat(s.business, s.home, s.held) {
 				kept[i] = true
 			}
@@ -759,22 +749,13 @@ func placeEmails(c, current *contact) {
 			}
 		}
 	}
-	if len(c.EmailAddresses) == 0 {
-		return
-	}
 	order := make([]int, len(c.EmailAddresses))
 	for i := range order {
 		order[i] = i
 	}
 	if len(order) > 3 {
 		slices.SortStableFunc(order, func(a, b int) int {
-			rank := func(i int) int {
-				if i < len(c.emailRanks) {
-					return emailRank(c.emailRanks[i])
-				}
-				return emailRank(0)
-			}
-			return rank(a) - rank(b)
+			return emailRank(c.emailRanks[a]) - emailRank(c.emailRanks[b])
 		})
 	}
 	selected := make([]int, 0, min(3, len(order)))

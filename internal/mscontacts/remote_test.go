@@ -1427,7 +1427,7 @@ func TestOutlookEditKeepsSavedLines(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			saved := []byte(card(tc.saved))
-			c, err := contactFromVCard(saved)
+			c, _, err := decodeVCard(saved)
 			require.NoError(t, err)
 			placePhones(&c, nil)
 			placeEmails(&c, nil)
