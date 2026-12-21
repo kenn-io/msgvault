@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/inbucket/html2text"
 	"github.com/jhillyerd/enmime/v2"
@@ -702,10 +701,11 @@ func makeAttachment(part *enmime.Part, isInline bool) Attachment {
 // Bracketed IDs may be adjacent ("<a><b>") or separated by whitespace.
 func parseReferences(refs string) []string {
 	var result []string
-	for ref := range strings.FieldsFuncSeq(refs, func(r rune) bool {
-		return r == '<' || r == '>' || unicode.IsSpace(r)
-	}) {
-		result = append(result, ref)
+	for ref := range strings.FieldsSeq(strings.ReplaceAll(refs, "><", "> <")) {
+		ref = strings.Trim(ref, "<>")
+		if ref != "" {
+			result = append(result, ref)
+		}
 	}
 	return result
 }

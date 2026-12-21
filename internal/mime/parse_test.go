@@ -427,8 +427,10 @@ func TestParseReferences(t *testing.T) {
 		{"<abc@example.com>", []string{"abc@example.com"}},
 		{"<a@x.com> <b@y.com>", []string{"a@x.com", "b@y.com"}},
 		{"<a@x.com>\n\t<b@y.com>", []string{"a@x.com", "b@y.com"}},
-		{"<a@x.com><b@y.com>", []string{"a@x.com", "b@y.com"}},
-		{"bare-id <b@y.com>", []string{"bare-id", "b@y.com"}},
+		{"<a@example.org><b@example.org>", []string{"a@example.org", "b@example.org"}},
+		{"<a@example.org><b@example.org><c@example.org>", []string{"a@example.org", "b@example.org", "c@example.org"}},
+		{"bare-id <b@example.org>", []string{"bare-id", "b@example.org"}},
+		{"<nested<bad@example.test>>", []string{"nested<bad@example.test"}},
 		{"", nil},
 		{"   ", nil},
 	}
