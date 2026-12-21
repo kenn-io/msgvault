@@ -272,10 +272,12 @@ func resolveDiscordMarkup(content string, message *Message) string {
 
 // nextCodeSpan returns the byte range of the first code span in s: a run of
 // backticks closed by the next run of the same length, which also covers
-// fenced blocks. A run with no matching closer stays literal text.
+// fenced blocks. A run with no matching closer stays literal text, and a
+// backtick after an odd number of backslashes is escaped and opens nothing.
+// Backslashes inside an open span are literal, so they never escape a closer.
 func nextCodeSpan(s string) (start, end int) {
 	for i := 0; i < len(s); {
-		if s[i] != '`' {
+		if s[i] != '`' || escapedAt(s, i) {
 			i++
 			continue
 		}
@@ -294,6 +296,15 @@ func nextCodeSpan(s string) (start, end int) {
 		i += n
 	}
 	return -1, -1
+}
+
+// escapedAt reports whether s[i] follows an odd number of backslashes.
+func escapedAt(s string, i int) bool {
+	n := 0
+	for i-n > 0 && s[i-n-1] == '\\' {
+		n++
+	}
+	return n%2 == 1
 }
 
 func backtickRunLen(s string) int {

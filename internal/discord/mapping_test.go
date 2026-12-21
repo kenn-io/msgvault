@@ -390,6 +390,26 @@ func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
 			content: "``` oops <@401> then `<@401>`",
 			want:    "``` oops @casey then `<@401>`",
 		},
+		{
+			name:    "escaped backticks before a mention",
+			content: "\\`hello\\` <@401>",
+			want:    "\\`hello\\` @casey",
+		},
+		{
+			name:    "escaped backticks around a mention",
+			content: "\\`<@401>\\`",
+			want:    "\\`@casey\\`",
+		},
+		{
+			name:    "even backslashes before a code span",
+			content: "\\\\`<@401>`",
+			want:    "\\\\`<@401>`",
+		},
+		{
+			name:    "backslash before a code span closer",
+			content: "`<@401>\\` <@401>",
+			want:    "`<@401>\\` @casey",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
