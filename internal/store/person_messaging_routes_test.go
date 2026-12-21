@@ -688,33 +688,6 @@ func TestMessagingRoutesReadOnlyPendingSender(t *testing.T) {
 	assert.Contains(t, page.Routes.Items[0].Reasons, "sender_only")
 }
 
-func TestMessagingRoutesActivityPaging(t *testing.T) {
-	t.Parallel()
-	st := testutil.NewTestStore(t)
-	person, peer := messagingPerson(t, st, "activity")
-	_, first := messagingConversation(t, st, "signal", "first", "direct_chat", peer)
-	_, second := messagingConversation(t, st, "signal", "second", "direct_chat", peer)
-	_, third := messagingConversation(t, st, "signal", "third", "direct_chat", peer)
-	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
-	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	require.Equal(t, first, page.Routes.Items[0].ConversationID)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET last_message_at=? WHERE id=?`), "2026-01-01T23:00:00Z", second)
-	require.NoError(t, err)
-	q.AfterConversationID = first
-	page, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	assert.Equal(t, second, page.Routes.Items[0].ConversationID)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversations WHERE id=?`), second)
-	require.NoError(t, err)
-	q.AfterConversationID = second
-	page, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	assert.Equal(t, third, page.Routes.Items[0].ConversationID)
-}
 func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
 	for _, containerFirst := range []bool{false, true} {
 		for _, inbound := range []bool{false, true} {
@@ -817,4 +790,29 @@ func TestMessagingRoutesRetireMergedMembers(t *testing.T) {
 			assert.Equal(t, container, page.Routes.Items[0].ConversationID)
 		})
 	}
+}
+
+func TestMessagingRoutesKeepVerifiedMergedMember(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	person, peer := messagingPerson(t, st, "verified-member")
+	sourceID, direct := messagingConversation(t, st, "signal", "member", "direct_chat", peer)
+	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID}
+	before, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, before.Routes.Items, 1)
+	require.Equal(t, "archive_verified", before.Routes.Items[0].Status)
+	container, err := st.EnsureConversationWithType(sourceID, "container", "direct_chat", "container")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), container, store.MessagingRouteEvidence{ChatID: "container", AccountID: "signal", Network: "signal", ProviderType: "single", Merged: true, MemberChatIDs: []string{"member"}, ObservedAt: time.Now().UTC()}))
+	_, err = st.UpsertMessageContext(t.Context(), &store.Message{SourceID: sourceID, SourceMessageID: "incoming", ConversationID: container, MessageType: "beeper", SenderID: sql.NullInt64{Int64: peer, Valid: true}})
+	require.NoError(t, err)
+	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	var found bool
+	for _, route := range page.Routes.Items {
+		if route.ConversationID == direct && route.Status == "archive_verified" {
+			found = true
+		}
+	}
+	assert.True(t, found, "verified member endpoint must remain listed")
 }

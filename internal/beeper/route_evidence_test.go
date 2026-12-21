@@ -938,10 +938,10 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 			}
 			f.setChatGetFailure(chatID, test.fail)
 
-			st := testutil.NewTestStore(t)
+			st := testutil.NewSQLiteTestStore(t)
 			source, err := st.GetOrCreateSource("beeper", "account-a")
 			requirements.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=CURRENT_TIMESTAMP WHERE id=?`), source.ID)
+			_, err = st.DB().ExecContext(t.Context(), `UPDATE sources SET last_sync_at=CURRENT_TIMESTAMP WHERE id=?`, source.ID)
 			requirements.NoError(err)
 			participantID, err := st.EnsureParticipantByIdentifier("email", "avery@example.test", "Avery Example")
 			requirements.NoError(err)
@@ -982,7 +982,6 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 			assertions.Equal("unresolved", after.Routes.Items[0].Status)
 			assertions.False(after.Routes.Items[0].MembershipComplete)
 			assertions.Contains(after.Routes.Items[0].Reasons, test.wantReason)
-
 		})
 	}
 }

@@ -502,9 +502,6 @@ func (s *Store) readMessagingRoutes(
 				return err
 			}
 		}
-		if retired[item.route.SourceID][item.route.ProviderChatID] {
-			continue
-		}
 		if item.bySender {
 			ok, err := s.hasMergedSender(ctx, tx, page.PersonID, &item)
 			if err != nil {
@@ -517,7 +514,8 @@ func (s *Store) readMessagingRoutes(
 		if err := evaluateMessagingRoute(ctx, tx, page.PersonID, page.CheckedAt, &item); err != nil {
 			return err
 		}
-		if q.Network != "" && item.route.Network != "" && item.route.Network != q.Network {
+		if (retired[item.route.SourceID][item.route.ProviderChatID] && item.route.Status != "archive_verified") ||
+			(q.Network != "" && item.route.Network != "" && item.route.Network != q.Network) {
 			continue
 		}
 		page.Routes.Items = append(page.Routes.Items, item.route)
