@@ -2566,6 +2566,15 @@ func TestPersonFactEmploymentWithdrawnUndatedPastStint(t *testing.T) {
 }
 
 func TestPersonFactEmploymentWithdrawnCurrentIgnoresExpiredPriorClaim(t *testing.T) {
+	for _, priorYear := range []int{2018, 2022} {
+		t.Run(fmt.Sprintf("prior-start-%d", priorYear), func(t *testing.T) {
+			testPersonFactEmploymentWithdrawnCurrentIgnoresExpiredPriorClaim(t, priorYear)
+		})
+	}
+}
+
+func testPersonFactEmploymentWithdrawnCurrentIgnoresExpiredPriorClaim(t *testing.T, priorYear int) {
+	t.Helper()
 	st, person, _ := newPersonFactProjectionStore(t)
 	target := projectionTargetBySlug(t, st, "employment")
 	org := createPersonFactOrganization(t, st, "Timeline Company", "timeline.example")
@@ -2573,7 +2582,7 @@ func TestPersonFactEmploymentWithdrawnCurrentIgnoresExpiredPriorClaim(t *testing
 		return fmt.Sprintf(`{"organization":{"id":%d,"name":"Timeline Company","domain":"timeline.example"},"title":"Engineer","start_date":{"year":%d}}`, org.ID, year)
 	}
 	until := personFactLedgerNow.Add(time.Hour)
-	older := personFactProjectionClaim(person, target, value(2018), "expired-prior")
+	older := personFactProjectionClaim(person, target, value(priorYear), "expired-prior")
 	older.ValidUntil = &until
 	_, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(person, "expired-prior", []personfacts.ProposedClaim{older}, nil), nil)
 	require.NoError(t, err)

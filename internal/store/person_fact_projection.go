@@ -2220,8 +2220,11 @@ func (p *personFactEmploymentProjector) retireExpired(
 			if err != nil {
 				return nil, false, err
 			}
+			// An expired claim can end-date its own current projection, but
+			// cannot keep a later claim's withdrawn projection current.
 			if itemValue.EndDate == nil && claim.Claim.ValidUntil != nil &&
-				!resolvedAt.Before(*claim.Claim.ValidUntil) && !samePersonFactEmploymentStart(itemValue, claimValue) {
+				!resolvedAt.Before(*claim.Claim.ValidUntil) &&
+				(!decisionKeys[claim.ClaimKey] || !samePersonFactEmploymentStart(itemValue, claimValue)) {
 				matches = false
 			}
 			if !matches && expiryDerived && claimValue.EndDate == nil &&
