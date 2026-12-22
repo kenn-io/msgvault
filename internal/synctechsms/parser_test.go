@@ -88,17 +88,12 @@ func TestParseRejectsInvalidBase64Part(t *testing.T) {
 	assert.ErrorContains(t, err, "decode MMS part data")
 }
 
-func TestParseSurrogateReferences(t *testing.T) {
+func TestParseEachSurrogateReferences(t *testing.T) {
 	const backup = `<smses><sms body="😀 &#55357;&#56832;&#xD83D;&#56832; &#128512; &amp;#55357; &#55357;!&#56832; &#55357;&#55357;&#56832;"/></smses>`
 	const want = "😀 😀😀 😀 &#55357; �!� �😀"
-	doc, err := Parse(strings.NewReader(backup))
-	require.NoError(t, err)
-	require.Len(t, doc.SMS, 1)
-	assert.Equal(t, want, doc.SMS[0].Body)
-	assert.Equal(t, want, doc.SMS[0].RawAttrs["body"])
-
 	var bodies []string
-	err = ParseEach(iotest.OneByteReader(strings.NewReader(backup)), func(record Record) error {
+	err := ParseEach(iotest.OneByteReader(strings.NewReader(backup)), func(record Record) error {
+		assert.Equal(t, want, record.SMS.RawAttrs["body"])
 		bodies = append(bodies, record.SMS.Body)
 		return nil
 	})

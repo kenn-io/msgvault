@@ -284,8 +284,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
 	}
 	keys := ids(text)
-	oldText := oldPartsText(mms)
-	if lookup := oldKeyText(oldText, text); lookup != text {
+	if lookup := legacySurrogateText(text); lookup != text {
 		keys = append(keys, ids(lookup)...)
 	}
 	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
@@ -294,7 +293,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	}
 	msgID := keys[1]
 	for _, key := range keys {
-		if rows[key].SenderID.Int64 == senderID && holdsText(rows[key].Raw, text, oldText) {
+		if rows[key].SenderID.Int64 == senderID {
 			msgID = key
 			break
 		}

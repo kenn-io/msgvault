@@ -1,7 +1,6 @@
 package synctechsms
 
 import (
-	"cmp"
 	"context"
 	"encoding/json/v2"
 	"slices"
@@ -28,26 +27,11 @@ func smsOutgoingStage(state SMSType) int {
 	}
 }
 
-// claimable repairs an archived record's broken body and reports whether sms
-// may take over its row: same SIM and same text.
-func claimable(previous *SMS, sms SMS, oldBody string) bool {
-	if previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
-		return false
-	}
-	if previous.Body == oldBody && previous.Body != sms.Body {
-		previous.Body = sms.Body
-		if previous.RawAttrs != nil {
-			previous.RawAttrs["body"] = sms.Body
-		}
-	}
-	return previous.Body == sms.Body
-}
-
 func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
 	legacy := sms
-	legacy.Body = oldKeyText(cmp.Or(sms.oldBody, sms.Body), sms.Body)
+	legacy.Body = legacySurrogateText(sms.Body)
 	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	address := strings.TrimSpace(sms.Address)
 	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
@@ -90,7 +74,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		}
 		var previous SMS
 		parsed := json.Unmarshal(stored.Raw, &previous) == nil
-		if parsed && !claimable(&previous, sms, cmp.Or(sms.oldBody, sms.Body)) {
+		if parsed && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
 			continue
 		}
 		if key == original {

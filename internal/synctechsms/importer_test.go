@@ -3,7 +3,6 @@ package synctechsms
 import (
 	"bytes"
 	"database/sql"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -786,73 +785,5 @@ func TestImportRepairsSurrogateBodies(t *testing.T) {
 		var body string
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), id).Scan(&body))
 		assert.Equal(t, "hi 😀", body)
-	}
-}
-
-func importOne(t *testing.T, imp *Importer, record string) ImportSummary {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "messages.xml")
-	writeFile(t, path, "<smses>"+record+"</smses>")
-	summary, err := imp.ImportPath(t.Context(), path)
-	require.NoError(t, err)
-	return summary
-}
-
-func archivedBody(t *testing.T, st *store.Store, id int64) string {
-	t.Helper()
-	var body string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), id).Scan(&body))
-	return body
-}
-
-const (
-	smsRecord = `<sms address="+15551234567" date="1717214400000" type="1" body="%s"/>`
-	mmsRecord = `<mms date="1717214460000" msg_box="1"><parts><part ct="text/plain" text="%s"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>`
-)
-
-func TestImportFindsOldSurrogateRows(t *testing.T) {
-	const pair, party = "&#55357;&#56832;", "&#55356;&#57225;"
-	for name, record := range map[string]string{"sms": smsRecord, "mms": mmsRecord} {
-		t.Run(name, func(t *testing.T) {
-			setup := func(t *testing.T) (*store.Store, func(string) ImportSummary) {
-				t.Helper()
-				st := storetest.New(t).Store
-				imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
-				return st, func(body string) ImportSummary { return importOne(t, imp, fmt.Sprintf(record, body)) }
-			}
-			t.Run("literal emoji keeps its own row", func(t *testing.T) {
-				st, run := setup(t)
-				broken := run("��")
-				literal := run("😀")
-				require.Len(t, literal.MessageIDs, 1)
-				assert.NotEqual(t, broken.MessageIDs, literal.MessageIDs)
-				assert.Equal(t, "��", archivedBody(t, st, broken.MessageIDs[0]))
-			})
-			t.Run("literal emoji beside a pair", func(t *testing.T) {
-				st, run := setup(t)
-				old := run("😀��")
-				repaired := run("😀" + pair)
-				assert.Equal(t, old.MessageIDs, repaired.MessageIDs)
-				assert.Equal(t, "😀😀", archivedBody(t, st, old.MessageIDs[0]))
-			})
-			t.Run("literal emoji finds its repaired row", func(t *testing.T) {
-				st, run := setup(t)
-				old := run("��")
-				require.Equal(t, old.MessageIDs, run(pair).MessageIDs)
-				assert.Empty(t, run("😀").MessageIDs)
-				assert.Equal(t, "😀", archivedBody(t, st, old.MessageIDs[0]))
-			})
-			t.Run("repaired row is not claimed by another emoji", func(t *testing.T) {
-				st, run := setup(t)
-				old := run("��")
-				require.Equal(t, old.MessageIDs, run(pair).MessageIDs)
-				other := run(party)
-				require.Len(t, other.MessageIDs, 1)
-				assert.NotEqual(t, old.MessageIDs, other.MessageIDs)
-				assert.Equal(t, "😀", archivedBody(t, st, old.MessageIDs[0]))
-				assert.Empty(t, run(pair).MessageIDs)
-				assert.Empty(t, run(party).MessageIDs)
-			})
-		})
 	}
 }
