@@ -386,7 +386,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					summary.AttachmentsFound++
 					mediaType := mapMediaType(waMsg.MessageType)
 
-					storagePath, contentHash, storedSize := imp.handleMediaFile(ctx, media, opts)
+					storagePath, contentHash, storedSize := imp.handleMediaFile(ctx, media, opts, summary)
 					if storagePath != "" {
 						summary.MediaCopied++
 					}
@@ -583,7 +583,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 // handleMediaFile attempts to find and copy a media file to content-addressed storage.
 // Returns (storagePath, contentHash, storedSize). All are empty or zero if the
 // file is not found.
-func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts ImportOptions) (string, string, int64) {
+func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts ImportOptions, summary *ImportSummary) (string, string, int64) {
 	if opts.MediaDir == "" || opts.AttachmentsDir == "" || !media.FilePath.Valid || media.FilePath.String == "" {
 		return "", "", 0
 	}
@@ -624,11 +624,23 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 
 	// Check file exists.
 	info, err := os.Stat(fullPath)
+	// Android stores paths relative to the parent of Media, but --media-dir
+	// can point directly at Media. Prefer the original path when both exist.
+	if errors.Is(err, os.ErrNotExist) && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
+		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok && filepath.IsLocal(subpath) {
+			fullPath = filepath.Join(mediaDir, subpath)
+			info, err = os.Stat(fullPath)
+		}
+	}
 	if err != nil {
 		// Try just the filename as fallback.
 		fullPath = filepath.Join(mediaDir, filepath.Base(relPath))
+		missing := errors.Is(err, os.ErrNotExist)
 		info, err = os.Stat(fullPath)
 		if err != nil {
+			if missing && errors.Is(err, os.ErrNotExist) {
+				summary.MediaMissing++
+			}
 			return "", "", 0
 		}
 	}

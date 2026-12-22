@@ -143,6 +143,7 @@ type ImportSummary struct {
 	ReactionsAdded    int64
 	AttachmentsFound  int64
 	MediaCopied       int64
+	MediaMissing      int64
 	Participants      int64
 	Errors            int64
 }
