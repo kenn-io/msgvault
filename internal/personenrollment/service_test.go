@@ -382,3 +382,57 @@ func grantLeftoverKeyTestAuthority(t *testing.T, st *store.Store, configPath, na
 	require.NoError(err)
 	return profile.Fingerprint
 }
+
+func TestDisableAndRemoveProfileRevokeCommitmentConsent(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	configured := config.NewDefaultConfig()
+	configured.HomeDir = t.TempDir()
+	configured.Data.DataDir = configured.HomeDir
+	require.NoError(configured.Save())
+	snapshot, err := config.ReadConfigFile(configured.ConfigFilePath())
+	require.NoError(err)
+
+	service := NewService(configured.ConfigFilePath(), st)
+	provider := leftoverKeyTestProvider(t)
+	provider.AllowSensitive = true
+	first, err := service.CreateProfile(snapshot.ETag, "primary", provider)
+	require.NoError(err)
+	second, err := service.CreateProfile(first.ETag, "backup", provider)
+	require.NoError(err)
+
+	primaryFP := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "primary")
+	backupFP := grantLeftoverKeyTestAuthority(t, st, configured.ConfigFilePath(), "backup")
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, primaryFP, "test")
+	require.NoError(err)
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, backupFP, "test")
+	require.NoError(err)
+
+	selected, err := service.SelectProfile(ctx, second.ETag, "primary")
+	require.NoError(err)
+
+	// Disabling people sweep must revoke commitment consent for both configured
+	// and running fingerprints so in-process workers stop immediately.
+	disabled, err := service.Disable(ctx, selected.ETag, backupFP, "test")
+	require.NoError(err)
+	for _, fp := range []string{primaryFP, backupFP} {
+		active, err := st.HasActivePersonInferenceConsent(ctx, fp)
+		require.NoError(err)
+		assert.False(active)
+		commitActive, err := st.HasActivePersonCommitmentConsent(ctx, fp)
+		require.NoError(err)
+		assert.False(commitActive, "Disable must revoke commitment consent")
+	}
+
+	// Re-grant commitment consent on backup, then remove backup profile:
+	// removal must revoke commitment consent too.
+	_, _, err = st.GrantPersonCommitmentConsent(ctx, backupFP, "test")
+	require.NoError(err)
+	credentials := peoplesweep.NewStoredCredentials(t.TempDir())
+	_, err = service.RemoveProfile(ctx, disabled.ETag, "backup", "", "test", credentials)
+	require.NoError(err)
+	commitActive, err := st.HasActivePersonCommitmentConsent(ctx, backupFP)
+	require.NoError(err)
+	assert.False(commitActive, "RemoveProfile must revoke commitment consent")
+}

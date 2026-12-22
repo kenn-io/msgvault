@@ -4,14 +4,16 @@
   import { Button } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import { formatContactDate } from '../../directory/labels';
+  import { formatShortDate } from '../../util/format';
   import { listLoops } from '../../api/generated/api/api';
-  import type { LoopItem } from '../../api/generated/models';
+  import type { LoopCommitment, LoopItem } from '../../api/generated/models';
 
   // refreshKey changes when the person's identities change, so the list reloads.
   interface Props { client: APIClient; personID: number; refreshKey?: string }
   let { client, personID, refreshKey }: Props = $props();
   const limit = 5;
   let items = $state<LoopItem[]>([]);
+  let commitments = $state<LoopCommitment[]>([]);
   let loading = $state(true);
   let checkingMore = $state(false);
   let checkMoreFailed = $state(false);
@@ -35,6 +37,7 @@
       } else {
         loading = true;
         items = [];
+        commitments = [];
         truncated = false;
         coverageIncomplete = false;
         unreadable = 0;
@@ -48,7 +51,8 @@
         if (controller.signal.aborted) return;
         if (!result.data) throw new Error('Open loops are unavailable.');
         items = result.data.items ?? [];
-        truncated = Boolean(result.data.truncated);
+        commitments = result.data.commitments ?? [];
+        truncated = Boolean(result.data.truncated || result.data.commitments_truncated);
         coverageIncomplete = Boolean(result.data.coverage_incomplete);
         unreadable = result.data.skipped_unparseable ?? 0;
       } catch {
@@ -72,6 +76,16 @@
     { kind: 'awaiting_reply', label: 'Waiting on them', items: items.filter((loop) => loop.kind !== 'reply_owed') },
   ]);
 
+  // One message can hold several promises; each gets its own row.
+  const promises = $derived(
+    commitments.flatMap((message) => (message.promises ?? []).map((promise) => ({ ...promise, message }))),
+  );
+  const promiseGroups = $derived([
+    { direction: 'owed_by', label: 'Promises you made', items: promises.filter((item) => item.message.direction === 'owed_by') },
+    { direction: 'owed_to', label: 'Promises to you', items: promises.filter((item) => item.message.direction === 'owed_to') },
+  ]);
+  const openCount = $derived(items.length + promises.length);
+
   function ageLabel(since: string): string {
     const seconds = Math.max(0, (Date.now() - Date.parse(since)) / 1000);
     if (seconds >= 86400) return `${Math.floor(seconds / 86400)}d`;
@@ -81,12 +95,12 @@
 </script>
 
 <DetailSection title="Open loops">
-  {#snippet control()}{#if !loading && !failed && items.length > 0}<span class="muted">{items.length}{truncated ? '+' : ''} open</span>{/if}{/snippet}
+  {#snippet control()}{#if !loading && !failed && openCount > 0}<span class="muted">{openCount}{truncated ? '+' : ''} open</span>{/if}{/snippet}
   <div class="open-loops">
   {#if loading}<p class="muted" role="status">Loading…</p>
   {:else if failed}<InlineNotice message="Couldn't load open loops." />
-  {:else if items.length === 0 && coverageIncomplete}<p class="muted">No open loops found. Some messages haven't been checked yet.</p>
-  {:else if items.length === 0}<p class="muted">Nothing open with this person.</p>
+  {:else if openCount === 0 && coverageIncomplete}<p class="muted">No open loops found. Some messages haven't been checked yet.</p>
+  {:else if openCount === 0}<p class="muted">Nothing open with this person.</p>
   {:else}
     {#each groups as group (group.kind)}
       {#if group.items.length > 0}
@@ -97,6 +111,23 @@
               <li>
                 <a href={`/messages/${loop.anchor_message_id}`} title={loop.summary || '(no subject)'}>{loop.summary || '(no subject)'}</a>
                 <span class="muted" title={`Since ${formatContactDate(loop.owed_since_at)}`}>{ageLabel(loop.owed_since_at)}</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+    {/each}
+    {#each promiseGroups as group (group.direction)}
+      {#if group.items.length > 0}
+        <div class="group">
+          <h4>{group.label}</h4>
+          <ul>
+            {#each group.items as promise (`${promise.message.id}-${promise.start}`)}
+              <li>
+                <a href={`/messages/${promise.message.message_id}`} title={promise.quote}>{promise.quote}</a>
+                <span class="muted" title={`Made ${formatContactDate(promise.message.promised_at)}`}>
+                  {#if promise.due_on}due {formatShortDate(`${promise.due_on}T00:00:00`)}{:else}{ageLabel(promise.message.promised_at)}{/if}
+                </span>
               </li>
             {/each}
           </ul>

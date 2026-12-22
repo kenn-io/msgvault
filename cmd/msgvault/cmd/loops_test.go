@@ -87,6 +87,7 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 		{"list", "--limit", "201"}, {"list", "--limit", "0"},
 		{"list", "--person", "0"}, {"list", "--person", "-1"},
 		{"done", "7", "--questions", "7,0"}, {"snooze", "7", "--until", "48h", "--questions", "-1"},
+		{"done", "c12", "--questions", "99"}, {"done", "c0"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			require := require.New(t)
@@ -218,4 +219,37 @@ func TestLoopsReopenClearsDecision(t *testing.T) {
 		anchors = append(anchors, item.AnchorMessageID)
 	}
 	assert.Contains(anchors, anchor)
+}
+
+func TestLoopsListsPromises(t *testing.T) {
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.Local)
+	due, truncated := "2026-10-23", true
+	var out bytes.Buffer
+	require.NoError(t, writeLoops(&out, generated.LoopListResponse{
+		Commitments: []generated.LoopCommitment{
+			{
+				ID: "c99", MessageID: 99, Direction: generated.OwedTo, PromisedAt: now.Add(-3 * 24 * time.Hour),
+				Counterparty: generated.LoopCounterparty{DisplayName: "Alex"},
+				Promises:     []generated.CommitmentPromise{{Quote: "I'll review it."}},
+			},
+			{
+				ID: "c100", MessageID: 100, Direction: generated.OwedBy, PromisedAt: now.Add(-14 * 24 * time.Hour),
+				Counterparty: generated.LoopCounterparty{DisplayName: "Sam"},
+				Promises: []generated.CommitmentPromise{
+					{Quote: "I'll send the\ndeck by 2026-10-23.", DueOn: &due}, {Quote: "I'll book a room tomorrow."},
+				},
+			},
+		},
+		CommitmentsTruncated: &truncated,
+	}, 50, now))
+	assert.Equal(t, `Promises you made
+  c100   Sam   2026-10-06 (14d)
+    "I'll send the deck by 2026-10-23."   due 2026-10-23
+    "I'll book a room tomorrow."
+Promises to you
+  c99   Alex   2026-10-17 (3d)
+    "I'll review it."
+
+Showing up to 50 messages with promises. Use --limit up to 200 to see more.
+`, out.String())
 }

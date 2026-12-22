@@ -3401,6 +3401,57 @@ components:
         - default_reasoning_effort
         - supported_efforts
       type: object
+    CommitmentDecisionRequest:
+      additionalProperties: false
+      properties:
+        state:
+          description: open, done, or snoozed
+          type: string
+        until:
+          description: Required when state is snoozed, and must be in the future
+          format: date-time
+          type: string
+      required:
+        - state
+      type: object
+    CommitmentDecisionResponse:
+      additionalProperties: true
+      properties:
+        id:
+          type: string
+        snoozed_until:
+          format: date-time
+          type: string
+        state:
+          description: open, done, or snoozed
+          type: string
+      required:
+        - id
+        - state
+      type: object
+    CommitmentPromise:
+      additionalProperties: true
+      properties:
+        due_on:
+          description: Set only when the quote states the date
+          type: string
+        end:
+          format: int64
+          type: integer
+        quote:
+          type: string
+        start:
+          description: Rune offset of the quote in the message text
+          format: int64
+          type: integer
+        summary:
+          type: string
+      required:
+        - summary
+        - quote
+        - start
+        - end
+      type: object
     CommunicationService:
       additionalProperties: true
       properties:
@@ -8200,6 +8251,41 @@ components:
         - done_bytes
         - total_bytes
       type: object
+    LoopCommitment:
+      additionalProperties: true
+      properties:
+        counterparty:
+          $ref: "#/components/schemas/LoopCounterparty"
+        direction:
+          description: owed_by is a promise you made; owed_to is one made to you
+          enum:
+            - owed_by
+            - owed_to
+          type: string
+        id:
+          description: The ID to pass to the decision route, for example c12. A decision covers every promise in the message.
+          type: string
+        message_id:
+          format: int64
+          type: integer
+        overdue:
+          type: boolean
+        promised_at:
+          format: date-time
+          type: string
+        promises:
+          items:
+            $ref: "#/components/schemas/CommitmentPromise"
+          type: array
+      required:
+        - id
+        - message_id
+        - direction
+        - counterparty
+        - promised_at
+        - overdue
+        - promises
+      type: object
     LoopCounterparty:
       additionalProperties: true
       properties:
@@ -8293,6 +8379,13 @@ components:
     LoopListResponse:
       additionalProperties: true
       properties:
+        commitments:
+          items:
+            $ref: "#/components/schemas/LoopCommitment"
+          type: array
+        commitments_truncated:
+          description: True when more messages with open promises remain than the limit returned
+          type: boolean
         coverage_incomplete:
           description: True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
           type: boolean
@@ -8305,7 +8398,7 @@ components:
           format: int64
           type: integer
         truncated:
-          description: True when more loops are open than limit returned
+          description: True when more reply loops remain than the limit returned
           type: boolean
       required:
         - items
@@ -19882,7 +19975,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.118.0
+  version: 5.119.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -27629,7 +27722,7 @@ paths:
           schema:
             format: int64
             type: integer
-        - description: Maximum loops to return
+        - description: Maximum loops and commitments to return per collection
           in: query
           name: limit
           schema:
@@ -27684,6 +27777,88 @@ paths:
       security:
         - apiKey: []
       summary: List conversations waiting on a reply
+      tags:
+        - API
+  /api/v1/loops/commitments/{commitment_id}/decision:
+    post:
+      operationId: setCommitmentDecision
+      parameters:
+        - description: The commitment ID, for example c12
+          in: path
+          name: commitment_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitmentDecisionRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitmentDecisionResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Mark a message's promises done, snoozed, or open
       tags:
         - API
   /api/v1/loops/{message_id}/done:

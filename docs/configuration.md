@@ -386,6 +386,31 @@ max_rendered_runes = 560
 | `max_output_tokens` | `2048` | Output cap for the brief call. Must be positive and must not exceed `[people.sweep.budgets] max_output_tokens_per_person`, because a brief is one more call against the same per-person ceiling. |
 | `max_rendered_runes` | `560` | Target length of the rendered paragraph, in Unicode runes. After the model answers, msgvault drops structured items from the tail: uncertainties first, then follow-ups, then ordinary highlights. It keeps event highlights and the last-interaction sentence, and never trims mid-sentence, so the paragraph can exceed this target. Every dropped item is counted in the version's `dropped_item_count`, and the stored structure and evidence pointers are the trimmed ones. Must be at least 240, which is the interaction summary's own maximum length. |
 
+### `[people.sweep.commitments]`
+
+Reads [promises](usage/open-loops.md#promises) from messages at the end of each
+people sweep. It needs `msgvault person provider consent --commitments --yes`,
+and a provider profile that allows sensitive content and `conversation_text`.
+Calls count toward the limits in `[people.sweep.budgets]`; messages over a limit
+wait for the next sweep.
+
+```toml
+[people.sweep.commitments]
+enabled = false
+window = "2160h"
+max_items = 60
+max_bytes = 65536
+max_output_tokens = 2048
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Read promises when consent is active. |
+| `window` | `2160h` | How far back to read, and how long a promise lists after it was made or due (90 days). |
+| `max_items` | `60` | Most messages per call (1 through 2000). |
+| `max_bytes` | `65536` | Most message text per call (1024 through 122880 bytes). A longer message is read from its start up to this limit. |
+| `max_output_tokens` | `2048` | Most output tokens per call, within the per-person budget. |
+
 If you set an invalid value, configuration validation fails and names the
 offending key instead of clamping it.
 

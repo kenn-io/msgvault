@@ -2404,12 +2404,14 @@ People Details, and the MCP loop tools. See [Open loops](usage/open-loops.md)
 for what counts as a loop.
 
 `GET /api/v1/loops` lists loops, oldest first. Optional query parameters are
-`person_id` and `limit` (1 to 200, default 50). The response has these fields:
+`person_id` and `limit` (1 to 200 for each list, default 50). The response has these fields:
 
 | Field | Meaning |
 |---|---|
 | `items` | The loops. Each has `kind` (`reply_owed` or `awaiting_reply`), `anchor_message_id` (the message that started the wait), `question_message_ids` (the questions it covers, oldest first), `conversation_id`, `source_id`, `channel` (`email` or `chat`), `counterparty` (`participant_id`, optional `person_id`, `display_name`, `address`), `summary`, `owed_since_at`, and `last_activity_at`. |
 | `truncated` | More loops are open than `limit` returned. |
+| `commitments` | Messages with open [promises](usage/open-loops.md#promises), overdue first and then oldest first. Each has `id` (such as `c4530`), `message_id`, `direction` (`owed_by` you or `owed_to` you), `counterparty`, `promised_at`, `overdue`, and `promises` (`summary`, `quote`, `start` and `end` rune offsets, and `due_on` when the quote states a date). |
+| `commitments_truncated` | More messages have open promises than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
 
@@ -2428,6 +2430,12 @@ conversation first and return `anchor_message_id`, `state` (`done` or
 
 `POST /api/v1/loops/{message_id}/reopen` clears the decision on that one
 question and returns `state: "open"`.
+
+`POST /api/v1/loops/commitments/{commitment_id}/decision` marks every promise in
+one message. Pass an `id` from `commitments`, and send `{"state": "done"}`,
+`{"state": "open"}`, or `{"state": "snoozed", "until": "<RFC3339 time>"}` with a
+future time. It returns 404 (`commitment_not_found`) when no promise was read
+from that message. Agent tokens cannot use it.
 
 | Status | Error | When |
 |---|---|---|

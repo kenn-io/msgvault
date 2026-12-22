@@ -158,3 +158,39 @@ Only the owner can use loops. Delegated agent tokens and remote clients can't.
   something starts a loop. Mark it done to clear it.
 - **Email threads and direct chats only.** Group chats, channels, and meetings
   are skipped.
+
+## Promises
+
+Reply loops catch unanswered questions without a model. You can also list
+promises, such as "I'll send the deck by Friday", that you made or that someone
+made to you. This sends message text to your
+[people inference provider](people.md), so it is off by default and needs its
+own consent:
+
+```toml
+[people.sweep.commitments]
+enabled = true
+```
+
+```bash
+msgvault person provider consent --commitments --yes
+```
+
+The nightly people sweep then reads recent messages between you and each person
+you track, newest first. It reads each message once, and again only if its text
+changes. Promises follow the rules above: one-to-one chats, email you sent to
+one person, and email someone sent to you. Lists, automated mail, and quoted
+history are left out. As with reply loops, a sender's address is taken at face
+value, so a forged one can show a promise that person never made.
+
+- Every promise shows the exact words and links to its message.
+- One message is one entry. `msgvault loops done c4530` marks every promise in
+  message 4530 done; `snooze` and `reopen` work the same way.
+- The choice belongs to the message, so it stays when you merge or split people
+  or when the message is edited.
+- A promise lists for 90 days after it was made, or after its due date if that
+  is later. Only a date written as `YYYY-MM-DD` counts as a due date.
+- A message that starts to qualify, for example after you link an address to a
+  person, shows up after the next sweep.
+- Stop with `msgvault person provider revoke --commitments`. Promises already
+  found stay listed.

@@ -5760,13 +5760,20 @@ func TestCopySubsetPreservesSelectedMessageEligibility(t *testing.T) {
 }
 
 func TestSubsetCopiesLoopDecisions(t *testing.T) {
+	for _, table := range []string{"loop_decisions", "commitment_decisions"} {
+		t.Run(table, func(t *testing.T) { testSubsetCopiesDecisions(t, table) })
+	}
+}
+
+func testSubsetCopiesDecisions(t *testing.T, table string) {
+	t.Helper()
 	require := require.New(t)
 	ctx := t.Context()
 	sourcePath := createTestSourceDB(t, t.TempDir(), 4)
 	source, err := Open(sourcePath)
 	require.NoError(err)
 	require.NoError(source.MarkMessageDeleted(1, "msg_4"))
-	_, err = source.DB().ExecContext(ctx, `INSERT INTO loop_decisions(message_id,state,snoozed_until) VALUES (1,'snoozed','2026-10-25T12:00:00Z'),(2,'done',NULL),(4,'done',NULL)`)
+	_, err = source.DB().ExecContext(ctx, `INSERT INTO `+table+`(message_id,state,snoozed_until) VALUES (1,'snoozed','2026-10-25T12:00:00Z'),(2,'done',NULL),(4,'done',NULL)`)
 	require.NoError(err)
 	require.NoError(source.Close())
 
@@ -5777,13 +5784,13 @@ func TestSubsetCopiesLoopDecisions(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(destination.Close()) })
 	var state string
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT state FROM loop_decisions WHERE message_id = 2`).Scan(&state))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT state FROM `+table+` WHERE message_id = 2`).Scan(&state))
 	require.Equal(LoopStateDone, state)
 	var count int
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM loop_decisions`).Scan(&count))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count))
 	require.Equal(2, count, "only selected questions carry their decisions")
 	var until time.Time
-	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT snoozed_until FROM loop_decisions WHERE message_id = 1`).Scan(&until))
+	require.NoError(destination.DB().QueryRowContext(ctx, `SELECT snoozed_until FROM `+table+` WHERE message_id = 1`).Scan(&until))
 	require.Equal(time.Date(2026, time.October, 25, 12, 0, 0, 0, time.UTC), until.UTC())
 }
 

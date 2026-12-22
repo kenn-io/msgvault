@@ -1388,6 +1388,24 @@ func (l LocalEmbeddingsStatusPhase) Validate() error {
 	}
 }
 
+// LoopCommitmentDirection owed_by is a promise you made; owed_to is one made to you
+type LoopCommitmentDirection string
+
+const (
+	OwedBy LoopCommitmentDirection = "owed_by"
+	OwedTo LoopCommitmentDirection = "owed_to"
+)
+
+// Validate checks if the LoopCommitmentDirection value is valid
+func (l LoopCommitmentDirection) Validate() error {
+	switch l {
+	case OwedBy, OwedTo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopCommitmentDirection value, got: %v", l))
+	}
+}
+
 type LoopDecisionResponseState string
 
 const (
