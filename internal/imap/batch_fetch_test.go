@@ -869,6 +869,29 @@ func TestReturnedUIDWithoutHeadersKeepsMembershipObservation(t *testing.T) {
 	assert.Contains(t, observedUIDs(&c), uint32(10))
 }
 
+func TestRefusedUIDDoesNotBlockMailbox(t *testing.T) {
+	ids := make([]string, fetchChunkSize+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("INBOX|%d", i+1)
+	}
+	client := newTestClient(t, testutil.StartIMAPMemServerRefusingUID(t, len(ids), 2))
+	raw, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
+	require.NoError(t, err)
+	labels, err := client.GetMessageLabelsBatch(t.Context(), ids)
+	require.NoError(t, err)
+	for i, id := range ids {
+		if id == "INBOX|2" {
+			assert.ErrorContains(t, raw[i].Err, "message damaged")
+			assert.ErrorContains(t, labels[i].Err, "message damaged")
+			continue
+		}
+		require.NoError(t, raw[i].Err, id)
+		assert.NotNil(t, raw[i].Message, id)
+		require.NoError(t, labels[i].Err, id)
+		assert.Contains(t, labels[i].LabelIDs, "INBOX", id)
+	}
+}
+
 // TestOmittedUIDIsRecheckedBeforeItCountsAsGone is the reason the recheck
 // exists. The server drops one live UID from the first FETCH response and
 // returns it on the next, which is a response the server got wrong rather than

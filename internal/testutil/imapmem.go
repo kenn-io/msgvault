@@ -167,6 +167,7 @@ type missingUIDSession struct {
 // missingUIDConfig is shared by every session the server opens, so the UID can
 // be hidden after one run has already fetched it.
 type missingUIDConfig struct {
+	refuse  bool
 	mailbox string
 	uid     imap.UID
 	// hideRemaining is negative to hide the UID from every FETCH, zero to hide
@@ -223,6 +224,9 @@ func (s *missingUIDSession) Fetch(
 	uidSet, ok := numSet.(imap.UIDSet)
 	if !ok || s.selected != s.config.mailbox || !uidSet.Contains(s.config.uid) {
 		return fetch(numSet)
+	}
+	if s.config.refuse {
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "message damaged"}
 	}
 	uids, static := uidSet.Nums()
 	if !static {
@@ -342,6 +346,14 @@ func StartIMAPMemServerOmittingUIDFromEveryFetch(
 	addr, user := startIMAPMemServer(
 		t, messagesPerMailbox, nil, "", 0, "", config)
 	return addr, user
+}
+
+// StartIMAPMemServerRefusingUID rejects every FETCH containing uid.
+func StartIMAPMemServerRefusingUID(t *testing.T, count int, uid imap.UID) string {
+	t.Helper()
+	config := &missingUIDConfig{mailbox: "INBOX", uid: uid, refuse: true}
+	addr, _ := startIMAPMemServer(t, map[string]int{"INBOX": count}, nil, "", 0, "", config)
+	return addr
 }
 
 // StartIMAPMemServerOmittingUIDOnce runs an in-memory IMAP server that leaves

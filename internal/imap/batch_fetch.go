@@ -409,11 +409,70 @@ func (c *Client) fetchMessageIDChunk(
 	return msgs, false, nil
 }
 
-// fetchMailboxBatch fetches all items of one mailbox in chunks of
-// fetchChunkSize (huge UID FETCH commands time out on large mailboxes).
-// When a chunk fails non-fatally, the chunk's items are marked with the
-// error, the mailbox's remaining items are marked as skipped, and the
-// mailbox is abandoned. A non-nil return error aborts the whole batch.
+// A damaged message can cause a NO for every FETCH that includes it.
+// Don't turn a server's request to slow down into more requests.
+func fetchRefused(err error) bool {
+	var response *imap.Error
+	if !errors.As(err, &response) || response.Type != imap.StatusResponseTypeNo {
+		return false
+	}
+	_, throttled := commandRetryDelay(err)
+	return !throttled
+}
+
+// fetchMailboxChunks retries refused chunks one UID at a time. Other
+// non-fatal failures stop this mailbox, and fatal errors stop the batch.
+func fetchMailboxChunks(
+	ctx context.Context,
+	items []batchFetchItem,
+	fetch func(imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error),
+	markError func([]batchFetchItem, error),
+	apply func([]batchFetchItem, []*imapclient.FetchMessageBuffer) error,
+) error {
+	singleUntil := 0
+	for chunkStart := 0; chunkStart < len(items); {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		end := min(chunkStart+fetchChunkSize, len(items))
+		if chunkStart < singleUntil {
+			end = chunkStart + 1
+		}
+		chunk := items[chunkStart:end]
+
+		var uidSet imap.UIDSet
+		for _, item := range chunk {
+			uidSet.AddNum(item.uid)
+		}
+
+		msgs, fatal, err := fetch(uidSet)
+		if fatal {
+			return err
+		}
+		if err != nil && fetchRefused(err) {
+			if len(chunk) > 1 {
+				singleUntil = end
+				continue
+			}
+			markError(chunk, err)
+			chunkStart = end
+			continue
+		}
+		if err != nil {
+			markError(chunk, err)
+			markError(items[end:], errIMAPSkippedAfterChunkFailed)
+			return nil
+		}
+		chunkStart = end
+
+		if err := apply(chunk, msgs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Client) fetchMailboxBatch(
 	ctx context.Context,
 	mailbox string,
@@ -427,29 +486,13 @@ func (c *Client) fetchMailboxBatch(
 		uidToIdx[item.uid] = item.idx
 	}
 
-	for chunkStart := 0; chunkStart < len(items); chunkStart += fetchChunkSize {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		end := min(chunkStart+fetchChunkSize, len(items))
-		chunk := items[chunkStart:end]
-
-		var uidSet imap.UIDSet
-		for _, item := range chunk {
-			uidSet.AddNum(item.uid)
-		}
-
-		msgs, fatal, err := c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
-		if fatal {
-			return err
-		}
-		if err != nil {
-			markRawBatchError(results, chunk, err)
-			markRawBatchError(results, items[end:], errIMAPSkippedAfterChunkFailed)
-			return nil
-		}
-
+	fetch := func(uidSet imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		return c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
+	}
+	markError := func(chunk []batchFetchItem, err error) {
+		markRawBatchError(results, chunk, err)
+	}
+	return fetchMailboxChunks(ctx, items, fetch, markError, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
 		omitted := c.applyFetchResults(
 			results, uidToIdx, mailbox, chunk, msgs, forceFullRaw)
 		if len(omitted) > 0 {
@@ -462,8 +505,8 @@ func (c *Client) fetchMailboxBatch(
 		}
 		c.markOmittedOutcome(ctx, mailbox, omitted,
 			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-	}
-	return nil
+		return nil
+	})
 }
 
 // recheckOmittedRaw re-asks the server for the UIDs a chunk's FETCH response
@@ -741,27 +784,13 @@ func (c *Client) fetchMailboxLabelBatch(
 		uidToIdx[item.uid] = item.idx
 	}
 
-	for chunkStart := 0; chunkStart < len(items); chunkStart += fetchChunkSize {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		end := min(chunkStart+fetchChunkSize, len(items))
-		chunk := items[chunkStart:end]
-		var uidSet imap.UIDSet
-		for _, item := range chunk {
-			uidSet.AddNum(item.uid)
-		}
-
-		msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, uidSet)
-		if fatal {
-			return err
-		}
-		if err != nil {
-			markLabelBatchError(results, chunk, err)
-			markLabelBatchError(results, items[end:], errIMAPSkippedAfterChunkFailed)
-			return nil
-		}
+	fetch := func(uidSet imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		return c.fetchMessageIDChunk(ctx, mailbox, uidSet)
+	}
+	markError := func(chunk []batchFetchItem, err error) {
+		markLabelBatchError(results, chunk, err)
+	}
+	return fetchMailboxChunks(ctx, items, fetch, markError, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
 		omitted := c.applyLabelFetchResults(results, uidToIdx, mailbox, chunk, msgs)
 		if len(omitted) > 0 {
 			var fatalErr error
@@ -773,8 +802,8 @@ func (c *Client) fetchMailboxLabelBatch(
 		}
 		c.markOmittedOutcome(ctx, mailbox, omitted,
 			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-	}
-	return nil
+		return nil
+	})
 }
 
 // recheckOmittedLabels is recheckOmittedRaw for the label fetch. See that
