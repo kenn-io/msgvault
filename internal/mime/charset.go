@@ -3,17 +3,20 @@ package mime
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jhillyerd/enmime/v2"
 	"github.com/jhillyerd/enmime/v2/mediatype"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var declaredCharsetParser = enmime.NewParser(
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
 	enmime.DisableCharacterDetection(true),
+	enmime.MinCharsetDetectRunes(math.MaxInt),
 	enmime.SetReadPartErrorPolicy(func(*enmime.Part, error) bool { return true }),
 )
 
@@ -21,7 +24,8 @@ var declaredCharsetParser = enmime.NewParser(
 // a legacy encoding. Detection still recovers parts with incorrect declarations.
 func restoreDeclaredUTF8(raw []byte, root *enmime.Part) {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
-		return isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset)
+		calendarDefault := part.OrigCharset == "" && part.Charset != "" && strings.EqualFold(part.ContentType, "text/calendar")
+		return (calendarDefault || isUTF8Charset(part.OrigCharset)) && !isUTF8Charset(part.Charset)
 	})
 	if len(candidates) == 0 {
 		return
@@ -39,8 +43,13 @@ func restoreDeclaredUTF8(raw []byte, root *enmime.Part) {
 	}
 	for _, part := range candidates {
 		source := byID[part.PartID]
-		if source == nil || !utf8.Valid(source.Content) {
+		if source == nil {
 			continue
+		}
+		if !utf8.Valid(source.Content) {
+			if !strings.EqualFold(part.ContentType, "text/calendar") || !utf8.ValidString(textutil.UnfoldICS(string(source.Content))) {
+				continue
+			}
 		}
 		part.Content = source.Content
 	}
