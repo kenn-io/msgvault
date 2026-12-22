@@ -150,11 +150,7 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	for _, folder := range []string{"message_requests", "inbox"} {
 		found, skipped, err := discoverInstagramThreads(root, folder)
 		if err != nil {
-			if folder == "inbox" {
-				return summary, err
-			}
-			summary.FilesSkipped++
-			continue
+			return summary, err
 		}
 		threads = append(threads, found...)
 		summary.FilesSkipped += skipped

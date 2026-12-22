@@ -58,11 +58,8 @@ func TestImportInstagramUnreadableRequests(t *testing.T) {
 	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
 	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", instagramTestRecord("Hello", 1700000000000))
 	require.NoError(t, os.WriteFile(filepath.Join(opts.RootDir, instagramMessagesRel, "message_requests"), nil, 0600))
-	summary, err := ImportInstagram(t.Context(), st, opts)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, summary.MessagesAdded)
-	assert.EqualValues(t, 1, summary.FilesSkipped)
-	assert.True(t, summary.Incomplete)
+	_, err := ImportInstagram(t.Context(), st, opts)
+	require.ErrorContains(t, err, "message_requests")
 }
 
 func TestImportInstagramMessageRequests(t *testing.T) {
