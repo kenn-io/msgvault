@@ -214,21 +214,20 @@ install_from_release() {
     info "Extracting..."
     tar -xzf "$tmpdir/release.tar.gz" -C "$tmpdir"
 
-    # Install binary
-    if [ -f "$tmpdir/${BINARY_NAME}" ]; then
-        if [ -w "$install_dir" ]; then
-            mv "$tmpdir/${BINARY_NAME}" "$install_dir/"
-        else
-            sudo mv "$tmpdir/${BINARY_NAME}" "$install_dir/"
-        fi
-        chmod +x "$install_dir/${BINARY_NAME}"
+    local dest="$install_dir/$BINARY_NAME"
+    [ -f "$tmpdir/$BINARY_NAME" ] || error "Binary not found in archive"
+    [ ! -d "$dest" ] || error "Cannot install: $dest is a directory"
+    if [ -w "$install_dir" ]; then
+        mv "$tmpdir/$BINARY_NAME" "$install_dir/"
     else
-        error "Binary not found in archive"
-    fi
+        sudo mv "$tmpdir/$BINARY_NAME" "$install_dir/"
+    fi || error "Could not move $BINARY_NAME to $dest"
+    chmod +x "$dest" || error "Could not make $dest executable"
+    [ -f "$dest" ] && [ -x "$dest" ] || error "Expected an executable file at $dest"
 
     # macOS code signing
-    if [ "$os" = "darwin" ] && [ -f "$install_dir/${BINARY_NAME}" ]; then
-        codesign -s - "$install_dir/${BINARY_NAME}" 2>/dev/null || true
+    if [ "$os" = "darwin" ]; then
+        codesign -s - "$dest" 2>/dev/null || true
     fi
 
     return 0

@@ -313,9 +313,7 @@ endif
 # Install to ~/.local/bin, $GOBIN, or $GOPATH/bin
 install: build
 	@set -e; if [ -d "$(HOME)/.local/bin" ]; then \
-		echo "Installing to ~/.local/bin/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$(HOME)/.local/bin/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$(HOME)/.local/bin/msgvault-codex-bridge"; fi; \
+		INSTALL_DIR="$(HOME)/.local/bin"; \
 	else \
 		INSTALL_DIR="$${GOBIN:-$$(go env GOBIN)}"; \
 		if [ -z "$$INSTALL_DIR" ]; then \
@@ -323,10 +321,12 @@ install: build
 			INSTALL_DIR="$$GOPATH_FIRST/bin"; \
 		fi; \
 		mkdir -p "$$INSTALL_DIR"; \
-		echo "Installing to $$INSTALL_DIR/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$$INSTALL_DIR/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi; \
-	fi
+	fi; \
+	dest="$$INSTALL_DIR/msgvault$(GOEXE)"; \
+	if [ -d "$$dest" ]; then echo "Cannot install: $$dest is a directory" >&2; exit 1; fi; \
+	echo "Installing to $$dest"; \
+	install -m 755 msgvault$(GOEXE) "$$dest"; \
+	if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi
 
 # Clean build artifacts
 clean:
