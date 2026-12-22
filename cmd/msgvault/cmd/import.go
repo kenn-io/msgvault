@@ -243,7 +243,10 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
 	fmt.Printf("  Attachments:    %d found", summary.AttachmentsFound)
 	if summary.MediaCopied > 0 {
-		fmt.Printf(", %d files copied", summary.MediaCopied)
+		fmt.Printf(", %d copied", summary.MediaCopied)
+	}
+	if summary.MediaMissing > 0 {
+		fmt.Printf(", %d missing", summary.MediaMissing)
 	}
 	fmt.Println()
 	if summary.Errors > 0 {

@@ -35,7 +35,7 @@ func TestHandleMediaFile(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		opts := newOpts(t)
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts)
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts, &ImportSummary{})
 		// Storage paths are slash-separated on every platform.
 		assert.Equal(wantHash[:2]+"/"+wantHash, rel)
 		assert.Equal(wantHash, hash)
@@ -46,18 +46,72 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Equal(content, got)
 	})
 
+	t.Run("prefers the original path when both files exist", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Media"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Media", "photo.jpg"), content, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.jpg"), []byte("other photo"), 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("falls back to filename when the stripped path is a directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images", "photo.jpg"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("falls back to filename when the stripped path is a symlink", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		flat := filepath.Join(dir, "photo.jpg")
+		require.NoError(t, os.WriteFile(flat, content, 0o600))
+		if err := os.Symlink(flat, filepath.Join(dir, "Images", "photo.jpg")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("tries the stripped path when the inner Media is a file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Media"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Images", "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
 	t.Run("returns empty for missing media file", func(t *testing.T) {
 		opts := newOpts(t)
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("nope.jpg"), opts)
+		summary := &ImportSummary{}
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("nope.jpg"), opts, summary)
+		assert.Equal(t, int64(1), summary.MediaMissing)
 		assert.Empty(t, rel)
 		assert.Empty(t, hash)
 		assert.Zero(t, size)
 	})
 
+	t.Run("counts failed lookups when media directory is a file", func(t *testing.T) {
+		opts := newOpts(t)
+		opts.MediaDir = filepath.Join(opts.MediaDir, "photo.jpg")
+		summary := &ImportSummary{}
+		imp.handleMediaFile(t.Context(), media("Images/photo.jpg"), opts, summary)
+		assert.Equal(t, int64(1), summary.MediaMissing)
+	})
+
 	t.Run("returns empty for oversized media file", func(t *testing.T) {
 		opts := newOpts(t)
 		opts.MaxMediaFileSize = 4
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts)
+		summary := &ImportSummary{}
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts, summary)
+		assert.Zero(t, summary.MediaMissing)
 		assert.Empty(t, rel)
 		assert.Empty(t, hash)
 		assert.Zero(t, size)
@@ -68,9 +122,10 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	mediaDir := t.TempDir()
+	mediaDir := filepath.Join(t.TempDir(), "Media")
+	require.NoError(os.MkdirAll(filepath.Join(mediaDir, "WhatsApp Documents"), 0o700))
 	attachmentsDir := t.TempDir()
-	require.NoError(os.WriteFile(filepath.Join(mediaDir, "report.pdf"), []byte("document bytes"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(mediaDir, "WhatsApp Documents", "report.pdf"), []byte("document bytes"), 0o600))
 	require.NoError(os.WriteFile(filepath.Join(mediaDir, "sticker.webp"), []byte("sticker bytes"), 0o600))
 
 	waDBPath := filepath.Join(t.TempDir(), "msgstore.db")
@@ -101,7 +156,7 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 			(100, 10, 1, 'document-message', NULL, 1000, 13, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 90, NULL, 0, 0);
 		INSERT INTO message_media VALUES
-			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL),
+			(100, 'application/pdf', 0, 'Media/WhatsApp Documents/report.pdf', NULL, NULL, NULL),
 			(101, 'image/webp', 999, 'sticker.webp', NULL, NULL, NULL);
 	`)
 	require.NoError(err)
@@ -115,6 +170,7 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int64(2), summary.AttachmentsFound)
 	assert.Equal(int64(2), summary.MediaCopied)
+	assert.Zero(summary.MediaMissing)
 
 	rows, err := st.DB().QueryContext(t.Context(), `
 		SELECT a.filename, a.attachment_role, a.role_source, a.size,
