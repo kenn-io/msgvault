@@ -11,6 +11,9 @@ func TestCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, kind, code, severity string
 	}{
+		{name: "signature", body: "Best, [Your Name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "name", body: "Hi [name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "company", body: "At [CoMpAnY]", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "placeholder", body: "Hi FIRST_NAME,\n\nThanks", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "double brace", body: "Hi {{name}}", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "angle", body: "see <URL>", code: CodeUnresolvedPlaceholder, severity: "warn"},
