@@ -351,14 +351,13 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	sourceMessageID, err := textSourceMessageID(ctx, s, sourceID, entry.ID, msg, messages)
-	if err != nil {
+	if err := rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
 		return 0, err
 	}
 
 	msgID, err := s.UpsertMessageContext(ctx, &store.Message{
 		SourceID:        sourceID,
-		SourceMessageID: sourceMessageID,
+		SourceMessageID: entry.ID,
 		ConversationID:  convID,
 		Snippet:         nullStr(snippet(msg.Body)),
 		SentAt:          sentAt,
@@ -419,55 +418,44 @@ func (c *Client) importTextEntry(
 	return 1, nil
 }
 
-// textSourceMessageID returns the source message ID to store a text under.
-// Earlier versions hashed only the first 50 bytes of the body; a row archived
-// under that ID keeps it when its stored body is this message's body, or when
-// that import stopped before the body and its snippet and size still match.
-// Either may hold the older text, which lacks some line breaks.
-func textSourceMessageID(
+// Move a matching earlier row to the full ID before updating its body.
+// Otherwise a formatting change can prevent the next replay from matching it.
+// If the earlier import stopped before writing the body, compare snippet and size.
+func rekeyEarlierText(
 	ctx context.Context,
 	s *store.Store,
 	sourceID int64,
 	id string,
 	msg textMessage,
-	messages []textMessage,
-) (string, error) {
-	if len(msg.Body) < legacyIDBodyBytes {
-		return id, nil
+) error {
+	if len(msg.idBody) < legacyIDBodyBytes {
+		return nil
 	}
 	legacyID := computeMessageID(
 		msg.SenderPhone,
 		msg.Timestamp.Format(time.RFC3339Nano),
-		msg.idBody[:min(len(msg.idBody), legacyIDBodyBytes)],
+		msg.idBody[:legacyIDBodyBytes],
 	)
 	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", []string{legacyID})
 	if err != nil {
-		return "", fmt.Errorf("find earlier import: %w", err)
+		return fmt.Errorf("find earlier import: %w", err)
 	}
 	earlier, ok := stored[legacyID]
 	if !ok {
-		return id, nil
+		return nil
 	}
 	body, err := s.GetMessageBodyText(ctx, earlier.ID)
 	if err != nil {
-		return "", fmt.Errorf("read earlier import body: %w", err)
+		return fmt.Errorf("read earlier import body: %w", err)
 	}
 	matches := func(text string) bool {
 		return body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
 	}
-	if matches(msg.Body) {
-		return legacyID, nil
+	if matches(msg.Body) || matches(msg.idBody) {
+		_, err = s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
+		return err
 	}
-	if msg.idBody == msg.Body || !matches(msg.idBody) {
-		return id, nil
-	}
-	// Reserve the joined wording for a simultaneous text that matches it exactly.
-	for _, other := range messages {
-		if other.SenderPhone == msg.SenderPhone && other.Timestamp.Equal(msg.Timestamp) && other.Body == msg.idBody {
-			return id, nil
-		}
-	}
-	return legacyID, nil
+	return nil
 }
 
 func (c *Client) importCallEntry(
@@ -1080,9 +1068,8 @@ func (c *Client) indexTextFile(
 	var result []indexEntry
 	for i, msg := range messages {
 		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
-		if len(msg.Body) >= legacyIDBodyBytes {
+		if len(msg.idBody) >= legacyIDBodyBytes {
 			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
-			parts[2] = msg.Body
 			parts = append(parts, "full-body")
 		}
 		id := computeMessageID(parts...)

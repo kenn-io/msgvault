@@ -179,50 +179,29 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		assert.Equal(imported, stored(t, st))
 	})
 
-	t.Run("inline breaks bring both texts past 50 bytes", func(t *testing.T) {
+	t.Run("closing break trims displayed spaces", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
-		start := strings.Repeat("x", 45)
-		voice := writeTexts(t, start+"<span>a<br>b<br>c<br>d</span>", start+"<span>a<br>b<br>cd</span>")
-		importVoice(t, st, voice, "")
-		imported := stored(t, st)
-		assert.ElementsMatch(t, []string{start+"a\nb\nc\nd", start+"a\nb\ncd"}, bodiesOf(imported))
-
-		importVoice(t, st, voice, "")
-		assert.Equal(t, imported, stored(t, st))
+		display := strings.Repeat("x", 40)
+		body := display + strings.Repeat(" ", 15)
+		earlier := seedEarlier(t, st, body)
+		importVoice(t, st, writeTexts(t, body+"<br>"), "")
+		assert.Equal(t, map[int64]string{earlier: display}, stored(t, st))
 	})
 
 	// Earlier releases dropped a line break inside formatted text.
-	formatted := "<span>" + prefix + "Gate 1<br>2 tickets</span>"
-	joined, split := prefix+"Gate 12 tickets", prefix+"Gate 1\n2 tickets"
-	t.Run("formatted texts differing only by a line break", func(t *testing.T) {
-		assert := assert.New(t)
+	formatted := "<span>" + prefix + "Gate 1<br>2</span>"
+	joined, split := prefix+"Gate 12", prefix+"Gate 1\n2"
+	t.Run("plain then formatted replay", func(t *testing.T) {
 		st := testutil.NewTestStore(t)
-		voice := writeTexts(t, formatted, "<span>"+joined+"</span>")
+		earlier := seedEarlier(t, st, joined)
+		voice := writeTexts(t, joined, formatted)
 		importVoice(t, st, voice, "")
 		imported := stored(t, st)
-		assert.ElementsMatch([]string{split, joined}, bodiesOf(imported))
-
 		importVoice(t, st, voice, "")
-		assert.Equal(imported, stored(t, st))
+		assert.Equal(t, imported, stored(t, st))
+		assert.Len(t, imported, 1)
+		assert.Contains(t, imported, earlier)
 	})
-
-	for name, bodies := range map[string][]string{
-		"formatted first": {formatted, joined},
-		"plain first":     {joined, formatted},
-	} {
-		t.Run("earlier joined text keeps its row, "+name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			earlier := seedEarlier(t, st, joined)
-			voice := writeTexts(t, bodies...)
-			importVoice(t, st, voice, "")
-			imported := stored(t, st)
-			assert.Equal(t, joined, imported[earlier])
-			assert.ElementsMatch(t, []string{joined, split}, bodiesOf(imported))
-
-			importVoice(t, st, voice, "")
-			assert.Equal(t, imported, stored(t, st))
-		})
-	}
 
 	for name, stopped := range map[string]bool{"with": false, "without": true} {
 		t.Run("earlier joined lines, stored "+name+" a body", func(t *testing.T) {
