@@ -6739,7 +6739,8 @@ updates `body_text` while keeping the original `body_html`.
 
 On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` in place of each inline U+FFFC marker in iMessages with
-attachments. JSON output keeps the original markers.
+attachments. For an iMessage with attachments but no text, it shows
+`[attachment]` once. JSON keeps the stored body.
 
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
@@ -6781,7 +6782,8 @@ returns an empty page. JSON output includes `conversation_id`, `total`,
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
 quoted text and signatures. On newer `main` builds, text output replaces
 each inline iMessage attachment marker with `[attachment]`, just as in
-`show-message`. JSON keeps the original markers.
+`show-message`. An iMessage with attachments but no text shows
+`[attachment]` once. JSON keeps the stored body.
 
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if
