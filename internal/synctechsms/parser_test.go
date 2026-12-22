@@ -3,6 +3,7 @@ package synctechsms
 import (
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -85,4 +86,22 @@ func TestParseRejectsInvalidBase64Part(t *testing.T) {
 	_, err := Parse(strings.NewReader(xml))
 	require.Error(t, err, "Parse returned nil error for invalid base64")
 	assert.ErrorContains(t, err, "decode MMS part data")
+}
+
+func TestParseSurrogateReferences(t *testing.T) {
+	const backup = `<smses><sms body="😀 &#55357;&#56832;&#xD83D;&#xDE00; &#128512; &amp;#55357; &#55357;!&#56832; &#55357;&#55357;&#56832;"/></smses>`
+	const want = "😀 😀😀 😀 &#55357; �!� �😀"
+	doc, err := Parse(strings.NewReader(backup))
+	require.NoError(t, err)
+	require.Len(t, doc.SMS, 1)
+	assert.Equal(t, want, doc.SMS[0].Body)
+	assert.Equal(t, want, doc.SMS[0].RawAttrs["body"])
+
+	var bodies []string
+	err = ParseEach(iotest.OneByteReader(strings.NewReader(backup)), func(record Record) error {
+		bodies = append(bodies, record.SMS.Body)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{want}, bodies)
 }

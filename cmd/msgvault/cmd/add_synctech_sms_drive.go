@@ -293,6 +293,7 @@ func runSynctechSMSDriveSourceWithClient(ctx context.Context, st *store.Store, s
 		summary.MMSImported += fileSummary.MMSImported
 		summary.CallsImported += fileSummary.CallsImported
 		summary.AttachmentsImported += fileSummary.AttachmentsImported
+		summary.UnpairedSurrogates += fileSummary.UnpairedSurrogates
 		summary.MessageIDs = append(summary.MessageIDs, fileSummary.MessageIDs...)
 		if err != nil {
 			importErr = err

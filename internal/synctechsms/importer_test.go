@@ -749,3 +749,14 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		assert.Equal(t, "hello", string(data))
 	})
 }
+
+func TestImportCountsUnpairedSurrogates(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "one.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="&#55357;&#56832; &#55357;"/></smses>`)
+	writeFile(t, filepath.Join(dir, "two.xml"), `<smses><sms address="+15551234567" date="1717214401000" type="1" body="&#xDE00; &#65533; �"/></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.UnpairedSurrogates)
+}

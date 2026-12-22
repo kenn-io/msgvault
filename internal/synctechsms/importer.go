@@ -118,9 +118,11 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 		if err != nil {
 			return summary, fmt.Errorf("open backup file %s: %w", file.Name, err)
 		}
-		err = ParseEach(rc, func(record Record) error {
+		reader := newSurrogateReader(rc)
+		err = parseEach(reader, func(record Record) error {
 			return i.importRecord(ctx, sourceID, record, &summary)
 		})
+		summary.UnpairedSurrogates += reader.unpaired
 		_ = rc.Close()
 		if err != nil {
 			return summary, fmt.Errorf("import backup file %s: %w", file.Name, err)
