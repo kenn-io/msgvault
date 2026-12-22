@@ -637,3 +637,12 @@ func TestHydratorSkipsNestedMeetingAndReadsSibling(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(snapshot.Raw), `"id":"other-meeting"`)
 }
+
+func TestRenderTreeTodoWithoutChecked(t *testing.T) {
+	var tree blockTree
+	require.NoError(t, json.Unmarshal([]byte(`[
+		{"type":"to_do","to_do":{"rich_text":[{"plain_text":"Refund"}]}},
+		{"type":"to_do","to_do":{"rich_text":[]}}
+	]`), &tree.Blocks))
+	assert.Equal(t, "Refund", renderTree(tree))
+}

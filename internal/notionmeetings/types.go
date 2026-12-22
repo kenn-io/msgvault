@@ -114,7 +114,7 @@ type RichTextBlock struct {
 }
 
 type blockContent struct {
-	Checked    bool           `json:"checked"`
+	Checked    *bool          `json:"checked"`
 	RichText   []RichText     `json:"rich_text"`
 	Caption    []RichText     `json:"caption"`
 	Title      jsontext.Value `json:"title"`
