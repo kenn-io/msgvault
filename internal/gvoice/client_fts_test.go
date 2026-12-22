@@ -179,6 +179,18 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		assert.Equal(imported, stored(t, st))
 	})
 
+	t.Run("inline breaks bring both texts past 50 bytes", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		start := strings.Repeat("x", 45)
+		voice := writeTexts(t, start+"<span>a<br>b<br>c<br>d</span>", start+"<span>a<br>b<br>cd</span>")
+		importVoice(t, st, voice, "")
+		imported := stored(t, st)
+		assert.ElementsMatch(t, []string{start+"a\nb\nc\nd", start+"a\nb\ncd"}, bodiesOf(imported))
+
+		importVoice(t, st, voice, "")
+		assert.Equal(t, imported, stored(t, st))
+	})
+
 	// Earlier releases dropped a line break inside formatted text.
 	formatted := "<span>" + prefix + "Gate 1<br>2 tickets</span>"
 	joined, split := prefix+"Gate 12 tickets", prefix+"Gate 1\n2 tickets"

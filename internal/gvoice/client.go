@@ -431,13 +431,13 @@ func textSourceMessageID(
 	id string,
 	msg textMessage,
 ) (string, error) {
-	if len(msg.idBody) < legacyIDBodyBytes {
+	if len(msg.Body) < legacyIDBodyBytes {
 		return id, nil
 	}
 	legacyID := computeMessageID(
 		msg.SenderPhone,
 		msg.Timestamp.Format(time.RFC3339Nano),
-		msg.idBody[:legacyIDBodyBytes],
+		msg.idBody[:min(len(msg.idBody), legacyIDBodyBytes)],
 	)
 	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", []string{legacyID})
 	if err != nil {
@@ -1069,7 +1069,7 @@ func (c *Client) indexTextFile(
 	var result []indexEntry
 	for i, msg := range messages {
 		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
-		if len(msg.idBody) >= legacyIDBodyBytes {
+		if len(msg.Body) >= legacyIDBodyBytes {
 			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
 			parts[2] = msg.Body
 			parts = append(parts, "full-body")
