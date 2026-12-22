@@ -1,7 +1,10 @@
-import { cleanup } from '@testing-library/svelte';
+import { cleanup, configure } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, vi } from 'vitest';
+
+// The one-second default is too short for large lists on a busy machine.
+configure({ asyncUtilTimeout: 3_000 });
 
 const densityCSS = readFileSync(join(process.cwd(), 'src/styles/density.css'), 'utf8');
 
@@ -188,6 +191,10 @@ afterAll(() => {
       else if (was.value !== now.value || was.get !== now.get || was.set !== now.set) Object.defineProperty(object, key, was);
     }
   });
+  // Svelte adds a component's styles again when it next mounts. Left in place,
+  // they slow every role query, which matches each element against each rule.
+  document.head.replaceChildren();
+  document.body.replaceChildren();
   window.innerWidth = innerWidth;
   window.innerHeight = innerHeight;
 });

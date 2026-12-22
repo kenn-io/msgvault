@@ -19,6 +19,10 @@ const isolatedTests = globSync('src/**/*.test.ts')
   })
   .map((file) => file.replaceAll('\\', '/'));
 
+// Watch mode does not sort edited or new files again, so there every file keeps
+// its own environment.
+const watching = !process.argv.includes('run');
+
 export default defineConfig({
   plugins: [svelte()],
   build: {
@@ -45,7 +49,7 @@ export default defineConfig({
     environment: 'jsdom',
     // Loading jsdom and the components again for each file took most of the run.
     projects: [
-      { extends: true, test: { name: 'shared', isolate: false, include: ['src/**/*.test.ts'], exclude: isolatedTests } },
+      { extends: true, test: { name: 'shared', isolate: watching, include: ['src/**/*.test.ts'], exclude: isolatedTests } },
       { extends: true, test: { name: 'isolated', include: isolatedTests } }
     ],
     setupFiles: ['./src/test/setup.ts'],
