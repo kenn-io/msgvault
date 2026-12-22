@@ -2146,6 +2146,7 @@ func TestSearchLiteralORWarning(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithPageSize(20).WithSize(120, 30).Build()
 	model = resizeModel(t, model, 120, 30)
 	model.searchQuery = "from:@a.example OR from:@b.example"
+	model.loading = false
 	assert.Contains(t, model.View().Content, "OR was matched as a literal word")
 	model.searchQuery = `"OR"`
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
@@ -2224,6 +2225,7 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 					return respond(q, filter), nil
 				}
 				model := New(engine, Options{DataDir: t.TempDir()})
+				model = resizeModel(t, model, 100, 24)
 				model.level = levelMessageList
 				model.messages = []query.MessageSummary{{ID: 1}, {ID: 2}}
 				model.searchQuery = "invoice"
@@ -2231,6 +2233,7 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 				model.searchFilter = query.MessageFilter{Sender: "billing@example.com"}
 				model.searchLoadingMore = true
 				model.loading = false
+				model.spinnerActive = false // as after the first load
 				staleRequestID := model.searchRequestID
 
 				model, cmd := applyMessageListKeyWithCmd(t, model, key(sort.key))
@@ -2239,7 +2242,12 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 				assert.False(model.searchLoadingMore)
 				assert.Greater(model.searchRequestID, staleRequestID)
 				assert.Empty(model.messages, "old-order matches are dropped while the sort loads")
-				updated, _ := model.Update(cmd())
+				assert.True(model.spinnerActive)
+				screen := stripANSI(model.View().Content)
+				assert.Contains(screen, `"invoice"`)
+				assert.NotContains(screen, "0 results")
+				assert.NotContains(screen, "No results found")
+				updated, _ := model.Update(searchReply(t, cmd))
 				model = asModel(t, updated)
 
 				assert.Equal([]string{"invoice"}, gotTerms)
@@ -2250,6 +2258,76 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 			})
 		}
 	}
+}
+
+// searchReply runs a batched search command and returns the search's reply.
+func searchReply(t *testing.T, cmd tea.Cmd) tea.Msg {
+	t.Helper()
+	batch, ok := cmd().(tea.BatchMsg)
+	require.True(t, ok, "a search runs beside the spinner")
+	require.Len(t, batch, 2)
+	return batch[1]()
+}
+
+func TestSortedSearchThatMatchesNothingSaysSo(t *testing.T) {
+	model := New(newMockEngine(MockConfig{}), Options{DataDir: t.TempDir()})
+	model = resizeModel(t, model, 100, 24)
+	model.level = levelMessageList
+	model.searchQuery = "invoice"
+	model.loading, model.spinnerActive = false, false
+
+	model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
+	require.NotNil(t, cmd)
+	// spinnerTick waits out its interval, so only the search's half runs.
+	updated, _ := model.Update(searchReply(t, cmd))
+	screen := stripANSI(asModel(t, updated).View().Content)
+
+	assert.Contains(t, screen, "(0 results)")
+	assert.Contains(t, screen, "No results found")
+}
+
+func TestRetriedSortedSearchReportsNoMatches(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	calls := 0
+	engine := newMockEngine(MockConfig{})
+	engine.SearchFastWithStatsFunc = func(
+		context.Context, *search.Query, string, query.MessageFilter, query.ViewType, int, int,
+	) (*query.SearchFastResult, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("daemon unavailable")
+		}
+		return &query.SearchFastResult{}, nil
+	}
+	model := New(engine, Options{DataDir: t.TempDir()})
+	model = resizeModel(t, model, 120, 30)
+	model.level = levelMessageList
+	model.searchQuery = "from:@a.example OR from:@b.example"
+	model.loading, model.spinnerActive = false, false
+
+	model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
+	require.NotNil(cmd)
+	updated, _ := model.Update(searchReply(t, cmd))
+	model = asModel(t, updated)
+	require.Equal(modalError, model.modal)
+	screen := stripANSI(model.View().Content)
+	assert.NotContains(screen, "0 results", "the search failed rather than matching nothing")
+
+	updated, cmd = model.Update(key('r'))
+	model = asModel(t, updated)
+	require.NotNil(cmd)
+	for _, msg := range runBatchCommand(t, cmd) {
+		if reply, ok := msg.(searchResultsMsg); ok {
+			updated, _ = model.Update(reply)
+			model = asModel(t, updated)
+		}
+	}
+	screen = stripANSI(model.View().Content)
+
+	assert.Equal(2, calls)
+	assert.Contains(screen, "(0 results)")
+	assert.Contains(screen, "No results found")
 }
 
 func TestSortedSearchNextPageKeepsSort(t *testing.T) {
@@ -2332,11 +2410,11 @@ func TestFailedSortedSearchAppendsNoPage(t *testing.T) {
 			model.searchOffset = searchPageSize
 			model.searchTotalCount = searchPageSize + 25
 			model.cursor = searchPageSize - 1
-			model.loading = false
+			model.loading, model.spinnerActive = false, false
 
 			model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
 			require.NotNil(cmd)
-			updated, _ := model.Update(cmd())
+			updated, _ := model.Update(searchReply(t, cmd))
 			model = asModel(t, updated)
 			require.Equal(modalError, model.modal)
 			updated, _ = model.Update(keyEsc())

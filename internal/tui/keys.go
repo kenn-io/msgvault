@@ -1776,28 +1776,27 @@ func (m *Model) prepareSearchReplacement() {
 // reloadSortedMessageList reloads the message list after its sort changes.
 func (m Model) reloadSortedMessageList() (tea.Model, tea.Cmd) {
 	m.loading = true
-	m.err = nil // Clear any previous error
+	m.err = nil       // Clear any previous error
+	m.loadRequestID++ // Invalidate stale loadMessages responses
+	if m.searchQuery == "" {
+		return m, m.loadMessages()
+	}
 	// The list saved before a search is in the old order. A search carried in
 	// from a grouped view saved none, and Esc must still go back from it.
-	if m.searchQuery != "" && m.preSearchMessages != nil {
+	if m.preSearchMessages != nil {
 		m.invalidatePreSearchSnapshot()
 	}
+	m.searchRequestID++
+	spinCmd := m.startSpinner()
 	// If the load fails, old rows left behind would take pages in the new order.
-	if m.searchQuery != "" {
-		m.prepareSearchReplacement()
-	}
-	return m.reloadCurrentView()
+	m.prepareSearchReplacement()
+	return m, tea.Batch(spinCmd, m.loadSearch(m.searchQuery))
 }
 
 // reloadCurrentView triggers a data reload based on the current level.
 func (m Model) reloadCurrentView() (tea.Model, tea.Cmd) {
 	if m.level == levelMessageList {
-		m.loadRequestID++ // Invalidate stale loadMessages responses
-		if m.searchQuery != "" {
-			m.searchRequestID++
-			m.searchLoadingMore = false
-			return m, m.loadSearch(m.searchQuery)
-		}
+		m.loadRequestID++
 		return m, m.loadMessages()
 	}
 	m.aggregateRequestID++

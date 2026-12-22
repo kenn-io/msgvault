@@ -675,7 +675,7 @@ func (m Model) messageListView() string {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 		if m.searchTotalCount > 0 {
 			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 && !m.searchFailed {
+		} else if m.searchTotalCount == 0 && !m.searchFailed && !m.loading {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
@@ -688,10 +688,10 @@ func (m Model) messageListView() string {
 			infoContent += " [Semantic: active messages only]"
 		}
 	}
-	if !m.inlineSearchActive && m.searchMode != searchModeSemantic {
+	if !m.inlineSearchActive && !m.loading && m.searchMode != searchModeSemantic {
 		if warnings := search.LiteralORWarnings(m.searchQuery); len(warnings) > 0 {
 			infoContent = " " + warnings[0]
-			if m.searchTotalCount >= 0 {
+			if m.searchTotalCount >= 0 && !m.searchFailed {
 				infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
 			}
 		}

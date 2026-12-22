@@ -2180,6 +2180,7 @@ func (m *Model) appendSearchResults(msg searchResultsMsg) {
 // replaceSearchResults replaces the current results with new search results.
 func (m *Model) replaceSearchResults(msg searchResultsMsg) {
 	m.messages = msg.messages
+	m.searchFailed = false
 	m.searchOffset = len(msg.messages)
 	m.searchTotalCount = msg.totalCount
 	m.cursor = 0
