@@ -3,9 +3,12 @@ package api
 import (
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -58,4 +61,40 @@ func ensureIdentityCacheFixtureDatasets(
 	}
 	_, err = identityindex.Build(tb.Context(), db, buildOptions)
 	require.NoError(tb, err, "derive identity fixture datasets")
+}
+
+type analyticsFixture struct {
+	once  sync.Once
+	files fstest.MapFS
+}
+
+var analyticsFixtures sync.Map
+
+// cachedAnalyticsFixture returns a new directory holding the Parquet files that
+// build writes. Files are built once per key and copied for each test, because
+// deriving the relationship index costs far more than most tests that read it.
+// The key must cover every input that build uses.
+func cachedAnalyticsFixture(tb testing.TB, key string, build func(dir string)) string {
+	tb.Helper()
+	value, _ := analyticsFixtures.LoadOrStore(key, &analyticsFixture{})
+	fixture, ok := value.(*analyticsFixture)
+	require.True(tb, ok, "analytics fixture cache entry type")
+	fixture.once.Do(func() {
+		dir := tb.TempDir()
+		build(dir)
+		files := fstest.MapFS{}
+		require.NoError(tb, fs.WalkDir(os.DirFS(dir), ".", func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(path)))
+			files[path] = &fstest.MapFile{Data: data, Mode: 0o600}
+			return err
+		}))
+		fixture.files = files
+	})
+	require.NotNil(tb, fixture.files, "an earlier test failed to build this analytics fixture")
+	dir := tb.TempDir()
+	require.NoError(tb, os.CopyFS(dir, fixture.files), "copy analytics fixture")
+	return dir
 }
