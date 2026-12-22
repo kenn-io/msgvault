@@ -1056,6 +1056,41 @@ func TestImportRevisionText(t *testing.T) {
 	}
 }
 
+func TestImportRCS(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	_, err := db.ExecContext(ctx, `UPDATE message SET service = 'RCS'`)
+	require.NoError(t, err)
+	require.Equal(t, 1, run().MessagesAdded)
+	var id, sourceID int64
+	var typ string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, source_id, message_type FROM messages`).Scan(&id, &sourceID, &typ))
+	assert.Equal(t, "rcs", typ)
+	rcs, err := st.EnsureLabel(ctx, sourceID, "RCS", "RCS", "user")
+	require.NoError(t, err)
+	labels, err := st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs}, labels)
+
+	// Recreate an older import with the correct raw service but the wrong type and label.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET message_type = 'imessage' WHERE id = ?`), id)
+	require.NoError(t, err)
+	require.NoError(t, st.RemoveMessageLabels(ctx, id, []int64{rcs}))
+	old, err := st.EnsureLabel(ctx, sourceID, "iMessage", "iMessage", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, old))
+	custom, err := st.EnsureLabel(ctx, sourceID, "custom", "custom", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, custom))
+	assert.Equal(t, 1, run().MessagesUpdated)
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT message_type FROM messages WHERE id = ?`), id).Scan(&typ))
+	assert.Equal(t, "rcs", typ)
+	labels, err = st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs, custom}, labels)
+	assert.Zero(t, run().MessagesUpdated)
+}
+
 func TestImportRepairsMissingProviderLabel(t *testing.T) {
 	for _, service := range []string{"iMessage", "SMS"} {
 		t.Run(service, func(t *testing.T) {
