@@ -712,14 +712,19 @@ func parseReferences(refs string) []string {
 
 // dateFormats lists common email date formats for parseDate.
 var dateFormats = []string{
-	time.RFC1123Z,                           // "Mon, 02 Jan 2006 15:04:05 -0700"
-	time.RFC1123,                            // "Mon, 02 Jan 2006 15:04:05 MST"
-	"Mon, 2 Jan 2006 15:04:05 -0700",        // Single-digit day
-	"Mon, 2 Jan 2006 15:04:05 MST",          // Single-digit day with named TZ
-	"2 Jan 2006 15:04:05 -0700",             // No weekday
-	"2 Jan 2006 15:04:05 MST",               // No weekday, named TZ
-	"02 Jan 2006 15:04:05 -0700",            // No weekday, zero-padded
-	"02 Jan 2006 15:04:05 MST",              // No weekday, zero-padded, named TZ
+	time.RFC1123Z,                    // "Mon, 02 Jan 2006 15:04:05 -0700"
+	time.RFC1123,                     // "Mon, 02 Jan 2006 15:04:05 MST"
+	"Mon, 2 Jan 2006 15:04:05 -0700", // Single-digit day
+	"Mon, 2 Jan 2006 15:04:05 MST",   // Single-digit day with named TZ
+	"2 Jan 2006 15:04:05 -0700",      // No weekday
+	"2 Jan 2006 15:04:05 MST",        // No weekday, named TZ
+	"02 Jan 2006 15:04:05 -0700",     // No weekday, zero-padded
+	"02 Jan 2006 15:04:05 MST",       // No weekday, zero-padded, named TZ
+	// RFC 5322 permits omitting seconds.
+	"Mon, 2 Jan 2006 15:04 -0700",
+	"Mon, 2 Jan 2006 15:04 MST",
+	"2 Jan 2006 15:04 -0700",
+	"2 Jan 2006 15:04 MST",
 	time.RFC822Z,                            // "02 Jan 06 15:04 -0700"
 	time.RFC822,                             // "02 Jan 06 15:04 MST"
 	time.RFC850,                             // "Monday, 02-Jan-06 15:04:05 MST"
@@ -809,10 +814,6 @@ func parseDate(s string) time.Time {
 		}
 	}
 
-	// RFC 5322 allows forms the fixed layouts miss, including omitted seconds.
-	if t, err := mail.ParseDate(s); err == nil {
-		return toUTC(t, numericOffset)
-	}
 	return time.Time{}
 }
 

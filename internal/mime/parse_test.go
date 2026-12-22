@@ -548,6 +548,10 @@ func TestParseDate(t *testing.T) {
 
 		// Named timezone handling - time values kept as-is, marked UTC
 		// Named TZ offsets are platform-dependent, so we treat them as UTC
+		{"minute precision EST in summer", "2 Jul 2026 23:30 EST",
+			time.Date(2026, 7, 2, 23, 30, 0, 0, time.UTC)},
+		{"minute precision EDT in winter", "Fri, 02 Jan 2026 23:30 EDT",
+			time.Date(2026, 1, 2, 23, 30, 0, 0, time.UTC)},
 		{"RFC1123 named zone MST", "Mon, 2 Jan 2006 15:04:05 MST",
 			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
 		{"single-digit day named zone", "Mon, 2 Jan 2006 15:04:05 PST",
