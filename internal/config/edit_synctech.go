@@ -13,34 +13,31 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 	if err != nil {
 		return err
 	}
-	_, err = editConfigWithTransform(path, snapshot.ETag, true, func(content []byte) ([]byte, error) {
+	_, err = editConfigWithMatch(path, snapshot.ETag, nil, true, func(content []byte) ([]byte, error) {
 		var current Config
-		if _, err := toml.Decode(string(content), &current); err != nil {
+		meta, err := toml.Decode(string(content), &current)
+		if err != nil {
 			return nil, err
+		}
+		lines := splitTOMLLines(string(content))
+		eol := []byte(preferredEOL(lines))
+		target := []string{"synctech_sms", "sources"}
+		if tomlPathAssignedAsValue(lines, target) {
+			if len(current.SynctechSMS.Sources) != 0 {
+				return nil, fmt.Errorf("%w: synctech_sms sources must use array tables ([[synctech_sms.sources]])", ErrAmbiguousConfigTarget)
+			}
+			content, err = removeEmptySynctechSources(lines, target, meta)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if current.GetSynctechSMSSource(source.Name) != nil {
 			return nil, fmt.Errorf("synctech-sms source %q already exists", source.Name)
 		}
-
-		sources := []SynctechSMSSource{source}
-		target := []string{"synctech_sms", "sources"}
-		lines := splitTOMLLines(string(content))
-		eol := []byte(preferredEOL(lines))
-		if tomlPathAssignedAsValue(lines, target) {
-			// TOML can't mix an inline list with array-of-table headers.
-			sources = append(current.SynctechSMS.Sources, source)
-			lines, err := editTOMLPath(lines, target, "", true)
-			if err != nil {
-				return nil, err
-			}
-			content = joinTOMLLines(lines)
-		}
 		var entry bytes.Buffer
-		for _, src := range sources {
-			entry.WriteString("[[synctech_sms.sources]]\n")
-			if err := toml.NewEncoder(&entry).Encode(src); err != nil {
-				return nil, err
-			}
+		entry.WriteString("[[synctech_sms.sources]]\n")
+		if err := toml.NewEncoder(&entry).Encode(source); err != nil {
+			return nil, err
 		}
 		if len(content) > 0 {
 			if !bytes.HasSuffix(content, []byte("\n")) {
@@ -49,6 +46,22 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 			content = append(content, eol...)
 		}
 		return append(content, bytes.ReplaceAll(entry.Bytes(), []byte("\n"), eol)...), nil
-	}, defaultConfigFileOps())
+	}, defaultConfigFileOps(), true)
 	return err
+}
+
+func removeEmptySynctechSources(lines []tomlLine, target []string, meta toml.MetaData) ([]byte, error) {
+	if tomlPathAssignedAsValue(lines, target[:1]) {
+		target = target[:1]
+		for _, key := range meta.Undecoded() {
+			if pathPrefix(target, key) {
+				return nil, fmt.Errorf("%w: inline synctech_sms contains %s", ErrAmbiguousConfigTarget, key)
+			}
+		}
+	}
+	lines, err := editTOMLPath(lines, target, "", true)
+	if err != nil {
+		return nil, err
+	}
+	return joinTOMLLines(lines), nil
 }
