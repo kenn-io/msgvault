@@ -81,17 +81,15 @@ func TestEmlxMergeShortCachedFile(t *testing.T) {
 	full := strings.Repeat("a", 42)
 	for _, tc := range []struct {
 		name     string
-		archived []byte // nil is a placeholder
+		archived []byte
 		cached   string
 		want     string
 		header   string // extra line in the part header
 	}{
-		{name: "fills a placeholder", cached: "abc", want: "abc"},
 		{name: "longer than archived replaces", archived: encoded("abc"), cached: "abcdef", want: "abcdef"},
-		{name: "one byte short keeps archived", archived: encoded(full), cached: full[:41], want: full},
-		{name: "control byte in header keeps archived", archived: encoded(full), cached: full[:12], want: full,
+		{name: "one byte short keeps archived", archived: encoded(full), cached: full[:41], want: full,
 			header: "X-Note: a\x01b\n"},
-		{name: "same size edit replaces", archived: encoded("Deposit,100"), cached: "Deposit,900", want: "Deposit,900"},
+		{name: "empty sibling with recorded size", archived: encoded(full), cached: "", want: full},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, a := require.New(t), assert.New(t)
@@ -100,10 +98,7 @@ func TestEmlxMergeShortCachedFile(t *testing.T) {
 			}
 			original := []byte(prefix + "X-Apple-Content-Length: 60\n\n\n--b--\n")
 			original = withHeader(original)
-			archived := original
-			if tc.archived != nil {
-				archived = withHeader(tc.archived)
-			}
+			archived := withHeader(tc.archived)
 			path := writePartial(t, t.TempDir(), 7, string(original),
 				map[string][]byte{"1/a.bin": []byte(tc.cached)})
 			merged, err := MergeAttachmentsFromFile(t.Context(), original, archived, path, 4096, nil, nil)

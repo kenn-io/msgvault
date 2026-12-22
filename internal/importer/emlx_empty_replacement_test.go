@@ -17,21 +17,19 @@ import (
 
 func TestImportEmlxEmptyReplacementUpdatesExportedAttachment(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		recorded string
-		missing  bool
-		want     string
+		name    string
+		missing bool
+		want    string
 	}{
-		{name: "empty sibling", recorded: "0", want: ""},
-		{name: "empty sibling with recorded size", recorded: "29", want: "original attachment"},
-		{name: "missing sibling", recorded: "29", missing: true, want: "original attachment"},
+		{name: "empty sibling", want: ""},
+		{name: "missing sibling", missing: true, want: "original attachment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, a := require.New(t), assert.New(t)
 			st, tmp := openTestStore(t)
 			root := filepath.Join(tmp, "Inbox.mbox")
 			raw := bytes.ReplaceAll(partialRaw(nil, "part.bin", "uncached.bin"),
-				[]byte("X-Apple-Content-Length: 12"), []byte("X-Apple-Content-Length: "+tc.recorded))
+				[]byte("X-Apple-Content-Length: 12"), []byte("X-Apple-Content-Length: 0"))
 			mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
 			cacheAttachment(t, root, "1", "2", "part.bin", []byte("original attachment"))
 			opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
