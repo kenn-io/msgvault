@@ -19,9 +19,10 @@ func newImportWeechatCmd() *cobra.Command {
 		Short: "Import WeeChat IRC logs",
 		Long: `Import IRC channels and private messages from the log files written by
 WeeChat's logger plugin (irc.<network>.<buffer>.weechatlog) in its default
-format. Both default time layouts are read, even in one log: UTC since WeeChat
-4.8 (2025-12-06T10:00:01.123456Z) and local time before it
-(2025-12-06 10:00:01).
+format. Both default time layouts are read, even in one log: UTC, the
+default since WeeChat 4.8 (2025-12-06 10:00:01.123456Z), and local time, the
+default before it (2025-12-06 10:00:01). An upgraded WeeChat keeps writing
+local time until you run /reset logger.file.time_format.
 
 Each chat line and /me action becomes one message; each network becomes one
 account. Joins, parts, quits, mode and topic changes, notices and server

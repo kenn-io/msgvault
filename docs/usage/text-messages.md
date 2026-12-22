@@ -981,9 +981,10 @@ msgvault import weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
 Point the command at the directory that holds the
 `irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
 log format, where each line is a timestamp, a prefix, and the message,
-separated by tabs. It reads both default time layouts, even in one log: UTC
-since WeeChat 4.8 (`2025-12-06T10:00:01.123456Z`) and local time before it
-(`2025-12-06 10:00:01`). Logs in subdirectories, rotated or compressed logs, and logs
+separated by tabs. It reads both default time layouts, even in one log: UTC,
+the default since WeeChat 4.8 (`2025-12-06 10:00:01.123456Z`), and local time,
+the default before it (`2025-12-06 10:00:01`). An upgraded WeeChat keeps
+writing local time until you run `/reset logger.file.time_format`. Logs in subdirectories, rotated or compressed logs, and logs
 with a customized time format or customized join, quit, network, error, or
 action prefixes are not read. Logs of other plugins and IRC server buffers are
 ignored. A network whose name holds dots, such as `irc.example.org`, is told
@@ -1020,6 +1021,11 @@ the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or
 WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.
+
+If v0.28.0 imported a log that mixes both time layouts, run
+`msgvault remove-account <network> --type weechat` and import again; this
+deletes that network's archived messages, so do it only if your logs still hold
+the full history.
 
 ## import signal-export
 
