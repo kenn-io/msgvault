@@ -250,6 +250,26 @@ func TestBuildFilter_LabelsAndAttachments(t *testing.T) {
 	}
 }
 
+// A label merged from a view selects that label exactly, while a typed
+// label: operator still matches label names by substring.
+func TestBuildFilter_MergedLabelIsExact(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES (?)`, "Workshop")
+	require.NoError(err)
+
+	merged := query.MergeFilterIntoQuery(&search.Query{}, query.MessageFilter{Label: "work"})
+	f, err := BuildFilter(t.Context(), db, nil, merged)
+	require.NoError(err, "BuildFilter merged")
+	assert.Equal([][]int64{{2}}, f.LabelGroups, "merged label matches Work only")
+
+	f, err = BuildFilter(t.Context(), db, nil, search.Parse("label:Work"))
+	require.NoError(err, "BuildFilter typed")
+	require.Len(f.LabelGroups, 1)
+	assert.ElementsMatch([]int64{2, 4}, f.LabelGroups[0], "typed label matches Work and Workshop")
+}
+
 // TestBuildFilter_EmptyQueryYieldsEmptyFilter covers the
 // "no operators" path.
 func TestBuildFilter_EmptyQueryYieldsEmptyFilter(t *testing.T) {

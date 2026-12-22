@@ -2180,6 +2180,15 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		)`, metadataContainsExpression(e.dialect, "l_lbl.name")))
 		args = append(args, "%"+escapeSQLiteLike(label)+"%")
 	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM message_labels ml_lbl
+			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
+			WHERE ml_lbl.message_id = m.id
+			  AND LOWER(l_lbl.name) = LOWER(?)
+		)`)
+		args = append(args, label)
+	}
 
 	// Subject filter. Use the dialect's Unicode-aware fold on both sides so
 	// SQLite and PostgreSQL retain the same case-insensitive substring contract.
@@ -2918,6 +2927,7 @@ func MergeFilterIntoQuery(q *search.Query, filter MessageFilter) *search.Query {
 	merged.BccAddrs = append([]string(nil), q.BccAddrs...)
 	merged.SubjectTerms = append([]string(nil), q.SubjectTerms...)
 	merged.Labels = append([]string(nil), q.Labels...)
+	merged.ExactLabels = append([]string(nil), q.ExactLabels...)
 	merged.Filenames = append([]string(nil), q.Filenames...)
 	merged.ListIDs = append([]string(nil), q.ListIDs...)
 	merged.AccountAddrs = append([]string(nil), q.AccountAddrs...)
@@ -2968,9 +2978,10 @@ func MergeFilterIntoQuery(q *search.Query, filter MessageFilter) *search.Query {
 		merged.ToAddrs = append(merged.ToAddrs, filter.Recipient)
 	}
 
-	// Label filter - append to existing label: filters
+	// Label filter - the view selected one label, so keep it exact rather
+	// than turning it into a typed label: substring filter.
 	if filter.Label != "" {
-		merged.Labels = append(merged.Labels, filter.Label)
+		merged.ExactLabels = append(merged.ExactLabels, filter.Label)
 	}
 
 	// message_type filter - scope FTS search to the drill-down context's
