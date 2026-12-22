@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textimport"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // Signal Android message type bits (MessageTypes in the Signal Android
@@ -243,6 +244,9 @@ func applyMentions(body string, mentions []sigMention, nameOf func(int64) string
 // contactCardText renders the contact cards shared in a message as text, one
 // paragraph per card. Like Signal, it ignores malformed JSON.
 func contactCardText(contacts string) string {
+	if contacts == "" {
+		return ""
+	}
 	var cards []struct {
 		Name struct {
 			// DisplayName is written only by older Signal versions.
@@ -290,7 +294,7 @@ func contactCardText(contacts string) string {
 		}
 		texts = append(texts, text)
 	}
-	return strings.Join(texts, "\n\n")
+	return textutil.ReplaceNUL(strings.Join(texts, "\n\n"))
 }
 
 // attachmentMediaType classifies an attachment for msgvault's media views.

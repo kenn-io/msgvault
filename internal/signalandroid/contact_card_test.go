@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"encoding/json/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +55,37 @@ func TestImportContactCardText(t *testing.T) {
 			assert.Equal(tc.want, got.body)
 		})
 	}
+}
+
+// PostgreSQL text cannot hold the NUL that a JSON \u0000 escape decodes to.
+func TestImportContactCardReplacesNUL(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st, dir := testutil.NewTestStore(t), t.TempDir()
+	contacts := `[{"name":{"givenName":"Pat\u0000Example"},"phoneNumbers":[{"number":"+1555\u00005550110"}]}]`
+	signalfixture.Write(t, dir, signalfixture.Current, 0)
+	changeFixture(t, dir, `ALTER TABLE message ADD COLUMN shared_contacts TEXT`,
+		`UPDATE message SET body = NULL, shared_contacts = '`+contacts+`' WHERE _id = 100`)
+	summary := runImport(t, st, dir, t.TempDir())
+	require.Zero(summary.Errors)
+
+	var id int64
+	var body, snippet string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT m.id, b.body_text, m.snippet
+		FROM messages m JOIN message_bodies b ON b.message_id = m.id
+		WHERE m.source_message_id = ?`),
+		"signal:aci:"+signalfixture.AliceACI+":peer:"+ms(signalfixture.TAlice1)).Scan(&id, &body, &snippet))
+	want := "Contact card: Pat\uFFFDExample\nPhone: +1555\uFFFD5550110"
+	assert.Equal(want, body)
+	assert.Equal(want, snippet)
+
+	raw, err := st.GetMessageRawContext(t.Context(), id)
+	require.NoError(err)
+	var archived struct {
+		SharedContacts string `json:"shared_contacts"`
+	}
+	require.NoError(json.Unmarshal(raw, &archived))
+	assert.Equal(contacts, archived.SharedContacts, "the raw record keeps Signal's own card data")
 }
 
 // An archive made before contact cards were read holds an empty message;
