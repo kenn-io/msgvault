@@ -897,6 +897,7 @@ func (r *run) writeMessage(
 	if m.Body.Valid {
 		body = applyMentions(m.Body.String, mentions, r.displayName)
 	}
+	sameRevision := previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body
 	for _, a := range attachments {
 		if a.ContentType == "text/x-signal-plain" {
 			found++
@@ -910,10 +911,12 @@ func (r *run) writeMessage(
 						err = fmt.Errorf("long text exceeds maximum attachment size of %d bytes", r.opts.MaxAttachmentSize)
 					}
 				}
-				truncated := m.Body.Valid && len(full) < len(m.Body.String) && strings.HasPrefix(m.Body.String, string(full))
-				if err == nil && len(full) > 0 && !truncated {
-					body = applyMentions(string(full), mentions, r.displayName)
-					continue
+				if err == nil && len(full) > 0 && !strings.HasPrefix(m.Body.String, string(full)) {
+					text := applyMentions(string(full), mentions, r.displayName)
+					if !sameRevision || len(text) >= len(archivedBody) || !strings.HasPrefix(archivedBody, text) {
+						body = text
+						continue
+					}
 				}
 				if err != nil {
 					r.summary.Errors++
@@ -921,7 +924,7 @@ func (r *run) writeMessage(
 				}
 			}
 			missing++
-			if archivedBody != "" && previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body {
+			if sameRevision && !strings.HasPrefix(body, archivedBody) {
 				body, preservedBody = archivedBody, true
 			}
 		}

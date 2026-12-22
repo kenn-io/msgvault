@@ -69,12 +69,16 @@ func TestLongTextHandling(t *testing.T) {
 		name, full, want, messageID, presentSearch, absentSearch string
 		initial, revision                                        []string
 		rerun                                                    bool
-		fileState                                                string
+		fileState, replacement                                   string
+		damaged                                                  bool
 		wantErrors, wantMissing                                  int64
 	}{
 		{name: "file missing", wantMissing: 2, fileState: "missing", want: "Carol here", presentSearch: "Carol"},
-		{name: "short prefix", wantMissing: 2, fileState: "prefix", want: "Carol here", presentSearch: "here"},
-		{name: "short prefix on reimport", wantMissing: 2, rerun: true, fileState: "prefix", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
+		{name: "short prefix", wantMissing: 2, fileState: "replacement", replacement: "Carol", want: "Carol here", presentSearch: "here"},
+		{name: "short prefix on reimport", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Carol", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
+		{name: "file matches preview", wantMissing: 2, fileState: "replacement", replacement: "Carol here", want: "Carol here", presentSearch: "here"},
+		{name: "prefix beyond preview", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Carol here archived", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
+		{name: "damaged archive", wantMissing: 2, rerun: true, damaged: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol here", presentSearch: "here"},
 		{name: "empty file", wantMissing: 2, rerun: true, fileState: "empty", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
 		{name: "unreadable file", wantMissing: 2, rerun: true, fileState: "unreadable", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix", wantErrors: 1},
 		{
@@ -124,6 +128,10 @@ func TestLongTextHandling(t *testing.T) {
 				require.NoError(os.WriteFile(file, []byte(tc.full), 0o600))
 				runImport(t, st, dir, storage)
 				changeFixture(t, dir, tc.revision...)
+				if tc.damaged {
+					_, err := st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = 'Carol' WHERE body_text = 'Carol here archivedsuffix'`)
+					require.NoError(err)
+				}
 			}
 			var progress ImportProgress
 			switch tc.fileState {
@@ -131,8 +139,8 @@ func TestLongTextHandling(t *testing.T) {
 				if tc.rerun {
 					require.NoError(os.Remove(file))
 				}
-			case "prefix":
-				require.NoError(os.WriteFile(file, []byte("Carol"), 0o600))
+			case "replacement":
+				require.NoError(os.WriteFile(file, []byte(tc.replacement), 0o600))
 			case "empty":
 				require.NoError(os.WriteFile(file, nil, 0o600))
 			case "unreadable":
