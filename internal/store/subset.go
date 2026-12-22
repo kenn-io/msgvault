@@ -428,6 +428,20 @@ func verifyForeignKeys(ctx context.Context, db *sql.DB) error {
 func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options CopySubsetOptions) (*CopyResult, error) {
 	result := &CopyResult{}
 
+	hasArchiveMetadata, err := sourceTableExists(ctx, tx, "archive_metadata")
+	if err != nil {
+		return nil, fmt.Errorf("check archive metadata schema: %w", err)
+	}
+	if hasArchiveMetadata {
+		version, err := readSchemaVersion(tx.QueryRowContext(ctx, "SELECT value FROM src.archive_metadata WHERE key='schema_version'"))
+		if err != nil {
+			return nil, fmt.Errorf("read source schema version: %w", err)
+		}
+		if version > SchemaVersion {
+			return nil, fmt.Errorf("archive schema version %d is newer than supported version %d", version, SchemaVersion)
+		}
+	}
+
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		CREATE TEMP TABLE selected_messages AS
 		SELECT id FROM src.messages
@@ -483,10 +497,6 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		}
 	}
 	// Route lookup reports a Beeper source awaiting re-anchor from this marker.
-	hasArchiveMetadata, err := sourceTableExists(ctx, tx, "archive_metadata")
-	if err != nil {
-		return nil, fmt.Errorf("check archive metadata schema: %w", err)
-	}
 	if hasArchiveMetadata {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
 			SELECT key, value FROM src.archive_metadata
@@ -512,6 +522,14 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 	}
 	if result.Conversations, err = res.RowsAffected(); err != nil {
 		return nil, fmt.Errorf("conversations rows affected: %w", err)
+	}
+
+	if exists, err := sourceTableExists(ctx, tx, "conversation_replacements"); err != nil {
+		return nil, err
+	} else if exists {
+		if err := copyConversationReplacements(ctx, tx); err != nil {
+			return nil, fmt.Errorf("copy conversation replacements: %w", err)
+		}
 	}
 
 	if exists, err := sourceTableExists(ctx, tx, "conversation_policy"); err != nil {
@@ -3380,6 +3398,39 @@ func copySubsetConversationPolicySettings(ctx context.Context, tx *sql.Tx) error
 	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, conversationPolicySettingsKey, value); err != nil {
 		return fmt.Errorf("copy conversation policy settings: %w", err)
+	}
+	return nil
+}
+
+// Recompute ends from surviving direct edges. An omitted middle room
+// breaks the chain, even when the original terminal is also in the subset.
+func copyConversationReplacements(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT conversation_id,replacement_id FROM src.conversation_replacements
+ WHERE conversation_id IN (SELECT id FROM conversations) AND replacement_id IN (SELECT id FROM conversations)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	links := map[int64]int64{}
+	for rows.Next() {
+		var old, next int64
+		if err := rows.Scan(&old, &next); err != nil {
+			return err
+		}
+		links[old] = next
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	ends, cycles := replacementTerminals(links)
+	if len(cycles) > 0 {
+		return errors.New(cycles[0])
+	}
+	for id, end := range ends {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_replacements(conversation_id, replacement_id, terminal_id)
+ VALUES (?, ?, ?)`, id, links[id], end); err != nil {
+			return err
+		}
 	}
 	return nil
 }

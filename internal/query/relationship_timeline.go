@@ -341,7 +341,7 @@ SELECT
     p.entry_key, p.entry_kind, p.anchor_message_id, p.conversation_id, p.occurred_at, p.first_at,
     p.source_id,
     CASE WHEN p.entry_kind = 'chat_burst'
-        THEN COALESCE(NULLIF(CAST(c.title AS VARCHAR), ''), 'Conversation')
+        THEN COALESCE(NULLIF(COALESCE(CAST(c.title AS VARCHAR), CAST(room.title AS VARCHAR)), ''), 'Conversation')
         ELSE COALESCE(NULLIF(CAST(m.subject AS VARCHAR), ''),
             NULLIF(CAST(c.title AS VARCHAR), ''), CAST(m.snippet AS VARCHAR), '')
     END AS title,
@@ -350,6 +350,7 @@ SELECT
 FROM page p
 LEFT JOIN read_parquet('` + messagesGlob + `',
     hive_partitioning=true, union_by_name=true) m ON m.id = p.anchor_message_id
-LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id
+LEFT JOIN read_parquet('` + conversationsGlob + `') c ON c.id = p.conversation_id AND c.group_visible
+LEFT JOIN read_parquet('` + conversationsGlob + `') room ON room.id = m.conversation_id AND room.group_visible
 ORDER BY p.occurred_at DESC, p.entry_key ASC`
 }

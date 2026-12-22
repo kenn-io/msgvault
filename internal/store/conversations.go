@@ -80,34 +80,38 @@ func conversationRangeClause(start, end *time.Time) (clause string, args []any) 
 // conversationID (exists) and, if so, whether its timestamp
 // (COALESCE(sent_at, received_at, internal_date)) falls within [start, end).
 // dated reports SQL nullness independently of timestamp parsing.
+// physicalOnly restricts unlinked rooms and directly addressed Cold anchors to their own room.
+// A Full anchor can still open the group under a Cold terminal's archive ID.
 // A nil bound leaves that side unrestricted. exists is false when the anchor
 // is not a live message of the conversation, mirroring the visibility rules
 // GetConversationWindowContext itself applies.
 func (s *Store) anchorTimestampInRangeContext(
 	ctx context.Context, conversationID, anchorID int64, start, end *time.Time,
-) (inRange, exists, dated bool, err error) {
+) (inRange, exists, dated, physicalOnly bool, err error) {
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	query := fmt.Sprintf(`
 		SELECT COALESCE(m.sent_at, m.received_at, m.internal_date),
-			COALESCE(m.sent_at, m.received_at, m.internal_date) IS NOT NULL
-		FROM messages m
-		WHERE m.conversation_id = ? AND m.id = ? AND %s%s
+			COALESCE(m.sent_at, m.received_at, m.internal_date) IS NOT NULL,
+			NOT `+GroupRoomVisibleSQL("room")+` OR NOT EXISTS
+				(SELECT 1 FROM conversation_replacements cr WHERE cr.conversation_id = ? OR cr.terminal_id = ?)
+		FROM messages m JOIN conversations room ON room.id=m.conversation_id
+		WHERE (m.conversation_id = ? OR m.conversation_id IN (`+ConversationMembersSQL("?")+`)) AND m.id = ? AND %s%s
 	`, LiveMessagesWhere("m", false), scope)
 
 	var ts nullableTimestamp
-	scanErr := s.db.QueryRowContext(ctx, s.dialect.Rebind(query), append([]any{conversationID, anchorID}, scopeArgs...)...).Scan(&ts, &dated)
+	scanErr := s.db.QueryRowContext(ctx, s.dialect.Rebind(query), append([]any{conversationID, conversationID, conversationID, conversationID, anchorID}, scopeArgs...)...).Scan(&ts, &dated, &physicalOnly)
 	if errors.Is(scanErr, sql.ErrNoRows) {
-		return false, false, false, nil
+		return false, false, false, false, nil
 	}
 	if scanErr != nil {
-		return false, false, false, fmt.Errorf("check conversation anchor range: %w", scanErr)
+		return false, false, false, false, fmt.Errorf("check conversation anchor range: %w", scanErr)
 	}
 	if !ts.Valid {
-		return false, true, dated, nil
+		return false, true, dated, physicalOnly, nil
 	}
 	afterStart := start == nil || !ts.Time.Before(*start)
 	beforeEnd := end == nil || ts.Time.Before(*end)
-	return afterStart && beforeEnd, true, true, nil
+	return afterStart && beforeEnd, true, true, physicalOnly, nil
 }
 
 const conversationTimelineKey = "COALESCE(m.sent_at, m.received_at, m.internal_date)"
@@ -120,14 +124,18 @@ type conversationWindowSegment struct {
 
 // Split the timeline at its NULL block so each segment can seek the index.
 // SQLite sorts NULL first in ascending order; PostgreSQL sorts it last.
-func (s *Store) conversationWindowSegments(ctx context.Context, conversationID, anchorID int64, dated, before bool, start, end *time.Time) []conversationWindowSegment {
+func (s *Store) conversationWindowSegments(ctx context.Context, conversationID, anchorID int64, dated, before, physicalOnly bool, start, end *time.Time) []conversationWindowSegment {
 	op := ">"
 	if before {
 		op = "<"
 	}
 	rangeClause, rangeArgs := conversationRangeClause(start, end)
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
-	base := "m.conversation_id = ? AND " + LiveMessagesWhere("m", false) + rangeClause + scope
+	membership := "m.conversation_id IN (" + ConversationMembersSQL("?") + ")"
+	if physicalOnly {
+		membership = "m.conversation_id = ?"
+	}
+	base := membership + " AND " + LiveMessagesWhere("m", false) + rangeClause + scope
 	args := append([]any{conversationID}, rangeArgs...)
 	args = append(args, scopeArgs...)
 	add := func(predicate string, undated bool, extra ...any) conversationWindowSegment {
@@ -216,7 +224,7 @@ func (s *Store) GetConversationWindowContext(
 	}
 	defer release()
 
-	inRange, exists, dated, err := s.anchorTimestampInRangeContext(ctx, conversationID, anchorID, start, end)
+	inRange, exists, dated, physicalOnly, err := s.anchorTimestampInRangeContext(ctx, conversationID, anchorID, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -228,8 +236,8 @@ func (s *Store) GetConversationWindowContext(
 		return nil, ErrConversationAnchorOutsideRange
 	}
 
-	beforeSegments := s.conversationWindowSegments(ctx, conversationID, anchorID, dated, true, start, end)
-	afterSegments := s.conversationWindowSegments(ctx, conversationID, anchorID, dated, false, start, end)
+	beforeSegments := s.conversationWindowSegments(ctx, conversationID, anchorID, dated, true, physicalOnly, start, end)
+	afterSegments := s.conversationWindowSegments(ctx, conversationID, anchorID, dated, false, physicalOnly, start, end)
 	beforeCount, beforeArgs := conversationSegmentCounts(beforeSegments)
 	afterCount, afterArgs := conversationSegmentCounts(afterSegments)
 	countArgs := beforeArgs

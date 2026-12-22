@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-12"
+last_edited: "2026-12-16"
 title: SQL Queries
 description: Run read-only DuckDB queries against the analytics cache.
 ---
@@ -67,7 +67,7 @@ These views map directly to the Parquet files in `~/.msgvault/analytics/`.
 | `labels` | id, name |
 | `message_labels` | message_id, label_id |
 | `attachments` | message_id, filename, size |
-| `conversations` | id, source_conversation_id, title, conversation_type |
+| `conversations` | id, group_id, source_conversation_id, title, conversation_type |
 | `sources` | id, source_type |
 | `message_records` | message_id, kind, basis, merchant, order_number, amount, currency, tracking_number, carrier, status, starts_at, ends_at, origin, destination, confirmation_code, dropped, extractor_version, extra |
 
@@ -127,6 +127,21 @@ These pre-joined and aggregated views cover common queries.
 | `v_domains` | Per-domain aggregates: domain, message_count, total_size, sender_count |
 | `v_labels` | Per-label: name, message_count, total_size |
 | `v_threads` | Per-conversation: conversation_id, source_conversation_id, conversation_title, conversation_type, message_count, first_message_at, last_message_at, participant_emails (JSON array) |
+
+On newer `main` builds, [linked Beeper rooms](beeper.md#link-rooms-after-a-bridge-replacement)
+share one `v_threads` row. Each message keeps its original room ID. Join through
+`conversations.group_id` to include messages from earlier rooms. For unlinked
+rooms, `group_id` equals `id`.
+
+```sql
+SELECT t.conversation_id, t.conversation_title, count(*) AS messages
+FROM messages m
+JOIN conversations r ON r.id = m.conversation_id
+JOIN v_threads t ON t.conversation_id = r.group_id
+WHERE m.message_type = 'beeper'
+GROUP BY t.conversation_id, t.conversation_title
+ORDER BY messages DESC
+```
 
 ## Example queries
 

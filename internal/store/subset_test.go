@@ -6342,3 +6342,56 @@ func TestCopySubsetRetainsImportedLinks(t *testing.T) {
 		assert.Equal(t, []int64{want}, linked.LinkedMessageIDs)
 	}
 }
+
+func TestBeeperReplacementSubset(t *testing.T) {
+	ctx := t.Context()
+	path := createTestSourceDB(t, t.TempDir(), 2)
+	src, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, src.Close()) })
+	_, err = src.DB().ExecContext(ctx, `UPDATE sources SET source_type='beeper';
+ UPDATE conversations SET conversation_type='direct_chat',source_conversation_id='room-'||id;
+ INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(3,1,'omitted','direct_chat');`)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		pairs    []BeeperReplacementPair
+		terminal int64
+	}{
+		{[]BeeperReplacementPair{{1, 2}, {2, 3}}, 2},
+		{[]BeeperReplacementPair{{1, 3}, {3, 2}}, 0},
+	} {
+		req := BeeperReplacementRequest{SourceID: 1, Apply: true, Pairs: tc.pairs}
+		_, err = src.BeeperReplacementsContext(ctx, req)
+		require.NoError(t, err)
+		dst := filepath.Join(t.TempDir(), "dst")
+		_, err = CopySubset(ctx, path, dst, 2, false)
+		require.NoError(t, err)
+		sub, err := Open(filepath.Join(dst, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, sub.Close()) })
+		var terminal int64
+		require.NoError(t, sub.DB().QueryRowContext(ctx, "SELECT COALESCE(MAX(terminal_id),0) FROM conversation_replacements").Scan(&terminal))
+		assert.Equal(t, tc.terminal, terminal)
+		req.Undo = true
+		_, err = src.BeeperReplacementsContext(ctx, req)
+		require.NoError(t, err)
+	}
+}
+
+func TestCopySubsetRejectsInvalidSourceSchema(t *testing.T) {
+	ctx := t.Context()
+	path := createTestSourceDB(t, t.TempDir(), 2)
+	src, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, src.Close()) })
+	_, err = src.DB().ExecContext(ctx, "UPDATE archive_metadata SET value=? WHERE key='schema_version'", SchemaVersion+1)
+	require.NoError(t, err)
+	_, err = CopySubset(ctx, path, filepath.Join(t.TempDir(), "future"), 2, false)
+	require.ErrorContains(t, err, "newer")
+	for _, value := range []string{"0", "-1", "bad"} {
+		_, err = src.DB().ExecContext(ctx, "UPDATE archive_metadata SET value=? WHERE key='schema_version'", value)
+		require.NoError(t, err)
+		_, err = CopySubset(ctx, path, filepath.Join(t.TempDir(), "invalid"), 2, false)
+		require.ErrorContains(t, err, "invalid archive schema version")
+	}
+}

@@ -76,7 +76,7 @@ func (b builder) rosterChanged(ctx context.Context) (bool, error) {
 			SELECT cp.conversation_id, c.canonical_id, c.participant_domain, o.canonical_id IS NOT NULL AS is_owner
 			FROM %s cp LEFT JOIN canon c USING (participant_id) LEFT JOIN owners o USING (canonical_id) GROUP BY ALL`,
 			CanonicalParticipantsSQL(relation("participants"), relation("participant_clusters")),
-			OwnerCanonicalsSQL(relation("owner_participants"), "canon"), relation("conversation_participants"))
+			OwnerCanonicalsSQL(relation("owner_participants"), "canon"), conversationRoster(path))
 	}
 	var changed bool
 	diff := duckdbutil.ParquetDifferenceSQL(roster(b.base), roster(b.committed))

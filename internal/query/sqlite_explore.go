@@ -147,6 +147,8 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		defer release()
 	}
 	conditions, args := buildExploreConditionsWithDialect(request, exploreConditionDialect{
+		roster:         "full_roster",
+		rosterID:       "conversation_id",
 		unicodeLower:   e.dialect.UnicodeLowerExpression,
 		envelopeColumn: "email_address",
 		dateComparison: func(column, operator string) string {
@@ -164,7 +166,12 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	// cache build applies to its message dataset.
 	full := `(m.conversation_id IN (SELECT id FROM full_conversations) OR (m.conversation_id IS NULL AND ` + store.FullMessageWhere("m") + `))`
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
- SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
+ SELECT allowed_conversation.id, allowed_conversation.conversation_type,
+        ` + store.ConversationGroupSQL("allowed_conversation.id") + ` AS group_id
+ FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
+), full_roster AS (
+ SELECT room.group_id AS conversation_id, cp.participant_id
+ FROM full_conversations room JOIN conversation_participants cp ON cp.conversation_id = room.id
 ), `
 	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
@@ -388,7 +395,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   UNION
   SELECT entry_key, sender_id FROM members WHERE sender_id IS NOT NULL
   UNION
-  SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
+  SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN full_roster cp ON cp.conversation_id = p.page_conversation_id
   WHERE p.entry_kind = 'conversation'
  ), owners(id) AS (
   ` + store.OwnerParticipantIDsSQL() + `
@@ -397,7 +404,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   WHERE p.entry_kind = 'conversation'
   UNION
   SELECT p.entry_key, m.sender_id
-  FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
+  FROM page_keys p JOIN full_conversations room ON room.group_id=p.page_conversation_id JOIN messages m ON m.conversation_id = room.id
   WHERE p.entry_kind = 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
  ), owner_cluster(entry_key, id) AS (
   SELECT entry_key, id FROM entry_owners
@@ -464,17 +471,18 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
 	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
- SELECT p.entry_key, p.entry_kind, m.id, m.conversation_id, m.sent_at,
+ SELECT p.entry_key, p.entry_kind, m.id, ` + store.ConversationGroupSQL("m.conversation_id") + `, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
- COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
- CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
+ COALESCE(m.message_type, ''), COALESCE(c.conversation_type, room.conversation_type, ''),
+ CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(COALESCE(c.title, room.title), ''), 'Conversation')
  ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
  0, ?, NULL, COALESCE(senders.sender_label, ''), ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
- JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
+ JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = ` + store.ConversationGroupSQL("m.conversation_id") + ` AND ` + store.FullConversationWhere("c") + `
+ LEFT JOIN conversations room ON room.id = m.conversation_id AND ` + store.FullConversationWhere("room") + `
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id
  LEFT JOIN page_mailbox_state mailbox ON mailbox.message_id = p.anchor_id
  ORDER BY p.position`

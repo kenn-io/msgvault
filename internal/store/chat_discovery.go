@@ -201,21 +201,26 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		UNION SELECT m.conversation_id, r.participant_id FROM messages m JOIN eligible e ON e.id = m.conversation_id JOIN message_recipients r ON r.message_id = m.id WHERE r.recipient_type <> 'mention' AND ` + LiveMessagesWhere("m", false)
 		aliases = `SELECT b.conversation_id, r.display_name FROM members b JOIN messages m ON m.conversation_id = b.conversation_id JOIN message_recipients r ON r.message_id = m.id AND r.participant_id = b.participant_id WHERE r.recipient_type <> 'mention' AND COALESCE(r.display_name, '') <> '' AND ` + LiveMessagesWhere("m", false)
 	}
+	// An eligible linked room can supply a title and roster before backfill.
+	// Only rooms with a live message can supply the group's anchor.
 	statement := `WITH eligible AS MATERIALIZED (
-		SELECT c.id, c.source_id, c.source_conversation_id, c.title,
+		SELECT c.id, c.source_id, c.title, ` + ConversationGroupSQL("c.id") + ` AS group_id,
 			c.conversation_type, anchor.id AS message_id, anchor.sent_at AS last_at
 		FROM conversations c
-		JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
+		LEFT JOIN messages anchor ON anchor.id = COALESCE(` + anchor + `, (
 			SELECT m.id FROM messages m WHERE m.conversation_id = c.id AND ` + LiveMessagesWhere("m", false) + `
 			ORDER BY ` + sentKey + ` DESC NULLS LAST, m.id DESC LIMIT 1
 		))
-		WHERE c.conversation_type IN ` + chatConversationTypesSQL
+		WHERE c.conversation_type IN ` + chatConversationTypesSQL + ` AND ` + GroupRoomVisibleSQL("c")
 	args := []any{}
 	if q.SourceID != 0 {
 		statement += ` AND c.source_id = ?`
 		args = append(args, q.SourceID)
 	}
-	statement += `), raw_members AS (` + members + `), members AS MATERIALIZED (
+	statement += `), ranked_rooms AS (
+   SELECT e.*, ROW_NUMBER() OVER (PARTITION BY e.group_id ORDER BY ` + strings.ReplaceAll(sentKey, "m.sent_at", "e.last_at") + ` DESC NULLS LAST, e.message_id DESC) AS rn
+   FROM eligible e WHERE e.message_id IS NOT NULL
+  ), raw_members AS (` + members + `), members AS MATERIALIZED (
 		SELECT b.conversation_id, b.participant_id, e.source_id FROM raw_members b
 		JOIN eligible e ON e.id = b.conversation_id
 		WHERE NOT (` + senderOwnerFallback("b.participant_id", "e.source_id") + `)
@@ -276,13 +281,15 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 		UNION ALL
 		` + aliases + `
 	)
-	SELECT e.id, e.message_id, e.source_id, COALESCE(e.source_conversation_id, ''),
-		COALESCE(e.title, ''), e.conversation_type, e.last_at,
+	SELECT e.group_id, e.message_id, e.source_id, COALESCE(survivor.source_conversation_id, ''),
+        COALESCE(survivor.title, e.title, ''), COALESCE(survivor.conversation_type, e.conversation_type), e.last_at,
 		s.source_type, s.identifier, COALESCE(s.display_name, ''),
 		COALESCE(n.value, '')
-	FROM eligible e JOIN sources s ON s.id = e.source_id
-	JOIN names n ON n.conversation_id = e.id
-	ORDER BY e.id`
+	FROM ranked_rooms e JOIN sources s ON s.id = e.source_id
+    JOIN eligible member_room ON member_room.group_id = e.group_id
+    JOIN names n ON n.conversation_id = member_room.id
+    LEFT JOIN conversations survivor ON survivor.id=e.group_id AND ` + GroupRoomVisibleSQL("survivor") + `
+    WHERE e.rn=1 ORDER BY e.group_id`
 	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(statement), args...)
 	if err != nil {
 		return nil, fmt.Errorf("stream chat discovery metadata: %w", err)

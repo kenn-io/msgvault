@@ -8,6 +8,12 @@ import (
 	"strconv"
 )
 
+func (s *Store) bumpArchiveMetadataRevision(ctx context.Context, tx contextStatementQuerier, key string) error {
+	_, err := tx.ExecContext(ctx, s.Rebind(`INSERT INTO archive_metadata(key,value) VALUES (?,'1')
+		ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`), key)
+	return err
+}
+
 func readArchiveMetadataRevisionContext(
 	ctx context.Context,
 	q contextRowQuerier,

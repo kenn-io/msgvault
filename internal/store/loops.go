@@ -144,6 +144,10 @@ func (s *Store) loopTimeKey(expression string) string {
 // retains the small head rows, then hydrates messages in bounded chunks. Each
 // conversation walks messages newest first on demand.
 func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.Seq2[LoopConversation, error] {
+	return s.loopConversations(ctx, q, loopChunkConversations)
+}
+
+func (s *Store) loopConversations(ctx context.Context, q LoopQuery, batch int) iter.Seq2[LoopConversation, error] {
 	return func(yield func(LoopConversation, error) bool) {
 		owners, err := s.loopOwnerIdentities(ctx)
 		var heads []LoopConversation
@@ -154,9 +158,8 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 			yield(LoopConversation{}, err)
 			return
 		}
-		for start := 0; start < len(heads); start += loopChunkConversations {
-			end := min(start+loopChunkConversations, len(heads))
-			chunk, err := s.loopChunk(ctx, heads[start:end], owners)
+		for page := range slices.Chunk(heads, max(batch, 1)) {
+			chunk, err := s.loopChunk(ctx, page, owners)
 			if err != nil {
 				yield(LoopConversation{}, err)
 				return
@@ -175,7 +178,7 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 // sent, received, or belongs.
 func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopConversation, error) {
 	query, args := s.loopConversationQuery(q)
-	query += ` ORDER BY MAX(` + s.loopTimeKey("m.sent_at") + `), m.conversation_id`
+	query += ` ORDER BY MAX(` + s.loopTimeKey("m.sent_at") + `), c.id`
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list loop conversations: %w", err)
@@ -192,28 +195,40 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 	return heads, rows.Err()
 }
 
+const loopRoomTypes = "('email_thread', 'direct_chat')"
+
+// A direct successor cannot make questions or participants from a group
+// room part of a direct chat. Apply the same rule on every page.
+func loopRoomsSQL(terminalIDs string) string {
+	return conversationRoomsSQL("requested.id", terminalIDs) + " AND room.conversation_type IN " + loopRoomTypes
+}
+
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	query := `SELECT m.conversation_id, c.source_id, c.conversation_type
+	// A Cold terminal supplies the grouping ID, never the chat type.
+	kind := "CASE WHEN " + GroupRoomVisibleSQL("c") + " THEN c.conversation_type ELSE room.conversation_type END"
+	query := `SELECT c.id, c.source_id, ` + kind + `
 		FROM messages m
-		JOIN conversations c ON c.id = m.conversation_id
+		JOIN conversations room ON room.id=m.conversation_id AND ` + GroupRoomVisibleSQL("room") + `
+		JOIN conversations c ON c.id = ` + ConversationGroupSQL("room.id") + `
 		JOIN sources src ON src.id = m.source_id
-		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
+		WHERE room.conversation_type IN ` + loopRoomTypes + ` AND ` + kind + ` IN ` + loopRoomTypes + `
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
 	var args []any
 	if q.ConversationID > 0 {
-		query += ` AND m.conversation_id = ?`
+		query += ` AND m.conversation_id IN (` + ConversationMembersSQL("?") + `)`
 		args = append(args, q.ConversationID)
 	}
 	if q.PersonID > 0 {
-		query += ` AND EXISTS (SELECT 1 FROM person_participants pp WHERE pp.person_id = ? AND (
-			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = c.id AND pm.sender_id = pp.participant_id)
+		query += ` AND EXISTS (SELECT 1 FROM person_participants pp WHERE pp.person_id = ? AND EXISTS (
+        SELECT 1 FROM (` + loopRoomsSQL("c.id") + `) member_room WHERE (
+			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = member_room.id AND pm.sender_id = pp.participant_id)
 			OR EXISTS (SELECT 1 FROM message_recipients pr JOIN messages pm ON pm.id = pr.message_id
-				WHERE pm.conversation_id = c.id AND pr.participant_id = pp.participant_id)
+				WHERE pm.conversation_id = member_room.id AND pr.participant_id = pp.participant_id)
 			OR EXISTS (SELECT 1 FROM conversation_participants cp
-				WHERE cp.conversation_id = c.id AND cp.participant_id = pp.participant_id)))`
+				WHERE cp.conversation_id = member_room.id AND cp.participant_id = pp.participant_id))))`
 		args = append(args, q.PersonID)
 	}
-	query += ` GROUP BY m.conversation_id, c.source_id, c.conversation_type`
+	query += ` GROUP BY c.id, c.source_id, 3`
 	return query, args
 }
 
@@ -228,10 +243,10 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	var window []windowRow
 	err := queryInChunksContext(ctx, s.db, ids, nil,
 		`SELECT id, conversation_id, rn FROM (
-			SELECT m.id, m.conversation_id,
-				ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
+			SELECT m.id, rooms.group_id AS conversation_id,
+                ROW_NUMBER() OVER (PARTITION BY rooms.group_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
 			FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
+			JOIN (`+loopRoomsSQL("%s")+`) rooms ON rooms.id=m.conversation_id WHERE `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
 		) w WHERE rn <= `+strconv.Itoa(loopFirstMessages),
 		func(rows *loggedRows) error {
 			var r windowRow
@@ -273,17 +288,21 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			directIDs = append(directIDs, c.ConversationID)
 		}
 	}
+	// A replacement can give the same contact a new identity. Count each
+	// room's roster separately before flagging the whole conversation.
 	members := map[int64]map[string]bool{}
+	roomGroup := map[int64]int64{}
 	err = queryInChunksContext(ctx, s.db, directIDs, nil,
-		`SELECT cp.conversation_id, cp.participant_id, COALESCE(pp.person_id,0)
+		`SELECT rooms.id, rooms.group_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
-   WHERE cp.conversation_id IN (%s)`, func(rows *loggedRows) error {
-			var conversationID, participantID, personID int64
-			if err := rows.Scan(&conversationID, &participantID, &personID); err != nil {
+   JOIN (`+loopRoomsSQL("%s")+`) rooms ON rooms.id=cp.conversation_id`, func(rows *loggedRows) error {
+			var roomID, groupID, participantID, personID int64
+			if err := rows.Scan(&roomID, &groupID, &participantID, &personID); err != nil {
 				return err
 			}
-			if members[conversationID] == nil {
-				members[conversationID] = map[string]bool{}
+			if members[roomID] == nil {
+				members[roomID] = map[string]bool{}
+				roomGroup[roomID] = groupID
 			}
 			_, owner := owners.participants[participantID]
 			if _, ok := owners.persons[personID]; ok {
@@ -293,15 +312,16 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			if personID != 0 {
 				key = "person:" + strconv.FormatInt(personID, 10)
 			}
-			members[conversationID][key] = members[conversationID][key] || owner
+			members[roomID][key] = members[roomID][key] || owner
 			return nil
 		})
 	if err != nil {
 		return nil, fmt.Errorf("load loop chat membership: %w", err)
 	}
-	for i := range chunk {
+	groupChats := map[int64]bool{}
+	for roomID, roster := range members {
 		external, ownerKnown := 0, false
-		for _, owner := range members[chunk[i].ConversationID] {
+		for _, owner := range roster {
 			if owner {
 				ownerKnown = true
 			} else {
@@ -312,13 +332,16 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		if ownerKnown {
 			limit = 1
 		}
-		chunk[i].GroupChat = external > limit
+		if external > limit {
+			groupChats[roomGroup[roomID]] = true
+		}
 	}
 	out := chunk[:0:0]
 	for _, c := range chunk {
 		if count[c.ConversationID] == 0 {
 			continue
 		}
+		c.GroupChat = groupChats[c.ConversationID]
 		c.Messages = byConversation[c.ConversationID]
 		if count[c.ConversationID] == loopFirstMessages {
 			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)
@@ -382,7 +405,7 @@ func (s *Store) loopMessagePageQuery(conversationID, after int64, limit int) (st
 	timestamp := s.loopTimeKey("m.sent_at")
 	cursor := s.loopTimeKey("(SELECT sent_at FROM messages WHERE id = ?)")
 	query := `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL("m", "src") + `
+		WHERE m.conversation_id IN (SELECT id FROM (` + loopRoomsSQL("?") + `) rooms) AND ` + s.loopLiveMessageSQL("m", "src") + `
 			AND (` + timestamp + ` < ` + cursor + `
 				OR (` + timestamp + ` = ` + cursor + ` AND m.id < ?))
 		ORDER BY ` + timestamp + ` DESC, m.id DESC LIMIT ?`
@@ -474,7 +497,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 			continue
 		}
 		m := details[c.MessageID]
-		m.ID, m.ConversationID = c.MessageID, *c.ConversationID
+		m.ID = c.MessageID
 		m.Sender.ParticipantID = resolvedLoopSenderID(m.Sender.ParticipantID, c.Counterparts)
 		m.Direction = ClassifyActivityCandidate(c, DefaultMaxDirectActivityCounterparts).Direction
 		for _, at := range []*time.Time{c.SentAt, c.ReceivedAt, c.InternalDate} {
@@ -550,7 +573,7 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	// Match the archived From address to the resolved sender first. If that
 	// identity is missing, use an address only when the envelope is unambiguous.
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
-		`SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.list_id, ''),
+		`SELECT m.id, `+ConversationGroupSQL("m.conversation_id")+`, COALESCE(m.sender_id, 0), COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.list_id, ''),
 			COALESCE(
 				(SELECT NULLIF(TRIM(mr.email_address), '')
 				 FROM message_recipients mr
@@ -577,7 +600,7 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 		func(rows *loggedRows) error {
 			var id int64
 			var m LoopMessage
-			if err := rows.Scan(&id, &m.Sender.ParticipantID, &m.Subject, &m.Snippet, &m.ListID,
+			if err := rows.Scan(&id, &m.ConversationID, &m.Sender.ParticipantID, &m.Subject, &m.Snippet, &m.ListID,
 				&m.FromAddress, &m.HasFileAttachment); err != nil {
 				return err
 			}

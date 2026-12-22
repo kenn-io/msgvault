@@ -675,7 +675,7 @@ func ownerParticipantsSelectSQL(primaryEmailPresence string) string {
 
 // cacheFullMessageWhere reuses Store eligibility against the pinned source tables.
 func cacheFullMessageWhere(alias string) string {
-	return strings.NewReplacer("FROM conversations ", "FROM sqlite_db.conversations ", "FROM conversation_policy ", "FROM sqlite_db.conversation_policy ", "FROM sources ", "FROM sqlite_db.sources ").Replace(store.FullMessageWhere(alias))
+	return query.ScannerPolicySQL(store.FullMessageWhere(alias))
 }
 
 // cacheConversationTierSQL computes the conversation_tier column against the
@@ -993,6 +993,8 @@ func acquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 func (s *cacheSourceSnapshot) conversationsExportSelectSQL(lastMessageID int64) string {
 	return fmt.Sprintf(`SELECT
 			id,
+			`+query.ScannerPolicySQL(store.ConversationGroupSQL("c.id"))+` AS group_id,
+			`+query.ScannerPolicySQL(store.GroupRoomVisibleSQL("c"))+` AS group_visible,
 			COALESCE(%s, '') as source_conversation_id,
 			COALESCE(%s, '') as title,
 			COALESCE(%s, 'email') as conversation_type
@@ -1002,7 +1004,7 @@ func (s *cacheSourceSnapshot) conversationsExportSelectSQL(lastMessageID int64) 
 			WHERE m.conversation_id = c.id
 			  AND %s
 			  AND TRY_CAST(m.id AS BIGINT) <= %d
-		)`, s.identityExportSQL("source_conversation_id"), s.textSQL("title"), s.textSQL("conversation_type"), exportableMessageWhere("m"), lastMessageID)
+		) OR EXISTS (SELECT 1 FROM sqlite_db.conversation_replacements cr WHERE cr.terminal_id=c.id OR cr.conversation_id=c.id)`, s.identityExportSQL("source_conversation_id"), s.textSQL("title"), s.textSQL("conversation_type"), exportableMessageWhere("m"), lastMessageID)
 }
 
 // participantIdentifiersExportSelectSQL renders the participant_identifiers
@@ -1355,6 +1357,10 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, err
 	}
+	groupingRevision, err := store.ConversationGroupingRevision(ctx, sourceSnapshot)
+	if err != nil {
+		return nil, err
+	}
 	// If only pure conversation policy transitions occurred between reading
 	// identityStore and pinning sourceSnapshot, advance our baseline pair to
 	// match sourceSnapshot so the build already accounts for those transitions.
@@ -1632,7 +1638,10 @@ func buildCacheLockedAttempt(
 		if err != nil {
 			return nil, fmt.Errorf("fingerprint covered unsent messages: %w", err)
 		}
-		repairActivity = repairActivity || coveredFingerprint != previousState.UnsentFingerprint
+		// A link committed since append planning changes the grouping key
+		// baked into retained activity shards, even with an empty roster.
+		repairActivity = repairActivity || coveredFingerprint != previousState.UnsentFingerprint ||
+			groupingRevision != previousState.ConversationGroupingRevision
 	}
 
 	// Every COPY targets a same-filesystem sibling staging directory. Live
@@ -1900,6 +1909,7 @@ func buildCacheLockedAttempt(
 	// that occurs during or after the build is detected as stale.
 	state := syncState{
 		ConversationPolicyRevision:          conversationPolicyRevision,
+		ConversationGroupingRevision:        groupingRevision,
 		ArchivedMessageCount:                expectedTotalCount,
 		LastMessageID:                       maxID,
 		LastSyncAt:                          cacheWatermark,
@@ -2548,6 +2558,7 @@ func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]i
 		// on the sqlite_scanner path; otherwise DuckDB binds against a
 		// CSV view that lacks the column and the export fails on Windows.
 		{tableMessages, "SELECT " + messageColumns + " FROM messages", messageTypes, identityColumns("source_message_id", "rfc822_message_id", "list_id")},
+		{"conversation_replacements", "SELECT conversation_id, terminal_id FROM conversation_replacements", "types={'conversation_id':'BIGINT','terminal_id':'BIGINT'}", nil},
 		{"conversation_policy", "SELECT conversation_id,effective_tier FROM conversation_policy", "types={'conversation_id':'BIGINT','effective_tier':'VARCHAR'}", nil},
 		{"source_merge_archive_only_messages", "SELECT message_id FROM source_merge_archive_only_messages", "types={'message_id': 'BIGINT'}", nil},
 		{"message_recipients", "SELECT message_id, participant_id, recipient_type, display_name, " + recipientEnvelopeColumn + ", " + recipientEnvelopePresence + ", is_relayed FROM message_recipients" + childFilter("message_recipients"),

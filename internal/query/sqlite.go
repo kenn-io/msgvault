@@ -485,7 +485,11 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	conditions, args = appendAccountScopeConditions(conditions, args, filter.AccountScopes, "m")
 
 	if filter.ConversationID != nil {
-		conditions = append(conditions, prefix+"conversation_id = ?")
+		predicate := "m.conversation_id = ?"
+		if filter.groupConversation {
+			predicate = "m.conversation_id IN (" + store.ConversationMembersSQL("?") + ")"
+		}
+		conditions = append(conditions, predicate)
 		args = append(args, *filter.ConversationID)
 	}
 
@@ -717,6 +721,7 @@ func (e *SQLiteEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	if opts.HideDeletedFromSource {
 		filter.HideDeletedFromSource = true
 	}
+	filter.groupConversation = opts.SearchQuery == ""
 	filterJoins, filterConditions, args := e.buildFilterJoinsAndConditions(filter)
 
 	// Add opts-based conditions. Note: optsToFilterConditions emits
@@ -1167,8 +1172,27 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		}
 	}
 	sourceColumn := "m.source_id"
+	filter.groupConversation = true
 	if filter.Sorting.Field == MessageSortByDate && filter.ConversationID == nil {
 		sourceColumn = e.dialect.SourceTimelineColumn()
+	} else if filter.Sorting.Field == MessageSortByDate {
+		// An IN subquery forces a sort even for one room. Probe both ends
+		// of the sparse mapping in the same snapshot as the ordered read.
+		if store.ReadDBContext(ctx, e.db) == e.db {
+			tx, err := e.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+			if err != nil {
+				return nil, fmt.Errorf("begin message timeline: %w", err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
+		}
+		id := *filter.ConversationID
+		if err := e.queryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversation_replacements
+			WHERE conversation_id = ? OR terminal_id = ?)`, id, id).Scan(&filter.groupConversation); err != nil {
+			return nil, fmt.Errorf("check conversation links: %w", err)
+		}
+		// Linked rooms need a merged order. Page IDs before sender hydration.
+		membership = membership || filter.groupConversation
 	}
 	filterJoins, conditions, args := e.buildFilterWithSender(filter, sourceColumn, senderPredicate, senderArgs)
 	conditions, args = appendIDFilter(conditions, args, sourceColumn, nil, sourcescope.IDs(ctx))

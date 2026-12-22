@@ -30,6 +30,14 @@ func OwnerCanonicalsSQL(owners, canon string) string {
 	JOIN %s c ON c.participant_id = o.participant_id`, owners, canon)
 }
 
+// ConversationRosterSQL unions eligible physical memberships once per
+// logical conversation. Both arguments are trusted cache relations.
+func ConversationRosterSQL(roster, conversations string) string {
+	return `(SELECT c.group_id::BIGINT AS conversation_id, cp.participant_id::BIGINT AS participant_id
+		FROM ` + roster + ` cp JOIN ` + conversations + ` c ON c.id = cp.conversation_id
+		WHERE c.group_visible GROUP BY 1, 2)`
+}
+
 // buildSparseRelationshipActivitySQL writes message facts once and keeps only
 // direct canonical edges beside them. Conversation membership stays in the
 // conversation_participants base dataset, where it is stored once per thread.
@@ -39,7 +47,7 @@ func buildSparseRelationshipActivitySQL(path func(string) string, messages, reci
 	}
 	return fmt.Sprintf(`
 WITH message_facts AS (
-	SELECT m.id::BIGINT AS message_id, m.conversation_id::BIGINT AS conversation_id,
+	SELECT m.id::BIGINT AS message_id, coalesce(c.group_id::BIGINT, m.conversation_id::BIGINT) AS conversation_id,
 	       m.source_id::BIGINT AS source_id, s.source_type::VARCHAR AS source_type,
 	       m.sent_at::TIMESTAMP AS occurred_at, m.message_type::VARCHAR AS message_type,
 	       coalesce(try_cast(c.conversation_type AS VARCHAR), '') AS conversation_type,

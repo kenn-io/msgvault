@@ -152,6 +152,7 @@ func reconcileFullBuildConversationPolicy(
 		ctx,
 		state.LastMessageID,
 		"conversation_policy",
+		"conversation_replacements",
 		tableConversations,
 		"sources",
 		"cache_unsent_messages",
@@ -162,6 +163,19 @@ func reconcileFullBuildConversationPolicy(
 	}
 
 	exportDB := s2.DuckDB()
+	// Rewriting message tiers cannot repair a linked room's roster or
+	// metadata. Compare the staged projection even for rooms with no messages.
+	var groupingChanged bool
+	if err := exportDB.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM read_parquet(?) staged JOIN sqlite_db.conversations c ON c.id = staged.id
+		WHERE staged.group_id IS DISTINCT FROM `+query.ScannerPolicySQL(store.ConversationGroupSQL("c.id"))+`
+		   OR staged.group_visible IS DISTINCT FROM `+query.ScannerPolicySQL(store.GroupRoomVisibleSQL("c"))+`
+	)`, filepath.ToSlash(filepath.Join(staging.root, tableConversations, "*.parquet"))).Scan(&groupingChanged); err != nil {
+		return false, "", fmt.Errorf("check staged conversation grouping: %w", err)
+	}
+	if groupingChanged {
+		return false, "linked conversation grouping or visibility changed", nil
+	}
 	messagesDir := filepath.Join(staging.root, tableMessages)
 	if len(factChecks) > 0 {
 		routingChanged, err := stagedMessageRoutingChanged(ctx, exportDB, messagesDir, factChecks)

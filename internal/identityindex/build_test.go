@@ -34,7 +34,7 @@ func TestBuildExcludesRooms(t *testing.T) {
 	replaceRelationshipParquet(t, db, root, "messages", "SELECT * FROM room_messages")
 	replaceRelationshipParquet(t, db, root, "message_recipients", `SELECT 100::BIGINT AS message_id, 1::BIGINT AS participant_id, 'from' AS recipient_type, 'Alice' AS display_name UNION ALL SELECT 100, 2, 'to', '' UNION ALL SELECT 100, 5, 'to', 'Room 4B' UNION ALL SELECT 101, 5, 'to', 'Room 4B'`)
 	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE room_conversations AS
-		SELECT * FROM read_parquet(?) UNION ALL
+		SELECT id, source_conversation_id, title, conversation_type FROM read_parquet(?) UNION ALL
 		SELECT 11, 'thread-11', 'Room invitation', 'email_thread'`, parquetDatasetGlob(root, "conversations"))
 	requirements.NoError(err)
 	replaceRelationshipParquet(t, db, root, "conversations", "SELECT * FROM room_conversations")
@@ -295,16 +295,7 @@ func TestBuildIncrementalWritesActivityDeltaAndRebuildsCompactPopulation(t *test
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 20)
 	setMeetingRelationshipFixture(t, stagedDB, stagedRoot, 200)
 	groups := "(SELECT 100::BIGINT AS message_id, 100::BIGINT AS group_id UNION ALL SELECT 200, 100)"
-	// Incremental exports replace the roster with a complete snapshot. Keep
-	// the older conversation in this synthetic staged base as well.
-	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE staged_roster AS
-		SELECT * FROM read_parquet(?) UNION
-		SELECT * FROM read_parquet(?)`,
-		relationshipParquetGlob(committedRoot, "conversation_participants"),
-		relationshipParquetGlob(stagedRoot, "conversation_participants"))
-	requirements.NoError(err)
-	replaceRelationshipParquet(t, db, stagedRoot, "conversation_participants",
-		"SELECT * FROM staged_roster")
+	stageCompleteRoomSnapshot(t, db, committedRoot, stagedRoot)
 	result, err := Build(t.Context(), db, BuildOptions{
 		Mode:           ModeIncremental,
 		CommittedRoot:  committedRoot,
@@ -331,6 +322,19 @@ func TestBuildIncrementalWritesActivityDeltaAndRebuildsCompactPopulation(t *test
 		time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC), groups)
 	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot,
 		time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC), groups)
+}
+
+// Append exports replace both room metadata and membership in full.
+func stageCompleteRoomSnapshot(t *testing.T, db *sql.DB, committedRoot, stagedRoot string) {
+	t.Helper()
+	for _, dataset := range []string{"conversations", "conversation_participants"} {
+		_, err := db.ExecContext(t.Context(), `CREATE OR REPLACE TEMP TABLE staged_rooms AS
+			SELECT * FROM read_parquet(?) UNION SELECT * FROM read_parquet(?)`,
+			relationshipParquetGlob(committedRoot, dataset),
+			relationshipParquetGlob(stagedRoot, dataset))
+		require.NoError(t, err)
+		replaceRelationshipParquet(t, db, stagedRoot, dataset, "SELECT * FROM staged_rooms")
+	}
 }
 
 func assertIncrementalDatasetsMatchFullBuild(
@@ -1031,6 +1035,9 @@ func writeRelationshipParquet(
 	root, dataset, query string,
 ) {
 	tb.Helper()
+	if dataset == "conversations" {
+		query = "SELECT id, source_conversation_id, title, conversation_type, id AS group_id, TRUE AS group_visible FROM (" + query + ")"
+	}
 	if dataset == "messages" && !strings.Contains(query, "archive_only") {
 		query = "SELECT *, false AS archive_only FROM (" + query + ")"
 	}
@@ -1174,9 +1181,7 @@ func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	require.NoError(t, err)
 	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 20)
-	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE repair_roster AS SELECT * FROM read_parquet(?) UNION SELECT * FROM read_parquet(?)`, relationshipParquetGlob(committedRoot, "conversation_participants"), relationshipParquetGlob(stagedRoot, "conversation_participants"))
-	require.NoError(t, err)
-	replaceRelationshipParquet(t, db, stagedRoot, "conversation_participants", "SELECT * FROM repair_roster")
+	stageCompleteRoomSnapshot(t, db, committedRoot, stagedRoot)
 	_, err = Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
 	require.NoError(t, err)
 	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))

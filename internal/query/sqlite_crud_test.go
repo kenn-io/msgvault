@@ -165,14 +165,18 @@ func TestListMessagesBySourceUsesSourceTimelineIndex(t *testing.T) {
 			if tc.scoped {
 				ctx = sourcescope.WithSourceIDs(ctx, []int64{1})
 			}
-			_, err := engine.ListMessages(ctx, tc.filter)
+			messages, err := engine.ListMessages(ctx, tc.filter)
 			require.NoError(err)
-			require.NotEmpty(dialect.queries)
-			args := make([]any, strings.Count(dialect.queries[0], "?"))
+			require.Len(messages, 5)
+			// A conversation link probe can precede the actual timeline read.
+			listing := slices.IndexFunc(dialect.queries, func(q string) bool { return strings.Contains(q, "FROM messages m") })
+			require.NotEqual(-1, listing)
+			query := dialect.queries[listing]
+			args := make([]any, strings.Count(query, "?"))
 			for i := range args {
 				args[i] = 1
 			}
-			rows, err := env.DB.QueryContext(env.Ctx, "EXPLAIN QUERY PLAN "+dialect.queries[0], args...)
+			rows, err := env.DB.QueryContext(env.Ctx, "EXPLAIN QUERY PLAN "+query, args...)
 			require.NoError(err)
 			defer func() { require.NoError(rows.Close()) }()
 			var plan []string

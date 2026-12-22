@@ -508,7 +508,8 @@ import (
 // 5.114.0 adds explicit Gmail History recovery to CLI sync.
 // 5.115.0 adds attachment counts to message summaries.
 // 5.117.0 explains why CardDAV address book role changes were refused.
-const APISchemaVersion = "5.117.0"
+// 5.131.0 reads linked Beeper rooms as one conversation.
+const APISchemaVersion = "5.131.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

@@ -746,7 +746,7 @@ func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesReq
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := e.exploreConditions(explore)
+	conditions, args := fileExploreConditions(explore)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = maxExploreFilesLimit
@@ -757,7 +757,7 @@ WITH selected AS (
 ), facts AS (
 	SELECT
 		` + sqlEntryKeyExpr("s.") + ` AS entry_key,
-		s.message_id, s.conversation_id, s.occurred_at, s.source_id, s.source_identifier,
+		s.message_id, s.physical_conversation_id AS conversation_id, s.occurred_at, s.source_id, s.source_identifier,
 		COALESCE(NULLIF(s.subject, ''), NULLIF(s.conversation_title, ''), s.snippet, '') AS title,
 		a.attachment_id, a.filename, a.mime_type, a.size
 	FROM selected s JOIN attachments a ON a.message_id = s.message_id

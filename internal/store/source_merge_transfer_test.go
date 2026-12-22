@@ -726,6 +726,61 @@ func TestMergeSourcesInvalidatesContextualEmbeddingsOnOwnershipChange(t *testing
 	assert.True(found, "moving a conversation without changing its ID must invalidate embedding scope")
 }
 
+func TestMergeSourcesBeeperReplacements(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "live")
+	require.NoError(t, err)
+	other, err := st.GetOrCreateSourceContext(ctx, "beeper", "other")
+	require.NoError(t, err)
+	a, ma := seedReplacementRoom(t, st, src.ID, "original")
+	b, _ := seedReplacementRoom(t, st, src.ID, "second")
+	c, _ := seedReplacementRoom(t, st, src.ID, "!third:example.test")
+	seedReplacementRoom(t, st, other.ID, "foreign")
+	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+		SourceID: src.ID, Apply: true,
+		Pairs: []store.BeeperReplacementPair{{OldID: a, NewID: b}, {OldID: b, NewID: c}},
+	})
+	require.NoError(t, err)
+
+	// A disjoint source can be merged into a linked destination.
+	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: other.ID, IntoSourceID: src.ID, DryRun: true})
+	require.NoError(t, err)
+	disjoint, err := st.GetOrCreateSourceContext(ctx, "beeper", "disjoint")
+	require.NoError(t, err)
+	seedReplacementRoom(t, st, disjoint.ID, "!unrelated:example.test")
+	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: disjoint.ID, IntoSourceID: src.ID})
+	require.NoError(t, err)
+	window, err := st.GetConversationWindowContext(ctx, c, ma, 10, 10, nil, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, window.Total)
+	assert.Len(t, window.Messages, 3)
+	links, err := st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{SourceID: src.ID})
+	require.NoError(t, err)
+	assert.Len(t, links.Pairs, 2)
+
+	incoming, _ := mergeFixtureMessage(t, st, other.ID, "third", "incoming", "Earlier history", 1)
+	for _, dryRun := range []bool{true, false} {
+		_, err := st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: src.ID, IntoSourceID: other.ID, DryRun: dryRun})
+		require.ErrorIs(t, err, store.ErrSourceMergeInvalid)
+		require.ErrorContains(t, err, "--undo")
+	}
+	// A matching Matrix room keeps its destination ID and links across retries.
+	merge := store.MergeSourcesRequest{FromSourceID: other.ID, IntoSourceID: src.ID, DryRun: true}
+	_, err = st.MergeSourcesContext(ctx, merge)
+	require.NoError(t, err)
+	merge.DryRun = false
+	for _, retry := range []bool{false, true} {
+		result, err := st.MergeSourcesContext(ctx, merge)
+		require.NoError(t, err)
+		assert.Equal(t, retry, result.AlreadyMerged)
+		window, err := st.GetConversationWindowContext(ctx, a, incoming, 10, 10, nil, nil)
+		require.NoError(t, err)
+		assert.EqualValues(t, 4, window.Total)
+	}
+}
+
 func TestMergeSourcesRejectsKnownDifferentBeeperNetworks(t *testing.T) {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)

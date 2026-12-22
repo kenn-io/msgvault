@@ -64,7 +64,8 @@ import (
 // Version 44 exports participant values only with per-value room support, so
 // older publications must be rebuilt to drop values only a Cold room supported.
 // Version 46 adds cached domain membership.
-const CacheSchemaVersion = 46
+// Version 47 adds room grouping and checks its revision before navigation.
+const CacheSchemaVersion = 47
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only
@@ -84,7 +85,9 @@ type CacheSyncState struct {
 	LastRelatedChangeSeq int64 `json:"last_related_change_seq,omitzero"`
 	// ConversationPolicyRevision identifies the Full/Cold eligibility snapshot.
 	ConversationPolicyRevision int64 `json:"conversation_policy_revision,omitzero"`
-	IdentityRevision           int64 `json:"identity_revision,omitzero"`
+	// ConversationGroupingRevision invalidates cached conversation/anchor pairs.
+	ConversationGroupingRevision int64 `json:"conversation_grouping_revision,omitzero"`
+	IdentityRevision             int64 `json:"identity_revision,omitzero"`
 	// DerivedDataRevision tracks offline repairs that rewrite existing
 	// message, snippet, search, or attachment facts. Those rows are already
 	// inside the committed message ID boundary, so drift requires a full cache
@@ -122,10 +125,8 @@ type CacheSyncState struct {
 	FullRebuildRequired bool `json:"full_rebuild_required,omitempty"`
 
 	ConversationParticipantsFingerprint string `json:"conversation_participants_fingerprint,omitempty"`
-	// ConversationTypesFingerprint hashes (id, conversation_type, title) for
-	// every conversation inside the committed message watermark. Both metadata
-	// fields are mutable and bake into cache datasets that incremental builds
-	// otherwise never revisit; this fingerprint detects that drift.
+	// ConversationTypesFingerprint covers room type, title, grouping and
+	// visibility for exported conversations, including empty linked rooms.
 	ConversationTypesFingerprint string                          `json:"conversation_types_fingerprint,omitempty"`
 	UnsentFingerprint            string                          `json:"unsent_fingerprint,omitempty"`
 	Stats                        identityindex.CacheStatsSummary `json:"stats"`
@@ -161,7 +162,7 @@ func (e *CacheUnavailableError) Unwrap() error { return ErrCacheUnavailable }
 // Revision identifies one committed cache publication. It intentionally uses
 // only commit-marker fields, never ambient filesystem state.
 func (s CacheSyncState) Revision() string {
-	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|update=%d|related=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|published=%s",
+	payload := fmt.Sprintf("v=%d|message=%d|watermark=%s|run=%d|add=%d|update=%d|related=%d|identity=%d|derived_data=%d|account_identity=%d|participant_identifier=%d|participant_display_name=%d|person_display_name=%d|conversation_policy=%d|conversation_grouping=%d|published=%s",
 		s.SchemaVersion,
 		s.LastMessageID,
 		s.LastSyncAt.UTC().Format(time.RFC3339Nano),
@@ -176,6 +177,7 @@ func (s CacheSyncState) Revision() string {
 		s.ParticipantDisplayNameRevision,
 		s.PersonDisplayNameRevision,
 		s.ConversationPolicyRevision,
+		s.ConversationGroupingRevision,
 		s.PublishedAt.UTC().Format(time.RFC3339Nano),
 	)
 	return fmt.Sprintf("cache-%x", sha256.Sum256([]byte(payload)))
