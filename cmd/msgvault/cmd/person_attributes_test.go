@@ -201,7 +201,7 @@ func TestPersonAttributesClearForwardsOrdinalAndExpectedValueID(t *testing.T) {
 func TestPersonAttributesListKeepsMultilineNoteOnOneRow(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		response := strings.Replace(testPersonNotesAttributesJSON, `Private\ncontext`, `Private\ncontext\there`, 1)
+		response := strings.Replace(testPersonNotesAttributesJSON, `Private\ncontext`, `Private\ncontext\there  today`, 1)
 		_, err := w.Write([]byte(response))
 		assert.NoError(t, err)
 	}))
@@ -211,7 +211,7 @@ func TestPersonAttributesListKeepsMultilineNoteOnOneRow(t *testing.T) {
 	require.NoError(t, err)
 	rows := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(t, rows, 2)
-	assert.Contains(t, rows[1], "Private context here")
+	assert.Contains(t, rows[1], "Private context here  today")
 	assert.Equal(t, strings.Index(rows[0], "SOURCE"), strings.Index(rows[1], "user"))
 }
 
