@@ -8,6 +8,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestImportChannelMentions(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.convs[1].Name = "ops-alerts"
+	f.convs[0].Msgs[0].Text = "please ask in <#C02|> first; <#C02> <#C02|old> <#CGONE|>"
+	imp, opts := testImporter(t, f)
+	opts.ChannelIDs = []string{"C01"}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	body, err := imp.store.InspectBodyText("C01:" + ts(0))
+	require.NoError(t, err)
+	assert.Equal(t, "please ask in #ops-alerts first; #ops-alerts #old #CGONE", body)
+}
+
 func TestSelectedChannelIDsConstrainHistoryAndReplySearch(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

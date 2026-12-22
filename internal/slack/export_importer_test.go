@@ -489,7 +489,7 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 	messagePath := filepath.Join(root, "general", "2024-01-02.json")
 	content, err := os.ReadFile(messagePath)
 	require.NoError(err)
-	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated second day reply"))
+	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated reply in <#C001|>"))
 	require.NoError(os.WriteFile(messagePath, content, 0o644))
 	firstDayPath := filepath.Join(root, "general", "2024-01-01.json")
 	firstDay, err := os.ReadFile(firstDayPath)
@@ -525,7 +525,7 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 	assert.Equal(1, attachmentCount)
 	body, err := st.InspectBodyText("C001:1704153600.000002")
 	require.NoError(err)
-	assert.Equal("updated second day reply", body)
+	assert.Equal("updated reply in #general", body)
 }
 
 func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {

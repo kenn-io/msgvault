@@ -116,6 +116,7 @@ type Importer struct {
 	store          *store.Store
 	client         *Client
 	res            *participantResolver
+	channelNames   map[string]string
 	lastCheckpoint time.Time
 	// checkpointMinInterval throttles checkpoint flushes; tests set it to 0 to disable the throttle.
 	checkpointMinInterval time.Duration
@@ -137,6 +138,13 @@ type Importer struct {
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
 	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval, rosters: make(map[int64][]string)}
+}
+
+func (imp *Importer) mentionName(id string) string {
+	if name, ok := imp.channelNames[id]; ok {
+		return name
+	}
+	return imp.res.displayName(id)
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -309,9 +317,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 
 	var convs []Conversation
-	listed := map[string]bool{}
+	imp.channelNames = make(map[string]string)
 	err = imp.client.AllConversations(ctx, func(c Conversation) error {
-		listed[c.ID] = true
+		imp.channelNames[c.ID] = c.Name
 		if includeConversation(&c, &opts) {
 			convs = append(convs, c)
 		}
@@ -321,7 +329,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
 	}
 	for _, id := range opts.ChannelIDs {
-		if !listed[id] {
+		if _, listed := imp.channelNames[id]; !listed {
 			// The credential user no longer sees this conversation: it was
 			// deleted, archived away, or the user left it.
 			sum.UnavailableChannels = append(sum.UnavailableChannels, id)
@@ -1443,7 +1451,7 @@ func (imp *Importer) prepareSlackMessage(
 	existing map[string]int64,
 	sum *ImportSummary,
 ) (preparedSlackMessage, error) {
-	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
+	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.mentionName)
 	if existing == nil {
 		var err error
 		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})
