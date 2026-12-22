@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -72,6 +73,40 @@ func TestImportRecordingOptInLateArrivalAndReplacement(t *testing.T) {
 	after, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
 	require.NoError(err)
 	assert.Equal(candidates, after, "deleting source audio preserves archived bytes")
+}
+
+func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newImporterFixture(t)
+	path := filepath.Join(filepath.Dir(f.path), "meeting-recordings", "review.wav")
+	insertRow(t, f.muesli, "meetings", completedMeeting(map[string]any{"saved_recording_path": path}))
+	// One second of 16 kHz mono 16-bit PCM.
+	audio := make([]byte, 44+32000)
+	copy(audio, testutil.RecordingWAV()[:44])
+	binary.LittleEndian.PutUint32(audio[4:], uint32(len(audio)-8))
+	binary.LittleEndian.PutUint32(audio[40:], 32000)
+	writeRecording(t, f.path, "review.wav", audio)
+	opts := ImportOptions{Recordings: true, AttachmentsDir: t.TempDir()}
+	_, err := f.run(t, opts)
+	require.NoError(err)
+	before, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(before, 1)
+	require.NoError(os.Remove(path))
+	_, err = f.run(t, opts)
+	require.NoError(err)
+
+	empty := testutil.RecordingWAV()[:44]
+	binary.LittleEndian.PutUint32(empty[4:], 36)
+	binary.LittleEndian.PutUint32(empty[40:], 0)
+	writeRecording(t, f.path, "review.wav", empty)
+	summary, err := f.run(t, opts)
+	require.NoError(err)
+	assert.Equal(int64(0), summary.RecordingsStored)
+	after, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	assert.Equal(before, after)
 }
 
 func TestImportRecordingThroughDatabaseSymlink(t *testing.T) {
