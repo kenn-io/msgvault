@@ -1,6 +1,7 @@
 package query_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -761,19 +762,51 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 func TestReplyParentVisibility(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	_, child, err := testutil.CreateIndexedSourceMessage(ctx, st, "owner@example.test", "child", "child", "")
-	require.NoError(t, err)
-	_, other, err := testutil.CreateIndexedSourceMessage(ctx, st, "other@example.test", "other", "other", "")
-	require.NoError(t, err)
-	_, deleted, err := testutil.CreateIndexedSourceMessage(ctx, st, "owner@example.test", "deleted", "deleted", "")
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?"), deleted)
-	require.NoError(t, err)
-	for _, parent := range []int64{other, deleted, child} {
-		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET reply_to_message_id = ? WHERE id = ?"), parent, child)
+	create := func(owner, id string) (*store.Source, int64) {
+		t.Helper()
+		source, message, err := testutil.CreateIndexedSourceMessage(ctx, st, owner, id, id, "")
 		require.NoError(t, err)
-		detail, err := st.GetMessageContext(ctx, child)
-		require.NoError(t, err)
-		assert.Nil(t, detail.ReplyToMessageID, "parent %d", parent)
+		return source, message
+	}
+	const owner = "owner@example.test"
+	source, child := create(owner, "child")
+	_, parent := create(owner, "parent")
+	otherSource, other := create("other@example.test", "other")
+	_, deleted := create(owner, "deleted")
+	_, duplicate := create(owner, "duplicate")
+	require.NoError(t, st.MarkMessageDeletedContext(ctx, source.ID, "deleted"))
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?"), duplicate)
+	require.NoError(t, err)
+	limited := sourcescope.WithSourceIDs(ctx, []int64{source.ID})
+	both := sourcescope.WithSourceIDs(ctx, []int64{source.ID, otherSource.ID})
+	senderLimited := sourcescope.WithIncomingSenders(both, map[int64][]string{
+		source.ID:      nil,
+		otherSource.ID: {"codes@example.test"},
+	})
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, tc := range []struct {
+		name         string
+		ctx          context.Context
+		parent, want *int64
+	}{
+		{"no parent", ctx, nil, nil},
+		{"same source", limited, &parent, &parent},
+		{"deleted from source", ctx, &deleted, &deleted},
+		{"duplicate", ctx, &duplicate, nil},
+		{"other source unrestricted", ctx, &other, &other},
+		{"both sources allowed", both, &other, &other},
+		{"child source only", limited, &other, nil},
+		{"parent sender outside scope", senderLimited, &other, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET reply_to_message_id = ? WHERE id = ?"), tc.parent, child)
+			require.NoError(t, err)
+			detail, err := st.GetMessageContext(tc.ctx, child)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, detail.ReplyToMessageID, "store")
+			message, err := engine.GetMessage(tc.ctx, child)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, message.ReplyToMessageID, "query")
+		})
 	}
 }
