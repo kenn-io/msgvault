@@ -459,6 +459,12 @@ identifier. If that run is interrupted, the next ordinary import finishes the
 remaining files. Passing `--no-resume` only resets the run's reported totals
 and still skips unchanged files.
 
+Earlier versions could drop an attachment when a separator line (MIME
+delimiter) between the message's parts ended in extra spaces or tabs. If you
+already imported a message that way, reconciling it again keeps the archived
+copy as it was, without the missing attachment, and reports
+`incompatible EMLX attachment layout`.
+
 ## Resumable imports
 
 Imports resume by default. If a run is interrupted by Ctrl+C, a power loss, or
