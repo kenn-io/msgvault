@@ -1893,7 +1893,7 @@ type GetTextStatsQuery struct {
 }
 
 type GetTimelineQuery struct {
-	// Mode View: day, relationship, or anchor; inferred from with or around when omitted
+	// Mode View: day, relationship, anchor, or owner-only reply (requires around=conv:<id> and JSON). Defaults from with or around
 	Mode *string `json:"mode,omitempty"`
 
 	// Date One local date (YYYY-MM-DD)

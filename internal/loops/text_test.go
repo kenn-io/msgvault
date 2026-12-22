@@ -44,7 +44,7 @@ func TestAsks(t *testing.T) {
 		{"unmarked question below a name-only attribution", "On Monday, I sent it.\n\nAlex wrote:\nCan you send it?", false},
 		{"question after prose naming a writer", "Here is what Alex wrote:\nCan you send it?", true},
 	} {
-		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, asks(ownText(tt.body))) })
+		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, asks(OwnText(tt.body))) })
 	}
 }
 
@@ -71,7 +71,7 @@ func TestAcknowledgementOnly(t *testing.T) {
 		{"", false},
 		{strings.Repeat("thanks ", 10), false},
 	} {
-		t.Run(tt.body, func(t *testing.T) { assert.Equal(t, tt.want, isAcknowledgementOnly(ownText(tt.body))) })
+		t.Run(tt.body, func(t *testing.T) { assert.Equal(t, tt.want, isAcknowledgementOnly(OwnText(tt.body))) })
 	}
 }
 
@@ -83,6 +83,6 @@ func FuzzAsksIgnoresQuotedSuffix(f *testing.F) {
 			t.Skip()
 		}
 		quoted := "> " + strings.ReplaceAll(strings.ReplaceAll(quote, "\r", "\n"), "\n", "\n> ")
-		assert.Equal(t, asks(ownText(body)), asks(ownText(body+"\n"+quoted)))
+		assert.Equal(t, asks(OwnText(body)), asks(OwnText(body+"\n"+quoted)))
 	})
 }

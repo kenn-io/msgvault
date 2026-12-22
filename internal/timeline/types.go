@@ -1,4 +1,4 @@
-// Package timeline composes bounded, read-only day, relationship, and anchor
+// Package timeline composes bounded, read-only day, relationship, anchor, and reply
 // views over archived activity, meetings, open loops, briefs, and daily notes.
 package timeline
 
@@ -50,6 +50,7 @@ const (
 	ModeDay          Mode = "day"
 	ModeRelationship Mode = "relationship"
 	ModeAnchor       Mode = "anchor"
+	ModeReply        Mode = "reply"
 )
 
 // Request configures one timeline read across HTTP, CLI, and MCP transports.
@@ -85,6 +86,7 @@ type Timeline struct {
 	Window                  Window            `json:"window"`
 	Now                     time.Time         `json:"now"`
 	Person                  *PersonHeader     `json:"person,omitempty"`
+	Reply                   *ReplyContext     `json:"reply,omitempty"`
 	Anchor                  *Anchor           `json:"anchor,omitempty"`
 	OpenLoops               []Entry           `json:"open_loops,omitempty"`
 	Upcoming                []Entry           `json:"upcoming,omitempty"`
@@ -97,6 +99,24 @@ type Timeline struct {
 	LoopsSkippedUnparseable int               `json:"loops_skipped_unparseable,omitempty"`
 	CalendarWarnings        []CalendarWarning `json:"calendar_warnings,omitempty"`
 	OmittedSections         []string          `json:"omitted_sections,omitempty"`
+}
+
+// ReplyContext describes the audience and tone samples for a draft.
+// The other conversations are in Timeline.History.
+type ReplyContext struct {
+	ConversationID int64          `json:"conversation_id"`
+	Key            string         `json:"key,omitempty"`
+	Channel        string         `json:"channel"`
+	HistoryReason  string         `json:"history_reason,omitempty"`
+	ExamplesReason string         `json:"examples_reason,omitempty"`
+	Examples       []ReplyExample `json:"examples"`
+}
+
+// ReplyExample is the owner's text from one earlier exchange.
+type ReplyExample struct {
+	ConversationID int64         `json:"conversation_id"`
+	Date           string        `json:"date"`
+	Text           UntrustedText `json:"untrusted_text"`
 }
 
 // CalendarWarning reports an archived calendar series that could not be expanded.

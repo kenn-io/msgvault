@@ -1175,6 +1175,8 @@ export * from "./timelineOpen";
 export * from "./timelineOpenArgs";
 export * from "./timelinePerson";
 export * from "./timelinePersonHeader";
+export * from "./timelineReplyContext";
+export * from "./timelineReplyExample";
 export * from "./timelineResult";
 export * from "./timelineRow";
 export * from "./timelineUntrustedText";

@@ -158,6 +158,31 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 	t.Parallel()
 	fx := newTimelineTestServer(t)
 
+	t.Run("reply requires owner and a visible conversation", func(t *testing.T) {
+		_, secret, _, err := fx.reg.Issue("reply-reader", []agentgrant.Permission{agentgrant.PermissionMessageRead},
+			[]agentgrant.SourceRef{{ID: fx.src1ID, Type: "gmail", Identifier: "owner@example.test"}}, time.Time{})
+		require.NoError(t, err)
+		for _, tc := range []struct {
+			query     string
+			delegated bool
+			want      int
+		}{
+			{"around=conv:1", true, http.StatusForbidden},
+			{"around=conv:999999", false, http.StatusNotFound},
+			{"around=msg:1", false, http.StatusBadRequest},
+		} {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?mode=reply&"+tc.query, nil)
+			if tc.delegated {
+				req.Header.Set(apiprotocol.AgentTokenHeader, secret)
+			} else {
+				req.Header.Set("X-Api-Key", "owner-key")
+			}
+			rec := httptest.NewRecorder()
+			fx.srv.Router().ServeHTTP(rec, req)
+			assert.Equal(t, tc.want, rec.Code, tc.query)
+		}
+	})
+
 	t.Run("owner JSON and Markdown include bursts and meetings", func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil)
