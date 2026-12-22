@@ -40,8 +40,8 @@ configured remote daemon. Run the command on that host with `--local` instead.
 | `Connections.csv` | Profile names and URLs, plus available email observations. Connections never create messages. |
 
 Each filename can also have an underscore and digits before `.csv`, such as
-`Shares_123456.csv`. The import doesn't use any other CSVs, and lists their paths
-when it finishes.
+`Shares_123456.csv`. When the import finishes, it lists the path of each CSV it
+didn't use.
 
 The importer matches filenames and headers case-insensitively and handles any
 column order, UTF-8 BOMs, extra columns, and missing optional columns. It skips
