@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-21"
+last_edited: "2026-12-22"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6091,9 +6091,13 @@ backend must support orphan pruning.
 
 ## multimodal
 
-Build, inspect, and search the optional visual attachment index. The workflow
-requires `[vector.multimodal]` configuration and explicit consent for hosted
-processing. Voyage also requires a probed capability manifest. See
+Build, inspect, and search the optional visual attachment index. When search by
+meaning is enabled and [`[vector.multimodal]`](configuration.md#vectormultimodal)
+is otherwise unconfigured (and does not set `enabled = false`), built-in local
+photo search runs automatically on schedule without a separate consent command.
+Hosted providers (`voyage`, `kit`, `vertex`) require `[vector.multimodal]`
+configuration and explicit consent via `multimodal build --yes`; Voyage also
+requires a probed capability manifest. See
 [Visual attachment search](usage/vector-search.md#visual-attachment-search).
 
 | Subcommand | Purpose |
@@ -6114,7 +6118,7 @@ msgvault multimodal search --image ./reference.png
 
 | Search flag | Default | Description |
 |---|---|---|
-| `--image <path>` | — | Use a local query image of at most 20 MiB instead of text |
+| `--image <path>` | — | Use a local query image of at most 20 MiB instead of text (hosted providers only) |
 | `--limit <count>` | `20` | Results to return; must be 1–100 |
 | `--cursor <value>` | — | Continue from an opaque result cursor |
 | `--sender-person <id>` | — | Attachments sent by one durable person |
@@ -6612,7 +6616,7 @@ message recipe keeps its index, while a different model requires
 Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
 
 1. Setup prints the plan. Each moved lane names the server, what it sends, any stored key it will remove, and that its index rebuilds. One `server` consent covers the switch.
-2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the Gemini task prefixes for `gemini-embedding-2` and the Nomic prefixes for `nomic-embed-text`, and no prefix for other models.
+2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the expected document and query prefixes for `gemini-embedding-2`, `nomic-embed-text`, and known shared-server models (such as Nemotron and Nomic GGUF models), and no prefix for unrecognized models.
 3. Visual search moves only with `gemini-embedding-2` at 1024 dimensions. It stays on Voyage when Voyage's probe manifest authorizes still GIFs or cannot be read. The server skips videos over 120 seconds.
 4. Setup saves the config, clears an `api_key_env` setting for a different origin, and removes a stored credential bound to a different origin. If the server needs a key, add one with `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin`.
 5. Setup restarts the daemon, records people search consent when people search is on, then builds the moved indexes. Semantic search is unavailable until the new text index finishes.

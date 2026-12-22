@@ -1,3 +1,3 @@
-### Improvements
+### New features
 
-- Gmail accounts can stop automatic recovery when History expires with `gmail_stop_on_expired_history`, leaving recovery to an explicit `sync --recover-expired-history`.
+- **Stop Gmail sync when History expires.** Set `gmail_stop_on_expired_history = true` on a Gmail `[[accounts]]` entry in `config.toml` to pause automatic full-sync recovery when Gmail History expires, leaving recovery to an explicit `msgvault sync --recover-expired-history --source-id <id>` (or an unfiltered `sync-full` to resume).

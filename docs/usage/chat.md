@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -762,10 +762,11 @@ preferred values first, while email-shaped service handles stay in
 contact time and channel; its `brief` is `null` until a current brief exists.
 
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return paginated JSON. `search_metadata` reports an exact
-`total`, whereas `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return `total = -1` because they do not run a separate count
-query:
+`list_messages` return paginated JSON. `search_metadata` and
+`search_message_bodies` include `attachment_count` on each matching message.
+`search_metadata` reports an exact `total`, whereas `search_message_bodies`,
+`semantic_search_messages`, and `list_messages` return `total = -1` because
+they do not run a separate count query:
 
 ```json
 {

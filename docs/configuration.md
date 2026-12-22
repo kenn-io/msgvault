@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-18"
+last_edited: "2026-12-22"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -3117,24 +3117,24 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
-When search by meaning is enabled and neither `enabled` nor `provider` is set here, local photo search starts automatically. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP images on this computer. To switch to Voyage, set `provider = "voyage"` and configure its credentials and capability manifest.
+When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) starts automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
 
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to opt out of automatic local photo search. |
 | `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
-| `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. |
-| `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit leaves it unset by default. |
-| `model` | `voyage-multimodal-3.5` | Voyage requires this model. |
+| `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. Unused by `builtin`. |
+| `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit and `builtin` leave it unset by default. |
+| `model` | `voyage-multimodal-3.5` for Voyage; built-in visual model for `builtin` | Voyage requires `voyage-multimodal-3.5`; leave unset for `builtin`. |
 | `dimension` | `1024` | Visual search requires 1024. |
-| `capabilities_file` | — | Voyage manifest written by `msgvault multimodal probe --seeds <dir> --out <file> --yes`. |
-| `max_context_chars` | `4000` | Owning-message text sent with each Voyage attachment. Kit and Vertex ignore this setting. |
+| `capabilities_file` | — | Voyage manifest written by `msgvault multimodal probe --seeds <dir> --output <file> --yes` (alias `--out`). |
+| `max_context_chars` | `4000` | Owning-message text sent with each Voyage attachment. `builtin`, Kit, and Vertex ignore this setting. |
 | `include_images` | `true` | Embed still images (JPEG, PNG, WebP). |
-| `include_animated_gifs` | `false` | Embed animated GIFs; requires `include_images`; Voyage requires an authorizing manifest. Kit and Vertex do not support animated GIFs. |
-| `include_video` | `true` | Embed direct-input MP4 video. |
-| `allow_image_queries` | `true` | Allow `multimodal search --image`. |
+| `include_animated_gifs` | `false` | Embed animated GIFs; requires `include_images`; Voyage requires an authorizing manifest. `builtin`, Kit, and Vertex do not support animated GIFs (`builtin` rejects `true`). |
+| `include_video` | `true` for hosted providers; `false` for `builtin` | Embed direct-input MP4 video. `builtin` does not support video and rejects `true`. |
+| `allow_image_queries` | `true` for hosted providers; `false` for `builtin` | Allow `multimodal search --image`. `builtin` supports text descriptions only. |
 
 For Vertex, set up Google Application Default Credentials and configure a supported location (`global`, `us`, or `eu`):
 
@@ -3161,7 +3161,11 @@ dimension = 1024
 
 `[vector.multimodal.scope]` accepts the same `message_types` and `accounts` keys
 as `[vector.embed.scope]`, and `[vector.multimodal.schedule]` accepts the same
-`cron` and `run_after_sync` keys as `[vector.embed.schedule]`. Running
+`cron` and `run_after_sync` keys as `[vector.embed.schedule]`. When
+`provider = "builtin"` is enabled and `[vector.multimodal.schedule]` is omitted,
+it inherits `[vector.embed.schedule]` (or defaults to `cron = "*/15 * * * *"`
+and `run_after_sync = true` if that is empty) and records consent automatically
+during its scheduled local build. For hosted providers, running
 `msgvault multimodal build --yes` records consent per generation.
 
 ### `[activity]`

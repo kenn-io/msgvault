@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-21"
+last_edited: "2026-12-22"
 title: Deleting Email
 description: Stage messages for deletion, review manifests, and delete mail from Gmail, IMAP, or Microsoft Graph mail.
 ---
@@ -262,6 +262,23 @@ automatic repack maintenance for packed blobs. Take a full
 [backup](backup.md) first if you need to restore deleted attachment files. To
 remove an entire imported source instead, run `msgvault account remove`.
 
+## Mark messages deleted without purging yet
+
+Use [`msgvault deletion mark`](../cli-reference.md#deletion-mark) to mark
+specific archived messages as deleted at the source by internal message ID
+without running a database compaction right away. Marked messages disappear
+from search immediately, and a later `msgvault gc` purges them together in one
+pass. The command validates every ID before writing, never contacts remote
+providers, and supports `--undo` to clear a mark before `gc` runs:
+
+```bash
+msgvault deletion mark --ids 101,102,103
+msgvault deletion mark --ids 101 --undo
+```
+
+Re-syncing a live source whose importer restores reappearing messages clears
+the mark if the message is synced again before `msgvault gc` runs.
+
 ## Mark mail you deleted from a local mail store
 
 Maildir, mbox, EML, and Apple Mail imports never remove archived messages, so
@@ -269,7 +286,8 @@ mail you delete from the mail store stays in search. Use
 [`msgvault deletion mark-missing`](../cli-reference.md#deletion-mark-missing)
 with a listing of the messages the mail store still holds. Run it with
 `--dry-run` first and check the messages it names, because `gc` removes marked
-messages for good.
+messages for good. To undo a wrong mark before running `gc`, pass the printed
+ID to `msgvault deletion mark --undo --ids` or rerun with a complete listing.
 
 ## Permanently purge source-deleted mail from the local archive
 
