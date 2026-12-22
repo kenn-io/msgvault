@@ -872,6 +872,7 @@ func TestReturnedUIDWithoutHeadersKeepsMembershipObservation(t *testing.T) {
 func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 	for _, response := range []imapapi.Error{
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeUnavailable},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeInUse},
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeNoPerm},
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeAuthenticationFailed},
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeAuthorizationFailed},

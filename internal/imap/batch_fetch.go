@@ -427,7 +427,7 @@ func fetchRefused(err error) bool {
 
 func folderFetchFailure(code imap.ResponseCode) bool {
 	switch strings.ToUpper(string(code)) {
-	case string(imap.ResponseCodeUnavailable), string(imap.ResponseCodeNoPerm), string(imap.ResponseCodeAuthenticationFailed),
+	case string(imap.ResponseCodeUnavailable), string(imap.ResponseCodeInUse), string(imap.ResponseCodeNoPerm), string(imap.ResponseCodeAuthenticationFailed),
 		string(imap.ResponseCodeAuthorizationFailed), string(imap.ResponseCodeExpired), string(imap.ResponseCodePrivacyRequired):
 		return true
 	}
