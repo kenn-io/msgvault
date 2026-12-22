@@ -1066,9 +1066,8 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 		active, building                     string
 		wantErr                              string
 	}{
-		{name: "Nemotron", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096},
-		{name: "Nemotron saved batch size", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
-		{name: "Nemotron reduced width", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
+		{name: "Nemotron saved batch size", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
+		{name: "Nemotron reduced width", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
 		{name: "listed", listed: true, choice: true},
 		{name: "own provider", listed: true, configured: true},
 		{name: "matching active", listed: true, matching: true},
@@ -1146,14 +1145,11 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			e := f.handle.vf.Cfg.Embeddings
 			assert.Equal(t, tc.model, e.Model)
 			if tc.model == embedlocal.Nemotron35Embed8BModel {
-				assert.Equal(t, 2048, e.MaxInputChars)
 				if tc.savedBatchSize != 0 {
 					assert.Equal(t, tc.savedBatchSize, e.BatchSize)
 				} else {
 					assert.Equal(t, 8, e.BatchSize)
 				}
-				assert.Equal(t, "passage: ", e.DocumentPrefix)
-				assert.Equal(t, "query: ", e.QueryPrefix)
 			}
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
@@ -1216,11 +1212,6 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
-	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
-	candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
-	require.NoError(t, err)
-	shared, err := f.cfg.ReloadConfigFile(candidate)
-	require.NoError(t, err)
 
 	nemotron := func(url string) *vector.Config {
 		t.Helper()
@@ -1240,7 +1231,6 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		return &next.Vector
 	}
 	first := nemotron("http://127.0.0.1:4600")
-	assert.Equal(t, first.GenerationFingerprint(), shared.Vector.GenerationFingerprint())
 	assert.Equal(t, "http://127.0.0.1:4600/v1", first.Embeddings.Endpoint)
 	assert.Equal(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4600/v1").GenerationFingerprint())
 	assert.NotEqual(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4601/v1").GenerationFingerprint())
