@@ -2922,12 +2922,10 @@ downloads), run `msgvault setup providers --local-embeddings`. When msgvault
 has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. The
-[Nemotron preset](usage/vector-search.md#use-nemotron-for-message-search)
-requires an explicit server selection. A configured provider takes precedence. Local requests
-ignore saved and environment API keys. Local and self-hosted endpoints keep
-text on your machine or network, whereas hosted endpoints receive the text
-being embedded.
+or its model changes, and displays the server in **Settings**. A configured
+provider takes precedence. Local requests ignore saved and environment API keys. Local and self-hosted
+endpoints keep text on your machine or network, whereas hosted endpoints
+receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|

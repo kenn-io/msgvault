@@ -103,10 +103,17 @@ preset never changes credentials. Keep the server's weights fixed for the
 selected model reference. Replacing them under the same name and URL
 requires an explicit full rebuild.
 
-A recorded shared choice alone cannot enable Nemotron. If search currently
-inherits a shared provider, save that provider in `[vector.embeddings]` and
-enable `[vector]` before switching. The daemon needs those settings to keep
-serving the current index.
+If another app recorded a Nemotron server for msgvault to use, you don't need
+to run setup. When no text embedding provider is configured in msgvault, it
+uses that server at its next start and rebuilds the message index with this
+preset's chunk and batch sizes and the vector width recorded for the server.
+Search by meaning is unavailable until the rebuild finishes. Keyword search
+keeps working, and `config.toml` doesn't change.
+
+To keep the current index searchable during the rebuild, switch with the setup
+command instead. If search currently inherits a shared provider, first save
+that provider in `[vector.embeddings]` and enable `[vector]`. The daemon needs
+those settings to keep serving the current index.
 
 Setup stops if it cannot resolve a required key. When vector search is
 enabled, setup also stops if people search has active consent for the
