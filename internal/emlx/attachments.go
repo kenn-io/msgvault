@@ -115,11 +115,11 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		line := lines[i]
 		// The epilogue after the closing delimiter holds no parts, even when it
 		// contains text shaped like one. Copy it unchanged, as splitParts does.
-		if strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t") == closeB {
+		if delimiterLine(line) == closeB {
 			out = append(out, lines[i:]...)
 			break
 		}
-		if strings.TrimSuffix(line, "\r") != open {
+		if delimiterLine(line) != open {
 			out = append(out, line)
 			i++
 			continue
@@ -156,8 +156,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		bodyEnd := phEnd + 1
 		bodyBytes := int64(0)
 		for bodyEnd < len(lines) {
-			l := strings.TrimSuffix(lines[bodyEnd], "\r")
-			if l == open || strings.TrimRight(l, " \t") == closeB {
+			if l := delimiterLine(lines[bodyEnd]); l == open || l == closeB {
 				break
 			}
 			bodyBytes += int64(len(lines[bodyEnd]) + 1)
@@ -249,6 +248,12 @@ func readAttachment(path string, maxBytes int64) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 	return io.ReadAll(io.LimitReader(f, maxBytes+1))
+}
+
+// delimiterLine returns line as compared against a MIME delimiter: without its
+// CR or the transport padding (RFC 2046) a relay may have appended.
+func delimiterLine(line string) string {
+	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t")
 }
 
 // indexBlank returns the index of the first empty line at or after from.
