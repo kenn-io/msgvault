@@ -24,10 +24,9 @@ const participantIdentifierType = "slack"
 //     archives (and Teams' AAD→email resolutions).
 //  2. Bare Slack user ID → EnsureParticipantByIdentifier("slack", …).
 type participantResolver struct {
-	store    *store.Store
-	teamID   string
-	sourceID int64
-	client   *Client
+	store  *store.Store
+	teamID string
+	client *Client
 	// users caches directory profiles and users.info misses for this run.
 	users map[string]User
 	// rich caches email-based resolutions; fallback caches bare-ID ones.
@@ -149,10 +148,11 @@ func (r *participantResolver) loadMissingUser(ctx context.Context, id string) er
 		}
 		u = User{}
 		if pid != 0 {
-			u.Profile.DisplayName, err = r.store.SourceSenderNameContext(ctx, r.sourceID, pid)
+			names, err := r.store.ParticipantDisplayNamesContext(ctx, []int64{pid})
 			if err != nil {
 				return err
 			}
+			u.Profile.DisplayName = names[pid]
 		}
 	}
 	r.users[id] = u
