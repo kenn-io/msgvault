@@ -992,6 +992,22 @@ oauth_app = "personal"
 	require.Truef(src.Backend == "drive" && src.OwnerPhone == "+15550000001" && src.FolderID == "drive-folder-id" && src.GoogleAccount == "user@example.com" && src.StableAfter == "10m", "source mismatch: %#v", src)
 }
 
+func TestAddSynctechSMSSourcePreservesDisabledAccountSchedule(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[[accounts]]
+email = "disabled@example.com"
+enabled = false
+schedule = "@hourly"
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	require.NoError(t, AddSynctechSMSSource(path, source))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(got), original))
+	require.Contains(t, string(got), "[[synctech_sms.sources]]")
+}
+
 func TestAddSynctechSMSSourceRejectsInlineSources(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	const original = `[synctech_sms]

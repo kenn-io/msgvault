@@ -913,7 +913,9 @@ func validateEditableCandidate(cfg *Config) error {
 		"imessage.schedule":               cfg.IMessage.Schedule,
 	}
 	for index, account := range cfg.Accounts {
-		schedules[fmt.Sprintf("accounts[%d].schedule", index)] = account.Schedule
+		if account.Enabled {
+			schedules[fmt.Sprintf("accounts[%d].schedule", index)] = account.Schedule
+		}
 	}
 	for index, source := range cfg.SynctechSMS.Sources {
 		schedules[fmt.Sprintf("synctech_sms.sources[%d].schedule", index)] = source.Schedule
