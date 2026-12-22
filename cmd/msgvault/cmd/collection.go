@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -54,6 +55,13 @@ var collectionRemoveCmd = &cobra.Command{
 	Short: "Remove accounts from a collection",
 	Args:  cobra.ExactArgs(1),
 	RunE:  runCollectionRemove,
+}
+
+var collectionRenameCmd = &cobra.Command{
+	Use:   "rename <name> <new-name>",
+	Short: "Rename a collection without changing its members",
+	Args:  cobra.ExactArgs(2),
+	RunE:  runCollectionRename,
 }
 
 var collectionDeleteCmd = &cobra.Command{
@@ -108,6 +116,9 @@ func runCollectionList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
+		return printJSONTo(cmd.OutOrStdout(), collections)
+	}
 	renderCollectionList(cmd.OutOrStdout(), collections)
 	return nil
 }
@@ -138,6 +149,9 @@ func runCollectionShow(cmd *cobra.Command, args []string) error {
 	coll, err := st.GetCLICollection(cmd.Context(), args[0])
 	if err != nil {
 		return err
+	}
+	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
+		return printJSONTo(cmd.OutOrStdout(), coll)
 	}
 	renderCollectionShow(cmd.OutOrStdout(), *coll)
 	return nil
@@ -223,6 +237,27 @@ func renderCollectionRemoveResult(out io.Writer, result collectionops.MutationRe
 		result.SourceCount, result.Name)
 }
 
+func runCollectionRename(cmd *cobra.Command, args []string) error {
+	st, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	result, err := st.RenameCLICollection(cmd.Context(), daemonclient.CLICollectionRenameRequest{
+		Name: args[0], NewName: args[1],
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Renamed collection %q to %q.\n",
+		strings.TrimSpace(args[0]), result.Name)
+	if err != nil {
+		return fmt.Errorf("collection renamed to %q, but writing confirmation failed: %w", result.Name, err)
+	}
+	return nil
+}
+
 func runCollectionDelete(cmd *cobra.Command, args []string) error {
 	st, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
@@ -260,7 +295,11 @@ func init() {
 	collectionCmd.AddCommand(collectionShowCmd)
 	collectionCmd.AddCommand(collectionAddCmd)
 	collectionCmd.AddCommand(collectionRemoveCmd)
+	collectionCmd.AddCommand(collectionRenameCmd)
 	collectionCmd.AddCommand(collectionDeleteCmd)
+
+	collectionListCmd.Flags().Bool(flagJSON, false, "Output as JSON")
+	collectionShowCmd.Flags().Bool(flagJSON, false, "Output as JSON")
 
 	collectionCreateCmd.Flags().StringVar(&collectionCreateAccounts,
 		"accounts", "", "Comma-separated account emails or source IDs")

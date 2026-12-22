@@ -311,6 +311,12 @@ func TestMarkedCLIRequestCancellationStopsProductionStoreWork(t *testing.T) {
 			body:   `{"accounts":["alice@example.com"]}`,
 		},
 		{
+			name:   "rename collection",
+			method: http.MethodPatch,
+			path:   "/api/v1/cli/collections",
+			body:   `{"name":"Work","new_name":"Archive"}`,
+		},
+		{
 			name:   "delete collection",
 			method: http.MethodDelete,
 			path:   "/api/v1/cli/collections/Work",

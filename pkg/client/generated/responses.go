@@ -519,6 +519,18 @@ type ListCLICollectionsResponse = CliCollectionsResponse
 
 type ListCLICollectionsErrorResponse = ErrorResponse
 
+type RenameCLICollectionResponse = MutationResult
+
+type RenameCLICollectionErrorResponse = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON422 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON500 = APIHTTPError
+
+type RenameCLICollectionErrorResponseJSON503 = APIHTTPError
+
 type CreateCLICollectionResponse = MutationResult
 
 type CreateCLICollectionErrorResponse = APIHTTPError
@@ -5183,6 +5195,18 @@ type ListCLICollectionsResp struct {
 	StatusCode   int
 	JSON200      *ListCLICollectionsResponse
 	JSONDefault  *ListCLICollectionsErrorResponse
+}
+
+type RenameCLICollectionResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *RenameCLICollectionResponse
+	JSON400      *RenameCLICollectionErrorResponse
+	JSON404      *RenameCLICollectionErrorResponseJSON
+	JSON422      *RenameCLICollectionErrorResponseJSON422
+	JSON500      *RenameCLICollectionErrorResponseJSON500
+	JSON503      *RenameCLICollectionErrorResponseJSON503
 }
 
 type CreateCLICollectionResp struct {

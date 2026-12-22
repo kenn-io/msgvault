@@ -591,6 +591,10 @@ func (m *mockStore) RemoveSourcesFromCollection(string, []int64) error {
 	return nil
 }
 
+func (m *mockStore) RenameCollectionContext(context.Context, string, string) error {
+	return nil
+}
+
 func (m *mockStore) DeleteCollection(string) error {
 	return nil
 }

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-08"
+last_edited: "2026-12-15"
 title: Accounts, identities, and collections
 description: How msgvault organizes every source into accounts, tracks which identifiers are "you," and groups accounts into collections for scoped search, stats, and deduplication.
 ---
@@ -307,8 +307,12 @@ msgvault collection show Work
 msgvault collection add Work --accounts old-pst@company.com
 msgvault collection remove Work --accounts archive@company.com
 
-# Delete only the collection record; sources and messages are untouched
-msgvault collection delete Work
+# Rename the collection and inspect its members
+msgvault collection rename Work Archive
+msgvault collection show Archive --json
+
+# Delete the collection and keep its sources and messages
+msgvault collection delete Archive
 ```
 
 `--accounts` accepts account identifiers and numeric source IDs, and one
@@ -316,8 +320,8 @@ account can belong to multiple collections.
 
 !!! note "`All` is auto-managed"
     `All` is auto-managed and immutable. msgvault rejects
-    `collection delete All` and explicit membership edits on `All`. New
-    accounts join `All` automatically when created.
+    attempts to rename or delete it or change its membership. New accounts
+    join `All` automatically when created.
 
 ## Scope search and stats
 
