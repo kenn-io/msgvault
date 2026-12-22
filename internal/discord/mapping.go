@@ -118,11 +118,11 @@ type messageMetadata struct {
 	ReactionSummaries   []reactionSummary          `json:"reaction_summaries,omitempty"`
 }
 
-func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage, error) {
+func mapMessage(message *Message, conversationID, sourceID int64, channelNames map[string]string) (mappedMessage, error) {
 	if message == nil {
 		return mappedMessage{}, errors.New("map Discord message: message is nil")
 	}
-	body := renderMessageBody(message)
+	body := renderMessageBody(message, channelNames)
 	raw := append([]byte(nil), message.Raw...)
 	if len(raw) == 0 {
 		var err error
@@ -207,13 +207,16 @@ func discordSnippet(text string) string {
 	return text
 }
 
-var customEmojiPattern = regexp.MustCompile(`<a?:([^:>]+):[0-9]+>`)
+var (
+	customEmojiPattern    = regexp.MustCompile(`<a?:([^:>]+):[0-9]+>`)
+	channelMentionPattern = regexp.MustCompile(`<#[0-9]+>`)
+)
 
-func renderMessageBody(message *Message) string {
+func renderMessageBody(message *Message, channelNames map[string]string) string {
 	if message == nil {
 		return ""
 	}
-	content := resolveDiscordMarkup(message.Content, message)
+	content := resolveDiscordMarkup(message.Content, message, channelNames)
 	var parts []string
 	if isAuthoredMessageType(message.Type) {
 		if content != "" {
@@ -284,15 +287,15 @@ func isAuthoredMessageType(messageType int) bool {
 
 // resolveDiscordMarkup resolves mentions and custom emoji outside Markdown
 // code, leaving inline code spans and fenced blocks exactly as written.
-func resolveDiscordMarkup(content string, message *Message) string {
+func resolveDiscordMarkup(content string, message *Message, channelNames map[string]string) string {
 	var b strings.Builder
 	for content != "" {
 		start, end := nextCodeSpan(content)
 		if start < 0 {
-			b.WriteString(resolveDiscordText(content, message))
+			b.WriteString(resolveDiscordText(content, message, channelNames))
 			break
 		}
-		b.WriteString(resolveDiscordText(content[:start], message))
+		b.WriteString(resolveDiscordText(content[:start], message, channelNames))
 		b.WriteString(content[start:end])
 		content = content[end:]
 	}
@@ -344,7 +347,9 @@ func backtickRunLen(s string) int {
 	return n
 }
 
-func resolveDiscordText(content string, message *Message) string {
+// resolveDiscordText prefers the channel names a message carries. Discord sends
+// those only with crossposted messages, so channelNames covers the rest.
+func resolveDiscordText(content string, message *Message, channelNames map[string]string) string {
 	resolved := content
 	for _, user := range message.Mentions {
 		name := userDisplayName(user)
@@ -361,6 +366,12 @@ func resolveDiscordText(content string, message *Message) string {
 		}
 		resolved = strings.ReplaceAll(resolved, "<#"+channel.ID+">", "#"+name)
 	}
+	resolved = channelMentionPattern.ReplaceAllStringFunc(resolved, func(mention string) string {
+		if name := channelNames[mention[len("<#"):len(mention)-len(">")]]; name != "" {
+			return "#" + name
+		}
+		return mention
+	})
 	return customEmojiPattern.ReplaceAllString(resolved, `:$1:`)
 }
 

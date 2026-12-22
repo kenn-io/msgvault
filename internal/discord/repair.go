@@ -77,7 +77,8 @@ func (imp *Importer) repairMessage(ctx context.Context,
 		return
 	}
 
-	mapped, err := mapMessage(&message, item.ConversationID, sourceID)
+	// Repair keeps the stored body, so it needs no channel names.
+	mapped, err := mapMessage(&message, item.ConversationID, sourceID, nil)
 	if err != nil {
 		sum.Errors++
 		return
