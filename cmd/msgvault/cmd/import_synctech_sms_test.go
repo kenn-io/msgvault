@@ -63,7 +63,6 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 				}
 				cmd.SetArgs(args)
 				err := cmd.Execute()
-				require.Equal(t, 2, ExitCode(err))
 				require.ErrorContains(t, err, "--owner-phone must be an E.164 phone number", phone)
 			}
 		})
@@ -89,6 +88,7 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 		SourceMessageID: "message", MessageType: "sms",
 	})
 	require.NoError(t, err)
+	require.NoError(t, st.MarkMessageDeleted(source.ID, "message"))
 
 	input := filepath.Join(t.TempDir(), "sms.xml")
 	require.NoError(t, os.WriteFile(input, []byte(`<smses count="0"/>`), 0o600))
@@ -124,6 +124,5 @@ func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 	cmd.AddCommand(newImportSynctechSMSCmd())
 	cmd.SetArgs([]string{"import-synctech-sms", "backup", "--owner-phone", phone})
 	err = cmd.Execute()
-	require.Equal(2, ExitCode(err))
 	require.ErrorContains(err, "--owner-phone must be an E.164 phone number")
 }

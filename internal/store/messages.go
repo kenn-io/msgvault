@@ -5001,6 +5001,13 @@ func (s *Store) MarkMessagesDeletedBySourceMessageIDBatch(ctx context.Context, s
 	return firstErr
 }
 
+// HasMessagesForSource includes hidden messages and those deleted from the source.
+func (s *Store) HasMessagesForSource(ctx context.Context, sourceID int64) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE source_id = ?)`, sourceID).Scan(&exists)
+	return exists, err
+}
+
 // CountMessagesForSource returns the count of messages for a specific source (account).
 func (s *Store) CountMessagesForSource(sourceID int64) (int64, error) {
 	return s.CountMessagesForSourceContext(context.Background(), sourceID)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,9 +16,11 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+var textOwnerPhone = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+
 // validateTextOptions checks caller assumptions without opening the archive.
 func validateTextOptions(opts TextOptions) (*time.Location, error) {
-	if !textutil.IsE164Phone(opts.Phone) {
+	if !textOwnerPhone.MatchString(opts.Phone) {
 		return nil, errors.New("--phone must be an E.164 number")
 	}
 	if strings.TrimSpace(opts.ChatID) == "" {

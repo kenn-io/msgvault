@@ -3,11 +3,11 @@ package cmd
 import (
 	"errors"
 	"os"
+	"regexp"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
-	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
@@ -29,7 +29,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if err := usageErr(cmd, validateSynctechOwnerPhone(cmd, opts.OwnerPhone)); err != nil {
+			if err := validateSynctechOwnerPhone(cmd, opts.OwnerPhone); err != nil {
 				return err
 			}
 			if !isDaemonCLISubprocess() {
@@ -63,35 +63,41 @@ func init() {
 	rootCmd.AddCommand(newImportSynctechSMSCmd())
 }
 
+var synctechOwnerPhone = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+
 func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 	if phone == "" {
 		return errors.New("--owner-phone is required")
 	}
-	if textutil.IsE164Phone(phone) || !isDaemonCLISubprocess() {
+	if synctechOwnerPhone.MatchString(phone) || !isDaemonCLISubprocess() {
 		return nil
 	}
 
 	// Older imports used the literal phone as the source key. Changing it
 	// would archive the same backup under a second source.
-	n, err := countSynctechOwnerMessages(cmd, phone)
-	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrSourceNotFound) {
-		return classifyCLIError(cmd, err)
+	invalid := errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
+	ctx := cmd.Context()
+	st, cleanup, err := openInitializedStoreForInvocation(ctx, invocationFromCommand(cmd))
+	if errors.Is(err, os.ErrNotExist) {
+		return invalid
 	}
-	if n > 0 {
-		return nil
-	}
-	return errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
-}
-
-func countSynctechOwnerMessages(cmd *cobra.Command, phone string) (int64, error) {
-	st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer cleanup()
-	source, err := st.GetSourceByTypeAndIdentifier(cmd.Context(), synctechsms.SourceType, phone)
-	if err != nil {
-		return 0, err
+	source, err := st.GetSourceByTypeAndIdentifier(ctx, synctechsms.SourceType, phone)
+	if errors.Is(err, store.ErrSourceNotFound) {
+		return invalid
 	}
-	return st.CountMessagesForSourceContext(cmd.Context(), source.ID)
+	if err != nil {
+		return err
+	}
+	hasMessages, err := st.HasMessagesForSource(ctx, source.ID)
+	if err != nil {
+		return err
+	}
+	if !hasMessages {
+		return invalid
+	}
+	return nil
 }
