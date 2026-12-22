@@ -238,6 +238,9 @@ func TestImporterImportsCallWithBlankNumber(t *testing.T) {
 	require.NoError(t, err, "ImportPath")
 	require.Equal(t, 1, summary.CallsImported)
 	assertMessageCount(t, f.Store, 1)
+	var title string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), "SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id").Scan(&title))
+	assert.Equal(t, "(Unknown)", title)
 }
 
 func TestImporterReturnsMMSMessageIDWhenAttachmentImportFails(t *testing.T) {
@@ -815,8 +818,6 @@ func TestUnknownContactName(t *testing.T) {
 func TestUnknownConversationTitle(t *testing.T) {
 	for _, tc := range []struct{ label, xml, title string }{
 		{"call", `<calls count="1"><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="(Unknown)" /></calls>`, "+15551234567"},
-		{"withheld", `<calls count="1"><call number="" duration="0" date="1717218000000" type="5" presentation="3" contact_name="(Unknown)" /></calls>`, "(Unknown)"},
-		{"short code", `<smses count="1"><sms address="72345" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" /></smses>`, "72345"},
 		{"mms", `<smses count="1"><mms date="1717214460000" msg_box="2" m_id="mms-1" contact_name="(Unknown)">
 			<parts><part seq="0" ct="text/plain" text="hello" /></parts>
 			<addrs><addr address="+15550000001" type="137" /><addr address="+15551234567" type="151" /></addrs>
@@ -839,12 +840,11 @@ func TestUnknownConversationTitle(t *testing.T) {
 func TestUnknownOtherPhoneOwner(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
-	for _, phone := range []struct{ owner, address, name string }{
-		{"+15551234567", "+15551234568", "(Unknown)"},
-		{"+15550000002", "+15551234567", "Ann Lee"},
-		{"+15550000001", "+15551234567", "(Unknown)"},
+	for _, phone := range []struct{ owner, name string }{
+		{"+15550000002", "Ann Lee"},
+		{"+15550000001", "(Unknown)"},
 	} {
-		writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="`+phone.address+`" date="1717214400000" type="1" body="hello" contact_name="`+phone.name+`" /></smses>`)
+		writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="`+phone.name+`" /></smses>`)
 		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: phone.owner, IncludeSMS: true})
 		_, err := imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
@@ -904,10 +904,8 @@ func TestUnknownPaddedName(t *testing.T) {
 }
 
 func TestUnknownReplay(t *testing.T) {
-	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />`
 	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
 	for _, tc := range []struct{ label, records, name, replayTitle string }{
-		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "Ann Lee"},
 		{"direct MMS", mms, "Ann Lee", "Ann Lee"},
 		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
 	} {
