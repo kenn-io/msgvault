@@ -442,15 +442,15 @@ func renderTree(tree blockTree) string {
 	lines := make([]string, 0, len(tree.Blocks))
 	for _, block := range tree.Blocks {
 		text := strings.TrimSpace(block.PlainText())
-		if text == "" {
+		if text == "" && block.Type != "to_do" {
 			continue
 		}
 		switch block.Type {
 		case "to_do":
 			if block.content.Checked {
-				text = "- [x] " + text
+				text = strings.TrimSpace("- [x] " + text)
 			} else {
-				text = "- [ ] " + text
+				text = strings.TrimSpace("- [ ] " + text)
 			}
 		case "bulleted_list_item":
 			text = "- " + text

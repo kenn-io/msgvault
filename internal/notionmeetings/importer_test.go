@@ -1939,9 +1939,11 @@ func TestImporterUpdatesTodoStateAndTableCells(t *testing.T) {
 	setNotes := func(checked bool, outstanding, paid string) {
 		t.Helper()
 		setChildren("notes-1", fmt.Sprintf(`{"results":[
+ {"id":"parent","type":"to_do","has_children":true,"to_do":{"checked":true,"rich_text":[]}},
  {"id":"task","type":"to_do","to_do":{"checked":%t,"rich_text":[{"plain_text":"Issue refund"}]}},
  {"id":"table","type":"table","has_children":true,"table":{"table_width":3,"has_column_header":true}}
  ],"has_more":false}`, checked))
+		setChildren("parent", `{"results":[{"id":"child","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Refund"}]}}],"has_more":false}`)
 		setChildren("table", fmt.Sprintf(`{"results":[
  {"id":"header","type":"table_row","table_row":{"cells":[[{"plain_text":"Item"}],[{"plain_text":"Outstanding"}],[{"plain_text":"Paid"}]]}},
  {"id":"venue","type":"table_row","table_row":{"cells":[[{"plain_text":"Venue"}],%s,%s]}}
@@ -1949,8 +1951,10 @@ func TestImporterUpdatesTodoStateAndTableCells(t *testing.T) {
 	}
 	body := func() string {
 		t.Helper()
-		var text string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies`).Scan(&text))
+		var messageID int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id='meeting-1'`).Scan(&messageID))
+		text, err := st.GetMessageBodyText(t.Context(), messageID)
+		require.NoError(t, err)
 		return text
 	}
 	const amount = `[{"plain_text":"USD 250"}]`
@@ -1959,7 +1963,9 @@ func TestImporterUpdatesTodoStateAndTableCells(t *testing.T) {
 	first, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), first.MeetingsAdded)
-	assert.Contains(t, body(), `- [ ] Issue refund
+	assert.Contains(t, body(), `- [x]
+Refund
+- [ ] Issue refund
 | Item | Outstanding | Paid |
 | Venue | USD 250 |  |`)
 
