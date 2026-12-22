@@ -381,7 +381,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 		key := DecodeMojibake(decoded.ThreadPath)
 		if key == "" {
 			key = fallbackKey
-		} else if name, ok := strings.CutPrefix(key, "message_requests/"); ok {
+		} else if name, ok := strings.CutPrefix(key, "message_requests/"); ok && name == path.Base(relDir) {
 			// Accepted requests move to inbox. Keep the existing inbox IDs for both exports.
 			key = "inbox/" + name
 		}

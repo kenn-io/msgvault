@@ -53,6 +53,20 @@ func TestImportInstagramOverlappingRequests(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestImportInstagramMismatchedRequestPath(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	instagramTestShardAt(t, opts.RootDir, "message_requests/mira_1", instagramTestRecord("Request", 1699999999000))
+	requests := filepath.Join(opts.RootDir, instagramMessagesRel, "message_requests")
+	require.NoError(t, os.Rename(filepath.Join(requests, "mira_1"), filepath.Join(requests, "old_1")))
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", instagramTestRecord("Hello", 1700000000000))
+
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.False(t, summary.Incomplete)
+}
+
 func TestImportInstagramUnreadableRequests(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
