@@ -335,6 +335,30 @@ func TestImportLinksPreviouslyArchivedCommentToPost(t *testing.T) {
 	assert.Equal(2, count(t, st, "SELECT COUNT(*) FROM messages WHERE has_attachments = TRUE AND attachment_count = 1"))
 }
 
+func TestPostBody(t *testing.T) {
+	for _, unchanged := range []string{`"One line"`, "First\nSecond", "First\"\n\"Second\nThird", "First\"\n\"\n\"Third"} {
+		assert.Equal(t, unchanged, postBody(unchanged))
+	}
+	assert.Equal(t, "Say \"hello\"\nagain", postBody("Say \"hello\"\"\n\"again"))
+}
+
+func TestImportPostQuotedLines(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeCSV(t, dir, "Shares.csv", `Date,ShareCommentary
+2026-10-02 12:00:00 UTC,"First line""
+""""
+""Second line"
+`)
+	_, err := Import(t.Context(), st, dir, Options{Identifier: "example", Me: ownerURL})
+	require.NoError(t, err)
+	var body, title string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies").Scan(&body))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT title FROM conversations").Scan(&title))
+	assert.Equal(t, "First line\n\nSecond line", body)
+	assert.Equal(t, "First line Second line", title)
+}
+
 func TestImportPostsWithoutPermalinksKeepDistinctMedia(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
