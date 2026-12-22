@@ -267,7 +267,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	}
 
 	// Track resolved participants to avoid repeated DB calls
-	phoneCache := map[string]int64{} // phone -> participantID
+	phoneCache := map[string]int64{} // normalized phone or raw iMessage handle -> participantID
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
@@ -1138,7 +1138,23 @@ func (c *Client) resolveImportedParticipant(
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	_, email, _ := resolveHandle(handleID)
+	phone, email, name := resolveHandle(handleID)
+	if phone == "" && email == "" {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return 0, nil
+		}
+		if pid, ok := phoneCache[name]; ok {
+			return pid, nil
+		}
+		pid, err := s.EnsureParticipantByIdentifierContext(ctx, "imessage", name, name)
+		if err != nil {
+			return 0, fmt.Errorf("resolve iMessage handle participant: %w", err)
+		}
+		phoneCache[name] = pid
+		summary.ParticipantsResolved++
+		return pid, nil
+	}
 	_, wasResolved := emailCache[email]
 	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {
