@@ -27,7 +27,16 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 		if err := toml.NewEncoder(&entry).Encode(source); err != nil {
 			return nil, err
 		}
-		eol := []byte(preferredEOL(splitTOMLLines(string(content))))
+		lines := splitTOMLLines(string(content))
+		eol := []byte(preferredEOL(lines))
+		if len(current.SynctechSMS.Sources) == 0 {
+			// An explicit sources = [] conflicts with the first array of tables.
+			lines, err := editTOMLPath(lines, []string{"synctech_sms", "sources"}, "", true)
+			if err != nil {
+				return nil, err
+			}
+			content = joinTOMLLines(lines)
+		}
 		if len(content) > 0 {
 			if !bytes.HasSuffix(content, []byte("\n")) {
 				content = append(content, eol...)

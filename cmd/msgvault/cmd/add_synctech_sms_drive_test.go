@@ -30,7 +30,7 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
 	const original = "# My archive\n# [[accounts]]\n[logging]\nlevel = \"info\" # keep this\n"
-	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(original), 0600))
+	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(original+"[synctech_sms]\nsources = []\n"), 0600))
 	cmd := newTestRootCmd()
 	cmd.SetContext(testCtx)
 	cmd.AddCommand(newAddSynctechSMSDriveCmd())
