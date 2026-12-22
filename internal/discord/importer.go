@@ -660,7 +660,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	// malformed or absent metadata is included only when filters cannot depend
 	// on the unknown parent or explicitly name the container itself.
 	for _, containerID := range storedIDs {
-		if !storedContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
+		if !StoredContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
 			continue
 		}
 		needsImport, err := storedContainerNeedsImport(
@@ -723,7 +723,10 @@ func storedContainerNeedsImport(
 	return snowflakeAfter(state.HighWater, repairLower)
 }
 
-func storedContainerIncluded(
+// StoredContainerIncluded reports whether an archived channel, thread, or forum
+// post passes a guild's filters. A thread's parent comes from its archived
+// metadata; when filters depend on a parent that is unknown, it is left out.
+func StoredContainerIncluded(
 	guildConfig config.DiscordGuildConfig, containerID string, metadata sql.NullString,
 ) bool {
 	if slices.Contains(guildConfig.Exclude, containerID) {

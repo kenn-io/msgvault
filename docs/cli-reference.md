@@ -2046,7 +2046,8 @@ msgvault backfill-discord-media 123456789012345678 --only-incomplete
 By default, the command scans every archived Discord message with attachments
 and skips downloads for messages that are already complete. If you omit the
 selector, guilds run sequentially with the same aggregate-failure behavior as
-`sync-discord`.
+`sync-discord`. Channels left out by the guild's `include` and `exclude`
+settings are not scanned.
 
 | Flag | Default | Description |
 |---|---|---|
