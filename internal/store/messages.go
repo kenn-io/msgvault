@@ -5433,14 +5433,17 @@ func (s *Store) refreshPhoneSenderFTSPages(ctx context.Context, phone, messageTy
 	if !s.FTS5Available() {
 		return nil
 	}
+	// A sender's name applies in every source, and an entry only repeats stored
+	// rows, so a sync that owns one source still refreshes the others.
+	s = s.withoutSyncScope()
 	var afterID int64
 	for {
 		var ids []int64
 		err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 			rows, err := tx.QueryContext(ctx, `
-				SELECT m.id FROM messages m JOIN participants p ON p.id = m.sender_id
-				WHERE p.phone_number = ? AND m.message_type = ? AND m.id > ?
-				ORDER BY m.id LIMIT ?`, phone, messageType, afterID, pageSize)
+				SELECT id FROM messages
+				WHERE sender_id = (SELECT id FROM participants WHERE phone_number = ?) AND message_type = ? AND id > ?
+				ORDER BY id LIMIT ?`, phone, messageType, afterID, pageSize)
 			if err != nil {
 				return fmt.Errorf("find messages from sender: %w", err)
 			}

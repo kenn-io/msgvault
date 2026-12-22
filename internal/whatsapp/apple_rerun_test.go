@@ -684,3 +684,53 @@ func TestImportAndroidRejectsDateWindow(t *testing.T) {
 	assert.Contains(t, err.Error(), "only supported for Apple")
 	assertStoreCount(t, st.DB(), "messages", 0)
 }
+
+func TestImportAppleNameRefreshReachesOtherSources(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	chatDBPath := createApplePushNameFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, nil)
+	// Another account archived the same nameless sender first.
+	execAppleFixture(t, chatDBPath, `ALTER TABLE ZWAPROFILEPUSHNAME RENAME TO HIDDENPUSHNAME`)
+	other := appleTestOptions()
+	other.Phone = "+15555550199"
+	_, err := importer.Import(t.Context(), chatDBPath, other)
+	require.NoError(err)
+	require.Empty(appleSearchIDs(t, st, "Push Name Only"))
+
+	execAppleFixture(t, chatDBPath, `ALTER TABLE HIDDENPUSHNAME RENAME TO ZWAPROFILEPUSHNAME`)
+	_, err = importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+	assert.Equal([]string{"push-name-only", "push-name-only"}, appleSearchIDs(t, st, "Push Name Only"), "one message in each account")
+}
+
+func TestImportAppleRetryIndexesNameSavedByFailedRun(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	chatDBPath := createApplePushNameFixture(t)
+	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, nil)
+	execAppleFixture(t, chatDBPath, appleMarkerSchema+`
+		INSERT INTO Z_METADATA VALUES (1, 'store-uuid-a', NULL);
+		DELETE FROM ZWAPROFILEPUSHNAME WHERE Z_PK = 2;
+	`)
+	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+
+	execAppleFixture(t, chatDBPath, `
+		INSERT INTO ZWAPROFILEPUSHNAME (Z_PK, Z_ENT, Z_OPT, ZJID, ZPUSHNAME)
+		VALUES (2, 1, 1, '15555550104@s.whatsapp.net', 'Push Name Only')
+	`)
+	// The failed run saved the name and stopped before refreshing the index.
+	failed, err := st.StartSync(summary.SourceID, "whatsapp_apple_import")
+	require.NoError(err)
+	_, err = st.EnsureParticipantByPhone(t.Context(), "+15555550104", "Push Name Only", "whatsapp")
+	require.NoError(err)
+	require.NoError(st.FailSync(failed, "interrupted"))
+	require.Empty(appleSearchIDs(t, st, "Push Name Only"))
+
+	_, err = importer.Import(t.Context(), chatDBPath, appleTestOptions())
+	require.NoError(err)
+	assert.Equal([]string{"push-name-only"}, appleSearchIDs(t, st, "Push Name Only"))
+}
