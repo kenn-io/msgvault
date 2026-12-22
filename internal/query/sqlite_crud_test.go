@@ -418,7 +418,7 @@ func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
 	require.NoError(err, "GetAttachmentsByHash")
 	require.Len(attachments, 1, "attachments")
 	require.NotEmpty(dialect.queries, "dialect Rebind calls")
-	assert.Contains(dialect.queries[len(dialect.queries)-1], "content_hash = $1", "rebound query")
+	assert.Contains(dialect.queries[len(dialect.queries)-1], "LOWER(a.content_hash) = $1", "rebound query")
 }
 
 func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
@@ -453,12 +453,18 @@ func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
 	require.NotNil(alias)
 	assert.Equal(hash, alias.ContentHash)
 
-	byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, hash)
+	for _, digest := range []string{hash, strings.ToUpper(hash)} {
+		byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, digest)
+		require.NoError(err)
+		require.Len(byHash, 2, "hash retrieval must include the duplicate alias")
+		assert.Equal([]string{"owner.bin", "alias.bin"}, []string{byHash[0].Filename, byHash[1].Filename})
+		assert.Equal(hash, byHash[0].ContentHash)
+		assert.Equal(hash, byHash[1].ContentHash)
+	}
+
+	byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, "")
 	require.NoError(err)
-	require.Len(byHash, 2, "hash retrieval must include the duplicate alias")
-	assert.Equal([]string{"owner.bin", "alias.bin"}, []string{byHash[0].Filename, byHash[1].Filename})
-	assert.Equal(hash, byHash[0].ContentHash)
-	assert.Equal(hash, byHash[1].ContentHash)
+	assert.Empty(byHash, "an empty digest must not match hashless aliases")
 }
 
 func TestGetMessageBySourceID(t *testing.T) {
@@ -2508,6 +2514,38 @@ func TestGetMessageRaw_FiltersInternallyDeleted(t *testing.T) {
 	got, err := env.Engine.GetMessageRaw(env.Ctx, msgID)
 	require.NoError(err, "GetMessageRaw")
 	assert.Nil(t, got, "internally deleted raw MIME")
+}
+
+func TestSavedIDsFollowDedupVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newTestEnv(t)
+	const id = int64(2)
+	msg, err := env.Engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.NotEmpty(t, msg.Attachments)
+	attachmentID := msg.Attachments[0].ID
+	check := func(visible bool) {
+		t.Helper()
+		byID, err := env.Engine.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, visible, byID != nil, "internal ID")
+		bySource, err := env.Engine.GetMessageBySourceID(ctx, msg.SourceMessageID, []int64{msg.SourceID})
+		require.NoError(t, err)
+		assert.Equal(t, visible, bySource != nil, "source ID")
+		att, err := env.Engine.GetAttachment(ctx, attachmentID)
+		require.NoError(t, err)
+		assert.Equal(t, visible, att != nil, "attachment ID")
+	}
+	check(true)
+	env.MarkDedupLoserByID(id)
+	check(false)
+	_, err = env.DB.ExecContext(ctx, "UPDATE messages SET deleted_at = NULL WHERE id = ?", id)
+	require.NoError(t, err)
+	check(true)
+	env.MarkDeletedByID(id)
+	check(true)
 }
 
 // TestGetMessage_PopulatesDeletedAt verifies that the engine's GetMessage

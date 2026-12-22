@@ -34,6 +34,25 @@ type FileMetadata struct {
 	receiptHash      string
 }
 
+// AttachmentBlobHiddenContext reports whether every reference to a blob is
+// on a dedup-hidden message. With no references, owner recovery still depends
+// on the blob reader. Maintenance and undo retain access to hidden bytes.
+func (s *Store) AttachmentBlobHiddenContext(ctx context.Context, hash string) (bool, error) {
+	hash, err := normalizeBlobHash(hash)
+	if err != nil {
+		return false, err
+	}
+	path := hash[:2] + "/" + hash
+	var hidden bool
+	err = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) > 0 AND COUNT(*) FILTER (WHERE `+LiveMessagesWhere("m", false)+`) = 0
+		FROM attachments a JOIN messages m ON m.id = a.message_id
+		WHERE LOWER(a.content_hash) = ? OR LOWER(a.thumbnail_hash) = ?
+		   OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?)`,
+		hash, hash, path).Scan(&hidden)
+	return hidden, err
+}
+
 func (s *Store) GetFileMetadata(ctx context.Context, id int64) (*FileMetadata, error) {
 	files, err := s.GetFileMetadataBatch(ctx, []int64{id})
 	if err != nil {

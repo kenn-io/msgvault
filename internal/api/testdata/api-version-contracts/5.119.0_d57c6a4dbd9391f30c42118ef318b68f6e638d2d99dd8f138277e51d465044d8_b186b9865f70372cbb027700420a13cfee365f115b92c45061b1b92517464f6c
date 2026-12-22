@@ -1,0 +1,1 @@
+Message, attachment and inline content reads treat dedup-hidden messages as missing until undo.

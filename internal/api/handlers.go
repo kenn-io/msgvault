@@ -5350,6 +5350,15 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
 		return
 	}
+	if err := s.checkMessageVisibility(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		} else {
+			s.logger.Error("failed to check message visibility for inline part", "error", err, "id", id, "cid", cidParam)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		}
+		return
+	}
 	if strings.HasPrefix(cidParam, "remote-image:") {
 		s.serveArchivedRemoteImage(w, r, id, cidParam)
 		return

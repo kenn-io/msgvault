@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -933,6 +935,72 @@ func TestFileGroupsCursorBindsRequestAndCacheRevision(t *testing.T) {
 	assert.Contains(t, staleResponse.Body.String(), "archive_revision_changed")
 }
 
+func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := storetest.New(t)
+	keep := f.CreateMessage("keep")
+	id := f.CreateMessage("drop")
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	content := []byte("drop")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	seedAttachmentFile(t, cfg, hash, content)
+	// Missing media on the visible message must never authorize another blob.
+	require.NoError(t, f.Store.UpsertAttachment(ctx, keep, "missing.png", "image/png", "", "", 0))
+	// Legacy rows can store an uppercase digest for a lowercase CAS path.
+	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, strings.ToUpper(hash), len(content)))
+	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
+	attachmentID := apiSingleAttachmentID(t, f, id)
+	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
+	probe := &countingFileBlobStore{}
+	opts := ServerOptions{Config: cfg, Store: f.Store, Logger: testLogger(), BlobStore: probe}
+	fallback := NewServerWithOptions(opts)
+	t.Cleanup(func() { assert.NoError(t, fallback.Shutdown(context.WithoutCancel(t.Context()))) })
+	opts.BlobStore = blobs
+	opts.Engine = query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	srv := NewServerWithOptions(opts)
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	router := srv.Router()
+	message := fmt.Sprintf("/api/v1/messages/%d", id)
+	check := func(want int) {
+		t.Helper()
+		for _, path := range []string{
+			message, message + "/tasks", "/api/v1/cli/message?id=drop", inlineURL(id, "logo"),
+			fmt.Sprintf("/api/v1/attachments/%d", attachmentID),
+			"/api/v1/attachments/" + hash + "/content",
+			"/api/v1/attachments/" + strings.ToUpper(hash) + "/content",
+			"/api/v1/cli/attachment?content_hash=" + hash,
+			"/api/v1/cli/attachment?content_hash=" + strings.ToUpper(hash),
+		} {
+			w := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+			req.RemoteAddr = "127.0.0.1:4242"
+			router.ServeHTTP(w, req)
+			assert.Equal(t, want, w.Code, "%s: %s", path, w.Body)
+		}
+		w := httptest.NewRecorder()
+		fallback.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, message, nil))
+		assert.Equal(t, want, w.Code, "store fallback: %s", w.Body)
+	}
+	check(http.StatusOK)
+	_, err = f.Store.MergeDuplicates(ctx, keep, []int64{id}, "batch")
+	require.NoError(t, err)
+	check(http.StatusNotFound)
+
+	w := httptest.NewRecorder()
+	fallback.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/attachment?content_hash="+hash, nil))
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Zero(t, probe.calls, "hidden bytes must not be opened")
+
+	_, err = f.Store.UndoDedup(ctx, "batch")
+	require.NoError(t, err)
+	check(http.StatusOK)
+	require.NoError(t, f.Store.MarkMessageDeletedContext(ctx, f.Source.ID, "drop"))
+	check(http.StatusOK)
+}
+
 // TestFileEndpointsReturnNotFoundForDedupHiddenMessageAttachments proves the
 // by-ID metadata and content endpoints cannot resolve an attachment whose
 // message was hidden by dedup (deleted_at set), while the surviving message's
@@ -956,7 +1024,22 @@ func TestFileEndpointsReturnNotFoundForDedupHiddenMessageAttachments(t *testing.
 	hiddenFileID := apiSingleAttachmentID(t, f, hiddenID)
 	_, err := f.Store.MergeDuplicates(t.Context(), survivorID, []int64{hiddenID}, "dedup-file-batch")
 	requirements.NoError(err)
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, BlobStore: fixedFileBlobStore{content: []byte("shared content")}, Logger: testLogger()})
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	refs, err := engine.GetAttachmentsByHash(t.Context(), strings.Repeat("ab", 32))
+	requirements.NoError(err)
+	requirements.Len(refs, 1)
+	assertions.Equal(survivorFileID, refs[0].ID)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
+		Store:  f.Store, Engine: engine, BlobStore: fixedFileBlobStore{content: []byte("shared content")}, Logger: testLogger(),
+	})
+	t.Cleanup(func() { assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	shared := httptest.NewRecorder()
+	srv.Router().ServeHTTP(shared, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/v1/cli/attachment?content_hash="+refs[0].ContentHash, nil))
+	requirements.Equal(http.StatusOK, shared.Code, shared.Body.String())
+	assertions.Equal("shared content", shared.Body.String())
 
 	metadata := httptest.NewRecorder()
 	srv.Router().ServeHTTP(metadata, httptest.NewRequestWithContext(

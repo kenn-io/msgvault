@@ -1462,7 +1462,7 @@ func (e *SQLiteEngine) getMessageByQuery(ctx context.Context, whereClause string
 
 // GetAttachment retrieves attachment metadata by ID.
 func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*AttachmentInfo, error) {
-	conditions, args := appendSourceFilter([]string{"a.id = ?"}, []any{id}, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args := appendSourceFilter([]string{"a.id = ?", store.LiveMessagesWhere("m", false)}, []any{id}, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	var att AttachmentInfo
 	var sourceAttachmentID string
@@ -1494,12 +1494,19 @@ func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*Attachment
 // GetAttachmentsByHash retrieves all attachment metadata matching a content
 // hash in stable ID order.
 func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash string) ([]AttachmentInfo, error) {
+	contentHash = strings.ToLower(contentHash)
+	path := attachmentCASPath(contentHash)
+	if path == "" {
+		// Missing media can have both an empty hash and an empty path.
+		return nil, nil
+	}
 	predicate, scopeArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
-	args := append([]any{contentHash, attachmentCASPath(contentHash)}, scopeArgs...)
+	args := append([]any{contentHash, path}, scopeArgs...)
 	rows, err := e.queryContext(ctx, `
 		SELECT a.id, a.message_id, COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, '')
 		FROM attachments a LEFT JOIN messages m ON m.id = a.message_id
-		WHERE (a.content_hash = ? OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?)) AND `+predicate+`
+		WHERE (LOWER(a.content_hash) = ? OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?))
+		  AND `+store.LiveMessagesWhere("m", false)+` AND `+predicate+`
 		ORDER BY a.id
 	`, args...)
 	if err != nil {

@@ -3688,11 +3688,27 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var attachments []query.AttachmentInfo
-	if s.requestAuthentication(r).Grant != nil {
+	catalog, hasCatalog := s.store.(interface {
+		AttachmentBlobHiddenContext(ctx context.Context, hash string) (bool, error)
+	})
+	// Scoped reads require a visible candidate. Only the archive catalog can
+	// distinguish a hidden hash from an unlinked blob the owner can recover.
+	if s.sourceScopedRead(r) || (!hasCatalog && s.queryEngineForContext(r.Context()) != nil) {
 		var apiErr *apiHTTPError
 		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
 		if apiErr != nil {
 			writeAPIHTTPError(w, apiErr)
+			return
+		}
+	} else if hasCatalog {
+		hidden, err := catalog.AttachmentBlobHiddenContext(r.Context(), contentHash)
+		if err != nil {
+			s.logger.Error("failed to check attachment visibility", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to look up attachment")
+			return
+		}
+		if hidden {
+			writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
 			return
 		}
 	}
