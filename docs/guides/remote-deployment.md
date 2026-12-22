@@ -403,14 +403,21 @@ failure and recovery transitions (see
 
 ### Backups
 
-Back up the data directory regularly:
+Back up the bundle folder regularly. Run these commands from that folder, such as `/opt/msgvault`; the archive goes in its parent folder:
 
 ```bash
+backup="../msgvault-backup-$(date +%Y%m%d).tar.gz"
+
 # Stop container for consistent backup
 docker-compose stop
-tar -czf msgvault-backup-$(date +%Y%m%d).tar.gz ./data
+(umask 077; sudo tar -czf "$backup" .)
 docker-compose start
+
+# Check the archive: prints ./msgvault.db, or nothing if the database is missing
+sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
+
+`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so `umask 077` keeps it readable only by root. Keep any copies private too.
 
 Critical files to include:
 
