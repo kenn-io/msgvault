@@ -98,8 +98,9 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 			(1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
 		INSERT INTO chat VALUES (10, 1, 0, NULL, 2000);
 		INSERT INTO message VALUES
-			(100, 10, 1, 'document-message', NULL, 1000, 13, NULL, 0, 0),
-			(101, 10, 1, 'sticker-message', NULL, 2000, 90, NULL, 0, 0);
+			(100, 10, 1, 'document-message', NULL, 1000, 9, 'Signed lease', 0, 0),
+			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
+			(102, 10, 1, 'location-message', NULL, 3000, 5, NULL, 0, 0);
 		INSERT INTO message_media VALUES
 			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL),
 			(101, 'image/webp', 999, 'sticker.webp', NULL, NULL, NULL);
@@ -113,11 +114,24 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		Phone: "+15555550100", MediaDir: mediaDir, AttachmentsDir: attachmentsDir,
 	})
 	require.NoError(err)
+	assert.Zero(summary.MessagesSkipped)
+	var documentID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT id FROM messages WHERE source_message_id = 'document-message'`).Scan(&documentID))
+	body, err := st.GetMessageBodyText(t.Context(), documentID)
+	require.NoError(err)
+	assert.Equal("Signed lease", body)
+
+	var hasAttachments bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT has_attachments FROM messages WHERE source_message_id = 'location-message'`).Scan(&hasAttachments))
+	assert.False(hasAttachments)
+
 	assert.Equal(int64(2), summary.AttachmentsFound)
 	assert.Equal(int64(2), summary.MediaCopied)
 
 	rows, err := st.DB().QueryContext(t.Context(), `
-		SELECT a.filename, a.attachment_role, a.role_source, a.size,
+		SELECT a.filename, a.media_type, a.attachment_role, a.role_source, a.size,
 		       COALESCE(a.source_part_key, '')
 		FROM attachments a
 		ORDER BY a.filename`)
@@ -125,25 +139,25 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	defer func() { require.NoError(rows.Close()) }()
 
 	type attachmentRole struct {
-		filename, role, roleSource, sourcePartKey string
-		size                                      int64
+		filename, mediaType, role, roleSource, sourcePartKey string
+		size                                                 int64
 	}
 	var got []attachmentRole
 	for rows.Next() {
 		var item attachmentRole
-		require.NoError(rows.Scan(&item.filename, &item.role, &item.roleSource, &item.size, &item.sourcePartKey))
+		require.NoError(rows.Scan(&item.filename, &item.mediaType, &item.role, &item.roleSource, &item.size, &item.sourcePartKey))
 		got = append(got, item)
 	}
 	require.NoError(rows.Err())
 	require.Len(got, 2)
 	assert.Equal(attachmentRole{
-		filename: "report.pdf", role: string(store.AttachmentRoleStandalone),
+		filename: "report.pdf", mediaType: "document", role: string(store.AttachmentRoleStandalone),
 		roleSource:    string(store.AttachmentRoleSourceImporterSemantics),
 		sourcePartKey: "whatsapp:media",
 		size:          int64(len("document bytes")),
 	}, got[0])
 	assert.Equal(attachmentRole{
-		filename: "sticker.webp", role: string(store.AttachmentRoleSticker),
+		filename: "sticker.webp", mediaType: "sticker", role: string(store.AttachmentRoleSticker),
 		roleSource:    string(store.AttachmentRoleSourceProviderExplicit),
 		sourcePartKey: "whatsapp:media",
 		size:          int64(len("sticker bytes")),

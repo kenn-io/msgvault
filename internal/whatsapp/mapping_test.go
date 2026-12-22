@@ -34,15 +34,17 @@ func TestMapMediaType(t *testing.T) {
 	}{
 		{0, ""}, // text
 		{1, "image"},
-		{2, "video"},
-		{3, "audio"},
-		{4, "gif"},
-		{5, "voice_note"},
-		{13, "document"},
-		{90, "sticker"},
-		{7, ""},  // system (no media type)
-		{15, ""}, // call
-		{99, ""}, // poll
+		{2, "audio"},
+		{3, "video"},
+		{4, ""}, // contact card
+		{5, ""}, // location
+		{7, ""}, // system
+		{9, "document"},
+		{13, "gif"},
+		{15, ""}, // deleted message
+		{20, "sticker"},
+		{90, ""}, // call
+		{99, ""}, // album
 	}
 
 	for _, tt := range tests {
@@ -58,12 +60,12 @@ func TestIsMediaType(t *testing.T) {
 }
 
 func TestIsSkippedType(t *testing.T) {
-	skipped := []int{7, 9, 10, 15, 64, 66, 99, 11}
+	skipped := []int{7, 10, 15, 64, 66, 99, 11}
 	for _, typ := range skipped {
 		assert.True(t, isSkippedType(typ), "isSkippedType(%d) should be true", typ)
 	}
 
-	notSkipped := []int{0, 1, 2, 3, 4, 5, 13, 90}
+	notSkipped := []int{0, 1, 2, 3, 4, 5, 9, 13, 20, 90}
 	for _, typ := range notSkipped {
 		assert.False(t, isSkippedType(typ), "isSkippedType(%d) should be false", typ)
 	}

@@ -78,23 +78,21 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 	}
 }
 
-// mapMediaType maps a WhatsApp message_type integer to a media type string.
+// mapMediaType maps an Android WhatsApp message_type integer to a media type string.
 // Returns empty string for non-media types.
 func mapMediaType(waMessageType int) string {
 	switch waMessageType {
 	case 1:
 		return "image"
-	case 2:
-		return "video"
-	case 3:
+	case 2: // includes voice notes
 		return "audio"
-	case 4:
-		return "gif"
-	case 5:
-		return "voice_note"
-	case 13:
+	case 3:
+		return "video"
+	case 9:
 		return "document"
-	case 90:
+	case 13:
+		return "gif"
+	case 20:
 		return "sticker"
 	default:
 		return ""
@@ -107,22 +105,19 @@ func isMediaType(waMessageType int) bool {
 }
 
 // isSkippedType returns true if the message type should be skipped during import.
-// System messages, calls, locations, contacts, and polls are not imported.
 func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 9: // location share
+	case 10: // missed call
 		return true
-	case 10: // contact card
+	case 15: // deleted message
 		return true
-	case 15: // voice/video call
+	case 64: // deleted message
 		return true
-	case 64: // call (missed)
+	case 66: // poll
 		return true
-	case 66: // call (group)
-		return true
-	case 99: // poll
+	case 99: // album
 		return true
 	case 11: // status/story
 		return true
