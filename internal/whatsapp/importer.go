@@ -635,15 +635,12 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	if err != nil {
 		// Try just the filename as fallback.
 		fallback := filepath.Join(mediaDir, filepath.Base(relPath))
-		missing := errors.Is(err, os.ErrNotExist)
 		if fallback != fullPath {
 			fullPath = fallback
 			info, err = os.Stat(fullPath)
 		}
 		if err != nil {
-			if missing && errors.Is(err, os.ErrNotExist) {
-				summary.MediaMissing++
-			}
+			summary.MediaMissing++
 			return "", "", 0
 		}
 	}

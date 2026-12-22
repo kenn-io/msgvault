@@ -66,6 +66,14 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Zero(t, size)
 	})
 
+	t.Run("counts failed lookups when media directory is a file", func(t *testing.T) {
+		opts := newOpts(t)
+		opts.MediaDir = filepath.Join(opts.MediaDir, "photo.jpg")
+		summary := &ImportSummary{}
+		imp.handleMediaFile(t.Context(), media("Images/photo.jpg"), opts, summary)
+		assert.Equal(t, int64(1), summary.MediaMissing)
+	})
+
 	t.Run("returns empty for oversized media file", func(t *testing.T) {
 		opts := newOpts(t)
 		opts.MaxMediaFileSize = 4
