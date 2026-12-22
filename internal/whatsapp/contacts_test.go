@@ -184,6 +184,12 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 }
 
 func TestImportContactsMakesSendersSearchableByName(t *testing.T) {
+	t.Run("first run", func(t *testing.T) { testContactsNameSearch(t, false, 1) })
+	t.Run("retry after an interrupted run", func(t *testing.T) { testContactsNameSearch(t, true, 0) })
+}
+
+func testContactsNameSearch(t *testing.T, interrupted bool, wantMatched int) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	opts := DefaultOptions()
@@ -195,9 +201,15 @@ func TestImportContactsMakesSendersSearchableByName(t *testing.T) {
 		JOIN participants p ON p.id = m.sender_id WHERE NOT m.is_from_me ORDER BY m.id LIMIT 1`).Scan(&phone))
 	vcf := filepath.Join(t.TempDir(), "contacts.vcf")
 	require.NoError(os.WriteFile(vcf, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Bobbert\nTEL:"+phone+"\nEND:VCARD\n"), 0o600))
+	if interrupted {
+		// The earlier run saved the name but did not refresh the search index.
+		named, err := st.UpdateParticipantDisplayNameByPhone(t.Context(), phone, "Bobbert")
+		require.NoError(err)
+		require.True(named)
+	}
 	matched, _, err := ImportContacts(t.Context(), st, vcf)
 	require.NoError(err)
-	require.Equal(1, matched)
+	require.Equal(wantMatched, matched)
 	before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", phone)
 	assert.NotEmpty(before["Bobbert"])
 	assert.Equal(before["Bobbert"], before[phone])

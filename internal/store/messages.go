@@ -5387,15 +5387,34 @@ func (s *Store) IndexStoredMessageWithSenderNameContext(ctx context.Context, mes
 // marker while other errors propagate.
 func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID int64) error {
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		return s.refreshStoredMessageFTSTx(boundQuerier{ctx: ctx, q: tx}, messageID)
+		return s.refreshStoredMessageFTSTx(boundQuerier{ctx: ctx, q: tx}, messageID, false)
 	})
 }
 
-func (s *Store) refreshStoredMessageFTSTx(q boundQuerier, messageID int64) error {
+func (s *Store) refreshStoredMessageFTSTx(q boundQuerier, messageID int64, skipCurrent bool) error {
 	if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 		return err
 	}
-	return s.refreshStoredMessageFTS(q, messageID)
+	if !s.FTS5Available() {
+		return nil
+	}
+	row, err := s.loadDerivedEmailText(q, messageID)
+	if err != nil {
+		return fmt.Errorf("load stored message for search: %w", err)
+	}
+	row.fts.Body = row.body
+	// Comparing an oversized document would abort a PostgreSQL transaction.
+	if skipCurrent && (!s.IsPostgreSQL() || !ftsDocMayOverflowPG(row.fts)) {
+		current, err := s.dialect.FTSMatches(q, row.fts)
+		if err != nil {
+			return fmt.Errorf("compare stored search entry: %w", err)
+		}
+		if current {
+			return nil
+		}
+	}
+	_, err = s.upsertFTSOrUnsearchable(q, row.fts)
+	return err
 }
 
 // senderFTSRefreshPageSize bounds the messages RefreshPhoneSenderFTSContext
@@ -5405,6 +5424,7 @@ const senderFTSRefreshPageSize = 500
 // RefreshPhoneSenderFTSContext refreshes the search entries of messageType
 // messages sent by phone, for a sender name learned after they were indexed.
 // Each page commits on its own, so a long history holds no long write lock.
+// Current entries are left alone, so a caller can repeat an interrupted run.
 func (s *Store) RefreshPhoneSenderFTSContext(ctx context.Context, phone, messageType string) error {
 	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, senderFTSRefreshPageSize)
 }
@@ -5430,7 +5450,7 @@ func (s *Store) refreshPhoneSenderFTSPages(ctx context.Context, phone, messageTy
 			}
 			q := boundQuerier{ctx: ctx, q: tx}
 			for _, id := range ids {
-				if err := s.refreshStoredMessageFTSTx(q, id); err != nil {
+				if err := s.refreshStoredMessageFTSTx(q, id, true); err != nil {
 					return fmt.Errorf("index message %d: %w", id, err)
 				}
 			}
