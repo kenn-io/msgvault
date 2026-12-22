@@ -549,13 +549,15 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	out := make(map[int64]LoopMessage, len(messageIDs))
 	// Match the archived From address to the resolved sender first. If that
 	// identity is missing, use an address only when the envelope is unambiguous.
+	// Unary + keeps SQLite from scanning every message by the same sender
+	// for each lookup. Use the message_id index and check the sender afterward.
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		`SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.list_id, ''),
 			COALESCE(
 				(SELECT NULLIF(TRIM(mr.email_address), '')
 				 FROM message_recipients mr
 				 WHERE mr.message_id = m.id AND mr.recipient_type = 'from'
-				   AND mr.participant_id = m.sender_id
+				   AND +mr.participant_id = m.sender_id
 				   AND mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''
 				 ORDER BY mr.id LIMIT 1),
 				CASE WHEN (
