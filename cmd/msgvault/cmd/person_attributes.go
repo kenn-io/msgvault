@@ -14,7 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -86,7 +85,7 @@ var personAttributesListCmd = &cobra.Command{
 			for _, value := range rows {
 				_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
 					value.DefinitionSlug, value.Ordinal,
-					textutil.SanitizeTerminal(formatCLIAttributeValue(value.Value)), value.Source,
+					normalizeSearchTableText(formatCLIAttributeValue(value.Value)), value.Source,
 					value.ActiveFrom.Format(time.RFC3339),
 					formatCLIOptionalTime(value.ActiveUntil), mode)
 			}
