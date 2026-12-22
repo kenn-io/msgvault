@@ -425,8 +425,7 @@ func (m Model) aggregateTableView() string {
 
 		// Pad key to fixed width first, then highlight — so ANSI codes
 		// don't affect column alignment.
-		key := truncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
-		key = padRight(key, keyWidth)
+		key := peopleCell(row.Key, keyWidth)
 		key = highlightTerms(key, m.searchQuery)
 
 		line := fmt.Sprintf("%s %10s %12s %12s",

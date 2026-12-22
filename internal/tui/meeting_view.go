@@ -154,8 +154,8 @@ func (m Model) meetingListView() string {
 		}
 		row := indicator + strings.Join([]string{
 			padRight(truncateRunes(meeting.SentAt.Format("2006-01-02 15:04"), dateWidth), dateWidth),
-			padRight(truncateRunes(textutil.SanitizeTerminal(meeting.Subject), titleWidth), titleWidth),
-			padRight(truncateRunes(textutil.SanitizeTerminal(organizer), organizerWidth), organizerWidth),
+			peopleCell(meeting.Subject, titleWidth),
+			peopleCell(organizer, organizerWidth),
 			padRight(truncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth), sourceWidth),
 		}, "  ")
 		sb.WriteString(style.Render(padRight(row, m.width)))

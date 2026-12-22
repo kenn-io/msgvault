@@ -296,13 +296,7 @@ func TestListSizesSurviveWideCharacters(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var dataRow string
-			for line := range strings.SplitSeq(stripANSI(tt.render()), "\n") {
-				if strings.Contains(line, "山田") {
-					dataRow = line
-					break
-				}
-			}
+			dataRow := findLineContaining(strings.Split(stripANSI(tt.render()), "\n"), "山田")
 			require.NotEmpty(t, dataRow, "data row")
 			assert.Contains(t, dataRow, tt.want)
 		})
