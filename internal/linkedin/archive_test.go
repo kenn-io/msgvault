@@ -61,6 +61,7 @@ func TestDiscoverSkipsCSVFileSymlinks(t *testing.T) {
 	}
 	_, _, err := discover(root, &Summary{})
 	require.ErrorContains(err, "no supported CSV")
+	require.ErrorContains(err, "messages.csv")
 }
 
 func TestReadCommentsPrefersStandardCSV(t *testing.T) {

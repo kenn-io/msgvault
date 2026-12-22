@@ -402,6 +402,7 @@ func TestImportNumberedCSVs(t *testing.T) {
 	}
 	writeCSV(t, dir, "Shares_12x.csv", "invalid")
 	writeCSV(t, dir, "Profile.csv", "invalid")
+	writeCSV(t, dir, "__MACOSX/._Shares.csv", "metadata")
 	for _, path := range []string{dir, exportZIP(t, dir)} {
 		prefix := ""
 		if path != dir {

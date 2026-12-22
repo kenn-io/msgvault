@@ -56,7 +56,10 @@ func discover(root string, summary *Summary) ([]csvFile, func() error, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if !entry.Type().IsRegular() {
+		if entry.IsDir() && entry.Name() == "__MACOSX" {
+			return fs.SkipDir
+		}
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), "._") {
 			return nil
 		}
 		kind := strings.ToLower(path.Base(name))
@@ -67,11 +70,14 @@ func discover(root string, summary *Summary) ([]csvFile, func() error, error) {
 		if strings.EqualFold(path.Base(path.Dir(name)), "messages") {
 			kind = "messages.csv"
 		}
+		if !entry.Type().IsRegular() {
+			kind = ""
+		}
 		switch kind {
 		case "messages.csv", "comments.csv", "shares.csv", "connections.csv":
 			files = append(files, csvFile{name: name, kind: kind, open: func() (io.ReadCloser, error) { return archive.Open(name) }})
 		default:
-			summary.UnusedCSVs = append(summary.UnusedCSVs, name)
+			summary.UnusedCSVs = append(summary.UnusedCSVs, strings.ToValidUTF8(name, "\uFFFD"))
 		}
 		return nil
 	})
