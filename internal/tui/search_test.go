@@ -2173,3 +2173,171 @@ func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
 	assert.NotContains(t, screen, "No results found", "the search failed rather than matching nothing")
 	assert.Equal(t, 24, strings.Count(screen, "\n")+1, "the screen keeps its height")
 }
+
+// TestSortingActiveSearchReordersOnlyMatches verifies that the sort keys rerun
+// the active search in the new order, so the list never gains a non-match.
+func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
+	modes := []struct {
+		name string
+		mode searchModeKind
+	}{
+		{name: "fast", mode: searchModeFast},
+		{name: "deep", mode: searchModeDeep},
+	}
+	sorts := []struct {
+		key  rune
+		want query.MessageSorting
+	}{
+		{key: 's', want: query.MessageSorting{Field: query.MessageSortBySize, Direction: query.SortDesc}},
+		{key: 'r', want: query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortAsc}},
+		{key: 'v', want: query.MessageSorting{Field: query.MessageSortByDate, Direction: query.SortAsc}},
+	}
+	for _, mode := range modes {
+		for _, sort := range sorts {
+			t.Run(mode.name+"/"+string(sort.key), func(t *testing.T) {
+				assert := assert.New(t)
+				require := require.New(t)
+				var gotTerms []string
+				var gotFilter query.MessageFilter
+				engine := newMockEngine(MockConfig{})
+				engine.ListMessagesFunc = func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
+					assert.Fail("sorting a search must not list every message")
+					return nil, nil
+				}
+				respond := func(q *search.Query, filter query.MessageFilter) (*query.SearchFastResult, error) {
+					gotTerms, gotFilter = q.TextTerms, filter
+					return &query.SearchFastResult{
+						Messages: []query.MessageSummary{{ID: 2}, {ID: 1}}, TotalCount: 2,
+					}, nil
+				}
+				engine.SearchFastWithStatsFunc = func(
+					_ context.Context, q *search.Query, _ string, filter query.MessageFilter,
+					_ query.ViewType, _, _ int,
+				) (*query.SearchFastResult, error) {
+					assert.Equal(searchModeFast, mode.mode)
+					return respond(q, filter)
+				}
+				engine.SearchDeepWithStatsFunc = func(
+					_ context.Context, q *search.Query, filter query.MessageFilter, _, _ int,
+				) (*query.SearchFastResult, error) {
+					assert.Equal(searchModeDeep, mode.mode)
+					return respond(q, filter)
+				}
+				model := New(engine, Options{DataDir: t.TempDir()})
+				model.level = levelMessageList
+				model.messages = []query.MessageSummary{{ID: 1}, {ID: 2}}
+				model.searchQuery = "invoice"
+				model.searchMode = mode.mode
+				model.searchFilter = query.MessageFilter{Sender: "billing@example.com"}
+				model.searchLoadingMore = true
+				model.loading = false
+				staleRequestID := model.searchRequestID
+
+				model, cmd := applyMessageListKeyWithCmd(t, model, key(sort.key))
+				require.NotNil(cmd)
+				assert.True(model.loading)
+				assert.False(model.searchLoadingMore)
+				assert.Greater(model.searchRequestID, staleRequestID)
+				assert.Len(model.messages, 2, "matches stay on screen while the sort loads")
+				updated, _ := model.Update(cmd())
+				model = asModel(t, updated)
+
+				assert.Equal([]string{"invoice"}, gotTerms)
+				assert.Equal("billing@example.com", gotFilter.Sender)
+				assert.Equal(sort.want, gotFilter.Sorting)
+				assert.Equal([]query.MessageSummary{{ID: 2}, {ID: 1}}, model.messages)
+				assert.False(model.loading)
+			})
+		}
+	}
+}
+
+func TestSortedSearchNextPageKeepsSort(t *testing.T) {
+	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			var gotSorting query.MessageSorting
+			var gotOffset int
+			engine := newMockEngine(MockConfig{})
+			respond := func(filter query.MessageFilter, offset int) (*query.SearchFastResult, error) {
+				gotSorting, gotOffset = filter.Sorting, offset
+				return &query.SearchFastResult{}, nil
+			}
+			engine.SearchFastWithStatsFunc = func(
+				_ context.Context, _ *search.Query, _ string, filter query.MessageFilter,
+				_ query.ViewType, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(filter, offset)
+			}
+			engine.SearchDeepWithStatsFunc = func(
+				_ context.Context, _ *search.Query, filter query.MessageFilter, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(filter, offset)
+			}
+			model := New(engine, Options{DataDir: t.TempDir()})
+			model.level = levelMessageList
+			model.messages = makeMessages(searchPageSize)
+			model.searchQuery = "invoice"
+			model.searchMode = mode
+			model.searchOffset = searchPageSize
+			model.searchTotalCount = searchPageSize + 25
+			model.msgSortField = query.MessageSortBySubject
+			model.msgSortDirection = query.SortAsc
+			model.cursor = searchPageSize - 1
+			model.loading = false
+
+			_, cmd := applyMessageListKeyWithCmd(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+			require.NotNil(cmd)
+			runBatchCommand(t, cmd)
+
+			assert.Equal(searchPageSize, gotOffset)
+			assert.Equal(query.MessageSorting{
+				Field: query.MessageSortBySubject, Direction: query.SortAsc,
+			}, gotSorting)
+		})
+	}
+}
+
+func TestEscAfterSortingSearch(t *testing.T) {
+	drillDown := func(t *testing.T, inherited string) Model {
+		t.Helper()
+		model := newTestModelWithRows(testAggregateRows)
+		model.level = levelAggregates
+		model.searchQuery = inherited
+		m := applyAggregateKey(t, model, keyEnter())
+		m.messages = []query.MessageSummary{{ID: 1}, {ID: 2}, {ID: 3}}
+		m.loading = false
+		return m
+	}
+
+	t.Run("typed search reloads the plain list in the new order", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		m := drillDown(t, "")
+		m.activateInlineSearch("search")
+		m.inlineSearchActive = false
+		m.searchQuery = "invoice"
+		m.messages = []query.MessageSummary{{ID: 2}}
+
+		m = applyMessageListKey(t, m, key('r'))
+		m.loading = false
+		m, cmd := applyMessageListKeyWithCmd(t, m, keyEsc())
+
+		require.NotNil(cmd, "the saved list is in the old order")
+		assertSearchQuery(t, m, "")
+		assertLevel(t, m, levelMessageList)
+		assert.IsType(messagesLoadedMsg{}, cmd())
+		assert.Equal(query.SortAsc, m.msgSortDirection)
+	})
+
+	t.Run("carried-in search goes back", func(t *testing.T) {
+		m := drillDown(t, "invoice")
+
+		m = applyMessageListKey(t, m, key('r'))
+		m.loading = false
+		m = applyMessageListKey(t, m, keyEsc())
+
+		assertLevel(t, m, levelAggregates)
+	})
+}

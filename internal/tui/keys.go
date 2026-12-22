@@ -831,10 +831,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				break
 			}
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	case "r", "v":
 		if m.hasActiveSemanticSearch() {
@@ -845,10 +842,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.msgSortDirection = query.SortDesc
 		}
-		m.loading = true
-		m.err = nil       // Clear any previous error
-		m.loadRequestID++ // Increment to invalidate stale responses
-		return m, m.loadMessages()
+		return m.reloadSortedMessageList()
 
 	// View thread
 	case "T":
@@ -1779,10 +1773,27 @@ func (m *Model) prepareSearchReplacement() {
 	m.searchLoadingMore, m.searchFailed = false, false
 }
 
+// reloadSortedMessageList reloads the message list after its sort changes.
+func (m Model) reloadSortedMessageList() (tea.Model, tea.Cmd) {
+	m.loading = true
+	m.err = nil // Clear any previous error
+	// The list saved before a search is in the old order. A search carried in
+	// from a grouped view saved none, and Esc must still go back from it.
+	if m.searchQuery != "" && m.preSearchMessages != nil {
+		m.invalidatePreSearchSnapshot()
+	}
+	return m.reloadCurrentView()
+}
+
 // reloadCurrentView triggers a data reload based on the current level.
 func (m Model) reloadCurrentView() (tea.Model, tea.Cmd) {
 	if m.level == levelMessageList {
-		m.loadRequestID++
+		m.loadRequestID++ // Invalidate stale loadMessages responses
+		if m.searchQuery != "" {
+			m.searchRequestID++
+			m.searchLoadingMore = false
+			return m, m.loadSearch(m.searchQuery)
+		}
 		return m, m.loadMessages()
 	}
 	m.aggregateRequestID++
