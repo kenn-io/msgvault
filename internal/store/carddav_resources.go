@@ -2072,13 +2072,23 @@ func (s *Store) removeCardDAVResourceTx(
 		return false, err
 	}
 	// Keep the publication visible while removal decides whether to retain an imported person.
-	removed, err := s.removeCardDAVResourceWithPersonRetentionTx(ctx, tx, bookID, href, false)
+	removed, err := s.removeLoadedCardDAVResourceTx(ctx, tx, mapping, false, cardDAVRemovalPreserveProjection)
 	if err != nil || !removed || mapping.PersonID == nil {
 		return removed, err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
-		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *mapping.PersonID, bookID, href); err != nil {
+	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
+		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *mapping.PersonID, bookID, href)
+	if err != nil {
 		return false, fmt.Errorf("clear publication for deleted CardDAV resource: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if deleted > 0 {
+		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, *mapping.PersonID); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }
@@ -2109,6 +2119,13 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 	if err != nil {
 		return false, err
 	}
+	return s.removeLoadedCardDAVResourceTx(ctx, tx, resource, retainPerson, mode)
+}
+
+func (s *Store) removeLoadedCardDAVResourceTx(
+	ctx context.Context, tx *loggedTx, resource *CardDAVResource, retainPerson bool, mode cardDAVResourceRemovalMode,
+) (bool, error) {
+	var err error
 	cleanupImportedPerson := false
 	personHasUserOwnedState := false
 	if !retainPerson && resource.PersonID != nil && resource.PersonRevisionAtBind != nil {
@@ -2132,7 +2149,7 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 		return false, fmt.Errorf("delete CardDAV identity candidates: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
-		WHERE source_ref = ? AND source_resource_uid = ?`, fmt.Sprintf("carddav:%d", bookID), href); err != nil {
+		WHERE source_ref = ? AND source_resource_uid = ?`, fmt.Sprintf("carddav:%d", resource.AddressBookID), resource.Href); err != nil {
 		return false, fmt.Errorf("delete CardDAV resource envelope: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_resources WHERE id = ?`, resource.ID); err != nil {
