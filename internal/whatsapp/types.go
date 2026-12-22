@@ -53,6 +53,7 @@ type waMedia struct {
 
 // waReaction represents a reaction from the message_add_on table.
 type waReaction struct {
+	FromMe          int
 	MessageRowID    int64          // FK to message._id
 	SenderJIDRowID  sql.NullInt64  // jid of reactor
 	SenderRawString sql.NullString // jid.raw_string
