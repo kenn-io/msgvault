@@ -2686,4 +2686,7 @@ func TestGetMessageIDsByRFC822ID(t *testing.T) {
 	ids, err := f.Store.GetMessageIDsByRFC822ID(t.Context(), f.Source.ID, header)
 	require.NoError(t, err)
 	assert.Equal(t, want, ids)
+	first, err := f.Store.GetMessageIDByRFC822ID(t.Context(), f.Source.ID, header)
+	require.NoError(t, err)
+	assert.Equal(t, want[0], first)
 }

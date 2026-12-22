@@ -825,6 +825,41 @@ func TestIMAPRelocationForgedMembershipPreservesSnapshot(t *testing.T) {
 	testForgedMembership(t, true)
 }
 
+func TestIMAPReusedMessageIDMemberships(t *testing.T) {
+	first := newScriptedRFC7162Message(1, "scan@example.test", imapapi.FlagSeen)
+	second := forgerWithUID(first, 2)
+	second.Body = "second scan"
+	snapshot := scriptedRFC7162Snapshot{Capabilities: scriptedRFC7162Capabilities(), Mailboxes: []scriptedRFC7162Mailbox{
+		scriptedRFC7162Inbox(66, 3, 1, first, second),
+		{Name: "All Mail", Attrs: []imapapi.MailboxAttr{imapapi.MailboxAttrAll}, UIDValidity: 77, UIDNext: 3, HighestModSeq: 1, Messages: []scriptedRFC7162Message{first, second}},
+	}}
+	addr, server := startScriptedRFC7162Server(t, snapshot)
+	st := testutil.NewTestStore(t)
+	const identifier = "imap://scans@example.test"
+	run, source := requireScriptedRFC7162Sync(t, st, identifier, addr)
+	require.NoError(t, run.Close())
+	check := func(uid int) {
+		t.Helper()
+		var id int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+			"SELECT message_id FROM imap_message_memberships WHERE source_id = ? AND mailbox = 'INBOX' AND uid = ?"), source.ID, uid).Scan(&id))
+		raw, err := st.GetMessageRaw(id)
+		require.NoError(t, err)
+		assert.Equal(t, scriptedRFC7162RawMessage(second), string(raw))
+	}
+	check(2)
+	next := snapshot.clone()
+	inbox := &next.Mailboxes[0]
+	inbox.UIDNext = 4
+	inbox.HighestModSeq = 2
+	inbox.ChangedUIDs = []imapapi.UID{3}
+	inbox.Messages = append(inbox.Messages, forgerWithUID(second, 3))
+	server.setSnapshot(next)
+	run, _ = requireScriptedRFC7162Sync(t, st, identifier, addr)
+	require.NoError(t, run.Close())
+	check(3)
+}
+
 func TestIMAPReusedMessageIDPreservesOriginal(t *testing.T) {
 	testForgedMembership(t, false)
 }

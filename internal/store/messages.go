@@ -1246,20 +1246,11 @@ func (s *Store) GetMessageIDByRFC822ID(
 	ctx context.Context,
 	sourceID int64, rfc822ID string,
 ) (int64, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM messages
-		 WHERE source_id = ? AND rfc822_message_id = ?
-		   AND NOT EXISTS (
-		     SELECT 1 FROM source_merge_archive_only_messages am
-		     WHERE am.message_id = messages.id
-		   )`,
-		sourceID, rfc822ID,
-	).Scan(&id)
-	if err == sql.ErrNoRows {
-		return 0, nil
+	ids, err := s.GetMessageIDsByRFC822ID(ctx, sourceID, rfc822ID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
 	}
-	return id, err
+	return ids[0], nil
 }
 
 // GetMessageIDsByRFC822ID returns current rows in archive order, including reused IDs.

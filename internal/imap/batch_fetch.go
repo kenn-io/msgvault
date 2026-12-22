@@ -197,7 +197,10 @@ func (c *Client) applyFetchResults(
 		}
 		canonicalSourceMessageID := ""
 		var rawSHA256 [32]byte
-		if rfc822MessageID == "" && c.preferredRawSourceIDs != nil {
+		repeated := len(c.repeatedIDs[rfc822MessageID]) > 0
+		if repeated {
+			rawSHA256 = sha256.Sum256(rawMIME)
+		} else if rfc822MessageID == "" && c.preferredRawSourceIDs != nil {
 			rawSHA256 = sha256.Sum256(rawMIME)
 			if mailbox == c.allMailFolder {
 				// A canonical-mailbox UID is its own durable identity. Raw
@@ -234,7 +237,7 @@ func (c *Client) applyFetchResults(
 			continue
 		}
 		if !forced && c.seenRFC822IDs != nil && rfc822MessageID != "" {
-			if forceFullRaw || mailbox == c.allMailFolder || len(c.repeatedIDs[rfc822MessageID]) > 0 {
+			if forceFullRaw || mailbox == c.allMailFolder || repeated {
 				// This copy must reach sync for raw-byte identity proof. Record
 				// its Message-ID first so ordinary copies in the following batch
 				// can still become dedup stubs.

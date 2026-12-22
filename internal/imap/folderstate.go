@@ -62,6 +62,19 @@ func (c *Client) recordMembershipLocked(
 		mailbox, uid, canonicalSourceMessageID, rfc822MessageID, rawSHA256, rawSize, flags))
 }
 
+// BindMatchingCopy keeps an incremental fetch linked to its exact archived
+// copy when the other UIDs sharing its Message-ID weren't fetched this run.
+func (c *Client) BindMatchingCopy(sourceID string, archivedID int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := len(c.observedMemberships) - 1; i >= 0; i-- {
+		if observation := &c.observedMemberships[i]; observation.SourceMessageID == sourceID {
+			observation.ArchivedMessageID = archivedID
+			return
+		}
+	}
+}
+
 // membershipObservationLocked builds the observation recordMembershipLocked
 // appends, so a caller that knows more about the archived row can add it.
 func (c *Client) membershipObservationLocked(
