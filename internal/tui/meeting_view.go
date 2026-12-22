@@ -152,12 +152,12 @@ func (m Model) meetingListView() string {
 		if organizer == "" {
 			organizer = meeting.FromEmail
 		}
-		row := indicator + fmt.Sprintf("%-*s  %-*s  %-*s  %-*s",
-			dateWidth, truncateRunes(meeting.SentAt.Format("2006-01-02 15:04"), dateWidth),
-			titleWidth, truncateRunes(textutil.SanitizeTerminal(meeting.Subject), titleWidth),
-			organizerWidth, truncateRunes(textutil.SanitizeTerminal(organizer), organizerWidth),
-			sourceWidth, truncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth),
-		)
+		row := indicator + strings.Join([]string{
+			padRight(truncateRunes(meeting.SentAt.Format("2006-01-02 15:04"), dateWidth), dateWidth),
+			padRight(truncateRunes(textutil.SanitizeTerminal(meeting.Subject), titleWidth), titleWidth),
+			padRight(truncateRunes(textutil.SanitizeTerminal(organizer), organizerWidth), organizerWidth),
+			padRight(truncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth), sourceWidth),
+		}, "  ")
 		sb.WriteString(style.Render(padRight(row, m.width)))
 		sb.WriteString("\n")
 	}

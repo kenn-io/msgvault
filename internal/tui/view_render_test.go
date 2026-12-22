@@ -221,6 +221,94 @@ func TestHighlightedColumnsAligned(t *testing.T) {
 	}
 }
 
+// TestListSizesSurviveWideCharacters verifies that rows with an attachment
+// marker or double-width characters keep the columns to their right on screen.
+func TestListSizesSurviveWideCharacters(t *testing.T) {
+	const wide = "山田太郎 会議の議事録"
+	msg := query.MessageSummary{
+		ID: 1, FromName: wide, Subject: wide, SizeEstimate: 648,
+		HasAttachments: true,
+	}
+	row := query.AggregateRow{Key: wide, Count: 3, TotalSize: 648, AttachmentSize: 512}
+
+	tests := []struct {
+		name   string
+		render func() string
+		want   string // end of the data row
+	}{
+		{
+			name: "messages",
+			render: func() string {
+				return NewBuilder().WithMessages(msg).WithLevel(levelMessageList).
+					WithSize(100, 24).Build().messageListView()
+			},
+			want: "648 B",
+		},
+		{
+			name: "thread",
+			render: func() string {
+				m := NewBuilder().WithLevel(levelThreadView).WithSize(100, 24).Build()
+				m.threadMessages = []query.MessageSummary{msg}
+				return m.threadView()
+			},
+			want: "648 B",
+		},
+		{
+			name: "aggregates",
+			render: func() string {
+				return NewBuilder().WithRows(row).WithSize(100, 24).Build().aggregateTableView()
+			},
+			want: "648 B        512 B",
+		},
+		{
+			name: "text conversations",
+			render: func() string {
+				m := NewBuilder().WithSize(100, 24).Build()
+				m.textState.conversations = []query.ConversationRow{
+					{Title: wide, SourceType: "whatsapp", MessageCount: 3},
+				}
+				return m.textConversationsView()
+			},
+			want: "0001-01-01 00:00",
+		},
+		{
+			name: "text aggregates",
+			render: func() string {
+				m := NewBuilder().WithSize(100, 24).Build()
+				m.textState.aggregateRows = []query.AggregateRow{row}
+				return m.textAggregateView()
+			},
+			want: "648 B        512 B",
+		},
+		{
+			name: "meetings",
+			render: func() string {
+				m := NewBuilder().WithSize(100, 24).Build()
+				m.accounts = []query.AccountInfo{{ID: 7, Identifier: "notes@example.com"}}
+				meeting := msg
+				meeting.SourceID = 7
+				m.meetingState.messages = []query.MessageSummary{meeting}
+				return m.meetingListView()
+			},
+			want: "notes@ex...",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var dataRow string
+			for line := range strings.SplitSeq(stripANSI(tt.render()), "\n") {
+				if strings.Contains(line, "山田") {
+					dataRow = line
+					break
+				}
+			}
+			require.NotEmpty(t, dataRow, "data row")
+			assert.Contains(t, dataRow, tt.want)
+		})
+	}
+}
+
 // TestViewTypeRestoredAfterEscFromSubAggregate verifies viewType is restored when
 // navigating back from sub-aggregate to message list.
 

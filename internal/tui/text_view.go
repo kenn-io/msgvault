@@ -266,10 +266,10 @@ func (m Model) textConversationsView() string {
 			title = fmt.Sprintf("(conv %d)", conv.ConversationID)
 		}
 		title = truncateRunes(title, nameWidth)
-		title = fmt.Sprintf("%-*s", nameWidth, title)
+		title = padRight(title, nameWidth)
 
 		source := truncateRunes(conv.SourceType, sourceWidth)
-		source = fmt.Sprintf("%-*s", sourceWidth, source)
+		source = padRight(source, sourceWidth)
 		msgs := formatCount(conv.MessageCount)
 		lastMsg := conv.LastMessageAt.Format(
 			"2006-01-02 15:04",
@@ -419,7 +419,7 @@ func (m Model) textAggregateView() string {
 		}
 
 		key := truncateRunes(row.Key, keyWidth)
-		key = fmt.Sprintf("%-*s", keyWidth, key)
+		key = padRight(key, keyWidth)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",
