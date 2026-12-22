@@ -53,13 +53,8 @@ func (c *Client) storedTargets(
 	return rowIDs, keys, stored, nil
 }
 
-type inlineReply struct {
-	child         string
-	priorParentID int64
-}
-
 // Resolve after the scan because a parent can have a higher ROWID than its reply.
-func (c *Client) flushReplies(ctx context.Context, s *store.Store, sourceID int64, replies map[string][]inlineReply) error {
+func (c *Client) flushReplies(ctx context.Context, s *store.Store, sourceID int64, replies map[string][]string) error {
 	for targets := range slices.Chunk(slices.Collect(maps.Keys(replies)), sqliteBindChunkSize) {
 		rowIDs, _, stored, err := c.storedTargets(ctx, s, sourceID, targets)
 		if err != nil {
@@ -75,12 +70,9 @@ func (c *Client) flushReplies(ctx context.Context, s *store.Store, sourceID int6
 			if !matched {
 				continue
 			}
-			for _, reply := range replies[guid] {
-				if reply.priorParentID == parent.ID {
-					continue
-				}
-				if err := s.SetReplyToContext(ctx, sourceID, reply.child, key); err != nil {
-					return fmt.Errorf("link inline reply %s: %w", reply.child, err)
+			for _, child := range replies[guid] {
+				if err := s.SetReplyToContext(ctx, sourceID, child, key); err != nil {
+					return fmt.Errorf("link inline reply %s: %w", child, err)
 				}
 			}
 		}

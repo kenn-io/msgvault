@@ -208,7 +208,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
-	replies := make(map[string][]inlineReply)
+	replies := make(map[string][]string)
 	tapbacks := make(map[string][]messageRow)
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
@@ -358,7 +358,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			// Attachment failures still leave a persisted message.
 			if guid := msg.OriginatorGUID; guid != "" && guid != msg.GUID && (err == nil || errors.Is(err, ErrAttachmentImport)) {
 				key := strconv.FormatInt(msg.ROWID, 10)
-				replies[guid] = append(replies[guid], inlineReply{key, stored[key].ReplyToMessageID.Int64})
+				replies[guid] = append(replies[guid], key)
 			}
 			if err != nil {
 				if summary.BodiesUndecoded > undecodedBefore && (fatalImportError(ctx, err) == nil || summary.AttachmentFailures > attachmentsBefore) {
