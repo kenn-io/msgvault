@@ -133,7 +133,6 @@ func TestBlockPlainTextExtractsContentBearingPayloads(t *testing.T) {
 		{name: "media caption", raw: `{"type":"image","image":{"caption":[{"plain_text":"Architecture diagram"}]}}`, want: "Architecture diagram"},
 		{name: "child title", raw: `{"type":"child_page","child_page":{"title":"Project notes"}}`, want: "Project notes"},
 		{name: "equation", raw: `{"type":"equation","equation":{"expression":"e=mc^2"}}`, want: "e=mc^2"},
-		{name: "table row", raw: `{"type":"table_row","table_row":{"cells":[[{"plain_text":"Owner"}],[{"plain_text":"Status"}]]}}`, want: "| Owner | Status |"},
 		{name: "empty outer cells", raw: `{"type":"table_row","table_row":{"cells":[[],[{"plain_text":"Status"}],[]]}}`, want: "|  | Status |  |"},
 		{name: "blank row", raw: `{"type":"table_row","table_row":{"cells":[[],[],[]]}}`, want: "|  |  |  |"},
 		{name: "cell line breaks and pipe", raw: `{"type":"table_row","table_row":{"cells":[[{"plain_text":"a\r\nb\nc\rd|e"}]]}}`, want: `| a b c d\|e |`},

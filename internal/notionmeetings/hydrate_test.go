@@ -638,11 +638,12 @@ func TestHydratorSkipsNestedMeetingAndReadsSibling(t *testing.T) {
 	assert.Contains(t, string(snapshot.Raw), `"id":"other-meeting"`)
 }
 
-func TestRenderTreeTodoWithoutChecked(t *testing.T) {
+func TestRenderTreeTodoMarkers(t *testing.T) {
 	var tree blockTree
 	require.NoError(t, json.Unmarshal([]byte(`[
-		{"type":"to_do","to_do":{"rich_text":[{"plain_text":"Refund"}]}},
-		{"type":"to_do","to_do":{"rich_text":[]}}
+		{"type":"to_do","to_do":{"checked":true,"rich_text":[]}},
+		{"type":"to_do","to_do":{"checked":false,"rich_text":[{"plain_text":"Issue refund"}]}},
+		{"type":"to_do","to_do":{"rich_text":[{"plain_text":"Refund"}]}}
 	]`), &tree.Blocks))
-	assert.Equal(t, "Refund", renderTree(tree))
+	assert.Equal(t, "- [x]\n- [ ] Issue refund\nRefund", renderTree(tree))
 }

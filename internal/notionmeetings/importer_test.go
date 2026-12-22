@@ -1938,12 +1938,13 @@ func TestImporterUpdatesTodoStateAndTableCells(t *testing.T) {
 	}
 	setNotes := func(checked bool, outstanding, paid string) {
 		t.Helper()
-		setChildren("notes-1", fmt.Sprintf(`{"results":[
- {"id":"parent","type":"to_do","has_children":true,"to_do":{"checked":true,"rich_text":[]}},
- {"id":"task","type":"to_do","to_do":{"checked":%t,"rich_text":[{"plain_text":"Issue refund"}]}},
+		setChildren("notes-1", `{"results":[
+ {"id":"parent","type":"paragraph","has_children":true,"paragraph":{"rich_text":[{"plain_text":"Refund"}]}},
  {"id":"table","type":"table","has_children":true,"table":{"table_width":3,"has_column_header":true}}
+ ],"has_more":false}`)
+		setChildren("parent", fmt.Sprintf(`{"results":[
+ {"id":"task","type":"to_do","to_do":{"checked":%t,"rich_text":[{"plain_text":"Issue refund"}]}}
  ],"has_more":false}`, checked))
-		setChildren("parent", `{"results":[{"id":"child","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Refund"}]}}],"has_more":false}`)
 		setChildren("table", fmt.Sprintf(`{"results":[
  {"id":"header","type":"table_row","table_row":{"cells":[[{"plain_text":"Item"}],[{"plain_text":"Outstanding"}],[{"plain_text":"Paid"}]]}},
  {"id":"venue","type":"table_row","table_row":{"cells":[[{"plain_text":"Venue"}],%s,%s]}}
@@ -1963,16 +1964,23 @@ func TestImporterUpdatesTodoStateAndTableCells(t *testing.T) {
 	first, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), first.MeetingsAdded)
-	assert.Contains(t, body(), `- [x]
-Refund
+	assert.Contains(t, body(), `Refund
 - [ ] Issue refund
 | Item | Outstanding | Paid |
 | Venue | USD 250 |  |`)
 
-	setNotes(true, "[]", amount)
+	setNotes(true, amount, "[]")
 	second, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), second.MeetingsUpdated)
+	assert.Contains(t, body(), `- [x] Issue refund
+| Item | Outstanding | Paid |
+| Venue | USD 250 |  |`)
+
+	setNotes(true, "[]", amount)
+	third, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), third.MeetingsUpdated)
 	assert.Contains(t, body(), `- [x] Issue refund
 | Item | Outstanding | Paid |
 | Venue |  | USD 250 |`)
