@@ -39,6 +39,13 @@ func participantContactValueSQL(kind ContactAddressKind, value string) string {
 		` THEN NULLIF(` + value + `, '') END`
 }
 
+const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
+			SELECT mr2.id FROM message_recipients mr2
+			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
+			ORDER BY mr2.id LIMIT 1
+		)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+
 // participantSenderAddressSQL keeps a relayed author's envelope address and
 // otherwise uses the participant's eligible email.
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
@@ -329,12 +336,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.deleted_from_source_at,
 			m.metadata
 		FROM messages m
-		LEFT JOIN message_recipients mr ON mr.id = (
-			SELECT mr2.id FROM message_recipients mr2
-			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
-			ORDER BY mr2.id LIMIT 1
-		)
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
+		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
 	`, participantSummarySenderSQL, scope)

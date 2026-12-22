@@ -23,6 +23,8 @@ const (
 	fallbackContentType    = "application/octet-stream"
 	malformedContentType   = "application/x-msgvault-malformed"
 	maxRecoveryHeaderBytes = 256 * 1024
+	recoveryBodyPrefix     = "[MIME parsing failed: "
+	recoveryBodySuffix     = "]\n\nRaw MIME data is preserved in message_raw table."
 )
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
@@ -216,12 +218,15 @@ func parseWithRecovery(raw []byte, fallbackSubject string, inspect func(*enmime.
 		msg.Subject = fallbackSubject
 	}
 	errMsg, _, _ := strings.Cut(err.Error(), "\n")
-	msg.BodyText = fmt.Sprintf(
-		"[MIME parsing failed: %s]\n\nRaw MIME data is preserved in message_raw table.",
-		errMsg,
-	)
+	msg.BodyText = recoveryBodyPrefix + errMsg + recoveryBodySuffix
 	msg.normalizeText()
 	return msg, err
+}
+
+// IsRecoveryPlaceholder reports whether a stored body matches the diagnostic
+// that ParseWithRecovery writes when it can salvage only the headers.
+func IsRecoveryPlaceholder(body string) bool {
+	return strings.HasPrefix(body, recoveryBodyPrefix) && strings.HasSuffix(body, recoveryBodySuffix)
 }
 
 func salvageHeaders(raw []byte) *Message {

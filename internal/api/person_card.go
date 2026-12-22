@@ -416,7 +416,7 @@ func (s *Server) gatherPersonCardBrief(ctx context.Context, personID int64, in *
 	if brief == nil || brief.Status == "rejected" {
 		return
 	}
-	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, brief.ID)
+	pointers, err := s.personBriefEvidence(ctx, briefs, brief.ID)
 	if err != nil {
 		s.recordPersonCardGap(in, "brief_unavailable", err)
 		return

@@ -358,13 +358,43 @@ func (s *Server) personBriefRequestStore(
 	return briefs, personID, true
 }
 
+// personBriefEvidence checks receiver pins only for the requested versions.
+// The sweep fully revalidates current citations. History needs no body reads.
+func (s *Server) personBriefEvidence(
+	ctx context.Context, briefs PersonBriefStore, briefID int64,
+) ([]store.PersonBriefEvidencePointer, error) {
+	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, briefID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pointers {
+		p := &pointers[i]
+		if !p.Supported || !p.IsVerifiedEmail() {
+			continue
+		}
+		p.Supported = false
+		if !s.cfg.People.Sweep.Brief.VerifiedEmail {
+			continue
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(p.SourceRef)
+		if err != nil {
+			return nil, err
+		}
+		// The pointer has no displayed sender. Only check whether the
+		// topmost result still names a receiver pinned for this source.
+		verdict := s.senderAuth(ctx, ref.MessageID, ref.SourceID, store.MessageTypeEmail, "")
+		p.Supported = verdict != nil && verdict.AuthservID != ""
+	}
+	return pointers, nil
+}
+
 // personBriefDTO projects one stored version, loading its evidence pointers and
 // rebuilding the sentence map. It writes the error response and reports false
 // when the evidence read fails.
 func (s *Server) personBriefDTO(
 	w http.ResponseWriter, r *http.Request, briefs PersonBriefStore, brief store.PersonBrief,
 ) (PersonBrief, bool) {
-	pointers, err := briefs.ListPersonBriefEvidenceContext(r.Context(), brief.ID)
+	pointers, err := s.personBriefEvidence(r.Context(), briefs, brief.ID)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return PersonBrief{}, false
