@@ -32,7 +32,7 @@ func (s *Server) registerTimelineRoute(api huma.API) {
 	op.Parameters = timelineParameters()
 	op.Responses = jsonResponsesFor[timeline.Timeline](api)
 	op.Responses["200"].Content["text/markdown"] = &huma.MediaType{Schema: &huma.Schema{Type: huma.TypeString}}
-	op.Errors = []int{400, 401, 403, 409, 500, 503}
+	op.Errors = []int{400, 401, 403, 404, 409, 500, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
 	op.Responses["409"].Content = jsonResponsesFor[TimelineAmbiguityResponse](api)["200"].Content
 	registerRawHumaRoute(api, op, s.handleTimeline)
@@ -40,7 +40,7 @@ func (s *Server) registerTimelineRoute(api huma.API) {
 
 func timelineParameters() []*huma.Param {
 	return []*huma.Param{
-		queryStringParam("mode", "View: day, relationship, or anchor; inferred from with or around when omitted", false),
+		queryStringParam("mode", "View: day, relationship, anchor, or owner-only reply (requires around=conv:<id> and JSON). Defaults from with or around", false),
 		queryStringParam("date", "One local date (YYYY-MM-DD)", false),
 		queryStringParam("from", "First local date, inclusive; requires to", false),
 		queryStringParam("to", "Last local date, inclusive; requires from", false),
@@ -116,7 +116,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	if grant == nil {
 		req.Scope = timeline.Scope{Owner: true, AllowCalendar: true}
 	} else {
-		if req.With != "" || req.Mode == timeline.ModeRelationship {
+		if req.With != "" || req.Mode == timeline.ModeRelationship || req.Mode == timeline.ModeReply {
 			writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionMessageRead))
 			return
 		}
@@ -152,6 +152,10 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := timeline.Build(ctx, src, req)
 	if err != nil {
+		if req.Mode == timeline.ModeReply && errors.Is(err, timeline.ErrUnknownReference) {
+			writeError(w, http.StatusNotFound, "not_found", "Conversation not found")
+			return
+		}
 		if errors.Is(err, timeline.ErrActivityRebuildRequired) {
 			s.queueActivityRebuild()
 		}

@@ -4,7 +4,7 @@
 
 export type GetTimelineParams = {
   /**
-   * View: day, relationship, or anchor; inferred from with or around when omitted
+   * View: day, relationship, anchor, or owner-only reply (requires around=conv:<id> and JSON). Defaults from with or around
    */
   mode?: string;
   /**

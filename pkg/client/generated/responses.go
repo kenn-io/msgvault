@@ -4453,6 +4453,8 @@ type GetTimelineErrorResponseJSON = ErrorResponse
 
 type GetTimelineErrorResponseJSON403 = ErrorResponse
 
+type GetTimelineErrorResponseJSON404 = ErrorResponse
+
 type GetTimelineErrorResponseJSON409 = TimelineAmbiguityResponse
 
 type GetTimelineErrorResponseJSON500 = ErrorResponse
@@ -8647,6 +8649,7 @@ type GetTimelineResp struct {
 	JSON400      *GetTimelineErrorResponse
 	JSON401      *GetTimelineErrorResponseJSON
 	JSON403      *GetTimelineErrorResponseJSON403
+	JSON404      *GetTimelineErrorResponseJSON404
 	JSON409      *GetTimelineErrorResponseJSON409
 	JSON500      *GetTimelineErrorResponseJSON500
 	JSON503      *GetTimelineErrorResponseJSON503

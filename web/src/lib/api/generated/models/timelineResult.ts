@@ -6,6 +6,7 @@ import type { TimelineCalendarWarning } from "./timelineCalendarWarning";
 import type { TimelineDay } from "./timelineDay";
 import type { TimelineEntry } from "./timelineEntry";
 import type { TimelinePersonHeader } from "./timelinePersonHeader";
+import type { TimelineReplyContext } from "./timelineReplyContext";
 import type { TimelineWindow } from "./timelineWindow";
 
 export interface TimelineResult {
@@ -22,6 +23,7 @@ export interface TimelineResult {
   omitted_sections?: string[];
   open_loops?: TimelineEntry[];
   person?: TimelinePersonHeader;
+  reply?: TimelineReplyContext;
   timezone: string;
   timezone_is_default: boolean;
   truncated?: boolean;

@@ -39,6 +39,7 @@ func TestMCPTimelineTool(t *testing.T) {
 		listed := peer.call(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
 		require.Nil(listed.Error)
 		assert.Contains(task3ToolNames(t, listed), ToolTimeline)
+		assert.Contains(task3ToolNames(t, listed), ToolGetReplyContext)
 
 		resp := peer.call(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"timeline","arguments":{"around":"msg:42","before":0,"after":3}}}`)
 		require.Nil(resp.Error)
@@ -112,7 +113,9 @@ func TestMCPTimelineTool(t *testing.T) {
 		})
 		require.Nil(allowed.call(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tl-test","version":"1"}}}`).Error)
 		allowed.writeLiteralLine(t, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`)
-		assert.Contains(task3ToolNames(t, allowed.call(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)), ToolTimeline)
+		names := task3ToolNames(t, allowed.call(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
+		assert.Contains(names, ToolTimeline)
+		assert.NotContains(names, ToolGetReplyContext)
 
 		denied := newTask5RawStdioPeer(t, ServeOptions{
 			Engine:           &querytest.MockEngine{},

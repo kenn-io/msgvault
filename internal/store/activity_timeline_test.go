@@ -623,3 +623,34 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NotNil(cutoffPage.Meetings[0].Occurrence)
 	assert.Equal(allDayStart, cutoffPage.Meetings[0].Occurrence.Start.UTC())
 }
+
+func TestReplyMessagesParentAndAudience(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	const peer = "peer@example.com"
+	const other = "other@example.com"
+	incoming := func(thread, from string) int64 {
+		return f.PersistEmail(storetest.EmailSpec{Thread: thread, From: from, To: []string{storetest.OwnerAddress}, SentAt: at})
+	}
+	reply := func(thread string, parent int64) int64 {
+		id := f.PersistEmail(storetest.EmailSpec{Thread: thread, From: storetest.OwnerAddress, To: []string{peer}, SentAt: at.Add(time.Minute)})
+		require.NoError(t, f.Store.SetMessageReplyContext(t.Context(), id, parent))
+		return id
+	}
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{storetest.OwnerAddress}, SentAt: at.Add(time.Hour)})
+	// The sender, not another person who used this same thread, must
+	// match the draft. An explicit parent takes precedence over adjacency.
+	unrelated := incoming("mixed", other)
+	genuine := incoming("mixed", peer)
+	reply("mixed", unrelated)
+	want := reply("mixed", genuine)
+	reply("different", genuine)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	rows, err := f.Store.ListReplyMessagesContext(t.Context(), f.ConvID)
+	require.NoError(t, err)
+	require.Len(t, rows.Examples, 1)
+	assert.Equal(t, want, rows.Examples[0].ID)
+}
