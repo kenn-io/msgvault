@@ -516,3 +516,15 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 		})
 	}
 }
+
+func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	_, err := importICalendarForTest(t, st, source, calendarDocument("CANCEL", "STATUS:CANCELLED\r\nRECURRENCE-ID;VALUE=DATE:20261031"))
+	require.NoError(t, err)
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	dates, err := st.AllDayDates(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-10-31", dates[ids[0]])
+}

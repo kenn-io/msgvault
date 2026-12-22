@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json/v2"
+	"time"
 )
 
 const messageTypeCalendarEvent = "calendar_event"
@@ -24,13 +25,24 @@ type CalendarProjection struct {
 // metadata. Unreadable metadata yields an empty projection. Without a start
 // time, all_day is unknown too, so it is cleared.
 func ParseCalendarProjection(metadata string) *CalendarProjection {
-	projection := &CalendarProjection{}
-	if err := json.Unmarshal([]byte(metadata), projection); err != nil {
+	var event struct {
+		CalendarProjection
+		OriginalStartTime string `json:"original_start_time"`
+	}
+	if err := json.Unmarshal([]byte(metadata), &event); err != nil {
 		return &CalendarProjection{}
 	}
+	projection := &event.CalendarProjection
 	if projection.Start == nil || *projection.Start == "" {
 		projection.Start = nil
 		projection.AllDay = nil
+		// Google can send only the original date for a cancelled occurrence.
+		if projection.Status != nil && *projection.Status == SyncStatusCancelled {
+			if _, err := time.Parse(time.DateOnly, event.OriginalStartTime); err == nil {
+				projection.Start = &event.OriginalStartTime
+				projection.AllDay = new(true)
+			}
+		}
 	}
 	return projection
 }
@@ -45,7 +57,7 @@ func (s *Store) AllDayDates(ctx context.Context, ids []int64) (map[int64]string,
 			return err
 		}
 		event := ParseCalendarProjection(metadata)
-		if event.AllDay != nil && *event.AllDay && event.Start != nil {
+		if event.AllDay != nil && *event.AllDay {
 			dates[id] = *event.Start
 		}
 		return nil

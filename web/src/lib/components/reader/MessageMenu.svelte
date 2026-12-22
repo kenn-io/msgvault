@@ -87,6 +87,7 @@
   <AddToTaskDialog
     {client}
     messageId={message.id}
+    allDayDate={message.allDayDate}
     title={message.subject || 'Follow up on this message'}
     email={hasOriginal}
     onsettings={onOpenSettings}

@@ -46,6 +46,7 @@
     oncomplete = undefined,
     oncancel = undefined,
     messageId,
+    allDayDate,
     title,
     onsettings = () => undefined,
   }: {
@@ -61,6 +62,7 @@
     oncomplete?: () => void;
     oncancel?: () => void;
     messageId: number;
+    allDayDate?: string;
     title: string;
     onsettings?: () => void;
   } = $props();
@@ -334,6 +336,7 @@
       sourceMessageId={outboundMetadata.source_message_id}
       subject={outboundMetadata.subject}
       from={outboundMetadata.from}
+      {allDayDate}
       sentAt={outboundMetadata.sent_at}
       onclose={oncancel}
       oncreated={() => oncomplete?.()}
