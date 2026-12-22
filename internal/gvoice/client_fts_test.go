@@ -2,6 +2,7 @@ package gvoice
 
 import (
 	"bytes"
+	"database/sql"
 	"log/slog"
 	"maps"
 	"os"
@@ -183,6 +184,28 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		})
 	}
 
+	// Earlier releases dropped a line break inside formatted text.
+	formatted := "<span>" + prefix + "Gate 1<br>2 tickets</span>"
+	joined, split := prefix+"Gate 12 tickets", prefix+"Gate 1\n2 tickets"
+	for name, stopped := range map[string]bool{"with": false, "without": true} {
+		t.Run("earlier joined lines, stored "+name+" a body", func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			earlier := seedEarlier(t, st, joined)
+			if stopped {
+				_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+				require.NoError(err)
+			}
+
+			voice := writeTexts(t, formatted)
+			importVoice(t, st, voice, "")
+			assert.Equal(map[int64]string{earlier: split}, stored(t, st))
+
+			importVoice(t, st, voice, "")
+			assert.Equal(map[int64]string{earlier: split}, stored(t, st))
+		})
+	}
+
 	// An earlier version stored only one of the pair.
 	for name, kept := range map[string]string{"archive kept first": first, "archive kept second": second} {
 		t.Run(name, func(t *testing.T) {
@@ -227,4 +250,30 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.NotEmpty(raw)
+}
+
+func TestImportCorrectsJoinedLinesInPlace(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	voice := writeVoice(t)
+	page := `<div class="message"><abbr class="dt" title="2020-02-05T11:16:14Z"></abbr>` +
+		`<a class="tel" href="tel:+12025550101"></a><q><span>Gate 1<br>2 tickets</span></q></div>`
+	require.NoError(os.WriteFile(filepath.Join(voice, "Calls", "Synthetic Peer - Text - 2020-02-05T11_16_14Z.html"), []byte(page), 0o600))
+	st := testutil.NewTestStore(t)
+	importVoice(t, st, voice, t.TempDir())
+
+	// Earlier releases stored the joined text and hashed it into the message ID.
+	var id int64
+	var sourceID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&id, &sourceID))
+	assert.Equal(computeMessageID("+12025550101", "2020-02-05T11:16:14Z", "Gate 12 tickets"), sourceID)
+	require.NoError(st.UpsertMessageBodyContext(t.Context(), id,
+		sql.NullString{String: "Gate 12 tickets", Valid: true}, sql.NullString{}))
+
+	importVoice(t, st, voice, t.TempDir())
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(1, count)
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("Gate 1\n2 tickets", body)
 }

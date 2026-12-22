@@ -423,6 +423,7 @@ func (c *Client) importTextEntry(
 // Earlier versions hashed only the first 50 bytes of the body; a row archived
 // under that ID keeps it when its stored body is this message's body, or when
 // that import stopped before the body and its snippet and size still match.
+// Either may hold the older text, which lacks some line breaks.
 func textSourceMessageID(
 	ctx context.Context,
 	s *store.Store,
@@ -430,13 +431,13 @@ func textSourceMessageID(
 	id string,
 	msg textMessage,
 ) (string, error) {
-	if len(msg.Body) < legacyIDBodyBytes {
+	if len(msg.idBody) < legacyIDBodyBytes {
 		return id, nil
 	}
 	legacyID := computeMessageID(
 		msg.SenderPhone,
 		msg.Timestamp.Format(time.RFC3339Nano),
-		msg.Body[:legacyIDBodyBytes],
+		msg.idBody[:legacyIDBodyBytes],
 	)
 	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", []string{legacyID})
 	if err != nil {
@@ -450,10 +451,12 @@ func textSourceMessageID(
 	if err != nil {
 		return "", fmt.Errorf("read earlier import body: %w", err)
 	}
-	if body != msg.Body && (body != "" || earlier.Snippet.String != snippet(msg.Body) || earlier.SizeEstimate != int64(len(msg.Body))) {
-		return id, nil
+	for _, text := range []string{msg.Body, msg.idBody} {
+		if body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text)) {
+			return legacyID, nil
+		}
 	}
-	return legacyID, nil
+	return id, nil
 }
 
 func (c *Client) importCallEntry(
@@ -1065,8 +1068,8 @@ func (c *Client) indexTextFile(
 
 	var result []indexEntry
 	for i, msg := range messages {
-		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.Body}
-		if len(msg.Body) >= legacyIDBodyBytes {
+		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
+		if len(msg.idBody) >= legacyIDBodyBytes {
 			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
 			parts = append(parts, "full-body")
 		}
