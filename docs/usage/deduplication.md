@@ -216,16 +216,6 @@ Undo is not full time travel. It does not:
 
 Derived indexes catch up on their next rebuild rather than right away.
 
-## Remove an account after deduplication
-
-A collection-wide run can keep one account's copy of a message and hide the copies in your other accounts. If you then remove the account whose copy was kept, the message would disappear from search. `msgvault remove-account` refuses when that would happen, and nothing is deleted.
-
-1. Run the `msgvault deduplicate --undo` command from the error. It lists every dedup run involved, so you only need to run it once.
-2. Remove the account again.
-3. If your remaining accounts still hold duplicates, run `msgvault deduplicate` again. Undo restores everything those runs hid, not only the messages that blocked the removal.
-
-To check before removing anything, run `msgvault remove-account <account> --dry-run`.
-
 ## After a large local delete
 
 A `delete-deduped` purge updates the canonical archive, while derived analytics and vector caches can still hold stale entries. If you use those caches, rebuild them:

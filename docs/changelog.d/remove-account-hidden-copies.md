@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- `msgvault remove-account` no longer leaves messages hidden in your other accounts after deduplication. If it would delete the only visible copy, it refuses and gives the `msgvault deduplicate --undo` command to run before you try again.
+- `msgvault remove-account` now refuses to remove an account when `deduplicate` hid copies of its mail in another account. It gives you the `msgvault deduplicate --undo` command to run before you try again.

@@ -228,8 +228,7 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdenti
 	slices.Sort(batches)
 	batches = slices.Compact(batches)
 	return fmt.Errorf(
-		"removing this account would delete the only visible copy of some messages, "+
-			"because deduplicate hid the copies in your other accounts\n"+
+		"deduplicate hid copies of this account's messages in other accounts\n"+
 			"To make those copies visible again, run:\n"+
 			"  msgvault deduplicate --undo %s\n"+
 			"Then remove this account again",
