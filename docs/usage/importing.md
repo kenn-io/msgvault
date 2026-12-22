@@ -459,11 +459,22 @@ identifier. If that run is interrupted, the next ordinary import finishes the
 remaining files. Passing `--no-resume` only resets the run's reported totals
 and still skips unchanged files.
 
-Earlier versions could drop an attachment when a separator line (MIME
-delimiter) between the message's parts ended in extra spaces or tabs. If you
-already imported a message that way, reconciling it again keeps the archived
-copy as it was, without the missing attachment, and reports
-`incompatible EMLX attachment layout`.
+Earlier versions misread a partial message (`.partial.emlx`) when a separator
+line (MIME delimiter) between its parts ended in extra spaces or tabs. If you
+already imported one, what `--full-reconcile` does depends on where that line
+is:
+
+- **After an attachment that was restored:** the old import dropped the
+  attachment that follows the line. Reconciling leaves the archived message
+  unchanged, still without that attachment, and reports
+  `incompatible EMLX attachment layout`.
+- **Before the first attachment:** the old import left the first attachment
+  empty. If it's the only one, reconciling fills it from Apple Mail's cache. If
+  there are more, the old import could save the first attachment's contents
+  under the second one's name. Reconciling then fixes only one of the two and
+  reports no error. If the message was first imported with v0.21 or earlier,
+  the first is filled and the second keeps the wrong contents. With v0.22 or
+  later, the second is corrected and the first stays empty.
 
 ## Resumable imports
 
