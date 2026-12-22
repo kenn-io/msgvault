@@ -138,7 +138,10 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// retains the original bytes.
 	text := raw
 	if !utf8.Valid(raw) {
-		text = []byte(textutil.EnsureUTF8(string(raw)))
+		// A fold can split a UTF-8 character (RFC 5545 §3.1). Rejoin
+		// the bytes before EnsureUTF8 decides whether to convert them.
+		unfold := strings.NewReplacer("\r\n ", "", "\r\n\t", "", "\n ", "", "\n\t", "")
+		text = []byte(textutil.EnsureUTF8(unfold.Replace(string(raw))))
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()

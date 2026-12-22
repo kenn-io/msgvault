@@ -156,6 +156,18 @@ func TestICSCalendarTimeZoneRetained(t *testing.T) {
 }
 
 func TestICSDecode(t *testing.T) {
+	t.Run("fold inside a UTF-8 character", func(t *testing.T) {
+		const title = "Встреча с Анной"
+		raw := strings.Replace(icsExample, "SUMMARY:Example\\, meeting", "SUMMARY:"+title[:1]+"\r\n "+title[1:], 1)
+		raw = strings.Replace(raw, "CN=Guest", "CN=André", 1)
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		assert.Equal(t, title, components[0].Summary)
+		require.NotEmpty(t, components[0].Event.Attendees)
+		assert.Equal(t, "André", components[0].Event.Attendees[0].DisplayName)
+		assert.Equal(t, []byte(raw), components[0].Raw)
+	})
 	t.Run("non UTF-8 text", func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
 		raw := strings.Replace(icsExample, "SUMMARY:Example\\, meeting", "SUMMARY:Caf\xe9 planning", 1)
