@@ -654,6 +654,35 @@ func TestSyncYieldKeepsCheckpointUnlessAChatFailed(t *testing.T) {
 	}
 }
 
+// The next run can be hours away after a pause, and needs a new login after a
+// revoked session, so messages stored before the stop must not wait for it.
+func TestSyncFinishesStoredMessagesBeforeStopping(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		stop *tgerr.Error
+	}{
+		{"flood wait", tgerr.New(420, "FLOOD_WAIT_600")},
+		{"session revoked", tgerr.New(401, "AUTH_KEY_UNREGISTERED")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st, sourceID := newSyncStore(t)
+			mock := tgmock.New(t)
+			expectSelfAndTwoChats(mock)
+			expectHistory(t, mock, 0, history(1, 2, 3))
+			expectHistory(t, mock, 103, &tg.MessagesMessages{})
+			mock.Expect().ThenRPCErr(tt.stop)
+
+			summary, err := Sync(t.Context(), tg.NewClient(mock), st, sourceID, SyncOptions{})
+
+			assert.Equal(t, IsSessionRevoked(tt.stop), IsSessionRevoked(err), "error: %v", err)
+			assert.Equal(t, int64(3), summary.MessagesAdded)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COALESCE(MAX(message_count), 0) FROM conversations WHERE source_id = ?"), sourceID).Scan(&count))
+			assert.Equal(t, 3, count)
+		})
+	}
+}
+
 func TestSyncYieldLeavesSourceWideFinishToTheNextRun(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	countWithStats := func() int {
