@@ -107,6 +107,22 @@ func TestLongTextHandling(t *testing.T) {
 			presentSearch: "searchablesuffix",
 		},
 		{
+			name: "contact rename with truncated file", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Hi \uFFFC, look search", full: "Hi \uFFFC, look searchablesuffix", want: "Hi @Alice Example, look searchablesuffix\n\nBeach",
+			messageID:     "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup),
+			initial:       []string{`UPDATE attachment SET message_id = 200 WHERE _id = 503`},
+			revision:      []string{`UPDATE recipient SET system_joined_name = 'Renamed Example' WHERE _id = 2`},
+			presentSearch: "searchablesuffix",
+		},
+		{
+			name: "complete captioned file", wantMissing: 1, rerun: true, fileState: "present", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix\n\nBeach",
+			initial: []string{`UPDATE attachment SET message_id = 300 WHERE _id = 500`},
+		},
+		{
+			name: "damaged captioned archive", wantMissing: 2, rerun: true, damaged: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol here\n\nBeach",
+			initial:       []string{`UPDATE attachment SET message_id = 300 WHERE _id = 500`},
+			presentSearch: "here",
+		},
+		{
 			name: "raw preview changed", wantMissing: 2, rerun: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol changed",
 			revision:      []string{`UPDATE message SET body = 'Carol changed' WHERE _id = 300`},
 			presentSearch: "changed", absentSearch: "archivedsuffix",
@@ -129,7 +145,7 @@ func TestLongTextHandling(t *testing.T) {
 				runImport(t, st, dir, storage)
 				changeFixture(t, dir, tc.revision...)
 				if tc.damaged {
-					_, err := st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = 'Carol' WHERE body_text = 'Carol here archivedsuffix'`)
+					_, err := st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = replace(body_text, 'Carol here archivedsuffix', 'Carol') WHERE body_text LIKE 'Carol here archivedsuffix%'`)
 					require.NoError(err)
 				}
 			}
