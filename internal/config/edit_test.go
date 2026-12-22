@@ -75,6 +75,13 @@ func TestInsertSettingBeforeNextSectionComments(t *testing.T) {
 	}
 }
 
+func TestRemoveTableWithMultilineStringEndingInCommentLikeText(t *testing.T) {
+	const tail = "\n# Mail settings\n[mail]\n"
+	lines := splitTOMLLines("[server]\nnote = \"\"\"hello\n# goodbye\"\"\"\n" + tail)
+	got := removeTOMLTable(lines, 0, []string{"server"})
+	assert.Equal(t, tail, string(joinTOMLLines(got)))
+}
+
 func TestEditConfigPreservesUntargetedTOML(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -1543,7 +1543,7 @@ func editExactTOMLTableValue(
 	}
 
 	eol := preferredEOL(lines)
-	insertAt := tomlSettingInsertionIndex(lines, structural, header, end)
+	insertAt := tomlTableContentEnd(lines, structural, header, end)
 	if insertAt > 0 && lines[insertAt-1].eol == "" {
 		lines[insertAt-1].eol = eol
 	}
@@ -1570,14 +1570,7 @@ func removeTOMLTable(lines []tomlLine, header int, path []string) []tomlLine {
 			break
 		}
 	}
-	preserveFrom := end
-	for preserveFrom > header+1 {
-		line := strings.TrimSpace(lines[preserveFrom-1].body)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			break
-		}
-		preserveFrom--
-	}
+	preserveFrom := tomlTableContentEnd(lines, structural, header, end)
 	return append(lines[:header], lines[preserveFrom:]...)
 }
 
@@ -1703,7 +1696,7 @@ func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) 
 			return nil, fmt.Errorf("%w: %s.%s", ErrAmbiguousConfigTarget, section, key)
 		}
 		candidate := candidates[best]
-		insertAt := tomlSettingInsertionIndex(lines, structural, candidate.start, candidate.end)
+		insertAt := tomlTableContentEnd(lines, structural, candidate.start, candidate.end)
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
@@ -1767,7 +1760,7 @@ const (
 	tomlLiteralMultiline
 )
 
-func tomlSettingInsertionIndex(lines []tomlLine, structural []bool, header, end int) int {
+func tomlTableContentEnd(lines []tomlLine, structural []bool, header, end int) int {
 	// A multiline string's closing line can itself start with '#'.
 	for end > header+1 && structural[end-1] {
 		body := strings.TrimSpace(lines[end-1].body)
