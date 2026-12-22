@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Size-limited meeting context packets now try to include every meeting's complete plain transcript, or its timed segments when it has no plain text, before repeating any speech with timing.
+- Size-limited meeting context packets now try a meeting's complete plain transcript before cutting it to repeat its speech with timing.
