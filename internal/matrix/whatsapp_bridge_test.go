@@ -209,6 +209,9 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(5), count, "the shared message is stored once")
+	imported, rebuilt := testutil.SearchAroundFTSRebuild(t, st, "Alice Martin", "+33611111111")
+	assert.Len(imported, 2, "every sender term matches after import")
+	assert.Equal(imported, rebuilt)
 	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+41700000009")
 	require.ErrorIs(err, store.ErrSourceNotFound)
 

@@ -247,6 +247,7 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 
 	req := validRequest(t)
 	req.Message.URL = "https://changelog.example.net/1.2.0"
+	req.Message.Sender.Name, req.Message.Sender.Phone = "Bobbert", "+12025550142"
 	first, err := importer.Import(t.Context(), req)
 	require.NoError(err)
 
@@ -266,6 +267,9 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 		assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"feed_item"},
 		}), "%s: type filter", stage)
+		for _, sender := range []string{"Bobbert", "+12025550142"} {
+			assert.Equal(t, []int64{first.MessageID}, searchIDs(&search.Query{TextTerms: []string{sender}}), "%s: sender %s", stage, sender)
+		}
 		assert.Empty(t, searchIDs(&search.Query{
 			TextTerms: []string{"widgetsync"}, MessageTypes: []string{"email"},
 		}), "%s: other type", stage)

@@ -102,6 +102,9 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, sum.ChatsProcessed)
 	assert.EqualValues(1, sum.MessagesAdded)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Alice", "alice@outlook.com")
+	assert.Len(before, 2, "every sender term matches after import")
+	assert.Equal(before, after)
 
 	var cnt int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='teams'`).Scan(&cnt))

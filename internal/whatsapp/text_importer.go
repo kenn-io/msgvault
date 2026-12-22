@@ -206,16 +206,12 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 				if err != nil {
 					return summary, err
 				}
-				from := row.Sender
-				if direction == "incoming" {
-					from = senders[row.Sender]
-				}
 				snippet := textutil.SnippetFromBody(row.Body)
 				messageID, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 					Message:      &store.Message{SourceID: source.ID, ConversationID: convID, SourceMessageID: ids[i], MessageType: "whatsapp", SentAt: sql.NullTime{Time: row.SentAt, Valid: true}, SenderID: sender, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(row.Body)), PreserveAttachmentStats: true},
 					Conversation: &store.ConversationPersistData{SourceConversationID: textChatKey(opts.ChatID), ConversationType: map[bool]string{true: "group_chat", false: "direct_chat"}[opts.ChatType == "group"], Title: opts.ChatTitle, Participants: members, PreserveExistingParticipants: true},
 					BodyText:     sql.NullString{String: row.Body, Valid: true}, RawMIME: raw, RawFormat: "whatsapp_txt", PreserveLabels: true,
-					FTS: &store.FTSDoc{Body: row.Body, FromAddr: from},
+					IndexStoredFTS: true,
 				})
 				if err != nil {
 					return summary, fmt.Errorf("line %d: persist TXT: %w", row.StartLine, err)

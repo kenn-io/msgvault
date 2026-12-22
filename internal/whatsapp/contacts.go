@@ -50,6 +50,9 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			}
 			if updated {
 				matched++
+				if err := indexMessagesFromPhone(ctx, s, 0, phone); err != nil {
+					errCount++
+				}
 			}
 
 			current, old := mobileNumbers(phone)
@@ -81,6 +84,36 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 	}
 
 	return matched, total, nil
+}
+
+// indexMessagesFromPhone makes a sender's WhatsApp messages searchable by a name
+// learned after they were indexed. A zero sourceID covers every account.
+func indexMessagesFromPhone(ctx context.Context, s *store.Store, sourceID int64, phone string) error {
+	rows, err := s.DB().QueryContext(ctx, s.Rebind(`
+		SELECT m.id FROM messages m JOIN participants p ON p.id = m.sender_id
+		WHERE p.phone_number = ? AND m.message_type = 'whatsapp' AND (? = 0 OR m.source_id = ?)
+		ORDER BY m.id`), phone, sourceID, sourceID)
+	if err != nil {
+		return fmt.Errorf("find messages from renamed sender: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("read message from renamed sender: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("find messages from renamed sender: %w", err)
+	}
+	for _, id := range ids {
+		if err := s.RefreshStoredMessageFTSContext(ctx, id); err != nil {
+			return fmt.Errorf("index message %d under its sender's name: %w", id, err)
+		}
+	}
+	return nil
 }
 
 func normalizeWhatsAppVCardPhone(raw string) string {

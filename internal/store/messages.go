@@ -744,18 +744,27 @@ func (s *Store) ListArchivedMessagesRawPageContext(
 func (s *Store) MessageContentMatchesContext(
 	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
 ) (bool, error) {
-	return s.messageContentMatches(ctx, messageID, bodyText, doc, false)
+	return s.messageContentMatches(ctx, messageID, bodyText, &doc, false)
+}
+
+// StoredMessageContentMatchesContext is MessageContentMatchesContext for
+// messages written with IndexStoredFTS: the search document must be the one
+// built from the stored rows.
+func (s *Store) StoredMessageContentMatchesContext(
+	ctx context.Context, messageID int64, bodyText sql.NullString,
+) (bool, error) {
+	return s.messageContentMatches(ctx, messageID, bodyText, nil, false)
 }
 
 // TolerantMessageContentMatchesContext accepts omitted empty bodies and rebuilt search documents.
 func (s *Store) TolerantMessageContentMatchesContext(
 	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc,
 ) (bool, error) {
-	return s.messageContentMatches(ctx, messageID, bodyText, doc, true)
+	return s.messageContentMatches(ctx, messageID, bodyText, &doc, true)
 }
 
 func (s *Store) messageContentMatches(
-	ctx context.Context, messageID int64, bodyText sql.NullString, doc FTSDoc, tolerant bool,
+	ctx context.Context, messageID int64, bodyText sql.NullString, doc *FTSDoc, tolerant bool,
 ) (bool, error) {
 	var storedText, storedHTML sql.NullString
 	err := s.db.QueryRowContext(ctx,
@@ -780,23 +789,25 @@ func (s *Store) messageContentMatches(
 		return true, nil
 	}
 	q := boundQuerier{ctx: ctx, q: s.db}
-	doc.MessageID = messageID
-	matches, err := s.dialect.FTSMatches(q, doc)
-	if s.dialect.IsFTSValueTooLargeError(err) {
-		return ftsMessageUnsearchable(q, messageID)
-	}
-	if err != nil {
-		return false, fmt.Errorf("compare search document: %w", err)
-	}
-	if matches || !tolerant {
-		return matches, nil
+	if doc != nil {
+		doc.MessageID = messageID
+		matches, err := s.dialect.FTSMatches(q, *doc)
+		if s.dialect.IsFTSValueTooLargeError(err) {
+			return ftsMessageUnsearchable(q, messageID)
+		}
+		if err != nil {
+			return false, fmt.Errorf("compare search document: %w", err)
+		}
+		if matches || !tolerant {
+			return matches, nil
+		}
 	}
 	derived, err := s.loadDerivedEmailText(q, messageID)
 	if err != nil {
 		return false, err
 	}
 	derived.fts.Body = bodyText.String
-	matches, err = s.dialect.FTSMatches(q, derived.fts)
+	matches, err := s.dialect.FTSMatches(q, derived.fts)
 	if s.dialect.IsFTSValueTooLargeError(err) {
 		return ftsMessageUnsearchable(q, messageID)
 	}
@@ -4741,8 +4752,17 @@ func (s *Store) ReplaceMessageTextContext(ctx context.Context, messageID int64, 
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
+		var fts FTSDoc
+		if s.FTS5Available() {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return fmt.Errorf("load stored message for search: %w", err)
+			}
+			row.fts.Body = body
+			fts = row.fts
+		}
 		if err := s.updateMessageDerivedText(q, messageID, sql.NullString{String: body, Valid: body != ""}, sql.NullString{},
-			sql.NullString{String: snippet, Valid: snippet != ""}, FTSDoc{MessageID: messageID, Body: body}, s.dialect.FTSUpsert); err != nil {
+			sql.NullString{String: snippet, Valid: snippet != ""}, fts, s.dialect.FTSUpsert); err != nil {
 			return err
 		}
 		if err := setMessageEditedStateWith(q, messageID, edited); err != nil {
@@ -5334,6 +5354,12 @@ func (s *Store) UpsertFTSContext(ctx context.Context, messageID int64, subject, 
 // while FTSMatches builds the expected vector. This entry does not use the
 // savepoint/terminal policy of PersistMessageContext; callers own any warning.
 func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) error {
+	return s.IndexStoredMessageWithSenderNameContext(ctx, messageID, "")
+}
+
+// IndexStoredMessageWithSenderNameContext is IndexStoredMessageContext for a
+// message whose sender name is kept only in its provider payload.
+func (s *Store) IndexStoredMessageWithSenderNameContext(ctx context.Context, messageID int64, senderName string) error {
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
 		if !s.FTS5Available() {
 			return nil
@@ -5343,6 +5369,7 @@ func (s *Store) IndexStoredMessageContext(ctx context.Context, messageID int64) 
 			return fmt.Errorf("load stored message for search: %w", err)
 		}
 		row.fts.Body = row.body
+		row.fts.FromAddr = ftsSenderWithName(senderName, row.fts.FromAddr)
 		matches, err := s.dialect.FTSMatches(q, row.fts)
 		if err != nil {
 			return fmt.Errorf("compare stored search entry: %w", err)
@@ -5608,8 +5635,10 @@ func (s *Store) backfillFTSBatchContext(
 		if err != nil {
 			return err
 		}
-		affected, err = result.RowsAffected()
-		return err
+		if affected, err = result.RowsAffected(); err != nil || affected == 0 {
+			return err
+		}
+		return s.indexSQLiteBeeperSenders(ctx, tx, fromID, toID)
 	})
 	return affected, err
 }
@@ -9247,13 +9276,22 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 // provider payload. A body, snippet, or FTS failure rolls the whole update
 // back, so callers can safely retry every derived field together.
 // It uses the direct FTS writer: overflow is an error, unlike email repair.
+// fts.FromAddr is the payload's sender name; the stored sender is added to it.
 func (s *Store) UpdateMessageDerivedText(
 	ctx context.Context,
 	messageID int64, bodyText, bodyHTML, snippet sql.NullString, fts FTSDoc,
 ) error {
 	fts.MessageID = messageID
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.updateMessageDerivedText(boundQuerier{ctx: ctx, q: tx}, messageID, bodyText, bodyHTML, snippet, fts, s.dialect.FTSUpsert)
+		q := boundQuerier{ctx: ctx, q: tx}
+		if s.FTS5Available() {
+			row, err := s.loadDerivedEmailText(q, messageID)
+			if err != nil {
+				return fmt.Errorf("load stored message for search: %w", err)
+			}
+			fts.FromAddr = ftsSenderWithName(fts.FromAddr, row.fts.FromAddr)
+		}
+		return s.updateMessageDerivedText(q, messageID, bodyText, bodyHTML, snippet, fts, s.dialect.FTSUpsert)
 	})
 }
 
@@ -9392,6 +9430,48 @@ func (s *Store) backfillPostgresFTS(ctx context.Context, tx *loggedTx, query str
 	return affected, nil
 }
 
+// ftsSenderWithName adds a provider's name for the sender to the stored one.
+func ftsSenderWithName(name, stored string) string {
+	if strings.Contains(stored, name) {
+		return stored
+	}
+	return strings.TrimSpace(name + " " + stored)
+}
+
+// indexSQLiteBeeperSenders adds the names kept only in Beeper payloads to the
+// entries a SQLite backfill batch just wrote. PostgreSQL reads them inline.
+func (s *Store) indexSQLiteBeeperSenders(ctx context.Context, tx *loggedTx, fromID, toID int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT r.message_id, r.raw_data, r.compression, f.from_addr
+		FROM message_raw r JOIN messages_fts f ON f.rowid = r.message_id
+		WHERE r.message_id >= ? AND r.message_id < ? AND r.raw_format = 'beeper_json'`, fromID, toID)
+	if err != nil {
+		return fmt.Errorf("load Beeper senders: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	senders := make(map[int64]string)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		var compression sql.NullString
+		var stored string
+		if err := rows.Scan(&id, &raw, &compression, &stored); err != nil {
+			return fmt.Errorf("read Beeper sender: %w", err)
+		}
+		if sender := beeperFTSSender(raw, compression, stored); sender != stored {
+			senders[id] = sender
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("load Beeper senders: %w", err)
+	}
+	for id, sender := range senders {
+		if _, err := tx.ExecContext(ctx, `UPDATE messages_fts SET from_addr = ? WHERE rowid = ?`, sender, id); err != nil {
+			return fmt.Errorf("index Beeper sender: %w", err)
+		}
+	}
+	return nil
+}
+
 func beeperFTSSender(raw []byte, compression sql.NullString, fallback string) string {
 	if len(raw) == 0 {
 		return fallback
@@ -9406,7 +9486,7 @@ func beeperFTSSender(raw []byte, compression sql.NullString, fallback string) st
 	if json.Unmarshal(decoded, &message) != nil {
 		return fallback
 	}
-	return message.SenderName
+	return ftsSenderWithName(message.SenderName, fallback)
 }
 
 // derivedEmailText is a retained email's stored text and the search document

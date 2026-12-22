@@ -73,7 +73,7 @@ func TestLongTextHandling(t *testing.T) {
 		damaged                                                  bool
 		wantErrors, wantMissing                                  int64
 	}{
-		{name: "file missing", wantMissing: 2, fileState: "missing", want: "Carol here", presentSearch: "Carol"},
+		{name: "file missing", wantMissing: 2, fileState: "missing", want: "Carol here", presentSearch: "here"},
 		{name: "short prefix", wantMissing: 2, fileState: "replacement", replacement: "Carol", want: "Carol here", presentSearch: "here"},
 		{name: "short prefix on reimport", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Carol", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
 		{name: "file matches preview", wantMissing: 2, fileState: "replacement", replacement: "Carol here", want: "Carol here", presentSearch: "here"},

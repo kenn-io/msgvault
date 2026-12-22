@@ -30,6 +30,9 @@ func TestImportFictionalExport(t *testing.T) {
 	assert.Equal(6, summary.Added)
 	assert.Equal(2, summary.Unchanged)
 	assert.Contains(summary.Unsupported, "votes.csv")
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "fictional_owner")
+	assert.NotEmpty(before["fictional_owner"])
+	assert.Equal(before, after)
 	var n int
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages WHERE message_type IN ('reddit_chat','reddit_pm','reddit_post','reddit_comment')").Scan(&n))
 	assert.Equal(6, n)

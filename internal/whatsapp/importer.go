@@ -502,19 +502,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// FTS indexing.
-				if bodyText.Valid {
-					senderAddr := peerPhone
-					if waMsg.FromMe == 1 {
-						senderAddr = opts.Phone
-					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
-						senderAddr = resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
-					} else if waMsg.SenderUser.Valid && waMsg.SenderUser.String != "" {
-						senderAddr = NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
-					}
-					if err := imp.store.UpsertFTSContext(ctx, messageID, "", bodyText.String, senderAddr, "", ""); err != nil {
-						summary.Errors++
-						imp.progress.OnError(fmt.Errorf("upsert FTS: %w", err))
-					}
+				if err := imp.store.IndexStoredMessageContext(ctx, messageID); err != nil {
+					summary.Errors++
+					imp.progress.OnError(fmt.Errorf("upsert FTS: %w", err))
 				}
 			}
 

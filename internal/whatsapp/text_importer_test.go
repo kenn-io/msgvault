@@ -485,3 +485,18 @@ func TestTextImportNoticesAfterContactSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, s.Added)
 }
+
+func TestTextImportSenderSearchSurvivesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(t, err)
+	terms := []string{"Bobbert", "Orla", opts.Phone}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, terms...)
+	for _, term := range terms {
+		assert.Len(t, before[term], 1, "%s after import", term)
+	}
+	assert.Equal(t, before, after)
+}

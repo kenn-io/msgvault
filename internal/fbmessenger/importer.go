@@ -724,13 +724,6 @@ func writeThreadToStore(
 			})
 		}
 
-		fromAddr := ""
-		if senderID.Valid {
-			fromAddr = nameToEmail[senderName]
-			if isFromMe {
-				fromAddr = opts.Me
-			}
-		}
 		snippet := buildSnippet(m.Body)
 		data := &store.MessagePersistData{
 			Message: &store.Message{
@@ -750,10 +743,7 @@ func writeThreadToStore(
 			BodyText:       sql.NullString{String: m.Body, Valid: m.Body != ""},
 			Recipients:     recipients,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Subject: thread.Title, Body: m.Body, FromAddr: fromAddr,
-				ToAddrs: strings.Join(nameToEmailsList(nameToEmail, opts.Me, senderName), " "),
-			},
+			IndexStoredFTS: true,
 			// The search index can be rebuilt, so losing one entry does not
 			// reject the message.
 			OnFTSError: func(ftsErr error) error {

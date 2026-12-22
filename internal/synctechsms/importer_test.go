@@ -1179,3 +1179,23 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestImporterPhoneSearchMatchesFTSRebuild(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" status="-1" contact_name="Native Contact" />
+  <sms address="+15551234567" date="1717214460000" type="2" body="hi back" read="1" status="-1" contact_name="Native Contact" />
+</smses>`)
+	writeFile(t, filepath.Join(dir, "calls.xml"), `<calls count="1">
+  <call number="+15557654321" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Call Contact" />
+</calls>`)
+	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeCalls: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "+15551234567", "+15557654321", "+15550000001")
+	assert.Len(t, before["+15551234567"], 2, "both directions of the text conversation")
+	assert.Len(t, before["+15557654321"], 1, "the caller")
+	assert.Len(t, before["+15550000001"], 3, "the owner")
+	assert.Equal(t, before, after)
+}

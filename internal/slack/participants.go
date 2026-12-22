@@ -196,17 +196,20 @@ func (r *participantResolver) displayName(userID string) string {
 	return ""
 }
 
+// email returns a person's profile address ("" for bots and when unknown).
+func (r *participantResolver) email(userID string) string {
+	if u := r.users[userID]; !u.IsBot && strings.Contains(u.Profile.Email, "@") {
+		return u.Profile.Email
+	}
+	return ""
+}
+
 // resolveID uses fetched directory metadata only after live room admission.
 func (r *participantResolver) resolveID(ctx context.Context, userID string, room int64) (int64, error) {
 	if userID == "" {
 		return 0, nil
 	}
-	u := r.users[userID]
-	email := ""
-	if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
-		email = u.Profile.Email
-	}
-	return r.resolveIdentity(ctx, room, userID, u.DisplayName(), email)
+	return r.resolveIdentity(ctx, room, userID, r.displayName(userID), r.email(userID))
 }
 
 func (r *participantResolver) resolveBot(ctx context.Context, botID, username string, room int64) (int64, error) {
@@ -279,10 +282,7 @@ func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs 
 		}
 		seen[uid] = struct{}{}
 		u := r.users[uid]
-		email := ""
-		if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
-			email = u.Profile.Email
-		}
+		email := r.email(uid)
 		name := u.DisplayName()
 		pending = append(pending, pendingParticipant{
 			key:   uid,

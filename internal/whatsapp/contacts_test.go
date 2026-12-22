@@ -182,3 +182,24 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{old}, members)
 }
+
+func TestImportContactsMakesSendersSearchableByName(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	_, err := NewImporter(st, nil).Import(t.Context(), createGroupParticipantsImportFixture(t, nil), opts)
+	require.NoError(err)
+	var phone string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT p.phone_number FROM messages m
+		JOIN participants p ON p.id = m.sender_id WHERE NOT m.is_from_me ORDER BY m.id LIMIT 1`).Scan(&phone))
+	vcf := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(os.WriteFile(vcf, []byte("BEGIN:VCARD\nVERSION:3.0\nFN:Bobbert\nTEL:"+phone+"\nEND:VCARD\n"), 0o600))
+	matched, _, err := ImportContacts(t.Context(), st, vcf)
+	require.NoError(err)
+	require.Equal(1, matched)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", phone)
+	assert.NotEmpty(before["Bobbert"])
+	assert.Equal(before["Bobbert"], before[phone])
+	assert.Equal(before, after)
+}

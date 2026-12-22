@@ -1267,13 +1267,6 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
 		}
 	}
-	senderName := ""
-	if id := identityOf(gm.From); id != nil {
-		senderName = id.DisplayName
-	}
-	if err := imp.store.UpsertFTSContext(ctx, messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
-		sum.Errors++
-	}
 
 	// Capture the sender participant ID for filtering "to" rows.
 	senderPID := msg.SenderID.Int64 // 0 if not set
@@ -1310,6 +1303,10 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames); err != nil {
 			sum.Errors++
 		}
+	}
+	// The search entry reads the sender and recipients stored above.
+	if err := imp.store.IndexStoredMessageContext(ctx, messageID); err != nil {
+		sum.Errors++
 	}
 
 	// Write "mention" rows.

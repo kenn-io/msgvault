@@ -907,7 +907,7 @@ func TestImportSearchMatchesRebuiltIndex(t *testing.T) {
 		for _, tc := range []struct {
 			term string
 			want int64
-		}{{"Chatneedle", 0}, {"Senderneedle", 0}, {"Bodyneedle", 1}} {
+		}{{"Chatneedle", 0}, {"Senderneedle", 1}, {"Bodyneedle", 1}} {
 			_, total, err := st.SearchMessages(tc.term, 0, 100)
 			require.NoError(err)
 			assert.Equal(tc.want, total, "term %s, rebuilt %t", tc.term, rebuilt)

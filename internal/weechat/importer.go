@@ -238,7 +238,7 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 					Conversation: &chat,
 					BodyText:     sql.NullString{String: line.Text, Valid: true},
 					Recipients:   recipients,
-					FTS:          &store.FTSDoc{Body: line.Text},
+					FTS:          &store.FTSDoc{Body: line.Text, FromAddr: line.Nick},
 				})
 			}
 			if len(batch) > 0 {
