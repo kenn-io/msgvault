@@ -524,7 +524,13 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 // walks as recorded drain debt (paid before anything else each run) and
 // discovered by the reply sweep thereafter.
 func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int64, c *Conversation, opts ImportOptions, state *SyncState, sum *ImportSummary) (_ *convScope, retErr error) {
-	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), conversationTitle(c, imp.res.displayName))
+	if c.IsIM {
+		if err := imp.res.loadMissingUser(ctx, c.User); err != nil {
+			return nil, err
+		}
+	}
+	title := conversationTitle(c, imp.res.displayName)
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), title)
 	if err != nil {
 		return nil, err
 	}
@@ -545,7 +551,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		channelID: c.ID, title: title,
 		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
@@ -694,6 +700,9 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	var members []store.ConversationParticipantRef
 	directRecipients := make([]messageRecipient, 0)
 	for _, userID := range userIDs {
+		if err := imp.res.loadMissingUser(ctx, userID); err != nil {
+			return nil, 0, err
+		}
 		pid, err := imp.res.resolveID(ctx, userID, convID)
 		if err != nil {
 			return nil, 0, err

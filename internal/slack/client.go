@@ -42,6 +42,7 @@ const (
 var methodTiers = map[string]int{
 	"auth.test":             4,
 	"users.list":            2,
+	"users.info":            4,
 	"users.conversations":   3,
 	"conversations.list":    2,
 	"conversations.history": 3,
@@ -323,6 +324,14 @@ func (c *Client) AllConversations(ctx context.Context, fn func(Conversation) err
 			return nil
 		}
 	}
+}
+
+func (c *Client) userInfo(ctx context.Context, id string) (User, error) {
+	var out struct {
+		User User `json:"user"`
+	}
+	err := c.call(ctx, "users.info", url.Values{"user": {id}}, &out)
+	return out.User, err
 }
 
 // AllUsers pages through the workspace member list, invoking fn per user.
