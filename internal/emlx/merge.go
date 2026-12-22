@@ -2,8 +2,10 @@ package emlx
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"strconv"
 	"strings"
@@ -21,7 +23,8 @@ type MergeResult struct {
 // It never charges preserved bytes against a lower new-material budget. A part
 // in preserve that the occurrence has not acknowledged keeps its archived
 // bytes; the occurrence only records the content it holds, so a later change
-// to its cache can replace the part.
+// to its cache can replace the part. A cached file holding only the start of
+// the archived content never replaces it, and is not recorded.
 func MergeAttachments(
 	original, restored, archived []byte, parts []RestorationPart, maxBytes int64,
 	acknowledged map[string]string, preserve map[string]bool,
@@ -73,7 +76,7 @@ func MergeAttachments(
 				observed[part.Key] = true
 				continue
 			}
-			if !bytes.Equal(fresh[i], old[i]) {
+			if !bytes.Equal(fresh[i], old[i]) && !cutShort(orig[i], fresh[i], old[i]) {
 				candidates = append(candidates, i)
 			}
 		case RestorationError:
@@ -120,6 +123,50 @@ func MergeAttachments(
 	}
 	result.Raw = bytes.Join(chosen, nil)
 	return result, nil
+}
+
+// cutShort reports whether the cached part holds only the start of the
+// archived content. An empty file is complete when the email records size 0.
+func cutShort(original, cached, archived []byte) bool {
+	got, err := partContent(cached)
+	if err != nil {
+		return false
+	}
+	want, err := partContent(archived)
+	if err != nil || len(got) >= len(want) || !bytes.HasPrefix(want, got) {
+		return false
+	}
+	if len(got) > 0 {
+		return true
+	}
+	// original shares archived's headers, so it splits whenever archived does.
+	header, _, _ := readPart(original)
+	for _, line := range header {
+		if value, ok := strings.CutPrefix(line, applePlaceholderHeader); ok {
+			return strings.TrimSpace(value) != "0"
+		}
+	}
+	return true
+}
+
+// partContent returns a part's base64-decoded body.
+func partContent(part []byte) ([]byte, error) {
+	_, body, err := readPart(part)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(base64.NewDecoder(base64.StdEncoding, strings.NewReader(body)))
+}
+
+// readPart splits a part that starts with its boundary line into its header
+// lines and body at the first blank line.
+func readPart(part []byte) ([]string, string, error) {
+	lines := strings.Split(string(part), "\n")
+	end := indexBlank(lines, 1)
+	if end < 0 {
+		return nil, "", errors.New("missing EMLX part headers")
+	}
+	return lines[1:end], strings.Join(lines[end+1:], "\n"), nil
 }
 
 // PopulatedParts reports which top-level parts of archived MIME already hold
