@@ -902,7 +902,7 @@ func TestUnknownReplay(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "backup.xml"), "<smses>"+tc.records+"</smses>")
 			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
-			for replay := 0; replay < 2; replay++ {
+			for replay := range 2 {
 				if replay == 1 {
 					_, err := f.Store.DB().ExecContext(ctx, "UPDATE conversations SET title='(Unknown)' WHERE id IN (SELECT conversation_id FROM messages)")
 					require.NoError(t, err)

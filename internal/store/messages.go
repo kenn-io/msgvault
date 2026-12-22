@@ -9576,7 +9576,7 @@ func (s *Store) SynctechMembers(ctx context.Context, sourceID int64) ([]Synctech
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var members []SynctechMember
 	for rows.Next() {
 		var m SynctechMember
