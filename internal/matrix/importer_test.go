@@ -1039,6 +1039,36 @@ func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
 	assert.NotZero(ids["$good"])
 }
 
+func TestMessageBodyFormattedText(t *testing.T) {
+	for _, tc := range []struct{ html, want string }{
+		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
+		{`<img alt="photo">a   <b>word</b>`, "a word"},
+		{`<title><b>x</b></title>`, "x"},
+		{`<noscript><p>x</p></noscript>`, "x"},
+		{`<textarea><b>x</b></textarea>`, "x"},
+		{`<iframe><b>x</b></iframe>`, "x"},
+		{"<pre><code>  if a &lt; b:\n      run()\n\n\n  done()</code></pre>", "  if a < b:\n      run()\n\n\n  done()"},
+		{"<pre><code>if a < b:\n    go()</code></pre>", "if a < b:\n    go()"},
+		{"<p>a</p><pre>\ncode</pre>", "a\n\ncode"},
+		{"<p>a</p><pre>\n\ncode</pre>", "a\n\n\ncode"},
+		{"<p>a</p><pre><code>\ncode</code></pre>", "a\n\n\ncode"},
+		{"<pre></pre><p>hello</p><pre></pre>", "hello"},
+		{"<pre><code>b: 1\n</code></pre><p>done</p>", "b: 1\n\ndone"},
+		{"<p>Some   YAML</p><pre>key:<br>  value</pre><p>End</p>", "Some YAML\n\nkey:\n  value\n\nEnd"},
+		{"<script>hidden<pre>secret</pre></script>visible", "visible"},
+		{"<head>hidden<pre>secret</pre></head>visible", "visible"},
+		{"<style>hidden<pre>secret</pre></style>visible", "visible"},
+		{"price <USD", "price <USD"},
+		{"<pre>price <USD", "price <USD"},
+		{"<p>before</p><pre></pre><p>after</p>", "before\n\nafter"},
+		{"<p>before</p><pre><code></code></pre><p>after</p>", "before\n\nafter"},
+	} {
+		content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML, FormattedBody: tc.html, Body: "fallback"}
+		assert.Equal(t, tc.want, messageBody(content), tc.html)
+	}
+}
+
 func TestMessageBodyKeepsCaptionsAndDropsReplyFallbacks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		raw  string

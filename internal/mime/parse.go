@@ -833,6 +833,12 @@ var htmlTagRe = regexp.MustCompile(`<` + tagRest)
 // as all runs of spaces are collapsed. This is acceptable for email preview
 // where preserving exact code formatting is less important than readability.
 func StripHTML(rawHTML string) string {
+	return strings.TrimSpace(StripHTMLFragment(rawHTML, false))
+}
+
+// StripHTMLFragment is StripHTML without the final trim. For preformatted
+// fragments it also preserves spaces and blank lines.
+func StripHTMLFragment(rawHTML string, preformatted bool) string {
 	// Remove script, style, and head tags entirely (including their content)
 	text := scriptTagRe.ReplaceAllString(rawHTML, "")
 	text = styleTagRe.ReplaceAllString(text, "")
@@ -856,6 +862,10 @@ func StripHTML(rawHTML string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
+	if preformatted {
+		return text
+	}
+
 	// Replace non-breaking spaces with regular spaces
 	text = strings.ReplaceAll(text, "\u00A0", " ")
 
@@ -871,7 +881,7 @@ func StripHTML(rawHTML string) string {
 		text = strings.ReplaceAll(text, "\n\n\n", "\n\n")
 	}
 
-	return strings.TrimSpace(text)
+	return text
 }
 
 // HTMLBodyText returns the text Parse and GetBodyText produce for a message
