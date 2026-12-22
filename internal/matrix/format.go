@@ -24,6 +24,7 @@ func formattedText(body string) string {
 	}
 	for {
 		kind := z.Next()
+		z.NextIsNotRawText()
 		if kind == html.ErrorToken {
 			flush()
 			return strings.Trim(out.String(), "\n")
