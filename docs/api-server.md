@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -2206,6 +2206,49 @@ this feed invalidates them.
 | 500 | `internal_error` | The watermark query failed. **PostgreSQL only:** this is also how the no-visibility-floor case above surfaces — a server that has never once read the bound while every writer of the message table was visible has no safe bound to report, so the endpoint refuses rather than returning a page that would step your cursor over an invisible writer's change. The server log names the `pg_read_all_stats` grant that fixes it; it also clears by itself when the foreign transaction ends |
 | 503 | `feature_unavailable`, `query_timeout` | `feature_unavailable`: the configured store cannot answer the watermark query, or cannot say which archive it is, so it cannot issue a cursor you could safely resume from. `query_timeout`: the request outran the server's per-request time limit. Both are retryable from the same cursor. (A request the caller abandoned is answered `query_canceled` on the same status, which by definition nobody is left to read.) |
 | 503 | `analytical_cache_unavailable` | The committed analytics cache is unavailable, for example while `remove-account` or a repair command rebuilds it under `engine = "duckdb"`. Retry the request. |
+
+---
+
+### Changed people {#get-apiv1peoplechanges}
+
+Owners can use `GET /api/v1/people/changes` or the MCP tool
+`list_person_changes` to keep a local copy of durable profiles current.
+The endpoint requires API schema 5.128.0 or later.
+
+- Omit `cursor` or send it empty to replay the journal in commit order. The
+  migration ensures each existing person has one `created` row. One person
+  can appear several times on the same page.
+- To follow only future changes, send `start=now` and omit `cursor` entirely.
+  The empty page gives you a cursor at the latest committed person change.
+  The server returns `400 invalid_start` if you use another `start` value
+  or include `cursor` with `start=now`, even as `cursor=`.
+- Set `limit` to request up to 500 changes. The default is 100, including for
+  values below 1. A non-integer returns `400 invalid_limit`.
+
+Process the `changes` array in order. Each row carries `sequence`, `person_id`,
+`vcard_uid` and `change_kind`.
+
+| Change | What to do |
+|---|---|
+| `created`, `updated` | Refresh the profile with `GET /api/v1/people/{id}`. If it returns 404, continue to the later merge or deletion row. |
+| `merged` | Move the absorbed person's references to `surviving_person_id`. A later merge can move them again. |
+| `deleted` | Retire the local profile. |
+
+The response includes `count`, `has_more` and a nonempty `next_cursor`. Save
+`next_cursor` after processing the page and send it unchanged as `cursor`.
+Continue immediately while `has_more` is true. An empty poll echoes the
+cursor. Restart from the beginning if you receive `400 invalid_cursor`. The
+server rejects malformed or incompatible cursors, cursors from another
+archive and positions ahead of the journal.
+
+After restoring a backup, discard the saved cursor and rebuild your local
+state from scratch by replaying the journal, even if the server accepts
+the old cursor. The restored archive keeps its identity but has no record
+of profiles created after the backup. Replaying over your existing copy
+can leave those profiles behind.
+
+Only changes to a person's `revision` produce `updated` rows. Changes to
+facts, briefs or delivery policy alone do not appear.
 
 ---
 

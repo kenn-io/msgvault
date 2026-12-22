@@ -1189,6 +1189,7 @@ owner-only.
 | Tool | Use | Parameters |
 |---|---|---|
 | `list_changes` | Follow arrivals and in-scope edits with a cursor. | Optional `cursor`, `limit`, `person_id`, `source_ids`, `conversation_ids`, `incoming_only` |
+| `list_person_changes` | Follow [profile changes, merges and deletions](../api-server.md#get-apiv1peoplechanges). | Optional `cursor`, `limit`, or `start=now` without a cursor |
 | `get_operation_status` | Read operation lane readiness and latest runs. | — |
 | `list_operation_runs` | List durable operation history. Repeat filters when using a cursor. | Optional `kind`, `lane`, `state`, `started_from`, `started_before`, `limit`, `cursor` |
 | `get_operation_run` | Read one durable operation run. | Required opaque `id` from operation status or history |

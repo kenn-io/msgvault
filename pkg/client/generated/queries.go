@@ -1010,6 +1010,32 @@ func (g GetPersonByUIDQuery) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(g))
 }
 
+type ListChangedPeopleQuery struct {
+	// Cursor Opaque next_cursor from the previous page. Omit or send empty to replay from the beginning.
+	Cursor *string `json:"cursor,omitempty"`
+
+	// Limit Maximum rows to return (default 100, max 500, values below 1 use the default)
+	Limit *int64 `json:"limit,omitempty"`
+
+	// Start Use now without a cursor to skip existing changes and return an empty page at the current position
+	Start *ListChangedPeopleQueryStart `json:"start,omitempty"`
+}
+
+func (l ListChangedPeopleQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if l.Start != nil {
+		if v, ok := any(l.Start).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Start", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type FindContactCandidatesQuery struct {
 	// Query Literal name tokens; all tokens must match. 1..256 UTF-8 bytes, at most 16 tokens. Wildcards are literal.
 	Query   string `json:"query" validate:"required"`

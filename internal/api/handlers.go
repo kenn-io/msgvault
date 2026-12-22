@@ -3945,6 +3945,17 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 // maxPageSize caps it.
 const defaultChangesPageSize = 100
 
+func changesPageSize(r *http.Request) (int, error) {
+	limit, _, err := queryInt(r, limitParam)
+	if err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		return defaultChangesPageSize, nil
+	}
+	return min(limit, maxPageSize), nil
+}
+
 // changesTimeLayout serialises every timestamp in the feed, the watermark
 // inside a cursor included: RFC3339Nano, not this package's usual RFC3339,
 // because a cursor truncated to whole seconds resumes below the page it was
@@ -4020,17 +4031,10 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
-	limit, ok, err := queryInt(r, "limit")
+	limit, err := changesPageSize(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
-	}
-	// The store reads no clock for a non-positive limit, so clamp before calling.
-	if !ok || limit <= 0 {
-		limit = defaultChangesPageSize
-	}
-	if limit > maxPageSize {
-		limit = maxPageSize
 	}
 
 	if grant != nil {

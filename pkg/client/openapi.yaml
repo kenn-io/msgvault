@@ -13025,6 +13025,52 @@ components:
             type: integer
           type: array
       type: object
+    PersonChange:
+      properties:
+        change_kind:
+          enum:
+            - created
+            - updated
+            - merged
+            - deleted
+          type: string
+        person_id:
+          format: int64
+          type: integer
+        sequence:
+          format: int64
+          type: integer
+        surviving_person_id:
+          format: int64
+          type: integer
+        vcard_uid:
+          type: string
+      required:
+        - sequence
+        - person_id
+        - vcard_uid
+        - change_kind
+      type: object
+    PersonChangesResponse:
+      properties:
+        changes:
+          items:
+            $ref: "#/components/schemas/PersonChange"
+          type: array
+        count:
+          format: int64
+          type: integer
+        has_more:
+          type: boolean
+        next_cursor:
+          description: Always present. Save this opaque cursor and send it back unchanged to resume.
+          type: string
+      required:
+        - changes
+        - count
+        - has_more
+        - next_cursor
+      type: object
     PersonCluster:
       properties:
         canonical_id:
@@ -19528,7 +19574,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.117.0
+  version: 5.128.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -30978,6 +31024,59 @@ paths:
       security:
         - apiKey: []
       summary: Look up a durable person by vCard or CardDAV UID
+      tags:
+        - API
+  /api/v1/people/changes:
+    get:
+      description: Owner only. Replay creations, revision changes, merges and deletions in commit order. Re-read current profiles for created and updated rows.
+      operationId: listChangedPeople
+      parameters:
+        - description: Opaque next_cursor from the previous page. Omit or send empty to replay from the beginning.
+          in: query
+          name: cursor
+          schema:
+            type: string
+        - description: Maximum rows to return (default 100, max 500, values below 1 use the default)
+          in: query
+          name: limit
+          schema:
+            format: int64
+            type: integer
+        - description: Use now without a cursor to skip existing changes and return an empty page at the current position
+          in: query
+          name: start
+          schema:
+            enum:
+              - now
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonChangesResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: List durable person changes since a cursor
       tags:
         - API
   /api/v1/people/contact-candidates:

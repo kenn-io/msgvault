@@ -2584,6 +2584,25 @@ func (p PersonSenderClassCeilingBasis) Validate() error {
 	}
 }
 
+type PersonChangeChangeKind string
+
+const (
+	Merged                        PersonChangeChangeKind = "merged"
+	PersonChangeChangeKindCreated PersonChangeChangeKind = "created"
+	PersonChangeChangeKindDeleted PersonChangeChangeKind = "deleted"
+	PersonChangeChangeKindUpdated PersonChangeChangeKind = "updated"
+)
+
+// Validate checks if the PersonChangeChangeKind value is valid
+func (p PersonChangeChangeKind) Validate() error {
+	switch p {
+	case Merged, PersonChangeChangeKindCreated, PersonChangeChangeKindDeleted, PersonChangeChangeKindUpdated:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonChangeChangeKind value, got: %v", p))
+	}
+}
+
 type PersonCreateInputIfExists string
 
 const (
@@ -3683,6 +3702,22 @@ func (l ListOperationRunsQueryState) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListOperationRunsQueryState value, got: %v", l))
+	}
+}
+
+type ListChangedPeopleQueryStart string
+
+const (
+	Now ListChangedPeopleQueryStart = "now"
+)
+
+// Validate checks if the ListChangedPeopleQueryStart value is valid
+func (l ListChangedPeopleQueryStart) Validate() error {
+	switch l {
+	case Now:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListChangedPeopleQueryStart value, got: %v", l))
 	}
 }
 

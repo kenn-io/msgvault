@@ -2400,3 +2400,25 @@ func TestPersonFactDecisionOutcomeOpenAPIEnum(t *testing.T) {
 		assert.True(outcome.Nullable)
 	}
 }
+
+func TestOpenAPIPersonChanges(t *testing.T) {
+	doc := OpenAPIDocument()
+	op := doc.Paths[personChangesPath].Get
+	require.NotNil(t, op)
+	assert.Equal(t, "listChangedPeople", op.OperationID)
+	params := make(map[string]*huma.Param)
+	for _, param := range op.Parameters {
+		params[param.Name] = param
+	}
+	require.Contains(t, params, "start")
+	assert.Equal(t, []any{"now"}, params["start"].Schema.Enum)
+	schemas := doc.Components.Schemas.Map()
+	page := schemas["PersonChangesResponse"]
+	require.NotNil(t, page)
+	assert.ElementsMatch(t, []string{"changes", "count", "has_more", "next_cursor"}, page.Required)
+	row := schemas["PersonChange"]
+	require.NotNil(t, row)
+	assert.ElementsMatch(t, []string{"sequence", "person_id", "vcard_uid", "change_kind"}, row.Required)
+	assert.Contains(t, row.Properties, "surviving_person_id")
+	assert.ElementsMatch(t, []any{"created", "updated", "merged", "deleted"}, row.Properties["change_kind"].Enum)
+}

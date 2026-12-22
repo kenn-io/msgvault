@@ -12748,6 +12748,60 @@ func (p PersonCategoryPatchRequest) Validate() error {
 	return errors
 }
 
+type PersonChange struct {
+	ChangeKind        PersonChangeChangeKind `json:"change_kind" validate:"required"`
+	PersonID          int64                  `json:"person_id"`
+	Sequence          int64                  `json:"sequence"`
+	SurvivingPersonID *int64                 `json:"surviving_person_id,omitempty"`
+	VcardUID          string                 `json:"vcard_uid" validate:"required"`
+}
+
+func (p PersonChange) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.ChangeKind).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("ChangeKind", err)
+		}
+	}
+	if err := typesValidator.Var(p.VcardUID, "required"); err != nil {
+		errors = errors.Append("VcardUID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PersonChangesResponse struct {
+	Changes []PersonChange `json:"changes" validate:"required"`
+	Count   int64          `json:"count"`
+	HasMore bool           `json:"has_more"`
+
+	// NextCursor Always present. Save this opaque cursor and send it back unchanged to resume.
+	NextCursor string `json:"next_cursor" validate:"required"`
+}
+
+func (p PersonChangesResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(p.Changes, "required"); err != nil {
+		errors = errors.Append("Changes", err)
+	}
+	for i, item := range p.Changes {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Changes[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(p.NextCursor, "required"); err != nil {
+		errors = errors.Append("NextCursor", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type PersonCluster struct {
 	CanonicalID int64                 `json:"canonical_id"`
 	Edges       []PersonClusterEdge   `json:"edges" validate:"required"`

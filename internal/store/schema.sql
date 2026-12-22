@@ -2926,6 +2926,49 @@ CREATE TABLE IF NOT EXISTS person_merges (
 CREATE INDEX IF NOT EXISTS idx_person_merges_current_person
     ON person_merges(current_person_id, id DESC);
 
+-- Commit-ordered changes to durable people. Both IDs are historical and
+-- must outlive deletion of the corresponding persons.
+CREATE TABLE IF NOT EXISTS person_change_clock (
+    singleton BOOLEAN PRIMARY KEY CHECK (singleton),
+    sequence INTEGER NOT NULL CHECK (sequence >= 0)
+);
+INSERT OR IGNORE INTO person_change_clock (singleton, sequence) VALUES (TRUE, 0);
+
+CREATE TABLE IF NOT EXISTS person_changes (
+    sequence INTEGER PRIMARY KEY CHECK (sequence > 0),
+    person_id INTEGER NOT NULL,
+    vcard_uid TEXT NOT NULL,
+    change_kind TEXT NOT NULL CHECK (change_kind IN ('created', 'updated', 'merged', 'deleted')),
+    surviving_person_id INTEGER
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_person_change_insert AFTER INSERT ON persons
+BEGIN
+    UPDATE person_change_clock SET sequence = sequence + 1 WHERE singleton = TRUE;
+    INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind)
+    SELECT sequence, NEW.id, NEW.vcard_uid, 'created' FROM person_change_clock WHERE singleton = TRUE;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_person_change_update AFTER UPDATE OF revision ON persons
+WHEN OLD.revision IS NOT NEW.revision
+BEGIN
+    UPDATE person_change_clock SET sequence = sequence + 1 WHERE singleton = TRUE;
+    INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind)
+    SELECT sequence, NEW.id, NEW.vcard_uid, 'updated' FROM person_change_clock WHERE singleton = TRUE;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_person_change_delete AFTER DELETE ON persons
+BEGIN
+    UPDATE person_change_clock SET sequence = sequence + 1 WHERE singleton = TRUE;
+    INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind, surviving_person_id)
+    SELECT c.sequence, OLD.id, OLD.vcard_uid,
+           CASE WHEN m.id IS NULL THEN 'deleted' ELSE 'merged' END, m.survivor_person_id_at_merge
+    FROM person_change_clock c
+    LEFT JOIN person_merges m ON m.absorbed_person_id = OLD.id AND m.absorbed_uid = OLD.vcard_uid
+    WHERE c.singleton = TRUE
+    ORDER BY m.id DESC LIMIT 1;
+END;
+
 -- Split headers retain historical source/new person IDs without foreign keys:
 -- either resulting person can be absorbed by a later merge.
 CREATE TABLE IF NOT EXISTS person_splits (

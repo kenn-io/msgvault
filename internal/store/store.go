@@ -2344,6 +2344,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	); err != nil {
 		return fmt.Errorf("ensure person sweep change triggers: %w", err)
 	}
+	if err := s.runOnceMigration(ctx, migrationPersonChangeJournal, 1, false, func(ctx context.Context) error {
+		return s.runMaintenance(ctx, seedPersonChangesTx)
+	}); err != nil {
+		return fmt.Errorf("seed person change journal: %w", err)
+	}
 	// Replace callers before dropping the document helper they used. Each
 	// committed migration boundary must leave message writes usable.
 	if err := s.runOnceMigration(ctx, "drop_document_index_v1", 1, false, s.dropDocumentIndex); err != nil {

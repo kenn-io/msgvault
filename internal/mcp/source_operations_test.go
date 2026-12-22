@@ -29,3 +29,22 @@ func TestListChangesDefinition(t *testing.T) {
 	opts.OperationCapabilities = nil
 	assertions.Empty(operationalCatalog(opts, false))
 }
+
+func TestListPersonChangesDefinition(t *testing.T) {
+	opts := ServeOptions{Operations: operationalTestBackend{}, OperationCapabilities: []string{"list_person_changes"}}
+	catalog := operationalCatalog(opts, false)
+	require.Len(t, catalog, 1)
+	tool := catalog[0]
+	assert.Equal(t, OperationFamilyRecords, tool.family)
+	assert.False(t, tool.writes)
+	assert.Equal(t, "list_person_changes", tool.definition.name)
+	properties := tool.definition.inputSchema.Properties
+	require.Len(t, properties, 3)
+	assert.Contains(t, properties, "cursor")
+	assert.Contains(t, properties, "limit")
+	require.Contains(t, properties, "start")
+	assert.Equal(t, []any{"now"}, properties["start"].Enum)
+	opts.DelegatedOnly = true
+	opts.GrantPermissions = []string{"search.read"}
+	assert.Empty(t, operationalCatalog(opts, false))
+}

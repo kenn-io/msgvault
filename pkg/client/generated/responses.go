@@ -2863,6 +2863,14 @@ type GetPersonByUIDErrorResponseJSON503 = ErrorResponse
 
 type GetPersonByUIDErrorResponseJSONDefault = ErrorResponse
 
+type ListChangedPeopleResponse = PersonChangesResponse
+
+type ListChangedPeopleErrorResponse = ErrorResponse
+
+type ListChangedPeopleErrorResponseJSON = ErrorResponse
+
+type ListChangedPeopleErrorResponseJSONDefault = ErrorResponse
+
 type FindContactCandidatesResponse = ContactCandidatePage
 
 type FindContactCandidatesErrorResponse = ErrorResponse
@@ -7056,6 +7064,16 @@ type GetPersonByUIDResp struct {
 	JSON409      *GetPersonByUIDErrorResponseJSON409
 	JSON503      *GetPersonByUIDErrorResponseJSON503
 	JSONDefault  *GetPersonByUIDErrorResponseJSONDefault
+}
+
+type ListChangedPeopleResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ListChangedPeopleResponse
+	JSON400      *ListChangedPeopleErrorResponse
+	JSON503      *ListChangedPeopleErrorResponseJSON
+	JSONDefault  *ListChangedPeopleErrorResponseJSONDefault
 }
 
 type FindContactCandidatesResp struct {
