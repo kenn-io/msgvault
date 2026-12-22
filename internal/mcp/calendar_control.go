@@ -42,7 +42,8 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 			properties["calendar_ids"] = &jsonschema.Schema{Type: schemaTypeArray, Items: stringSchema("Availability target calendar ID or alias; when nonempty, only these calendars are validated and authorized")}
 			required = append(required, "time_min", "time_max")
 			if action == "conflicts" {
-				properties["calendar_ids"].Description = "At least two different calendar IDs or aliases to compare; overlaps within one calendar are not detected"
+				properties["calendar_id"] = stringSchema("Ignored; use calendar_ids")
+				properties["calendar_ids"] = &jsonschema.Schema{Type: schemaTypeArray, Description: "At least two different calendars; overlaps within one calendar are not detected", Items: stringSchema("Calendar ID or alias")}
 				required = append(required, "calendar_ids")
 			}
 		} else {
