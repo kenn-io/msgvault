@@ -1,14 +1,12 @@
 package emlx
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net/textproto"
 	"strconv"
 	"strings"
 )
@@ -142,7 +140,16 @@ func cutShort(original, cached, archived []byte) bool {
 		return true
 	}
 	header, _, err := readPart(original)
-	return err != nil || header.Get("X-Apple-Content-Length") != "0"
+	if err != nil {
+		return true
+	}
+	for _, line := range header {
+		name, value, _ := strings.Cut(line, ":")
+		if strings.EqualFold(name, "X-Apple-Content-Length") {
+			return strings.TrimSpace(value) != "0"
+		}
+	}
+	return true
 }
 
 // partContent returns a part's base64-decoded body.
@@ -151,16 +158,18 @@ func partContent(part []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(base64.NewDecoder(base64.StdEncoding, body))
+	return io.ReadAll(base64.NewDecoder(base64.StdEncoding, strings.NewReader(body)))
 }
 
-// readPart reads the headers of a part that starts with its boundary line and
-// returns a reader positioned at the body.
-func readPart(part []byte) (textproto.MIMEHeader, io.Reader, error) {
-	_, rest, _ := bytes.Cut(part, []byte("\n"))
-	r := bufio.NewReader(bytes.NewReader(rest))
-	header, err := textproto.NewReader(r).ReadMIMEHeader()
-	return header, r, err
+// readPart splits a part that starts with its boundary line into its header
+// lines and body at the first blank line.
+func readPart(part []byte) ([]string, string, error) {
+	lines := strings.Split(string(part), "\n")
+	end := indexBlank(lines, 1)
+	if end < 0 {
+		return nil, "", errors.New("missing EMLX part headers")
+	}
+	return lines[1:end], strings.Join(lines[end+1:], "\n"), nil
 }
 
 // PopulatedParts reports which top-level parts of archived MIME already hold
