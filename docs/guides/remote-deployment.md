@@ -411,7 +411,7 @@ backup="../msgvault-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 # Stop container for consistent backup
 docker-compose stop && (umask 077; sudo tar -czf "$backup" .)
 
-# Restart, then check the archive: prints ./msgvault.db with no errors; any tar error means the backup is incomplete
+# Restart, then check the archive: it should print ./msgvault.db with no errors. If it prints nothing, the restart failed or you're not in the bundle folder; a tar error means the backup is incomplete.
 docker-compose start && sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
 
