@@ -80,7 +80,14 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchema())
-	_, err = st.GetOrCreateSource(synctechsms.SourceType, phone)
+	source, err := st.GetOrCreateSource(synctechsms.SourceType, phone)
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversationID,
+		SourceMessageID: "message", MessageType: "sms",
+	})
 	require.NoError(t, err)
 
 	input := filepath.Join(t.TempDir(), "sms.xml")
@@ -96,4 +103,27 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 		require.NoError(t, cmd.Execute())
 	}
 	require.Equal(t, phone, cfg.GetSynctechSMSSource("pixel").OwnerPhone)
+}
+
+func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	require := require.New(t)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	const phone = "4155551234"
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(st.InitSchema())
+	_, err = st.GetOrCreateSource(synctechsms.SourceType, phone)
+	require.NoError(err)
+
+	cmd := newTestRootCmd()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.AddCommand(newImportSynctechSMSCmd())
+	cmd.SetArgs([]string{"import-synctech-sms", "backup", "--owner-phone", phone})
+	err = cmd.Execute()
+	require.Equal(2, ExitCode(err))
+	require.ErrorContains(err, "--owner-phone must be an E.164 phone number")
 }

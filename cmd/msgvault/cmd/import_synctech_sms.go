@@ -73,16 +73,25 @@ func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 
 	// Older imports used the literal phone as the source key. Changing it
 	// would archive the same backup under a second source.
-	st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
-	if err == nil {
-		defer cleanup()
-		_, err = st.GetSourceByTypeAndIdentifier(cmd.Context(), synctechsms.SourceType, phone)
-		if err == nil {
-			return nil
-		}
-	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrSourceNotFound) {
+	n, err := countSynctechOwnerMessages(cmd, phone)
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrSourceNotFound) {
 		return classifyCLIError(cmd, err)
 	}
+	if n > 0 {
+		return nil
+	}
 	return errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
+}
+
+func countSynctechOwnerMessages(cmd *cobra.Command, phone string) (int64, error) {
+	st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
+	if err != nil {
+		return 0, err
+	}
+	defer cleanup()
+	source, err := st.GetSourceByTypeAndIdentifier(cmd.Context(), synctechsms.SourceType, phone)
+	if err != nil {
+		return 0, err
+	}
+	return st.CountMessagesForSourceContext(cmd.Context(), source.ID)
 }
