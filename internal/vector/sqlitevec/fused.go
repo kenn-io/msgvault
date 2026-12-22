@@ -367,7 +367,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		listIDSQL = fmt.Sprintf(`AND (:list_id IS NULL OR %s(COALESCE(m.list_id, '')) = %s(:list_id))
 		AND (:list_id_patterns IS NULL OR NOT EXISTS (
 			SELECT 1 FROM json_each(:list_id_patterns) lp
-			 WHERE %s(COALESCE(m.list_id, '')) NOT LIKE %s(lp.value) ESCAPE '\'))
+			 WHERE m.list_id IS NULL OR %s(m.list_id) NOT LIKE %s(lp.value) ESCAPE '\'))
 		AND (:list_id_exact_groups IS NULL OR NOT EXISTS (
 			SELECT 1 FROM json_each(:list_id_exact_groups) lg
 			 WHERE NOT EXISTS (
