@@ -56,6 +56,9 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,
 				summary.AttachmentsImported, summary.FilesImported)
+			if summary.UnpairedSurrogates > 0 {
+				cmd.Printf("Characters already broken in the scanned backup files (usually emoji): %d\n", summary.UnpairedSurrogates)
+			}
 			return nil
 		},
 	}

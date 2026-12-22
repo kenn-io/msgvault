@@ -119,9 +119,11 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 		if err != nil {
 			return summary, fmt.Errorf("open backup file %s: %w", file.Name, err)
 		}
-		err = ParseEach(rc, func(record Record) error {
+		reader := newSurrogateReader(rc)
+		err = parseEach(reader, func(record Record) error {
 			return i.importRecord(ctx, sourceID, record, &summary)
 		})
+		summary.UnpairedSurrogates += reader.unpaired
 		_ = rc.Close()
 		if err != nil {
 			return summary, fmt.Errorf("import backup file %s: %w", file.Name, err)
@@ -242,19 +244,10 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
-		// The sender keeps identical replies from different people apart.
-		// Earlier imports left it out of the key, so a row archived under
-		// that key keeps it for its own sender.
-		senderMsgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs), strconv.FormatInt(senderID, 10))
-		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, []string{msgID, senderMsgID})
+		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID)
 		if err != nil {
 			return 0, 0, false, err
 		}
-		if rows[msgID].SenderID.Int64 != senderID {
-			msgID = senderMsgID
-		}
-		row := rows[msgID]
-		preloaded = &row
 	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
@@ -279,6 +272,35 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	}
 	imported, err := i.importMMSAttachments(ctx, sourceID, msgID, mms)
 	return id, imported, isNew, err
+}
+
+// resolveMMSKey picks the source ID and archived row of an MMS without m_id.
+// The sender keeps identical replies from different people apart. Earlier
+// imports left it out of the key, so a row archived under that key keeps it for
+// its own sender.
+func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, participantIDs []int64, senderID int64) (string, *store.StoredMessage, error) {
+	senderKey := strconv.FormatInt(senderID, 10)
+	ids := func(text string) []string {
+		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
+		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
+	}
+	keys := ids(text)
+	if lookup := legacySurrogateText(text); lookup != text {
+		keys = append(keys, ids(lookup)...)
+	}
+	rows, err := i.storedRows(ctx, sourceID, keys, keys[2:], holdsText(func(m MMS) string { return mmsPartsText(m, true) }, legacySurrogateText(text), text))
+	if err != nil {
+		return "", nil, err
+	}
+	msgID := keys[1]
+	for _, key := range keys {
+		if rows[key].SenderID.Int64 == senderID {
+			msgID = key
+			break
+		}
+	}
+	row := rows[msgID]
+	return msgID, &row, nil
 }
 
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (int64, bool, error) {

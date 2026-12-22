@@ -3,6 +3,7 @@ package synctechsms
 import (
 	"context"
 	"encoding/json/v2"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,23 +27,63 @@ func smsOutgoingStage(state SMSType) int {
 	}
 }
 
+// storedRows reads the rows under keys. Different emoji share an old-form ID,
+// so a row under one of oldKeys counts only when holds accepts its raw record.
+func (i *Importer) storedRows(ctx context.Context, sourceID int64, keys, oldKeys []string, holds func([]byte) bool) (map[string]store.StoredMessage, error) {
+	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range oldKeys {
+		if row, ok := rows[key]; ok && !holds(row.Raw) {
+			delete(rows, key)
+		}
+	}
+	return rows, nil
+}
+
+// holdsText reports whether a raw record's text is one of want.
+func holdsText[T any](text func(T) string, want ...string) func([]byte) bool {
+	return func(raw []byte) bool {
+		var record T
+		return json.Unmarshal(raw, &record) == nil && slices.Contains(want, text(record))
+	}
+}
+
 func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
+	legacy := sms
+	legacy.Body = legacySurrogateText(sms.Body)
+	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	address := strings.TrimSpace(sms.Address)
 	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
 		strings.EqualFold(address, "null") || address == "insert-address-token" {
-		return original, effective, nil, nil
+		if legacy.Body == sms.Body {
+			return original, effective, nil, nil
+		}
+		states = []SMSType{sms.Type}
 	}
 
-	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	keys := make([]string, 0, len(states))
 	for _, state := range states {
 		keys = append(keys, smsHistoricalKey(sms, state))
 	}
-	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	if legacy.Body != sms.Body {
+		for _, state := range states {
+			keys = append(keys, smsHistoricalKey(legacy, state))
+		}
+	}
+	rows, err := i.storedRows(ctx, sourceID, keys, keys[len(states):], holdsText(func(m SMS) string { return m.Body }, legacy.Body, sms.Body))
 	if err != nil {
 		return "", SMS{}, nil, err
+	}
+	current := keys[:len(states)]
+	if len(keys) > len(states) && !slices.ContainsFunc(current, func(key string) bool { return rows[key].ID != 0 }) {
+		keys = keys[len(states):]
+		original = smsHistoricalKey(legacy, sms.Type)
+	} else {
+		keys = current
 	}
 	var selected store.StoredMessage
 	var selectedKey string
@@ -77,6 +118,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		}
 		return selectedKey, effective, &selected, nil
 	}
+	original = smsHistoricalKey(sms, sms.Type)
 	fallback := rows[original]
 	return original, effective, &fallback, nil
 }
