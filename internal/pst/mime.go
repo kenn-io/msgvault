@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime"
 	"mime/multipart"
+	"net/mail"
 	"net/textproto"
 	"path/filepath"
 	"strings"
@@ -296,7 +297,11 @@ func formatAddr(name, email string) string {
 	if email == "" {
 		return mime.QEncoding.Encode("utf-8", name)
 	}
-	return fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", name), email)
+	// Take only the quoted or encoded name from mail.Address. Its String method
+	// would also rewrite the address, which breaks Exchange aliases without "@"
+	// and local parts that are already quoted.
+	phrase := strings.TrimSuffix((&mail.Address{Name: sanitizeHeaderValue(name)}).String(), "<@>")
+	return phrase + "<" + email + ">"
 }
 
 // formatDisplayList converts a semicolon-separated PST display list to a

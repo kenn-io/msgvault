@@ -171,6 +171,30 @@ func TestBuildRFC5322_SynthesizedHeaders(t *testing.T) {
 	assert.Contains(s, "This is a test message", "body text not found in output")
 }
 
+func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
+	tests := []struct{ desc, name, email, wantName, wantEmail string }{
+		{"plain", "Casey Park", "casey@example.com", "Casey Park", "casey@example.com"},
+		{"comma", "Park, Casey", "casey@example.com", "Park, Casey", "casey@example.com"},
+		{"non-ASCII with comma", "García, Casey", "casey@example.com", "García, Casey", "casey@example.com"},
+		{"colon", "Finance: Payments", "casey@example.com", "Finance: Payments", "casey@example.com"},
+		{"double quotes", `Casey "CJ" Park`, "casey@example.com", `Casey "CJ" Park`, "casey@example.com"},
+		{"angle-bracket address in name", "Casey <other@example.org>", "casey@example.com", "Casey <other@example.org>", "casey@example.com"},
+		{"line break in name", "Park, Casey\r\nBcc: other@example.org", "casey@example.com", "Park, CaseyBcc: other@example.org", "casey@example.com"},
+		{"no name", "", "casey@example.com", "", "casey@example.com"},
+		{"quoted local part", "Park, Casey", `"casey park"@example.com`, "Park, Casey", "casey park@example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{SenderName: tt.name, SenderEmail: tt.email, BodyText: "Body"}, nil)
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, []msgmime.Address{{Name: tt.wantName, Email: tt.wantEmail, Domain: "example.com"}}, parsed.From)
+			assert.Empty(t, parsed.Bcc)
+		})
+	}
+}
+
 func TestBuildRFC5322_TransportHeaders(t *testing.T) {
 	assert := assert.New(t)
 	transportHeaders := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\nMessage-ID: <orig@example.com>\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
