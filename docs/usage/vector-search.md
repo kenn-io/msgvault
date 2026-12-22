@@ -112,9 +112,10 @@ Search by meaning is unavailable until the rebuild finishes. Keyword search
 keeps working, and `config.toml` doesn't change.
 
 To keep the current index searchable during the rebuild, switch with the setup
-command before msgvault restarts and follows the shared choice. If search currently inherits a shared provider, first save
-that provider in `[vector.embeddings]` and enable `[vector]`. The daemon needs
-those settings to keep serving the current index.
+command before msgvault restarts and follows the shared choice. If search
+currently inherits a shared provider, first save that provider in
+`[vector.embeddings]` and enable `[vector]`. The daemon needs those settings
+to keep serving the current index.
 
 Setup stops if it cannot resolve a required key. When vector search is
 enabled, setup also stops if people search has active consent for the
