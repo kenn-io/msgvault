@@ -1367,7 +1367,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
-| `409` | `person_brief_consent_required` | Run `msgvault person provider consent`; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to grant missing provider consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |

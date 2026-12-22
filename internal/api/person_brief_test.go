@@ -709,7 +709,7 @@ func TestPersonBriefGenerateHTTPRefusesADisabledLaneAndARefusingProfile(t *testi
 		message string
 	}{
 		{name: "no active consent", err: peoplesweep.ErrPersonSweepConsentRevoked,
-			code: "person_brief_consent_required", message: "requires active provider consent; run `msgvault person provider consent`; if you changed the provider since the daemon started, also run `msgvault daemon restart`"},
+			code: "person_brief_consent_required", message: "Run `msgvault person provider consent` to grant missing provider consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`"},
 		{name: "lane disabled", err: peoplesweep.ErrPersonBriefLaneDisabled,
 			code: "person_brief_lane_disabled"},
 		{name: "policy refuses the packet", err: peoplesweep.ErrPersonBriefPolicyRefused,

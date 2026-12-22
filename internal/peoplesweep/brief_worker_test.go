@@ -402,6 +402,16 @@ func TestPersonSweepWorkerRejectsBriefOnlyRunWithoutConsent(t *testing.T) {
 	assert.Empty(t, sink.requests)
 }
 
+func TestPersonSweepWorkerRetriesAutomaticBriefWithoutConsent(t *testing.T) {
+	sink, err := runStatusOnlyBrief(t, revokedBriefAuthority{}, BriefModeAuto)
+	require.NoError(t, err)
+	require.Len(t, sink.requests, 1)
+	applied := sink.requests[0]
+	assert.NotEmpty(t, applied.CursorAdvances)
+	assert.Equal(t, FailurePolicy, applied.BriefFailureClass)
+	assert.False(t, applied.BriefRetryAt.IsZero())
+}
+
 func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
