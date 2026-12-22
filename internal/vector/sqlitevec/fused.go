@@ -294,7 +294,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if len(req.Filter.SubjectSubstrings) > 0 {
 		patterns := make([]string, len(req.Filter.SubjectSubstrings))
 		for i, term := range req.Filter.SubjectSubstrings {
-			patterns[i] = "%" + escapeLikeSubject(term) + "%"
+			patterns[i] = "%" + strings.ToLower(escapeLikeSubject(term)) + "%"
 		}
 		buf, err := json.Marshal(patterns, json.Deterministic(true))
 		if err != nil {
@@ -411,11 +411,12 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
        AND (:smaller_than IS NULL OR m.size_estimate < :smaller_than)
        AND (:subject_patterns IS NULL OR NOT EXISTS (
              SELECT 1 FROM json_each(:subject_patterns) sp
-              WHERE m.subject IS NULL OR m.subject NOT LIKE sp.value ESCAPE '\'))
+              WHERE m.subject IS NULL OR %s(m.subject) NOT LIKE sp.value ESCAPE '\'))
 	   %s
 	   %s`,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
-		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
+		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL,
+		sqliteutil.UnicodeLowerFunction, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
 	var senderSQL strings.Builder
 	for _, term := range req.Filter.SenderTerms {
