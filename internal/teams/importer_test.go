@@ -4883,3 +4883,77 @@ func TestChannelIncrementalReplies(t *testing.T) {
 		})
 	}
 }
+
+func TestTeamsRetriesFailedChannelReplyLink(t *testing.T) {
+	var phase atomic.Int32
+	serverURL := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		post := func(id, extra string) string {
+			return `{"id":"` + id + `"` + extra + `,"createdDateTime":"2025-02-01T00:00:00Z","body":{"contentType":"text","content":"` + id + `"}}`
+		}
+		switch {
+		case r.URL.Path == "/me/joinedTeams":
+			_, _ = w.Write([]byte(`{"value":[{"id":"team1","displayName":"Team"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/channels"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"chan1","displayName":"Channel","membershipType":"standard"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages/c1/replies"):
+			_, _ = w.Write([]byte(`{"value":[` + post("c2", `,"replyToId":"c1"`) + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages") && phase.Load() == 0:
+			_, _ = w.Write([]byte(`{"value":[` + post("c0", "") + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[` + post("c1", "") + `]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages/delta"):
+			_, _ = fmt.Fprintf(w, `{"value":[],"@odata.deltaLink":"%s/delta?token=%d"}`, serverURL, phase.Load())
+		case r.URL.Path == "/delta" && r.URL.Query().Get("token") == "0":
+			http.Error(w, "gone", http.StatusGone)
+		default:
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		}
+	}))
+	serverURL = srv.URL
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	position := func() string {
+		run, err := st.GetLastSuccessfulSync(sum.SourceID)
+		require.NoError(t, err)
+		state, err := LoadSyncState(run.CursorAfter.String)
+		require.NoError(t, err)
+		return state.ChannelDelta("team1/chan1")
+	}
+	value := func(column, id string) sql.NullString {
+		var out sql.NullString
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT `+column+` FROM messages WHERE source_message_id = ?`), channelSourceMessageID("team1", "chan1", id)).Scan(&out))
+		return out
+	}
+	query := `CREATE TRIGGER fail_teams_reply_link BEFORE UPDATE OF reply_to_message_id ON messages WHEN NEW.reply_to_message_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'reply link blocked'); END;`
+	drop := `DROP TRIGGER fail_teams_reply_link`
+	if st.IsPostgreSQL() {
+		query = `CREATE FUNCTION fail_teams_reply_link() RETURNS trigger AS $$ BEGIN IF NEW.reply_to_message_id IS NOT NULL THEN RAISE EXCEPTION 'reply link blocked'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql; CREATE TRIGGER fail_teams_reply_link BEFORE UPDATE OF reply_to_message_id ON messages FOR EACH ROW EXECUTE FUNCTION fail_teams_reply_link();`
+		drop += ` ON messages`
+	}
+	_, err = st.DB().ExecContext(t.Context(), query)
+	require.NoError(t, err)
+	phase.Store(1)
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	assert.False(t, value("reply_to_message_id", "c2").Valid)
+	initial := serverURL + "/delta?token=0"
+	assert.Equal(t, initial, position(), "a failed reply link keeps the old delta")
+	assert.True(t, value("deleted_from_source_at", "c0").Valid, "a complete snapshot still marks a missing post deleted")
+
+	_, err = st.DB().ExecContext(t.Context(), drop)
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Equal(t, value("id", "c1"), value("reply_to_message_id", "c2"))
+	assert.Equal(t, serverURL+"/delta?token=1", position())
+}

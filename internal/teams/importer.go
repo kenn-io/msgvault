@@ -795,6 +795,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ID),
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ReplyToID)); serr != nil {
 					sum.Errors++
+					newDelta = ""
 				}
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
