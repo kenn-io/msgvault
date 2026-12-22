@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -145,12 +146,20 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	defer func() { _ = root.Close() }()
 
 	var threads []string
+	seenFolders := make(map[string]bool)
 	for _, folder := range []string{"inbox", "message_requests"} {
 		found, skipped, err := discoverInstagramThreads(root, folder)
 		if err != nil {
 			return summary, err
 		}
-		threads = append(threads, found...)
+		// Prefer the inbox copy when an older export still contains the request.
+		for _, dir := range found {
+			name := path.Base(dir)
+			if !seenFolders[name] {
+				threads = append(threads, dir)
+				seenFolders[name] = true
+			}
+		}
 		summary.FilesSkipped += skipped
 	}
 	summary.Incomplete = summary.FilesSkipped > 0
@@ -273,6 +282,13 @@ func discoverInstagramThreads(root *os.Root, folder string) ([]string, int64, er
 	}
 	sort.Strings(threads)
 	return threads, skipped, nil
+}
+
+func instagramMediaKeyURI(uri string) string {
+	if rest, ok := strings.CutPrefix(uri, instagramMessagesRel+"/message_requests/"); ok {
+		return instagramMessagesRel + "/inbox/" + rest
+	}
+	return uri
 }
 
 func instagramShardNumber(name string) (int, bool) {
@@ -607,6 +623,10 @@ func writeInstagramThread(
 	plainMsgs := make([]Message, len(thread.messages))
 	for i, m := range thread.messages {
 		plainMsgs[i] = m.Message
+		plainMsgs[i].Attachments = slices.Clone(m.Attachments)
+		for j, att := range m.Attachments {
+			plainMsgs[i].Attachments[j].URI = instagramMediaKeyURI(att.URI)
+		}
 	}
 	assigned, preserve, err := assignMessageKeys(ctx, st, sourceID, convID, thread.key+"__", formatJSON, plainMsgs)
 	if err != nil {
@@ -842,7 +862,7 @@ func writeInstagramAttachments(ctx context.Context, st *store.Store, root *os.Ro
 		if att.Kind == "sticker" {
 			role, roleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 		}
-		slot := "instagram:media:" + instagramHash(att.Kind+":"+path.Clean(att.URI))
+		slot := "instagram:media:" + instagramHash(att.Kind+":"+instagramMediaKeyURI(path.Clean(att.URI)))
 		if prev, found := existing[slot]; found && prev.StoragePath != "" {
 			continue
 		}

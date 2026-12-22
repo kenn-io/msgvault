@@ -40,22 +40,34 @@ func instagramTestRecord(content string, ts int64) map[string]any {
 
 func TestImportInstagramMessageRequests(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
-	request := instagramTestRecord("Hello", 1700000000000)
-	instagramTestShardAt(t, opts.RootDir, "message_requests/mira_1", request)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example", AttachmentsDir: t.TempDir()}
+	writeThread := func(thread string) {
+		t.Helper()
+		uri := "your_instagram_activity/messages/" + thread + "/photo.jpg"
+		request := instagramTestRecord("Hello", 1700000000000)
+		photo := instagramTestRecord("", 1700000000001)
+		request["photos"] = []map[string]string{{"uri": uri}}
+		photo["photos"] = []map[string]string{{"uri": uri}}
+		instagramTestShardAt(t, opts.RootDir, thread, request, photo)
+		require.NoError(t, os.WriteFile(filepath.Join(opts.RootDir, uri), []byte("photo"), 0600))
+	}
+	writeThread("message_requests/mira_1")
 	first, err := ImportInstagram(t.Context(), st, opts)
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, first.MessagesAdded)
+	assert.EqualValues(t, 2, first.MessagesAdded)
+	assert.Equal(t, 2, first.AttachmentsStored)
 
 	// The first request was accepted and a second one arrived.
-	opts.RootDir = t.TempDir()
-	instagramTestShard(t, opts.RootDir, "mira_1", request)
+	// Extract over the previous download, leaving the old request in place.
+	writeThread("inbox/mira_1")
 	instagramTestShardAt(t, opts.RootDir, "message_requests/sky_2", instagramTestRecord("Hi", 1700000001000))
 	next, err := ImportInstagram(t.Context(), st, opts)
 	require.NoError(t, err)
 	assert.Equal(t, 2, next.ThreadsProcessed)
 	assert.EqualValues(t, 1, next.MessagesAdded)
-	assert.EqualValues(t, 1, next.MessagesSkipped)
+	assert.EqualValues(t, 2, next.MessagesSkipped)
+	assert.Zero(t, next.AttachmentsStored)
+	assert.False(t, next.Incomplete)
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&count))
 	assert.Equal(t, 2, count)
