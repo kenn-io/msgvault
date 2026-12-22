@@ -413,3 +413,64 @@ func TestBackendSenderFiltersRequireFullValueSupport(t *testing.T) {
 		assert.Empty(t, search(filter), "a Cold room cannot support the sender value: %+v", filter)
 	}
 }
+
+// The policy store adds eligibility checks to every sender lookup, so these
+// filters need the real archive schema rather than the reduced fused fixture.
+func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
+	b, st, _, _, gen := newPolicyBackend(t)
+	ctx := t.Context()
+	src, err := st.GetOrCreateSource("gmail", "me@example.com")
+	require.NoError(t, err)
+	thread, err := st.EnsureConversation(ctx, src.ID, "thread", "Boiler")
+	require.NoError(t, err)
+	kim, err := st.EnsureParticipant("kim@example.org", "Kim", "example.org")
+	require.NoError(t, err)
+
+	var chunks []vector.Chunk
+	addMessage := func(sender, name string, recipients []int64) int64 {
+		from, err := st.EnsureParticipant(sender, name, "example.net")
+		require.NoError(t, err)
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: thread, SourceMessageID: sender,
+			MessageType: "email", SenderID: sql.NullInt64{Int64: from, Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, id, "from", []int64{from}, []string{name}))
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, id, "to", recipients, make([]string, len(recipients))))
+		require.NoError(t, st.UpsertFTS(id, "boiler report", "", sender, "", ""))
+		chunks = append(chunks, policyChunk(t, st, id, []float32{1, 0, 0, 0}))
+		return id
+	}
+	zoe := addMessage("zoe@example.net", "Zoe Heating", []int64{kim})
+	raj := addMessage("raj@example.net", "Raj Plumbing", nil)
+	admitted, err := st.CaptureConversationPolicyWork(ctx)
+	require.NoError(t, err)
+	require.NoError(t, b.Upsert(admitted, gen, chunks))
+
+	for _, tc := range []struct {
+		name   string
+		filter vector.Filter
+		want   []int64
+	}{
+		{"address", vector.Filter{SenderTerms: []string{"zoe@example.net"}}, []int64{zoe}},
+		{"domain", vector.Filter{SenderTerms: []string{"@example.net"}}, []int64{zoe, raj}},
+		{"name", vector.Filter{SenderTerms: []string{"plumbing"}}, []int64{raj}},
+		{"unknown sender", vector.Filter{SenderTerms: []string{"nobody@example.net"}}, nil},
+		{"every term must match", vector.Filter{SenderTerms: []string{"zoe", "raj"}}, nil},
+		{"with matching recipient", vector.Filter{SenderTerms: []string{"zoe@example.net"}, ToGroups: [][]int64{{kim}}}, []int64{zoe}},
+		{"with other recipient", vector.Filter{SenderTerms: []string{"raj@example.net"}, ToGroups: [][]int64{{kim}}}, nil},
+		{"excluded", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe@example.net"}}}, []int64{raj}},
+		{"excluded unknown sender", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"nobody@example.net"}}}, []int64{zoe, raj}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, queryVec := range [][]float32{nil, {1, 0, 0, 0}} {
+				hits, _, err := b.FusedSearch(ctx, vector.FusedRequest{FTSTerms: []string{"boiler"}, QueryVec: queryVec,
+					Generation: gen, KPerSignal: 10, Limit: 10, RRFK: 60, Filter: tc.filter})
+				require.NoError(t, err)
+				var ids []int64
+				for _, hit := range hits {
+					ids = append(ids, hit.MessageID)
+				}
+				assert.ElementsMatch(t, tc.want, ids, "query vector %v", queryVec)
+			}
+		})
+	}
+}

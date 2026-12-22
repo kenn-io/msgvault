@@ -417,17 +417,27 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
-	var senderSQL strings.Builder
-	for _, term := range req.Filter.SenderTerms {
-		predicate, _, args := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
-		for _, arg := range args {
+	// Resolve sender terms before building the fused query. SQLite expands the
+	// filtered CTE at each reference, and sender eligibility reads enough tables
+	// for those copies to exceed SQLite's nesting limit.
+	addSenderTerms := func(terms []string, operator string) error {
+		for _, term := range terms {
+			ids, err := b.senderTermMessageIDs(ctx, conn, term)
+			if err != nil {
+				return err
+			}
 			name := fmt.Sprintf("sender_term_%d", len(senderArgs))
-			senderArgs = append(senderArgs, sql.Named(name, arg))
-			predicate = strings.Replace(predicate, "?", ":"+name, 1)
+			senderArgs = append(senderArgs, sql.Named(name, ids))
+			filterWhere += fmt.Sprintf(" AND m.id %s (SELECT value FROM json_each(:%s))", operator, name)
 		}
-		senderSQL.WriteString(" AND " + predicate)
+		return nil
 	}
-	filterWhere += senderSQL.String()
+	if err := addSenderTerms(req.Filter.SenderTerms, "IN"); err != nil {
+		return nil, false, err
+	}
+	if err := addSenderTerms(req.Filter.Exclude.SenderTerms, "NOT IN"); err != nil {
+		return nil, false, err
+	}
 	if req.Filter.SenderDomain != "" {
 		filterWhere += " AND " + search.SenderDomainCondition(":sender_domain", b.senderEligibility())
 		senderArgs = append(senderArgs, sql.Named("sender_domain", req.Filter.SenderDomain))
@@ -449,8 +459,10 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		filterWhere += " AND " + strings.Join(clauses, " AND ")
 	}
 	var excludeArgs []any
-	if !req.Filter.Exclude.IsEmpty() {
-		if clauses := b.buildSQLiteExclusionClauses(req.Filter.Exclude, func(v any) string {
+	exclude := req.Filter.Exclude
+	exclude.SenderTerms = nil // resolved above
+	if !exclude.IsEmpty() {
+		if clauses := b.buildSQLiteExclusionClauses(exclude, func(v any) string {
 			name := fmt.Sprintf("exclude_%d", len(excludeArgs))
 			excludeArgs = append(excludeArgs, sql.Named(name, v))
 			return ":" + name
@@ -810,6 +822,19 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	// convention.
 	saturated := bm25PoolSize > req.KPerSignal || annPoolSize > req.KPerSignal
 	return hits, saturated, nil
+}
+
+// senderTermMessageIDs returns the ids of messages that match one from: value,
+// encoded as a JSON array for json_each.
+func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (string, error) {
+	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression,
+		"messages", "message_recipients", "participants", nil, b.senderEligibility())
+	var ids string
+	if err := conn.QueryRowContext(ctx,
+		`SELECT json_group_array(message_id) FROM (`+matching+`)`, args...).Scan(&ids); err != nil {
+		return "", fmt.Errorf("resolve sender filter: %w", err)
+	}
+	return ids, nil
 }
 
 // openFusedConn opens a fresh connection to the main msgvault.db with
