@@ -600,10 +600,10 @@ func (w *Worker) runBriefCall(
 }
 
 // briefFatalError reports the causes that must fail the whole attempt rather
-// than be recorded as a brief failure. A failed heartbeat, lost lease, or
-// cancelled parent context prevents apply; a provider timeout does not.
+// than be recorded as a brief failure. A failed heartbeat, lost lease,
+// revoked consent, or cancelled parent context prevents apply; a provider timeout does not.
 func briefFatalError(ctx context.Context, cause error) error {
-	if errors.Is(cause, ErrLeaseLost) || errors.Is(cause, errLeaseHeartbeat) {
+	if errors.Is(cause, ErrLeaseLost) || errors.Is(cause, errLeaseHeartbeat) || errors.Is(cause, ErrPersonSweepConsentRevoked) {
 		return cause
 	}
 	return ctx.Err()
