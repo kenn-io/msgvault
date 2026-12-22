@@ -629,7 +629,9 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	if errors.Is(err, os.ErrNotExist) && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
 		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok {
 			fullPath = filepath.Join(mediaDir, subpath)
-			info, err = os.Stat(fullPath)
+			if candidate, statErr := os.Stat(fullPath); statErr == nil && candidate.Mode().IsRegular() {
+				info, err = candidate, nil
+			}
 		}
 	}
 	if err != nil {

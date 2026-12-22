@@ -56,6 +56,15 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Equal(t, wantHash, hash)
 	})
 
+	t.Run("falls back to filename when the stripped path is a directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images", "photo.jpg"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
 	t.Run("returns empty for missing media file", func(t *testing.T) {
 		opts := newOpts(t)
 		summary := &ImportSummary{}
