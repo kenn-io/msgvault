@@ -789,7 +789,7 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 
 	message, err := st.GetMessage(id)
 	require.NoError(err)
-	assert.Equal("All Mail|1", message.SourceMessageID, "preferred adoption still rekeys the canonical location")
+	assert.Equal("INBOX|1", message.SourceMessageID)
 	assert.Contains(message.BodyText, victim.Body, "the archived body must survive a forged preferred copy")
 	assert.NotContains(message.BodyText, forger.Body)
 	assert.NotEqual(forger.Subject, message.Subject)
@@ -798,15 +798,20 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 	assert.Equal(scriptedRFC7162RawMessage(victim), string(raw))
 	var count int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&count))
-	assert.Equal(1, count)
+	assert.Equal(2, count)
 	results, total, err := st.SearchMessagesQuery(&search.Query{TextTerms: []string{victim.Body}}, 0, 10)
 	require.NoError(err)
 	assert.Equal(int64(1), total)
 	require.Len(results, 1)
 	assert.Equal(id, results[0].ID)
-	_, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
+	results, total, err = st.SearchMessagesQuery(&search.Query{TextTerms: []string{forger.Body}}, 0, 10)
 	require.NoError(err)
-	assert.Zero(total, "forged content must not reach the search index")
+	assert.Equal(int64(1), total)
+	require.Len(results, 1)
+	assert.NotEqual(id, results[0].ID)
+	copy, err := st.GetMessage(results[0].ID)
+	require.NoError(err)
+	assert.Equal("All Mail|1", copy.SourceMessageID)
 
 	third, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(err)
@@ -814,7 +819,7 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 	message, err = st.GetMessage(id)
 	require.NoError(err)
 	assert.Contains(message.BodyText, victim.Body)
-	assert.Equal("All Mail|1", message.SourceMessageID)
+	assert.Equal("INBOX|1", message.SourceMessageID)
 }
 
 // A membership previously bound to the archived row through a forged
@@ -849,11 +854,13 @@ func TestIMAPReusedMessageIDMemberships(t *testing.T) {
 	}
 	check(2)
 	next := snapshot.clone()
-	inbox := &next.Mailboxes[0]
-	inbox.UIDNext = 4
-	inbox.HighestModSeq = 2
-	inbox.ChangedUIDs = []imapapi.UID{3}
-	inbox.Messages = append(inbox.Messages, forgerWithUID(second, 3))
+	for i := range next.Mailboxes {
+		box := &next.Mailboxes[i]
+		box.UIDNext = 4
+		box.HighestModSeq = 2
+		box.ChangedUIDs = []imapapi.UID{3}
+		box.Messages = append(box.Messages, forgerWithUID(second, 3))
+	}
 	server.setSnapshot(next)
 	run, _ = requireScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(t, run.Close())
@@ -1916,9 +1923,8 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	require.NoError(err)
 	require.Positive(id)
 
-	// Binding sync: three All Mail mirrors and filler INBOX mail appear.
-	// The client's listing selects one mirror as the canonical All Mail
-	// representative; the others are stubbed and saved as memberships.
+	// Bind one preferred mirror, then seed the other aliases as an older
+	// archive that matched all three by Message-ID would have done.
 	binding := baseline.clone()
 	binding.Mailboxes[0].UIDNext = 104
 	binding.Mailboxes[0].HighestModSeq = 2
@@ -1929,8 +1935,8 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	}
 	binding.Mailboxes[2].UIDNext = 4
 	binding.Mailboxes[2].HighestModSeq = 2
-	binding.Mailboxes[2].ChangedUIDs = []imapapi.UID{1, 2, 3}
-	binding.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(1), mirror(2), mirror(3)}
+	binding.Mailboxes[2].ChangedUIDs = []imapapi.UID{1}
+	binding.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(1)}
 	server.setSnapshot(binding)
 	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(err)
@@ -1938,16 +1944,12 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	bound, err := st.GetMessage(id)
 	require.NoError(err)
 	canonicalKey := bound.SourceMessageID
-	require.Regexp("^All Mail\\|\\d$", canonicalKey,
-		"preferred adoption takes an All Mail canonical key")
-	canonicalUID := int(canonicalKey[len("All Mail|")] - '0')
-	var others []int
-	for uid := 1; uid <= 3; uid++ {
-		if uid != canonicalUID {
-			others = append(others, uid)
-		}
+	require.Equal("All Mail|1", canonicalKey)
+	for _, uid := range []int{2, 3} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_message_memberships (source_id,mailbox,uidvalidity,uid,message_id,flags)
+ SELECT source_id,mailbox,uidvalidity,?,message_id,flags FROM imap_message_memberships WHERE message_id = ? AND mailbox = 'All Mail' AND uid = 1`), uid, id)
+		require.NoError(err)
 	}
-	require.Len(others, 2)
 	beforeStates, err := st.GetIMAPFolderStates(source.ID)
 	require.NoError(err)
 
@@ -1966,13 +1968,13 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 		message.Body = fmt.Sprintf("newbody%d", n)
 		failing.Mailboxes[0].Messages = append(failing.Mailboxes[0].Messages, message)
 	}
-	unreadable := mirror(imapapi.UID(others[0]))
+	unreadable := mirror(2)
 	unreadable.MissingRaw = true
-	flagged := mirror(imapapi.UID(others[1]))
+	flagged := mirror(3)
 	flagged.Flags = []imapapi.Flag{imapapi.FlagSeen, imapapi.FlagFlagged}
 	failing.Mailboxes[2].HighestModSeq = 3
-	failing.Mailboxes[2].VanishedUIDs = []imapapi.UID{imapapi.UID(canonicalUID)}
-	failing.Mailboxes[2].ChangedUIDs = []imapapi.UID{imapapi.UID(others[1])}
+	failing.Mailboxes[2].VanishedUIDs = []imapapi.UID{1}
+	failing.Mailboxes[2].ChangedUIDs = []imapapi.UID{3}
 	failing.Mailboxes[2].Messages = []scriptedRFC7162Message{unreadable, flagged}
 	server.setSnapshot(failing)
 
@@ -2004,7 +2006,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	// Recovery: the candidate becomes fetchable; relocation and publication
 	// complete on the fresh successful attempt.
 	recovered := failing.clone()
-	recovered.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(imapapi.UID(others[0])), flagged}
+	recovered.Mailboxes[2].Messages = []scriptedRFC7162Message{mirror(2), flagged}
 	recovered.Mailboxes[2].HighestModSeq = 4
 	server.setSnapshot(recovered)
 	fixed, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)

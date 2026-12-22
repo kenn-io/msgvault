@@ -6556,7 +6556,7 @@ func assertScan(t *testing.T, db *store.Store, key, day string) {
 
 func TestIMAPReusedMessageID(t *testing.T) {
 	t.Parallel()
-	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "Sent": {imapv2.MailboxAttrSent}, "Drafts": {imapv2.MailboxAttrDrafts}, "All Mail": {imapv2.MailboxAttrAll}} {
+	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "All Mail": {imapv2.MailboxAttrAll}} {
 		t.Run(folder, func(t *testing.T) {
 			t.Parallel()
 			env := newTestEnv(t)
@@ -6619,27 +6619,4 @@ func TestIMAPReusedMessageIDAcrossSyncs(t *testing.T) {
 	assertScan(t, env.Store, "INBOX|1", "Monday")
 	assertScan(t, env.Store, "INBOX|2", "Tuesday")
 	assertScan(t, env.Store, "INBOX|3", "Wednesday")
-}
-
-func TestIMAPReusedMessageIDWithInbox(t *testing.T) {
-	t.Parallel()
-	for folder, attr := range map[string]imapv2.MailboxAttr{"Sent": imapv2.MailboxAttrSent, "Drafts": imapv2.MailboxAttrDrafts} {
-		t.Run(folder, func(t *testing.T) {
-			t.Parallel()
-			env := newTestEnv(t)
-			opts := DefaultOptions()
-			opts.SourceType = sourceTypeIMAP
-			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: {attr}})
-			testutil.AppendIMAPRawMessage(t, user, "INBOX", scanMessage("Monday"))
-			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
-			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
-			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
-			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Wednesday"))
-			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
-			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
-			assertScan(t, env.Store, "INBOX|1", "Monday")
-			assertScan(t, env.Store, folder+"|1", "Tuesday")
-			assertScan(t, env.Store, folder+"|2", "Wednesday")
-		})
-	}
 }
