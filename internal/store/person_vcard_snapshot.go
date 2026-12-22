@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,7 @@ type PersonVCardEmployment struct {
 // same goes for the watermarks inside the aggregate; see
 // personVCardFingerprintView.
 type PersonVCardSnapshot struct {
+	ChatHandles                []PersonVCardChatHandle  `json:"chat_handles,omitzero"`
 	Profile                    PersonProfile            `json:"profile"`
 	MediaData                  []PersonVCardMediaData   `json:"media_data"`
 	Attributes                 []PersonVCardAttribute   `json:"attributes"`
@@ -112,10 +114,20 @@ func (e *VCardProjectionConflictError) Unwrap() error {
 func (s *Store) LoadPersonVCardSnapshotContext(
 	ctx context.Context, personID int64,
 ) (*PersonVCardSnapshot, error) {
+	return s.LoadCardDAVPersonSnapshotContext(ctx, personID, 0, "")
+}
+
+// LoadCardDAVPersonSnapshotContext scopes observations and the fingerprint to
+// the destination. A zero book ID selects the ordinary person projection.
+// An explicit publication can target a new card (empty href). Pull and
+// conflict paths pass the mapped href and require a matching publication.
+func (s *Store) LoadCardDAVPersonSnapshotContext(
+	ctx context.Context, personID, bookID int64, href string,
+) (*PersonVCardSnapshot, error) {
 	var snapshot *PersonVCardSnapshot
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		snapshot, err = s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		snapshot, err = s.loadPersonVCardSnapshotTx(ctx, tx, personID, bookID, href)
 		return err
 	})
 	return snapshot, err
@@ -128,7 +140,7 @@ func (s *Store) recheckPersonVCardProjectionTx(
 	if expectedFingerprint == "" {
 		return fmt.Errorf("%w: projection fingerprint is required", ErrVCardResourceInvalid)
 	}
-	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, 0, "")
 	if err != nil {
 		return err
 	}
@@ -142,7 +154,7 @@ func (s *Store) recheckPersonVCardProjectionTx(
 }
 
 func (s *Store) loadPersonVCardSnapshotTx(
-	ctx context.Context, tx *loggedTx, personID int64,
+	ctx context.Context, tx *loggedTx, personID, bookID int64, href string,
 ) (*PersonVCardSnapshot, error) {
 	profile, err := s.getPersonProfileTx(ctx, tx, personID, true)
 	if err != nil {
@@ -155,6 +167,12 @@ func (s *Store) loadPersonVCardSnapshotTx(
 		return nil, fmt.Errorf(
 			"read person %d vCard projection revision: %w", personID, err,
 		)
+	}
+	if bookID != 0 {
+		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID, href, profile.ContactPoints)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if snapshot.MediaData, err = loadPersonVCardMediaDataTx(
 		ctx, tx, profile.Media,
@@ -369,11 +387,9 @@ func personVCardSnapshotFingerprint(snapshot *PersonVCardSnapshot) (string, erro
 
 // personVCardFingerprintView copies the snapshot with every field that is not
 // projection input zeroed. Revisions and timestamps are compare-and-swap
-// tokens and watermarks: the person record's move when a participant is
-// linked or a message is imported, which changes no card, and a render made
-// just before such a write must still commit rather than conflict and produce
-// an identical card. Definition presentation fields (label, description,
-// display order) are likewise never projected, and their edits do not bump
+// tokens and watermarks. When a participant link changes the published
+// handles, the handles themselves capture the change. Definition presentation
+// fields (label, description, display order) are never projected and do not bump
 // the projection revision. Everything else stays, including the value
 // envelopes' own timestamps: those change only through component writes that
 // do bump. The projection revision remains the lock; this is only what the
@@ -381,6 +397,15 @@ func personVCardSnapshotFingerprint(snapshot *PersonVCardSnapshot) (string, erro
 func personVCardFingerprintView(snapshot *PersonVCardSnapshot) PersonVCardSnapshot {
 	view := *snapshot
 	view.Fingerprint = ""
+	// Interchangeable observations can change ownership and row order
+	// without changing the set of published service/value pairs.
+	view.ChatHandles = slices.Clone(snapshot.ChatHandles)
+	slices.SortFunc(view.ChatHandles, func(a, b PersonVCardChatHandle) int {
+		if a.Service != b.Service {
+			return strings.Compare(a.Service, b.Service)
+		}
+		return strings.Compare(a.Value, b.Value)
+	})
 	view.Profile.Person = vcardFingerprintPerson(view.Profile.Person)
 	view.Employments = slices.Clone(view.Employments)
 	for i := range view.Employments {
@@ -413,8 +438,8 @@ func personVCardFingerprintView(snapshot *PersonVCardSnapshot) PersonVCardSnapsh
 }
 
 // vcardFingerprintPerson keeps the person record fields a card projects:
-// its identity and display name. ParticipantIDs are the binding set, which a
-// participant link changes without touching the card.
+// its identity and display name. Only the projected handles matter here,
+// independently of how many participants supplied them.
 func vcardFingerprintPerson(person Person) Person {
 	return Person{ID: person.ID, VCardUID: person.VCardUID, DisplayName: person.DisplayName}
 }

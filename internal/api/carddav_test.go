@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1510,6 +1511,7 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		want                     int
 	}{
 		{name: "role required fields", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"subscribed":true}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "chat handles without target", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":false,"lookup_source":false,"chat_handles":true}`, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVChatHandlesTarget}, want: http.StatusBadRequest, code: "bad_request", message: "chat_handles requires write_target and subscribed"},
 		{name: "role missing", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVAddressBookNotFound}, want: http.StatusNotFound, code: "not_found", message: "CardDAV address book not found"},
 		{name: "write target requires subscription", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVWriteTargetSubscribed}, want: http.StatusConflict, code: "conflict", message: "CardDAV write target must remain subscribed"},
 		{name: "role conflict", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVReadOnlyAddressBook}, want: http.StatusConflict},
@@ -1790,4 +1792,27 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestCardDAVChatHandleRoles(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/", Username: "alice", PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", DisplayName: "Personal", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	svc := carddav.NewService(st, nil)
+	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+	const roles = `{"write_target":true,"subscribed":true,"lookup_source":true,"chat_handles":%v}`
+	resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, fmt.Sprintf(roles, "null"))
+	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "chat_handles")
+
+	for _, enabled := range []bool{true, false} {
+		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, fmt.Sprintf(roles, enabled))
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var book CardDAVBookResponse
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &book))
+		assert.Equal(t, enabled, book.ChatHandles)
+	}
 }

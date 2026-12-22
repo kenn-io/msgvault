@@ -2610,8 +2610,9 @@ func copyVCardResourceEnvelopes(ctx context.Context, tx *sql.Tx) error {
 // vcardMappingOwnerTables are the tables a native vCard mapping may name as
 // the owner of an occurrence, matching the projection's owner fields in
 // internal/vcardmap. Every one of them has an integer id primary key. A mapping
-// on a table not listed here is left as it is: the projection leaves such
-// mappings alone too.
+// on a table not listed here is left as it is. Keep derived chat mappings
+// even if the observation was excluded. Releasing them as unmanaged residue
+// would bypass the destination book's opt-in on the next projection.
 var vcardMappingOwnerTables = map[string]struct{}{
 	"participants": {}, "persons": {}, "person_names": {}, "person_contact_points": {},
 	"person_addresses": {}, "person_dates": {}, "person_categories": {},

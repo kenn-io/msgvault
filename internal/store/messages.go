@@ -6557,22 +6557,22 @@ func (s *Store) AdoptLegacyParticipantIdentifier(
 				identifierType, legacyValue); err != nil {
 				return fmt.Errorf("remove ambiguous legacy participant identifier: %w", err)
 			}
-			if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
-				return err
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers
+				SET identifier_value = ?
+				WHERE identifier_type = ? AND identifier_value = ?`,
+				scopedValue, identifierType, legacyValue); err != nil {
+				return fmt.Errorf("migrate legacy participant identifier: %w", err)
 			}
-			return nil
-		}
-
-		if _, err := tx.ExecContext(ctx, `UPDATE participant_identifiers
-			SET identifier_value = ?
-			WHERE identifier_type = ? AND identifier_value = ?`,
-			scopedValue, identifierType, legacyValue); err != nil {
-			return fmt.Errorf("migrate legacy participant identifier: %w", err)
+			adoptedID = legacyID
 		}
 		if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 			return err
 		}
-		adoptedID = legacyID
+		// Either change can move an exact match to a classified Beeper anchor.
+		if identifierType == sourceTypeBeeper {
+			return s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, legacyID)
+		}
 		return nil
 	})
 	if err != nil {
@@ -6713,6 +6713,11 @@ func (s *Store) setParticipantIdentifierTx(ctx context.Context, tx *loggedTx, pa
 	}
 	if err := s.bumpParticipantIdentifierRevision(ctx, tx); err != nil {
 		return err
+	}
+	if classificationColumns && exists && identifierType == sourceTypeBeeper {
+		if err := s.bumpChatHandleOwnersTx(ctx, tx, "?, ?", existingParticipantID, participantID); err != nil {
+			return err
+		}
 	}
 	var ownerEvidence bool
 	if err := tx.QueryRowContext(ctx, `

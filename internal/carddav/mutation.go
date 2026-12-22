@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -106,6 +104,10 @@ func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool
 	return errors.Join(failures...)
 }
 
+// A withdrawn create still needs a fresh publication. Report that to a direct
+// caller, but let automatic recovery proceed with the rest of the sync.
+var errWithdrawnCreate = fmt.Errorf("%w: discarded withdrawn chat handles", store.ErrCardDAVReviewStale)
+
 func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
 	release, err := s.store.AcquireCardDAVPersonOperation(ctx, personID)
 	if err != nil {
@@ -122,7 +124,11 @@ func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64
 	if pendingOnly && publication.PendingOperation == "" {
 		return false, nil
 	}
-	return true, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	err = s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	if errors.Is(err, errWithdrawnCreate) {
+		return true, nil
+	}
+	return true, err
 }
 
 func (s *Service) mutate(ctx context.Context, mutation Mutation) error {
@@ -253,62 +259,40 @@ func writeTarget(books []store.CardDAVAddressBook) (store.CardDAVAddressBook, bo
 	return store.CardDAVAddressBook{}, false
 }
 
-func (s *Service) renderPublicationCard(
-	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
+// Render the same snapshot used for the mapping's conflict decision.
+func (s *Service) renderMappingEnvelope(
+	ctx context.Context, snapshot *store.PersonVCardSnapshot, book store.CardDAVAddressBook,
 	resource *store.CardDAVResource,
-) ([]byte, string, error) {
-	envelope, hash, err := s.renderPublicationEnvelope(ctx, person, book, resource)
+) (vcard.ResourceEnvelope, error) {
+	person := snapshot.Profile.Person
+	source := &store.CardDAVPublicationReviewSource{Person: person, Snapshot: snapshot, Book: book, Resource: resource}
+	var err error
+	source.Envelope, err = s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), resource.Href)
 	if err != nil {
-		return nil, "", err
+		return vcard.ResourceEnvelope{}, err
 	}
-	return envelope.StoredBody, hash, nil
-}
-
-// renderPublicationEnvelope returns the local card with its ownership
-// metadata and the person fingerprint it was rendered from.
-func (s *Service) renderPublicationEnvelope(
-	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
-	resource *store.CardDAVResource,
-) (vcard.ResourceEnvelope, string, error) {
-	snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	source.Publication, err = s.store.GetCardDAVPublicationContext(ctx, person.ID)
+	if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
+		return vcard.ResourceEnvelope{}, err
+	}
+	source.HasImportedNameHistory, err = s.store.HasCardDAVImportedNameHistoryContext(ctx, book.ID, person.ID, resource.Href)
 	if err != nil {
-		return vcard.ResourceEnvelope{}, "", err
+		return vcard.ResourceEnvelope{}, err
 	}
-	source := &store.CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Book: book, Resource: resource}
-	if resource != nil {
-		source.Envelope, err = s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), resource.Href)
-		if err != nil {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-		source.Publication, err = s.store.GetCardDAVPublicationContext(ctx, person.ID)
-		if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-		source.HasImportedNameHistory, err = s.store.HasCardDAVImportedNameHistoryContext(ctx, book.ID, person.ID, resource.Href)
-		if err != nil {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-	}
-	envelope, err := s.preparePublicationEnvelope(source)
-	if err != nil {
-		return vcard.ResourceEnvelope{}, "", err
-	}
-	return envelope, snapshot.Fingerprint, nil
+	return s.preparePublicationEnvelope(source)
 }
 
 func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationReviewSource) (vcard.ResourceEnvelope, error) {
 	person, book, resource, snapshot := source.Person, source.Book, source.Resource, source.Snapshot
 	var err error
 	var envelope vcard.ResourceEnvelope
-	version := publicationVersion(book.SupportedVCardVersions)
+	var stored vcard.Version
 	if resource != nil {
 		if source.Envelope == nil {
 			return vcard.ResourceEnvelope{}, store.ErrVCardResourceNotFound
 		}
 		envelope = source.Envelope.ResourceEnvelope
-		if envelope.RenderMetadata.StoredVersion == vcard.Version30 || envelope.RenderMetadata.StoredVersion == vcard.Version40 {
-			version = envelope.RenderMetadata.StoredVersion
-		}
+		stored = envelope.RenderMetadata.StoredVersion
 		envelope, err = adoptLegacyPublicationFullName(source, envelope)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
@@ -331,14 +315,16 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
-	prepared, err := vcardmap.ProjectPersonEnvelope(*snapshot, envelope)
+	version := book.PublicationVersion(stored)
+	opts := vcardmap.ProjectOptions{Version: version}
+	prepared, err := opts.ProjectPersonEnvelope(*snapshot, envelope)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, fmt.Errorf("project person for CardDAV publication: %w", err)
 	}
 
 	edits := redundantParticipantContacts(prepared, snapshot.Profile.ContactPoints)
 	for _, occurrence := range prepared.PropertyTree {
-		if serverOwnedProperties[strings.ToUpper(occurrence.Property.Name)] {
+		if vcard.IsCardDAVServerOwned(occurrence.Property.Name) {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}
@@ -357,16 +343,6 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	return prepared.PrepareWireRender(version)
 }
 
-func publicationVersion(advertised []string) vcard.Version {
-	versions := slices.Clone(advertised)
-	slices.Sort(versions)
-	versions = slices.Compact(versions)
-	if len(versions) == 1 && versions[0] == string(vcard.Version40) {
-		return vcard.Version40
-	}
-	return vcard.Version30
-}
-
 func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, error) {
 	envelope, err := vcard.ParseResourceEnvelope(body)
 	if err != nil {
@@ -374,7 +350,7 @@ func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, err
 	}
 	edits := make([]vcard.PropertyEdit, 0)
 	for _, occurrence := range envelope.PropertyTree {
-		if serverOwnedProperties[strings.ToUpper(occurrence.Property.Name)] {
+		if vcard.IsCardDAVServerOwned(occurrence.Property.Name) {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
 		}
 	}
@@ -553,6 +529,14 @@ func (s *Service) recoverCreate(ctx context.Context, pending *store.CardDAVPubli
 			// Canonical absence settles the ambiguous create. Release its stale
 			// or unavailable authorization so the conflict can be resolved again.
 			return errors.Join(err, s.store.RollbackCardDAVConflictLocalIntentContext(ctx, *pending))
+		}
+		if errors.Is(err, store.ErrCardDAVReviewStale) {
+			// Release the withdrawn bytes after canonical absence. Keep the
+			// desired publication so the next reconcile can render it afresh.
+			if rollbackErr := s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}); rollbackErr != nil {
+				return rollbackErr
+			}
+			return errWithdrawnCreate
 		}
 		return err
 	}

@@ -37,6 +37,7 @@ type mutationFixture struct {
 	putRetryAfter       string
 	deleteStatus        int
 	putFailures         int
+	rewritePut          *strings.Replacer
 	href                string
 	exactGet            bool
 }
@@ -80,6 +81,9 @@ func (f *mutationFixture) handler(t *testing.T) http.HandlerFunc {
 				return
 			}
 			f.body = append([]byte(nil), body...)
+			if f.rewritePut != nil {
+				f.body = []byte(f.rewritePut.Replace(string(body)))
+			}
 			f.etag = `"remote-` + strings.Repeat("x", f.puts) + `"`
 			if f.timeout {
 				f.timeout = false

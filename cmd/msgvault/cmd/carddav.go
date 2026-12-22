@@ -233,12 +233,15 @@ func newCardDAVCmd() *cobra.Command {
 	root := &cobra.Command{Use: "carddav", Short: "Manage CardDAV connections, books, and conflicts"}
 	books := &cobra.Command{Use: "books", Short: "List discovered CardDAV address books", Args: cobra.NoArgs, RunE: runCardDAVBooks}
 	books.Flags().String("connection", "", "List books for one saved connection")
-	var writeTarget, subscribed, lookup bool
+	var writeTarget, subscribed, lookup, chatHandles bool
 	setRole := &cobra.Command{Use: "set-role <book-id>", Short: "Set all roles for a CardDAV address book", Args: cobra.ExactArgs(1)}
 	setRole.RunE = func(cmd *cobra.Command, args []string) error {
 		id, err := cardDAVCLIPositiveID(cmd, args[0])
 		if err != nil {
 			return err
+		}
+		if chatHandles && (!writeTarget || !subscribed) {
+			return errors.New("--chat-handles requires --write-target and --subscribed")
 		}
 		client, _, err := OpenHTTPStore(cmd.Context())
 		if err != nil {
@@ -246,6 +249,9 @@ func newCardDAVCmd() *cobra.Command {
 		}
 		defer func() { _ = client.Close() }()
 		body := generated.UpdateCardDAVBookRolesBody{WriteTarget: writeTarget, Subscribed: subscribed, LookupSource: lookup}
+		if cmd.Flags().Changed("chat-handles") {
+			body.ChatHandles = &chatHandles
+		}
 		resp, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.UpdateCardDAVBookRolesResp, error) {
 			return api.UpdateCardDAVBookRolesWithResponse(cmd.Context(), &generated.UpdateCardDAVBookRolesRequestOptions{PathParams: &generated.UpdateCardDAVBookRolesPath{ID: id}, Body: &body})
 		})
@@ -257,6 +263,7 @@ func newCardDAVCmd() *cobra.Command {
 	setRole.Flags().BoolVar(&writeTarget, "write-target", false, "make this the subscribed publication target")
 	setRole.Flags().BoolVar(&subscribed, "subscribed", false, "import unbound cards and synchronize changes")
 	setRole.Flags().BoolVar(&lookup, "lookup-source", false, "retain cards for identity lookup")
+	setRole.Flags().BoolVar(&chatHandles, "chat-handles", false, "publish linked public chat handles with --write-target --subscribed. Omitting --chat-handles preserves the current write target's sharing setting. Use --chat-handles=false to stop sharing. Repeat all current role flags because omitted roles are cleared")
 	books.AddCommand(setRole)
 	conflicts := &cobra.Command{Use: "conflicts", Short: "Inspect and resolve CardDAV conflicts"}
 	conflicts.AddCommand(&cobra.Command{Use: cmdUseList, Short: "List unresolved CardDAV conflicts", Args: cobra.NoArgs, RunE: runCardDAVConflicts})
@@ -288,11 +295,11 @@ func runCardDAVBooks(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE")
+	_, _ = fmt.Fprintln(w, "ID\tCONNECTION\tNAME\tWRITE\tSUBSCRIBED\tLOOKUP\tRECONCILE\tCHAT HANDLES")
 	for _, b := range resp.JSON200.Books {
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\n", b.ID, cardDAVCLIOptionalString(b.Connection),
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%t\t%t\t%t\t%t\t%t\n", b.ID, cardDAVCLIOptionalString(b.Connection),
 			textutil.SanitizeTerminal(b.Name), b.WriteTarget, b.Subscribed,
-			b.LookupSource, b.NeedsFullReconcile)
+			b.LookupSource, b.NeedsFullReconcile, b.ChatHandles != nil && *b.ChatHandles)
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("flush CardDAV address books: %w", err)

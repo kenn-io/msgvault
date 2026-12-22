@@ -421,12 +421,12 @@ func TestPullAppliesEquivalentConcurrentOutcomesWithoutConflict(t *testing.T) {
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(err)
-	person, err := st.GetPersonContext(t.Context(), personID)
+	snapshot, err := st.LoadCardDAVPersonSnapshotContext(t.Context(), personID, book.ID, mapping.Href)
 	require.NoError(err)
-	localBody, _, err := service.renderPublicationCard(t.Context(), *person, book, mapping)
+	local, err := service.renderMappingEnvelope(t.Context(), snapshot, book, mapping)
 	require.NoError(err)
 	mu.Lock()
-	body, etag = localBody, `"two"`
+	body, etag = local.StoredBody, `"two"`
 	mu.Unlock()
 
 	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
@@ -437,7 +437,7 @@ func TestPullAppliesEquivalentConcurrentOutcomesWithoutConflict(t *testing.T) {
 	mapping, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	assert.Equal(`"two"`, mapping.RemoteETag)
-	person, err = st.GetPersonContext(t.Context(), personID)
+	person, err := st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
 	require.NoError(st.DeletePersonContext(t.Context(), personID, person.Revision))
 	mu.Lock()
@@ -1151,6 +1151,8 @@ func seedUnpublishConflict(
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
 	service, st, personID, book := seededMutationServiceForServer(t, server)
+	linkTelegramHandle(t, st, personID)
+	require.NoError(t, service.SetBookRoles(t.Context(), book.ID, BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}))
 	require.NoError(t, service.PublishPerson(t.Context(), personID))
 	_, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "alice-local@example.test",

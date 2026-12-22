@@ -1708,6 +1708,12 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 	}
 	if plan.settingsChanged || len(result.ChangedConversationIDs) > 0 {
 		if plan.settingsChanged || len(effectiveChangedIDs) > 0 {
+			for batch := range slices.Chunk(effectiveChangedIDs, conversationPolicyRoomBatchSize) {
+				marks, args := sortedIDPlaceholders(batch)
+				if err := s.bumpChatHandleOwnersTx(ctx, tx, chatHandleRoomParticipantsSQL+marks+")", args...); err != nil {
+					return result, err
+				}
+			}
 			// Eligibility may have changed: withdraw or restore generated matches.
 			if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
 				return result, err
