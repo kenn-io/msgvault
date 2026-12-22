@@ -167,7 +167,7 @@ func nemotronSource(ctx context.Context, st *store.Store, cfg *config.Config, ta
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{uid, cfg.DatabaseDSN(), cfg.Data.DataDir, sqliteVectorPath(cfg), target.GenerationFingerprint()}, "\x00")))), nil
 }
 
-const nemotronBackfillNotice = "New mail is keyword-only until activation, including while a failed build awaits retry."
+const nemotronBackfillNotice = "New mail (all mail, if the old index isn't serving searches) is keyword-only until activation, including while a failed build awaits retry."
 
 type nemotronBackfill struct {
 	description, source, fingerprint string
@@ -226,7 +226,7 @@ func nemotronEstimate(ctx context.Context, cfg *config.Config, v vector.Config) 
 	if err != nil {
 		return plan, err
 	}
-	plan.description += fmt.Sprintf(". The old index stays searchable. %s Its current %d chunks would use %d KiB at the new width. The new chunk count can differ", nemotronBackfillNotice, chunks, chunks*kib)
+	plan.description += fmt.Sprintf(". If the old index serves searches now, it keeps serving them. %s Its current %d chunks would use %d KiB at the new width. The new chunk count can differ", nemotronBackfillNotice, chunks, chunks*kib)
 	if active.MessageCount > 0 {
 		plan.description += fmt.Sprintf(" (current average %.2f chunks per indexed message)", float64(chunks)/float64(active.MessageCount))
 	}

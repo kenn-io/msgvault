@@ -107,6 +107,7 @@ If another app recorded a Nemotron server for msgvault to use, you don't need
 to run setup. When no text embedding provider is configured in msgvault, it
 uses that server at its next start and rebuilds the message index with this
 preset's chunk and batch sizes and the vector width recorded for the server.
+A `batch_size` saved under `[vector.embeddings]` in `config.toml` is kept.
 Search by meaning is unavailable until the rebuild finishes. Keyword search
 keeps working, and `config.toml` doesn't change.
 
@@ -134,7 +135,8 @@ search separately after the switch.
   Fix the failure, then choose **Retry** in **Settings** or repeat setup to
   resume the same generation. If the archive or account scope changed,
   review the new scope and run setup again.
-- The client sends up to eight chunks per batch. Slow requests can time out
+- The client sends up to eight chunks per batch, unless it follows a recorded
+  server and `config.toml` has a saved `batch_size`. Slow requests can time out
   and retry in smaller batches. It adds `passage: ` to each chunk and
   `query: ` to each search once. Chunks cover up to 2,048 source runes
   with 68 runes of overlap. The 64-chunk cap reaches at most 126,788 runes.
