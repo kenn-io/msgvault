@@ -2,10 +2,14 @@ package mime
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/jhillyerd/enmime/v2"
+	"github.com/jhillyerd/enmime/v2/mediatype"
+	"golang.org/x/net/html/charset"
+	"golang.org/x/text/encoding"
 )
 
 var declaredCharsetParser = enmime.NewParser(
@@ -50,4 +54,43 @@ func isUTF8Charset(charset string) bool {
 	default:
 		return false
 	}
+}
+
+// Skip quoted strings so a semicolon inside an ordinary filename can't start a parameter.
+var extendedName = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|;\s*(filename|name)\*(?:0\*)?\s*=\s*"?([^'";\s]+)'[^'";]*'`)
+
+func parseAttachmentParams(value string) (string, map[string]string, []string, error) {
+	if !strings.Contains(value, "*") {
+		return mediatype.Parse(value)
+	}
+
+	// Go's MIME parser joins and unescapes RFC 2231 segments but drops the
+	// first segment for unsupported charsets. It returns UTF-8 bytes verbatim,
+	// so use that path to assemble the bytes before decoding them once.
+	var encodings map[string]encoding.Encoding
+	value = extendedName.ReplaceAllStringFunc(value, func(match string) string {
+		if match[0] != ';' {
+			return match
+		}
+		m := extendedName.FindStringSubmatchIndex(match)
+		label := match[m[4]:m[5]]
+		enc, canonical := charset.Lookup(label)
+		if enc == nil || canonical == "utf-8" || strings.EqualFold(label, "us-ascii") {
+			return match
+		}
+		if encodings == nil {
+			encodings = make(map[string]encoding.Encoding)
+		}
+		encodings[strings.ToLower(match[m[2]:m[3]])] = enc
+		return match[:m[4]] + "utf-8''"
+	})
+	kind, params, invalid, err := mediatype.Parse(value)
+	for key, enc := range encodings {
+		if raw, ok := params[key]; ok {
+			if decoded, decodeErr := enc.NewDecoder().String(raw); decodeErr == nil {
+				params[key] = decoded
+			}
+		}
+	}
+	return kind, params, invalid, err
 }

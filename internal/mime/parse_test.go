@@ -909,3 +909,23 @@ func TestReferencesAdjacentBracketedIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestParse_ExtendedAttachmentName(t *testing.T) {
+	for _, tc := range []struct{ contentType, disposition, want string }{
+		{"application/pdf", "attachment; filename*=ISO-8859-1''Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*=windows-1252'en'%80.pdf", "attachment", "€.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*0*=gb2312''%D6; filename*1*=%D0.pdf", "中.pdf"},
+		{"application/pdf; name*0*=koi8-r''%D1; name*1=.pdf", "attachment", "я.pdf"},
+		{"application/pdf", "attachment; filename*0*=iso-2022-jp''%1B%24B; filename*1*=%24%22%1B%28B.pdf", "あ.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			raw := "From: sender@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: " + tc.contentType + "\r\nContent-Disposition: " + tc.disposition + "\r\n\r\nPDF\r\n--b--\r\n"
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].Filename)
+		})
+	}
+}

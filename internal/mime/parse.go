@@ -15,7 +15,6 @@ import (
 
 	"github.com/inbucket/html2text"
 	"github.com/jhillyerd/enmime/v2"
-	"github.com/jhillyerd/enmime/v2/mediatype"
 )
 
 const (
@@ -27,7 +26,7 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 1
+const DecoderVersion = 2
 
 var envelopeParser = enmime.NewParser(
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
@@ -368,7 +367,7 @@ func parseMediaTypeLenient(value string) (
 	invalidParams []string,
 	err error,
 ) {
-	mediaType, params, invalidParams, err = mediatype.Parse(value)
+	mediaType, params, invalidParams, err = parseAttachmentParams(value)
 	if err == nil {
 		// Text is a leaf even with a stray boundary parameter. enmime decodes
 		// it as such but otherwise reports content loss on its parent. Ignore
@@ -394,7 +393,7 @@ func salvageMediaTypeParams(value string) map[string]string {
 		return nil
 	}
 
-	_, params, _, err := mediatype.Parse(fallbackContentType + value[separator:])
+	_, params, _, err := parseAttachmentParams(fallbackContentType + value[separator:])
 	if err != nil {
 		return nil
 	}
