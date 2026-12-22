@@ -1543,10 +1543,7 @@ func editExactTOMLTableValue(
 	}
 
 	eol := preferredEOL(lines)
-	insertAt := end
-	for insertAt > header+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-		insertAt--
-	}
+	insertAt := tomlTableContentEnd(lines, structural, header, end)
 	if insertAt > 0 && lines[insertAt-1].eol == "" {
 		lines[insertAt-1].eol = eol
 	}
@@ -1573,14 +1570,7 @@ func removeTOMLTable(lines []tomlLine, header int, path []string) []tomlLine {
 			break
 		}
 	}
-	preserveFrom := end
-	for preserveFrom > header+1 {
-		line := strings.TrimSpace(lines[preserveFrom-1].body)
-		if line != "" && !strings.HasPrefix(line, "#") {
-			break
-		}
-		preserveFrom--
-	}
+	preserveFrom := tomlTableContentEnd(lines, structural, header, end)
 	return append(lines[:header], lines[preserveFrom:]...)
 }
 
@@ -1706,10 +1696,7 @@ func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) 
 			return nil, fmt.Errorf("%w: %s.%s", ErrAmbiguousConfigTarget, section, key)
 		}
 		candidate := candidates[best]
-		insertAt := candidate.end
-		for insertAt > candidate.start+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-			insertAt--
-		}
+		insertAt := tomlTableContentEnd(lines, structural, candidate.start, candidate.end)
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
@@ -1773,6 +1760,18 @@ const (
 	tomlLiteralMultiline
 )
 
+func tomlTableContentEnd(lines []tomlLine, structural []bool, header, end int) int {
+	// A multiline string's closing line can itself start with '#'.
+	for end > header+1 && structural[end-1] {
+		body := strings.TrimSpace(lines[end-1].body)
+		if body != "" && !strings.HasPrefix(body, "#") {
+			break
+		}
+		end--
+	}
+	return end
+}
+
 // tomlStructuralLines marks physical lines whose leading TOML syntax belongs
 // to the document rather than to a multiline string value. The opening
 // assignment remains structural; every continuation line is ignored until a
@@ -1794,15 +1793,13 @@ func scanTOMLMultilineState(line string, state tomlMultilineString) tomlMultilin
 			if state == tomlBasicMultiline {
 				delimiter = '"'
 			}
-			if line[index] != delimiter {
+			if line[index] != delimiter || (state == tomlBasicMultiline && tomlQuoteEscaped(line, index)) {
 				index++
 				continue
 			}
 			run := quoteRunLength(line[index:], delimiter)
-			if run >= 3 && (state != tomlBasicMultiline || !tomlQuoteEscaped(line, index)) {
+			if run >= 3 {
 				state = tomlNotMultiline
-				index += run
-				continue
 			}
 			index += run
 			continue
