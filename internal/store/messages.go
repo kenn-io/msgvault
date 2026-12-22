@@ -9545,3 +9545,38 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 		}
 	}
 }
+
+// SynctechUnknownName identifies a conversation or participant labeled with the backup's placeholder.
+type SynctechUnknownName struct {
+	ConversationID, ParticipantID int64
+	Address, DisplayName          string
+	MemberCount                   int
+	UnknownTitle                  bool
+}
+
+// SynctechUnknownNames includes every member of an untitled conversation so group titles can be rebuilt.
+func (s *Store) SynctechUnknownNames(ctx context.Context, sourceID int64) ([]SynctechUnknownName, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.id, p.id, COALESCE(NULLIF(p.phone_number, ''), (SELECT MIN(pi.identifier_value)
+				FROM participant_identifiers pi WHERE pi.participant_id = p.id AND pi.identifier_type = 'synctech_sms'), ''),
+			COALESCE(p.display_name, ''), COUNT(*) OVER (PARTITION BY c.id),
+			TRIM(COALESCE(c.title, '')) IN ('', '(Unknown)')
+		FROM conversations c
+		JOIN conversation_participants cp ON cp.conversation_id = c.id
+		JOIN participants p ON p.id = cp.participant_id
+		WHERE c.source_id = ? AND (TRIM(COALESCE(c.title, '')) IN ('', '(Unknown)') OR TRIM(p.display_name) = '(Unknown)')
+		ORDER BY c.id, p.id`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var names []SynctechUnknownName
+	for rows.Next() {
+		var n SynctechUnknownName
+		if err := rows.Scan(&n.ConversationID, &n.ParticipantID, &n.Address, &n.DisplayName, &n.MemberCount, &n.UnknownTitle); err != nil {
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	return names, rows.Err()
+}

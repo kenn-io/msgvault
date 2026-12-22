@@ -749,3 +749,143 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		assert.Equal(t, "hello", string(data))
 	})
 }
+
+func TestUnknownContactName(t *testing.T) {
+	for _, tc := range []struct{ label, next string }{
+		{"fresh", "Ann Lee"},
+		{"legacy unchanged", "(Unknown)"},
+		{"legacy self", "(Unknown)"},
+		{"legacy renamed", "Ann Lee"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			ctx := t.Context()
+			owner, initialName := "+15550000001", ""
+			if tc.label == "legacy self" {
+				owner, initialName = "+15551234567", "Me"
+			}
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: owner, IncludeSMS: true})
+			importName := func(name string) {
+				t.Helper()
+				writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="1"><sms address="+15551234567" date="1717214400000" type="1" body="hello" read="1" contact_name="`+name+`" /></smses>`)
+				_, err := imp.ImportPath(ctx, dir)
+				require.NoError(t, err)
+			}
+			check := func(wantName, wantTitle string) {
+				t.Helper()
+				var name, title string
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(p.display_name, ''), c.title FROM messages m JOIN participants p ON p.id=m.sender_id JOIN conversations c ON c.id=m.conversation_id`).Scan(&name, &title))
+				assert.Equal(t, wantName, name)
+				assert.Equal(t, wantTitle, title)
+			}
+			importName("(Unknown)")
+			check(initialName, "+15551234567")
+			var count int
+			require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM participant_contact_observations WHERE address_kind='display_name' AND original_value='(Unknown)'`).Scan(&count))
+			assert.Zero(t, count)
+			if strings.HasPrefix(tc.label, "legacy") {
+				var sourceID, conversationID, senderID int64
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT source_id, conversation_id, sender_id FROM messages`).Scan(&sourceID, &conversationID, &senderID))
+				require.NoError(t, imp.recordNativeContactName(ctx, sourceID, conversationID, senderID, "(Unknown)"))
+				_, err := f.Store.DB().ExecContext(ctx, `UPDATE participants SET display_name='(Unknown)' WHERE phone_number='+15551234567'`)
+				require.NoError(t, err)
+				_, err = f.Store.DB().ExecContext(ctx, `UPDATE conversations SET title='(Unknown)' WHERE id IN (SELECT conversation_id FROM messages)`)
+				require.NoError(t, err)
+			}
+			importName(tc.next)
+			if strings.HasPrefix(tc.label, "legacy") {
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM participant_contact_observations WHERE address_kind='display_name' AND original_value='(Unknown)' AND superseded_at IS NOT NULL`).Scan(&count))
+				assert.Equal(t, 1, count)
+				page, err := f.Store.SearchChatsContext(ctx, store.ChatDiscoveryQuery{Query: "unknown", Limit: 10, LiveMembership: true})
+				require.NoError(t, err)
+				assert.Empty(t, page.Results)
+			}
+			if tc.next == "(Unknown)" {
+				check(initialName, "+15551234567")
+				return
+			}
+			check("Ann Lee", "Ann Lee")
+			importName("(Unknown)")
+			check("Ann Lee", "Ann Lee")
+		})
+	}
+}
+
+func TestUnknownConversationTitle(t *testing.T) {
+	for _, tc := range []struct{ label, xml, title string }{
+		{"call", `<calls count="1"><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="(Unknown)" /></calls>`, "+15551234567"},
+		{"withheld", `<calls count="1"><call number="" duration="0" date="1717218000000" type="5" presentation="3" contact_name="(Unknown)" /></calls>`, "(Unknown)"},
+		{"short code", `<smses count="1"><sms address="72345" date="1717214400000" type="1" body="hello" contact_name=" (Unknown) " /></smses>`, "72345"},
+		{"mms", `<smses count="1"><mms date="1717214460000" msg_box="2" m_id="mms-1" contact_name="(Unknown)">
+			<parts><part seq="0" ct="text/plain" text="hello" /></parts>
+			<addrs><addr address="+15550000001" type="137" /><addr address="+15551234567" type="151" /></addrs>
+		</mms></smses>`, "+15551234567"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			f := storetest.New(t)
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "backup.xml"), tc.xml)
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeCalls: true, IncludeMMS: true})
+			_, err := imp.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			var title string
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), "SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id").Scan(&title))
+			assert.Equal(t, tc.title, title)
+		})
+	}
+}
+
+func TestUnknownReplay(t *testing.T) {
+	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />`
+	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
+	for _, tc := range []struct{ label, records, name, title string }{
+		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "Ann Lee"},
+		{"direct MMS", mms, "Ann Lee", "Ann Lee"},
+		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			f := storetest.New(t)
+			ctx := t.Context()
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "backup.xml"), "<smses>"+tc.records+"</smses>")
+			imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+			for replay := 0; replay < 2; replay++ {
+				if replay == 1 {
+					_, err := f.Store.DB().ExecContext(ctx, "UPDATE conversations SET title='(Unknown)' WHERE id IN (SELECT conversation_id FROM messages)")
+					require.NoError(t, err)
+					_, err = f.Store.DB().ExecContext(ctx, "UPDATE participants SET display_name='(Unknown)' WHERE phone_number <> '+15550000001'")
+					require.NoError(t, err)
+				}
+				_, err := imp.ImportPath(ctx, dir)
+				require.NoError(t, err)
+				var title, name string
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id LIMIT 1").Scan(&title, &name))
+				assert.Equal(t, tc.name, name)
+				if replay == 1 || tc.name != "" {
+					assert.Equal(t, tc.title, title)
+				}
+				var count int
+				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM participant_contact_observations WHERE address_kind='display_name' AND original_value='Ann Lee' AND superseded_at IS NULL").Scan(&count))
+				if tc.name == "" {
+					assert.Zero(t, count)
+				} else {
+					assert.Positive(t, count)
+				}
+			}
+		})
+	}
+}
+
+func TestUnknownPartialImport(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="72345" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" /><sms`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err := imp.ImportPath(ctx, dir)
+	require.Error(t, err)
+	var title string
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id").Scan(&title))
+	assert.Equal(t, "72345", title)
+}

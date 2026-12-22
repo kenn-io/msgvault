@@ -109,9 +109,17 @@ func (i *Importer) ImportPathIntoSource(ctx context.Context, sourceID int64, pat
 
 // ImportFilesIntoSource imports already-discovered backup files into an
 // existing source without owning sync lifecycle.
-func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (ImportSummary, error) {
-	var summary ImportSummary
+func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, files []BackupFile) (summary ImportSummary, err error) {
 	summary.FilesSeen = len(files)
+	if err := i.repairUnknownNames(ctx, sourceID); err != nil {
+		return summary, fmt.Errorf("repair unknown contact names: %w", err)
+	}
+	// A failed or cancelled import can still have committed messages.
+	defer func() {
+		if titleErr := i.titleUnnamedConversations(context.WithoutCancel(ctx), sourceID); titleErr != nil {
+			err = errors.Join(err, fmt.Errorf("title unnamed conversations: %w", titleErr))
+		}
+	}()
 	i.recordedNames = make(map[recordedName]struct{})
 	for _, file := range files {
 		rc, err := file.Opener()
@@ -172,7 +180,8 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (in
 	if err != nil {
 		return 0, false, err
 	}
-	remoteID, err := i.participantID(ctx, sms.Address, sms.ContactName.String)
+	name := contactName(sms.Address, sms.ContactName.String)
+	remoteID, err := i.participantID(ctx, sms.Address, name)
 	if err != nil {
 		return 0, false, err
 	}
@@ -200,9 +209,9 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (in
 	if unchanged {
 		// Archives imported before names carried their source still need
 		// this source's name evidence.
-		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, sms.ContactName.String)
+		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, name)
 	}
-	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey([]int64{ownerID, remoteID}), sms.ContactName.String)
+	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey([]int64{ownerID, remoteID}), name)
 	if err != nil {
 		return 0, false, err
 	}
@@ -215,7 +224,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS) (in
 	expected.ConversationID = convID
 	// Record the name before the message, so a cancellation after the
 	// message commits cannot leave the name unrecorded.
-	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, sms.ContactName.String); err != nil {
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, name); err != nil {
 		return 0, false, err
 	}
 	id, err := i.upsertTextMessage(ctx, expected, recipients, sms)
@@ -259,19 +268,42 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
 	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, preloaded)
-	if err != nil || unchanged {
+	if err != nil {
 		return 0, 0, isNew, err
 	}
-	convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(participantIDs), mms.ContactName.String)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	for _, participantID := range participantIDs {
-		if err := i.store.EnsureConversationParticipantContext(ctx, convID, participantID, "member"); err != nil {
+	name := contactName("", mms.ContactName.String)
+	if !unchanged {
+		convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(participantIDs), name)
+		if err != nil {
 			return 0, 0, false, err
 		}
+		for _, participantID := range participantIDs {
+			if err := i.store.EnsureConversationParticipantContext(ctx, convID, participantID, "member"); err != nil {
+				return 0, 0, false, err
+			}
+		}
+		expected.ConversationID = convID
 	}
-	expected.ConversationID = convID
+	if len(participantIDs) == 2 && name != "" {
+		owner := canonicalAddress(i.opts.OwnerPhone)
+		for _, addr := range mms.Addresses {
+			address := canonicalAddress(addr.Address)
+			if address == "" || addr.Address == "insert-address-token" || address == owner {
+				continue
+			}
+			remoteID, err := i.participantID(ctx, addr.Address, name)
+			if err != nil {
+				return 0, 0, isNew, err
+			}
+			if err := i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, name); err != nil {
+				return 0, 0, isNew, err
+			}
+			break
+		}
+	}
+	if unchanged {
+		return 0, 0, isNew, nil
+	}
 	id, err := i.upsertTextMessage(ctx, expected, recipients, mms)
 	if err != nil {
 		return id, 0, isNew, err
@@ -283,7 +315,8 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (int64, bool, error) {
 	remoteAddress := callParticipantAddress(call)
 	msgID := stableID("call", remoteAddress, call.Timestamp.String(), fmt.Sprint(call.Type), strconv.Itoa(call.DurationSeconds))
-	remoteID, err := i.participantID(ctx, remoteAddress, call.ContactName.String)
+	name := contactName(remoteAddress, call.ContactName.String)
+	remoteID, err := i.participantID(ctx, remoteAddress, name)
 	if err != nil {
 		return 0, false, err
 	}
@@ -312,9 +345,9 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return 0, isNew, err
 	}
 	if unchanged {
-		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, call.ContactName.String)
+		return 0, isNew, i.recordNativeContactName(ctx, sourceID, expected.ConversationID, remoteID, name)
 	}
-	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+canonicalAddress(remoteAddress), call.ContactName.String)
+	convID, err := i.ensureConversation(ctx, sourceID, "calls:"+canonicalAddress(remoteAddress), name)
 	if err != nil {
 		return 0, false, err
 	}
@@ -325,7 +358,7 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (i
 		return 0, false, err
 	}
 	expected.ConversationID = convID
-	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, call.ContactName.String); err != nil {
+	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, name); err != nil {
 		return 0, false, err
 	}
 	id, err := i.upsertTextMessage(ctx, expected, recipients, call)
@@ -527,6 +560,57 @@ func (i *Importer) participantID(ctx context.Context, address, displayName strin
 		return i.store.EnsureParticipantByPhone(ctx, n.Value, displayName, ParticipantIdentifierType)
 	}
 	return i.store.EnsureParticipantByIdentifierContext(ctx, ParticipantIdentifierType, n.Value, displayName)
+}
+
+func contactName(address, value string) string {
+	if strings.TrimSpace(value) == "(Unknown)" && !strings.HasPrefix(address, "unknown-call:") {
+		return ""
+	}
+	return value
+}
+
+func (i *Importer) repairUnknownNames(ctx context.Context, sourceID int64) error {
+	rows, err := i.store.SynctechUnknownNames(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	var repairs []store.ParticipantDisplayNameRepair
+	seen := make(map[int64]bool)
+	for _, row := range rows {
+		if !seen[row.ParticipantID] && strings.TrimSpace(row.DisplayName) == "(Unknown)" && !strings.HasPrefix(row.Address, "unknown-call:") {
+			repairs = append(repairs, store.ParticipantDisplayNameRepair{ParticipantID: row.ParticipantID})
+			seen[row.ParticipantID] = true
+		}
+	}
+	if err := i.store.RepairParticipantDisplayNames(ctx, repairs); err != nil {
+		return err
+	}
+	return i.store.SupersedeSynctechUnknownNames(ctx, sourceID)
+}
+
+func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64) error {
+	rows, err := i.store.SynctechUnknownNames(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	owner := canonicalAddress(i.opts.OwnerPhone)
+	titles := make(map[int64][]string)
+	for _, row := range rows {
+		if !row.UnknownTitle || row.Address == "" || strings.HasPrefix(row.Address, "unknown-call:") || (row.Address == owner && row.MemberCount > 1) {
+			continue
+		}
+		label := contactName(row.Address, row.DisplayName)
+		if label == "" || row.Address == owner {
+			label = row.Address
+		}
+		titles[row.ConversationID] = append(titles[row.ConversationID], label)
+	}
+	for id, labels := range titles {
+		if err := i.store.SetConversationTitle(ctx, sourceID, id, strings.Join(labels, ", ")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {

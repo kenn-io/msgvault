@@ -1354,3 +1354,33 @@ func equalPtr[T comparable](a, b *T) bool {
 	}
 	return *a == *b
 }
+
+// SupersedeSynctechUnknownNames keeps historical observations but removes
+// placeholder names from search, except for calls with no number to show.
+func (s *Store) SupersedeSynctechUnknownNames(ctx context.Context, sourceID int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		now := s.dialect.Now()
+		result, err := tx.ExecContext(ctx, `UPDATE participant_contact_observations AS o
+			SET active_until = CASE WHEN active_from > `+now+` THEN active_from ELSE `+now+` END,
+			    superseded_at = `+now+`, updated_at = `+now+`
+			WHERE source_id = ? AND address_kind = 'display_name' AND TRIM(original_value) = '(Unknown)'
+			  AND active_until IS NULL AND superseded_at IS NULL
+			  AND NOT EXISTS (SELECT 1 FROM participant_identifiers pi
+			    WHERE pi.participant_id = o.participant_id AND pi.identifier_type = 'synctech_sms'
+			      AND pi.identifier_value LIKE 'unknown-call:%')`, sourceID)
+		if err != nil {
+			return fmt.Errorf("supersede SyncTech placeholder names: %w", err)
+		}
+		changed, err := result.RowsAffected()
+		if err != nil || changed == 0 {
+			return err
+		}
+		if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
+			return err
+		}
+		return s.bumpParticipantIdentifierRevision(ctx, tx)
+	})
+}
