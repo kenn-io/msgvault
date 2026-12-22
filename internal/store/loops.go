@@ -23,10 +23,9 @@ const (
 	LoopStateDone    = "done"
 	LoopStateSnoozed = "snoozed"
 
-	// loopFirstMessages is how many of a conversation's newest messages come
-	// with it. Most turns settle inside them; the walk pages back only when
-	// they don't.
-	loopFirstMessages = 4
+	// Email walks often need the full page. Direct chats usually stop
+	// after the latest exchange, so fetch less history up front.
+	loopFirstChatMessages = 4
 	// loopChunkConversations is how many conversations load at once.
 	loopChunkConversations = 200
 	// loopPageMessages is the size of each page read past the first messages.
@@ -220,29 +219,38 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 // loopChunk attaches the newest messages to each conversation in the chunk,
 // in one classification pass.
 func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners loopOwners) ([]LoopConversation, error) {
-	ids := make([]int64, len(chunk))
-	for i, c := range chunk {
-		ids[i] = c.ConversationID
+	var emailIDs, directIDs []int64
+	for _, c := range chunk {
+		if c.ConversationType == "direct_chat" {
+			directIDs = append(directIDs, c.ConversationID)
+		} else {
+			emailIDs = append(emailIDs, c.ConversationID)
+		}
 	}
 	type windowRow struct{ messageID, conversationID, rank int64 }
 	var window []windowRow
-	err := queryInChunksContext(ctx, s.db, ids, nil,
-		`SELECT id, conversation_id, rn FROM (
+	loadWindow := func(ids []int64, limit int) error {
+		return queryInChunksContext(ctx, s.db, ids, nil,
+			`SELECT id, conversation_id, rn FROM (
 			SELECT m.id, m.conversation_id,
 				ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
 			FROM messages m JOIN sources src ON src.id = m.source_id
 			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
-		) w WHERE rn <= `+strconv.Itoa(loopFirstMessages),
-		func(rows *loggedRows) error {
-			var r windowRow
-			if err := rows.Scan(&r.messageID, &r.conversationID, &r.rank); err != nil {
-				return err
-			}
-			window = append(window, r)
-			return nil
-		})
-	if err != nil {
-		return nil, fmt.Errorf("load loop window: %w", err)
+		) w WHERE rn <= `+strconv.Itoa(limit),
+			func(rows *loggedRows) error {
+				var r windowRow
+				if err := rows.Scan(&r.messageID, &r.conversationID, &r.rank); err != nil {
+					return err
+				}
+				window = append(window, r)
+				return nil
+			})
+	}
+	if err := loadWindow(emailIDs, loopPageMessages); err != nil {
+		return nil, fmt.Errorf("load email loop window: %w", err)
+	}
+	if err := loadWindow(directIDs, loopFirstChatMessages); err != nil {
+		return nil, fmt.Errorf("load chat loop window: %w", err)
 	}
 	slices.SortFunc(window, func(a, b windowRow) int {
 		if a.conversationID != b.conversationID {
@@ -267,12 +275,6 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		byConversation[m.ConversationID] = append(byConversation[m.ConversationID], m)
 	}
 	// Importer membership snapshots avoid hydrating message history for groups.
-	var directIDs []int64
-	for _, c := range chunk {
-		if c.ConversationType == "direct_chat" {
-			directIDs = append(directIDs, c.ConversationID)
-		}
-	}
 	members := map[int64]map[string]bool{}
 	err = queryInChunksContext(ctx, s.db, directIDs, nil,
 		`SELECT cp.conversation_id, cp.participant_id, COALESCE(pp.person_id,0)
@@ -320,7 +322,11 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			continue
 		}
 		c.Messages = byConversation[c.ConversationID]
-		if count[c.ConversationID] == loopFirstMessages {
+		limit := loopPageMessages
+		if c.ConversationType == "direct_chat" {
+			limit = loopFirstChatMessages
+		}
+		if count[c.ConversationID] == limit {
 			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)
 		}
 		out = append(out, c)
