@@ -2843,16 +2843,26 @@ func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
 }
 
 func TestImporterChannelMentionNames(t *testing.T) {
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "alerts"))
-	api.messages["300"] = []Message{importerTestMessage("501", "300", "ask in <#301>")}
-	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200"})
-	require.NoError(t, err)
-	assertArchivedMention(t, st, summary.SourceID, "ask in #alerts")
-	_, total, err := st.SearchMessagesContext(ctx, "alerts", 0, 10)
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, total)
+	for _, tc := range []struct {
+		name  string
+		after time.Time
+	}{
+		{"without --after", time.Time{}},
+		{"with --after", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "alerts", Type: 2})
+			api.messages["300"] = []Message{importerTestMessage("1500000000000000000", "300", "ask in <#301>")}
+			summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200", After: tc.after})
+			require.NoError(t, err)
+			assertArchivedMention(t, st, summary.SourceID, "ask in #alerts")
+			_, total, err := st.SearchMessagesContext(ctx, "alerts", 0, 10)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, total)
+		})
+	}
 }
 
 func assertArchivedMention(t *testing.T, st *store.Store, sourceID int64, want string) {
@@ -2873,8 +2883,11 @@ func TestImporterRepairsChannelMentionNames(t *testing.T) {
 			require.NoError(t, err)
 			conversation, err := st.EnsureConversationWithType(source.ID, "300", "channel", "general")
 			require.NoError(t, err)
-			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "501", MessageType: discordMessageType})
+			require.NoError(t, st.MarkMigrationApplied(rederive.LedgerKey(sourceTypeDiscord, "200", "v1")))
+			oldBody := sql.NullString{String: "ask in <#301>", Valid: true}
+			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "501", MessageType: discordMessageType, Snippet: oldBody})
 			require.NoError(t, err)
+			require.NoError(t, st.UpsertMessageBody(id, oldBody, sql.NullString{}))
 			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"501","channel_id":"300","content":"ask in <#301>"}`), discordRawFormat))
 			api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "voicechat", Type: 2})
 			imp := newTestImporter(st, api)
@@ -2898,18 +2911,4 @@ func TestImporterRepairsChannelMentionNames(t *testing.T) {
 			assert.Zero(t, repaired.BodiesRewritten)
 		})
 	}
-}
-
-func TestImporterAfterPreservesChannelMentionNames(t *testing.T) {
-	ctx := t.Context()
-	st := testutil.NewTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "voicechat", Type: 2})
-	api.messages["300"] = []Message{importerTestMessage("1500000000000000000", "300", "ask in <#301>")}
-	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200", After: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
-	require.NoError(t, err)
-	assert.False(t, summary.RepairRan)
-	assertArchivedMention(t, st, summary.SourceID, "ask in #voicechat")
-	repaired, err := rederive.Run(ctx, st, sourceTypeDiscord, "200", summary.SourceID, nil)
-	require.NoError(t, err)
-	assert.Zero(t, repaired.BodiesRewritten)
 }

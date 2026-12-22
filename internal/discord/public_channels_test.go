@@ -42,23 +42,27 @@ func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T)
 	assert.ElementsMatch([]string{"301", "401", "404"}, ids)
 }
 
-func TestPublicChannelMentionExcludesUnselectedNames(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "private"))
-	api.messages["300"] = []Message{importerTestMessage("501", "300", "ask in <#301>")}
-	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
-	require.NoError(t, err)
-	assertArchivedMention(t, st, summary.SourceID, "ask in <#301>")
-}
-
-func TestPublicChannelMentionAfterNarrowingSelection(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "alerts"))
-	imp := newTestImporter(st, api)
-	_, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300", "301"}})
-	require.NoError(t, err)
-	api.messages["300"] = []Message{importerTestMessage("501", "300", "see <#300> and <#301>")}
-	summary, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
-	require.NoError(t, err)
-	assertArchivedMention(t, st, summary.SourceID, "see #general and #alerts")
+func TestPublicChannelMentionNames(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		previouslySelected bool
+		want               string
+	}{
+		{"never selected", false, "see #general and <#301>"},
+		{"selected then removed", true, "see #general and #alerts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "alerts", Type: 2})
+			imp := newTestImporter(st, api)
+			if tc.previouslySelected {
+				_, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300", "301"}})
+				require.NoError(t, err)
+			}
+			api.messages["300"] = []Message{importerTestMessage("501", "300", "see <#300> and <#301>")}
+			summary, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
+			require.NoError(t, err)
+			assertArchivedMention(t, st, summary.SourceID, tc.want)
+		})
+	}
 }

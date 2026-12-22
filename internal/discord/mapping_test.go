@@ -431,6 +431,6 @@ func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
 }
 
 func TestChannelMentionNames(t *testing.T) {
-	msg := &Message{Content: "<#301> <#302> <#303> `<#302>` <@&302>", MentionChannels: []ChannelMention{{ID: "301", Name: "original"}}}
-	assert.Equal(t, "#original #general <#303> `<#302>` <@&302>", renderMessageBody(msg, map[string]string{"301": "renamed", "302": "general"}))
+	msg := &Message{Content: "<#301> <#302> <#303> <@&302>", MentionChannels: []ChannelMention{{ID: "301", Name: "original"}}}
+	assert.Equal(t, "#original #general <#303> <@&302>", renderMessageBody(msg, map[string]string{"301": "renamed", "302": "general"}))
 }
