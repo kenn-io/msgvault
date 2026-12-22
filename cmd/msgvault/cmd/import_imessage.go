@@ -100,7 +100,7 @@ func runImportImessage(cmd *cobra.Command, args []string) error {
 		return errors.New("configuration is unavailable")
 	}
 	if !isDaemonCLISubprocess() {
-		return runDaemonCLICommandHTTPFromCobra(cmd, args)
+		return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 	}
 
 	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
