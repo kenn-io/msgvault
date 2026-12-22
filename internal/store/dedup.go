@@ -1307,20 +1307,14 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	return normalizedID, normalizedID != ""
 }
 
-// A visible copy in the hidden message's own account can come from
-// deduplicating just that account. Don't block removal for those runs.
 func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
 	canonical := s.dialect.RFC822CanonicalIDExpr
 	key := canonical("h.rfc822_message_id")
-	held := func(source string) string {
-		return `EXISTS (SELECT 1 FROM messages m WHERE m.source_id = ` + source + `
+	query := `SELECT h.id, h.delete_batch_id, EXISTS (SELECT 1 FROM messages m WHERE m.source_id = ?
 			AND h.rfc822_message_id <> '' AND ` + canonical("m.rfc822_message_id") + ` = ` + key + `
-			AND ` + LiveMessagesWhere("m", false) + `)`
-	}
-	query := `SELECT h.id, h.delete_batch_id, ` + held("?") + `
+			AND ` + LiveMessagesWhere("m", false) + `)
 		FROM messages h
-		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
-			AND NOT ` + held("h.source_id")
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL`
 	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID)
 	if err != nil {
 		return nil, err

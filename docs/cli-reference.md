@@ -6991,7 +6991,7 @@ live destination, before asking for confirmation. The source records preserve
 merge provenance and prevent later imports from recreating a retired account.
 
 It also refuses if `deduplicate` hid a copy of this account's mail in another
-account, even if a third account still shows the message. The error gives one
+account, even if that account still shows a copy. The error gives one
 `msgvault deduplicate --undo` command covering every dedup run involved. Run it,
 then remove the account again.
 

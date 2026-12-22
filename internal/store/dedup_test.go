@@ -1329,7 +1329,7 @@ func TestRemoveSourceHiddenCopiesWithLegacyID(t *testing.T) {
 	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
 
 	// A legacy backfill stripped both pairs of brackets from the hidden
-	// copy's ID. Unrelated mail in a third account has that stored ID.
+	// copy's ID. Unrelated mail in its account has that stored ID.
 	add := func(account, body string) int64 {
 		t.Helper()
 		src, err := f.Store.GetOrCreateSource("gmail", account)
@@ -1346,13 +1346,13 @@ func TestRemoveSourceHiddenCopiesWithLegacyID(t *testing.T) {
 	hidden := add("other@example.test", raw)
 	_, err := f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-legacy")
 	require.NoError(t, err)
-	add("third@example.test", "Message-ID: <legacy@example.test>\r\n\r\nUnrelated")
+	add("other@example.test", "Message-ID: <legacy@example.test>\r\n\r\nUnrelated")
 
 	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
 	require.ErrorContains(t, err, "msgvault deduplicate --undo batch-legacy")
 }
 
-func TestRemoveSourceAllowsSameAccountDedup(t *testing.T) {
+func TestRemoveSourceBlocksSameAccountDedup(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
 	newRFC822Message(t, f, "overlap", "<invoice@example.test>")
@@ -1370,7 +1370,7 @@ func TestRemoveSourceAllowsSameAccountDedup(t *testing.T) {
 	}
 	_, err = f.Store.MergeDuplicates(ctx, add(), []int64{add()}, "batch-local")
 	require.NoError(t, err)
-	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+	require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), "msgvault deduplicate --undo batch-local")
 }
 
 func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
