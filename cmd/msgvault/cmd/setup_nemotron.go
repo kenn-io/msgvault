@@ -108,14 +108,14 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 		return fmt.Errorf("plan Nemotron backfill: %w", err)
 	}
 	lane := &plan.Lanes[0]
-	active := estimate.active
-	if active != nil && !loaded.Vector.TextProviderConfigured() {
-		return errors.New("persist the active shared provider in [vector.embeddings] and enable [vector] before switching to Nemotron")
-	}
-	if marker == nil && loaded.Vector.Enabled && old == target && active != nil && active.Fingerprint == estimate.fingerprint {
+	shared := !loaded.Vector.TextProviderConfigured()
+	if active := estimate.active; marker == nil && active != nil && active.Fingerprint == estimate.fingerprint && (shared || loaded.Vector.Enabled && old == target) {
 		lane.Action, lane.Gate, lane.Reason = planActionKeep, "", "Nemotron message search is already active"
 		plan.migrateText = false
 		return nil
+	}
+	if shared && estimate.active != nil {
+		return errors.New("persist the active shared provider in [vector.embeddings] and enable [vector] before switching to Nemotron")
 	}
 	if estimate.source == "" && marker != nil {
 		return errors.New("the archive for the pending Nemotron migration is missing")

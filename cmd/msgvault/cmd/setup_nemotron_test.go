@@ -110,6 +110,18 @@ func TestNemotronSetup(t *testing.T) {
 	}
 }
 
+func TestNemotronSetupKeepsSharedServer(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.start(t)
+	named := embedlocal.Server{URL: f.endpoint.URL, Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}
+	f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
+	output, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(named.URL)...)
+	require.NoError(t, err)
+	assert.Contains(t, output, "Nemotron message search is already active")
+}
+
 func TestNemotronSetupRequiresPersistedSharedProvider(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.start(t)
