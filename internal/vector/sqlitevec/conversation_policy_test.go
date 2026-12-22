@@ -445,6 +445,15 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, b.Upsert(admitted, gen, chunks))
 
+	// More terms than SQLite accepts as separate subqueries in the fused query.
+	const manyTerms = 65
+	manyUnknown := make([]string, manyTerms)
+	manyDomain := make([]string, manyTerms)
+	for i := range manyTerms {
+		manyUnknown[i] = fmt.Sprintf("nobody%d@example.net", i)
+		manyDomain[i] = "@example.net"
+	}
+
 	for _, tc := range []struct {
 		name   string
 		filter vector.Filter
@@ -459,6 +468,12 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 		{"with other recipient", vector.Filter{SenderTerms: []string{"raj@example.net"}, ToGroups: [][]int64{{kim}}}, nil},
 		{"excluded", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe@example.net"}}}, []int64{raj}},
 		{"excluded unknown sender", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"nobody@example.net"}}}, []int64{zoe, raj}},
+		{"every matching term narrows", vector.Filter{SenderTerms: []string{"@example.net", "raj", "plumbing"}}, []int64{raj}},
+		{"unknown sender among matching terms", vector.Filter{SenderTerms: []string{"zoe", "nobody@example.net", "@example.net"}}, nil},
+		{"every exclusion applies", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe", "raj"}}}, nil},
+		{"included and excluded", vector.Filter{SenderTerms: []string{"@example.net", "example"}, Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe"}}}, []int64{raj}},
+		{"many exclusions", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: append([]string{"zoe@example.net"}, manyUnknown[1:]...)}}, []int64{raj}},
+		{"many terms with many exclusions", vector.Filter{SenderTerms: append([]string{"raj"}, manyDomain[1:]...), Exclude: vector.FilterExclusions{SenderTerms: manyUnknown}}, []int64{raj}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, queryVec := range [][]float32{nil, {1, 0, 0, 0}} {

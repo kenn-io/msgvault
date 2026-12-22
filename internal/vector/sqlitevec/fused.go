@@ -8,7 +8,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -417,29 +419,54 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
-	var senderSQL strings.Builder
-	// Resolve sender terms before building the fused query. SQLite expands the
-	// filtered CTE at each reference, and sender eligibility reads enough tables
-	// for those copies to exceed SQLite's nesting limit.
-	addSenderTerms := func(terms []string, operator string) error {
+	// Resolve sender terms before building the fused query, and bind at most one
+	// ID set per direction. SQLite expands the filtered CTE at each reference,
+	// so a subquery per term would exceed SQLite's nesting limit.
+	addSenderIDs := func(name, operator string, ids map[int64]struct{}) error {
+		// An empty set must stay "[]": no message can match it.
+		buf, err := json.Marshal(slices.Sorted(maps.Keys(ids)))
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", name, err)
+		}
+		senderArgs = append(senderArgs, sql.Named(name, string(buf)))
+		filterWhere += fmt.Sprintf(" AND m.id %s (SELECT value FROM json_each(:%s))", operator, name)
+		return nil
+	}
+	if terms := req.Filter.SenderTerms; len(terms) > 0 {
+		included, err := b.senderTermMessageIDs(ctx, conn, terms[0])
+		if err != nil {
+			return nil, false, err
+		}
+		for _, term := range terms[1:] {
+			if len(included) == 0 {
+				break
+			}
+			ids, err := b.senderTermMessageIDs(ctx, conn, term)
+			if err != nil {
+				return nil, false, err
+			}
+			maps.DeleteFunc(included, func(id int64, _ struct{}) bool {
+				_, ok := ids[id]
+				return !ok
+			})
+		}
+		if err := addSenderIDs("sender_ids", "IN", included); err != nil {
+			return nil, false, err
+		}
+	}
+	if terms := req.Filter.Exclude.SenderTerms; len(terms) > 0 {
+		excluded := make(map[int64]struct{})
 		for _, term := range terms {
 			ids, err := b.senderTermMessageIDs(ctx, conn, term)
 			if err != nil {
-				return err
+				return nil, false, err
 			}
-			name := fmt.Sprintf("sender_term_%d", len(senderArgs))
-			senderArgs = append(senderArgs, sql.Named(name, ids))
-			fmt.Fprintf(&senderSQL, " AND m.id %s (SELECT value FROM json_each(:%s))", operator, name)
+			maps.Copy(excluded, ids)
 		}
-		return nil
+		if err := addSenderIDs("excluded_sender_ids", "NOT IN", excluded); err != nil {
+			return nil, false, err
+		}
 	}
-	if err := addSenderTerms(req.Filter.SenderTerms, "IN"); err != nil {
-		return nil, false, err
-	}
-	if err := addSenderTerms(req.Filter.Exclude.SenderTerms, "NOT IN"); err != nil {
-		return nil, false, err
-	}
-	filterWhere += senderSQL.String()
 	if req.Filter.SenderDomain != "" {
 		filterWhere += " AND " + search.SenderDomainCondition(":sender_domain", b.senderEligibility())
 		senderArgs = append(senderArgs, sql.Named("sender_domain", req.Filter.SenderDomain))
@@ -826,15 +853,25 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	return hits, saturated, nil
 }
 
-// senderTermMessageIDs returns the ids of messages that match one from: value,
-// encoded as a JSON array for json_each.
-func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (string, error) {
+// senderTermMessageIDs returns the ids of messages that match one from: value.
+func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (map[int64]struct{}, error) {
 	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression,
 		"messages", "message_recipients", "participants", nil, b.senderEligibility())
-	var ids string
-	if err := conn.QueryRowContext(ctx,
-		`SELECT json_group_array(message_id) FROM (`+matching+`)`, args...).Scan(&ids); err != nil {
-		return "", fmt.Errorf("resolve sender filter: %w", err)
+	rows, err := conn.QueryContext(ctx, matching, args...)
+	if err != nil {
+		return nil, fmt.Errorf("resolve sender filter: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan sender filter match: %w", err)
+		}
+		ids[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sender filter matches: %w", err)
 	}
 	return ids, nil
 }
