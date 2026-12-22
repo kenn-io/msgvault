@@ -84,40 +84,33 @@ func TestNoAttachments(t *testing.T) {
 	}
 }
 
-func TestWindowsFiletimeToTime(t *testing.T) {
+func TestUnixNanoToTime(t *testing.T) {
 	tests := []struct {
 		name string
-		ft   int64
+		ns   int64
 		want time.Time
 	}{
 		{
 			name: "zero",
-			ft:   0,
+			ns:   0,
 			want: time.Time{},
 		},
 		{
-			name: "unix epoch",
-			// 1970-01-01 00:00:00 UTC in Windows FILETIME
-			ft:   116444736000000000,
-			want: time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		},
-		{
 			name: "2024-01-15 10:30:00 UTC",
-			// (2024-01-15T10:30:00 UTC - 1601-01-01) in 100ns intervals
-			ft:   133497882000000000,
+			ns:   1705314600000000000,
 			want: time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
 		},
 		{
 			name: "negative",
-			ft:   -1,
+			ns:   -1,
 			want: time.Time{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := windowsFiletimeToTime(tt.ft)
-			assert.True(t, got.Equal(tt.want), "windowsFiletimeToTime(%d) = %v, want %v", tt.ft, got, tt.want)
+			got := unixNanoToTime(tt.ns)
+			assert.True(t, got.Equal(tt.want), "unixNanoToTime(%d) = %v, want %v", tt.ns, got, tt.want)
 		})
 	}
 }
