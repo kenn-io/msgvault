@@ -18,6 +18,9 @@ const maxInvalidCommitmentReads = 5
 // day still have room for other people.
 var ErrPersonBudgetExceeded = fmt.Errorf("%w for this person", ErrBudgetExceeded)
 
+// errPersonUntracked means the owner stopped tracking a person during the pass.
+var errPersonUntracked = errors.New("person is no longer tracked")
+
 // CommitmentQuery fills one provider call from one person's unread messages.
 type CommitmentQuery struct {
 	PersonID   int64
@@ -39,6 +42,7 @@ type CommitmentReservation struct {
 // CommitmentStore finds unread messages and keeps what was read from them.
 type CommitmentStore interface {
 	HasActivePersonCommitmentConsent(ctx context.Context, fingerprint string) (bool, error)
+	PersonTracked(ctx context.Context, personID int64) (bool, error)
 	// UnreadCommitments lists unread message IDs for each tracked person.
 	UnreadCommitments(ctx context.Context, since time.Time) (map[int64][]int64, error)
 	// CommitmentSources takes messages from the front of a person's list, and
@@ -90,7 +94,7 @@ func (w *Worker) readCommitments(ctx context.Context, runID string, personID int
 	for _, id := range people {
 		pass.person = Usage{}
 		err := pass.readPerson(ctx, id, unread[id])
-		if errors.Is(err, ErrPersonBudgetExceeded) {
+		if errors.Is(err, ErrPersonBudgetExceeded) || errors.Is(err, errPersonUntracked) {
 			continue
 		}
 		if errors.Is(err, ErrBudgetExceeded) {
@@ -189,6 +193,12 @@ func (p *commitmentPass) call(ctx context.Context, personID int64, sources []Com
 	call, err := execution.PrimaryCall(prepared)
 	if err != nil {
 		return nil, err
+	}
+	// Tracking may have ended since the pass listed its people.
+	if tracked, err := p.Commitments.PersonTracked(ctx, personID); err != nil {
+		return nil, err
+	} else if !tracked {
+		return nil, errPersonUntracked
 	}
 	estimate := Usage{Requests: 1, InputTokens: tokens.InputTokens, OutputTokens: tokens.OutputTokens, EstimatedCostMicroUSD: cost}
 	day := p.now.UTC().Format(time.DateOnly)

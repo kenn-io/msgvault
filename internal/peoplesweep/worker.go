@@ -546,6 +546,15 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 			break
 		}
 	}
+	// A request for one person's brief asks for nothing else. Losing a lease or
+	// one person's failure says nothing about messages still to be read.
+	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
+		usage, err := w.readCommitments(ctx, runID, request.PersonID, profile, now)
+		firstErr = errors.Join(firstErr, err)
+		if result.Usage, err = addUsage(result.Usage, usage); err != nil {
+			firstErr = errors.Join(firstErr, err)
+		}
+	}
 	status := RunSucceeded
 	if firstErr != nil && result.PeopleSucceeded == 0 {
 		status = RunFailed
@@ -557,15 +566,6 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	defer cancel()
 	if err := w.Store.FinishPersonSweepRun(cleanupCtx, runID, status, w.now()); err != nil {
 		firstErr = errors.Join(firstErr, err)
-	}
-	// A request for one person's brief asks for nothing else. Losing a lease or
-	// one person's failure says nothing about messages still to be read.
-	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
-		usage, err := w.readCommitments(ctx, runID, request.PersonID, profile, now)
-		firstErr = errors.Join(firstErr, err)
-		if result.Usage, err = addUsage(result.Usage, usage); err != nil {
-			firstErr = errors.Join(firstErr, err)
-		}
 	}
 	return result, firstErr
 }

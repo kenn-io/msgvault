@@ -35,6 +35,7 @@ func TestCommitmentIDs(t *testing.T) {
 // with "I'll" as a promise, and records which messages it was sent.
 type promiseModel struct {
 	sent   []int64
+	texts  []string
 	calls  int
 	before func()
 	// broken makes any call holding this text return unusable output.
@@ -64,6 +65,7 @@ func (m *promiseModel) answer(input string) (string, error) {
 			return "", fmt.Errorf("parse message key: %w", err)
 		}
 		m.sent = append(m.sent, id)
+		m.texts = append(m.texts, message.Text)
 		for line := range strings.Lines(message.Text) {
 			if line = strings.TrimSpace(line); strings.HasPrefix(line, "I'll") {
 				promises = append(promises, map[string]any{"message": message.Message, "quote": line, "summary": "Do it", "due_on": nil})
@@ -191,7 +193,7 @@ func (s *promiseSweep) track(address string) int64 {
 // run sweeps once and returns the messages the provider was sent.
 func (s *promiseSweep) run() []int64 {
 	s.t.Helper()
-	s.model.sent, s.model.calls = nil, 0
+	s.model.sent, s.model.texts, s.model.calls = nil, nil, 0
 	_, err := s.worker.Run(s.t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental})
 	require.NoError(s.t, err)
 	return s.model.sent
@@ -248,7 +250,29 @@ func TestSweepSkipsMailThatReplyLoopsIgnore(t *testing.T) {
 	s.f.PersistEmail(storetest.EmailSpec{Thread: "quoted", From: alex, To: []string{me}, SentAt: ago(day),
 		Body: "Thanks for that.\n\nOn Mon, Oct 12, 2026 at 9:00 AM Me <" + me + "> wrote:\n> I'll send it."})
 	s.run()
+	require.Len(t, s.model.texts, 1, "only the reply is sent")
+	assert.Contains(s.model.texts[0], "Thanks for that.")
+	assert.NotContains(s.model.texts[0], promise, "quoted history stays here")
 	assert.Empty(list(t, s.f, loops.Options{}).Commitments)
+}
+
+func TestSweepStopsReadingForSomeoneUntrackedDuringIt(t *testing.T) {
+	s := newPromiseSweep(t)
+	s.worker.Config.Commitments.MaxItems = 1
+	people := map[string]int64{alex: s.track(alex), "sam@example.test": s.track("sam@example.test")}
+	for address := range people {
+		for i := range 2 {
+			s.email(address, []string{me}, "I'll do task "+strconv.Itoa(i)+" for "+address, ago(time.Duration(i+1)*day))
+		}
+	}
+	s.model.before = func() {
+		s.model.before = nil
+		_, err := s.f.Store.SetPersonTrackingContext(t.Context(), people[alex], false)
+		require.NoError(t, err)
+		_, err = s.f.Store.SetPersonTrackingContext(t.Context(), people["sam@example.test"], false)
+		require.NoError(t, err)
+	}
+	assert.Len(t, s.run(), 1, "nothing is sent after tracking ends")
 }
 
 func TestSweepReadsMessagesThatBecomeEligibleLater(t *testing.T) {
@@ -418,6 +442,9 @@ func TestSweepStopsWhenAProviderNeverReturnsUsableOutput(t *testing.T) {
 	_, err := s.worker.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunScheduled, Mode: peoplesweep.RunIncremental})
 	require.ErrorIs(t, err, peoplesweep.ErrInvalidStructuredOutput)
 	assert.Equal(5, s.model.calls)
+	var status string
+	require.NoError(t, s.f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM person_sweep_runs`).Scan(&status))
+	assert.Equal(string(peoplesweep.RunFailed), status)
 }
 
 func TestSweepReadingPromisesStaysInBudget(t *testing.T) {

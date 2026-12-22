@@ -153,6 +153,19 @@ type CommitmentReader struct{ *store.Store }
 
 var _ peoplesweep.CommitmentStore = CommitmentReader{}
 
+// PersonTracked reports whether the owner tracks a person right now. A person
+// merged into another is gone, so a sweep must not read for them either.
+func (r CommitmentReader) PersonTracked(ctx context.Context, personID int64) (bool, error) {
+	state, err := r.GetPersonTrackingContext(ctx, personID)
+	if errors.Is(err, store.ErrPersonNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return state.Tracked, nil
+}
+
 // UnreadCommitments groups recent unread messages by the tracked person on the
 // other side, newest first. One pass over the window serves everyone, so its
 // cost does not grow with the number of people.

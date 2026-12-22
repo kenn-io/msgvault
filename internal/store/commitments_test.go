@@ -25,6 +25,11 @@ func TestReserveCommitmentBudgetCountsTheRestOfTheRun(t *testing.T) {
 	require.ErrorIs(reserve(f.personID, onePerPerson), peoplesweep.ErrPersonBudgetExceeded)
 	require.NoError(reserve(f.personID+1, onePerPerson), "another person still has room")
 
+	tooSmall := budget
+	tooSmall.MaxInputTokensPerPerson = 0
+	require.ErrorIs(reserve(f.personID+1, tooSmall), peoplesweep.ErrPersonBudgetExceeded,
+		"a call larger than one person's share says nothing about the run")
+
 	onePerRun := budget
 	onePerRun.MaxRequestsPerRun = 1
 	err = reserve(f.personID+1, onePerRun)

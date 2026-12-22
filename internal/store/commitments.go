@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
@@ -259,7 +260,11 @@ func (s *Store) ReserveCommitmentBudget(ctx context.Context, r peoplesweep.Commi
 		if person, err = addPersonSweepUsage(person, r.PersonUsage); err != nil {
 			return err
 		}
-		if err := enforcePersonSweepBudget(peoplesweep.Usage{}, run, day, r.Estimate, r.Budget); err != nil {
+		// One call too large for a person's share must not look like a spent run.
+		shared := r.Budget
+		shared.MaxRequestsPerPerson = math.MaxInt
+		shared.MaxInputTokensPerPerson, shared.MaxOutputTokensPerPerson = math.MaxInt64, math.MaxInt64
+		if err := enforcePersonSweepBudget(peoplesweep.Usage{}, run, day, r.Estimate, shared); err != nil {
 			return err
 		}
 		if enforcePersonSweepBudget(person, run, day, r.Estimate, r.Budget) != nil {
