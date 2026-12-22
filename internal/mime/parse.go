@@ -123,7 +123,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	restoreDeclaredUTF8(raw, root)
 	normalizeMalformedContentTypes(root)
 
-	env, err := envelopeParser.EnvelopeFromPart(root)
+	env, err := envelopeFromPart(root)
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: %w", err)
 	}
