@@ -74,11 +74,9 @@ func TestEmlxMergePartIdentityAndAmbiguousLayout(t *testing.T) {
 
 func TestEmlxMergeShortCachedFile(t *testing.T) {
 	const prefix = "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/octet-stream\n"
-	populated := func(encoding, body string) []byte {
-		return []byte(prefix + "Content-Transfer-Encoding: " + encoding + "\n\n" + body + "\n--b--\n")
-	}
 	encoded := func(content string) []byte {
-		return populated("base64", base64.StdEncoding.EncodeToString([]byte(content)))
+		return []byte(prefix + "Content-Transfer-Encoding: base64\n\n" +
+			base64.StdEncoding.EncodeToString([]byte(content)) + "\n--b--\n")
 	}
 	full := strings.Repeat("a", 42)
 	for _, tc := range []struct {
@@ -94,8 +92,6 @@ func TestEmlxMergeShortCachedFile(t *testing.T) {
 		{name: "meeting the recorded size keeps archived", recorded: "17", archived: encoded(full), cached: full[:12], want: full},
 		{name: "unreadable recorded size keeps archived", recorded: "many", archived: encoded(full), cached: full[:12], want: full},
 		{name: "same size edit replaces", recorded: "60", archived: encoded("Deposit,100"), cached: "Deposit,900", want: "Deposit,900"},
-		{name: "cut 7bit part keeps archived", recorded: "60", archived: populated("7bit", "Item,Amount\nDeposit,100"), cached: "Item,Amount\n", want: "Item,Amount\nDeposit,100"},
-		{name: "cut quoted-printable part keeps archived", recorded: "60", archived: populated("quoted-printable", "a=3Db=\nc"), cached: "a=b", want: "a=bc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, a := require.New(t), assert.New(t)

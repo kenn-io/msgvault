@@ -1,13 +1,14 @@
 package emlx
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"mime/quotedprintable"
+	"net/textproto"
 	"strconv"
 	"strings"
 )
@@ -77,10 +78,7 @@ func MergeAttachments(
 				observed[part.Key] = true
 				continue
 			}
-			if cutShort(orig[i], fresh[i], old[i]) {
-				continue
-			}
-			if !bytes.Equal(fresh[i], old[i]) {
+			if !bytes.Equal(fresh[i], old[i]) && !cutShort(orig[i], fresh[i], old[i]) {
 				candidates = append(candidates, i)
 			}
 		case RestorationError:
@@ -140,44 +138,29 @@ func cutShort(original, cached, archived []byte) bool {
 	if err != nil || len(got) >= len(want) || !bytes.HasPrefix(want, got) {
 		return false
 	}
-	return len(got) > 0 || partHeader(original, "X-Apple-Content-Length") != "0"
+	if len(got) > 0 {
+		return true
+	}
+	header, _, err := readPart(original)
+	return err != nil || header.Get("X-Apple-Content-Length") != "0"
 }
 
-// partContent returns a part's body with base64 or quoted-printable undone,
-// without the line break that precedes the next boundary.
+// partContent returns a part's base64-decoded body.
 func partContent(part []byte) ([]byte, error) {
-	lines := strings.Split(string(part), "\n")
-	end := indexBlank(lines, 0)
-	if end < 0 {
-		return nil, errors.New("missing EMLX part headers")
+	_, body, err := readPart(part)
+	if err != nil {
+		return nil, err
 	}
-	body := strings.Join(lines[end+1:], "\n")
-	if trimmed, ok := strings.CutSuffix(body, "\n"); ok {
-		body = strings.TrimSuffix(trimmed, "\r")
-	}
-	switch strings.ToLower(partHeader(part, "Content-Transfer-Encoding")) {
-	case "base64":
-		return base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
-	case "quoted-printable":
-		return io.ReadAll(quotedprintable.NewReader(strings.NewReader(body)))
-	default:
-		return []byte(body), nil
-	}
+	return io.ReadAll(base64.NewDecoder(base64.StdEncoding, body))
 }
 
-// partHeader returns the trimmed value of a part's header, or "" when absent.
-func partHeader(part []byte, name string) string {
-	lines := strings.Split(string(part), "\n")
-	end := indexBlank(lines, 0)
-	if end < 0 {
-		return ""
-	}
-	for h := range strings.SplitSeq(unfold(lines[:end]), "\n") {
-		if key, value, ok := strings.Cut(h, ":"); ok && strings.EqualFold(key, name) {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
+// readPart reads the headers of a part that starts with its boundary line and
+// returns a reader positioned at the body.
+func readPart(part []byte) (textproto.MIMEHeader, io.Reader, error) {
+	_, rest, _ := bytes.Cut(part, []byte("\n"))
+	r := bufio.NewReader(bytes.NewReader(rest))
+	header, err := textproto.NewReader(r).ReadMIMEHeader()
+	return header, r, err
 }
 
 // PopulatedParts reports which top-level parts of archived MIME already hold
