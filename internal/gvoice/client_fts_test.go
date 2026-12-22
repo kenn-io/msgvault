@@ -286,3 +286,45 @@ func TestImportCorrectsJoinedLinesInPlace(t *testing.T) {
 	require.NoError(err)
 	assert.Equal("Gate 1\n2 tickets", body)
 }
+
+func TestImportShortCodeSenders(t *testing.T) {
+	ctx := t.Context()
+	voice := writeVoice(t)
+	texts := map[string]string{"72975": "Bank code 1111", "022000": strings.Repeat("Delivery update ", 4)}
+	write := func(withSenders bool) {
+		t.Helper()
+		for code, body := range texts {
+			sender := ""
+			if withSenders {
+				sender = code
+			}
+			page := strings.ReplaceAll(textHTML("2026-01-02T15:00:00Z", body), textHTMLPhone, sender)
+			path := filepath.Join(voice, "Calls", code+" - Text - 2026-01-02T15_00_00Z.html")
+			require.NoError(t, os.WriteFile(path, []byte(page), 0o600))
+		}
+	}
+	for _, replay := range []bool{false, true} {
+		st := testutil.NewTestStore(t)
+		if replay {
+			// Earlier imports hashed an empty sender and shared one conversation.
+			write(false)
+			importVoice(t, st, voice, "")
+		}
+		write(true)
+		importVoice(t, st, voice, "")
+		importVoice(t, st, voice, "")
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&count))
+		assert.Equal(t, len(texts), count)
+		for code, body := range texts {
+			var sender, thread string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`
+				SELECT p.identifier_value, c.source_conversation_id FROM messages m
+				JOIN participant_identifiers p ON p.participant_id = m.sender_id
+				JOIN conversations c ON c.id = m.conversation_id
+				WHERE p.identifier_type = 'google_voice' AND m.snippet = ?`), snippet(body)).Scan(&sender, &thread))
+			assert.Equal(t, code, sender)
+			assert.Equal(t, code, thread)
+		}
+	}
+}
