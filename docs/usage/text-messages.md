@@ -26,7 +26,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup |
 | [X DMs](#import-x) | Extracted X account archive |
-| [Instagram](#import-instagram) | Extracted account inbox JSON download |
+| [Instagram](#import-instagram) | Extracted account JSON download |
 | [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
@@ -537,8 +537,8 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 
 ## import instagram
 
-Import retained Instagram chats and available media from an extracted account
-JSON download. This personal export import is separate
+Import retained Instagram chats, message requests, and available media from an
+extracted account JSON download. This personal export import is separate
 from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
@@ -546,9 +546,9 @@ from [professional account comment sync](instagram-comments.md) and
 msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
-Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
-supported. HTML, ZIP files, and other layouts are not imported. The summary
-reports sent records, skipped records, unsupported files, failed message files
+Only `<thread>/message_<N>.json` files in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported. HTML, ZIP files, and other
+layouts are not imported. The summary reports sent records, skipped records, unsupported files, failed message files
 (with their export-relative paths and reasons), and missing or rejected media.
 Deleted, unsent, encrypted, and unexported history cannot be recovered.
 

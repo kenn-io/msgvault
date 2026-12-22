@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	// InstagramSourceType identifies personal Instagram inbox JSON exports,
+	// InstagramSourceType identifies personal Instagram message JSON exports,
 	// distinct from live Meta Graph API instagram_messages sources.
 	InstagramSourceType  = "instagram_export"
 	instagramMessagesRel = "your_instagram_activity/messages"
@@ -54,7 +54,7 @@ type FailedFile struct {
 	Err  error
 }
 
-// InstagramImportSummary describes the outcome of an Instagram inbox import.
+// InstagramImportSummary describes the outcome of an Instagram import.
 type InstagramImportSummary struct {
 	SourceID                                                          int64
 	Duration                                                          time.Duration
@@ -109,8 +109,8 @@ type instagramParsedThread struct {
 	messages             []instagramParsedMessage
 }
 
-// ImportInstagram imports retained Instagram inbox JSON threads and available
-// media from an extracted Meta account download.
+// ImportInstagram imports retained Instagram inbox and message request JSON threads
+// and available media from an extracted Meta account download.
 func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportOptions) (summary *InstagramImportSummary, retErr error) {
 	start := time.Now()
 	summary = &InstagramImportSummary{}
