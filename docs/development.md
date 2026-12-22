@@ -393,7 +393,7 @@ CI's explicit `test-unsharded` and package-shard jobs keep their existing layout
 
 Go tests run through [gotestsum](https://github.com/gotestyourself/gotestsum),
 a tool dependency in `go.mod`. `make test`, the PostgreSQL targets, and CI's
-shuffled test steps do not rerun failed tests, because a test that fails only in
+Windows package and pgvector steps do not rerun failed tests, because a test that fails only in
 some orders would pass when rerun alone. CI's other inline test steps rerun each
 failed test up to twice and list rerun tests in `gotestsum/<suite>-reruns.txt`.
 Every run records its `go test -json` events in `gotestsum/<suite>.json`. CI
@@ -419,8 +419,9 @@ main run's `test-postgres-sharded (store)` job with:
 gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
-Make targets, shard scripts, and CI's whole-package test steps run Go tests in
-random order (`-shuffle=on`), so Go does not cache their results. To repeat a
+PR and main CI use fixed test order so Go can reuse cached results for
+unchanged packages. The nightly Race detector workflow sets `TEST_SHUFFLE=on`
+to catch tests that depend on execution order. To repeat a
 failing order, pass the seed from the `-test.shuffle <seed>` output to
 `go test -shuffle=<seed>`. A failed shard also prints its `-test.run=<pattern>`;
 replay it with

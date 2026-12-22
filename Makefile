@@ -37,13 +37,13 @@ TEST_TIMEOUT := 60m
 # Run go test through gotestsum. It records the test2json events in
 # gotestsum/<suite>.json, which CI uploads as an artifact. Failed tests are not
 # rerun: a rerun alone would pass a test that fails only in some orders.
-# Tests run in random order. The post-run command prints each package's seed,
+# When TEST_SHUFFLE is set, print each package's seed,
 # which gotestsum otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
-	--packages "$(2)" -- -shuffle=on $(3)
+	$(if $(TEST_SHUFFLE),--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json") \
+	--packages "$(2)" -- $(if $(TEST_SHUFFLE),-shuffle=$(TEST_SHUFFLE)) $(3)
 
 # Cap on test binaries the PostgreSQL lanes run at once. go test defaults -p
 # to the host CPU count, and every PostgreSQL-backed test binary opens its own

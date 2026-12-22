@@ -6,7 +6,7 @@
 # many cores the runner has. This compiles the package once, lists its tests,
 # deals them by recorded duration if the package has a weights file for the
 # selected database, or round-robin otherwise. Each shard runs with -test.run
-# pinned to its names and runs them in random order, printing the seed.
+# pinned to its names. Set TEST_SHUFFLE=on to shuffle and print the seed.
 #
 # Every shard's test2json events are collected in gotestsum/<suite>.json under
 # the current directory, the file CI uploads as an artifact. The suite defaults
@@ -111,7 +111,7 @@ for ((i = 0; i < active_shards; i++)); do
 		TIMEFORMAT=%3R
 		{ time "$work/gotestsum" --format standard-verbose --format-icons text --jsonfile "$work/shard-$i.json" \
 			--raw-command -- "$work/test2json" -t -p "$import_path" \
-			"$test_binary" -test.v=test2json -test.shuffle=on "-test.run=$pattern" ${TEST_SKIP:+"-test.skip=$TEST_SKIP"} "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
+			"$test_binary" -test.v=test2json ${TEST_SHUFFLE:+"-test.shuffle=$TEST_SHUFFLE"} "-test.run=$pattern" ${TEST_SKIP:+"-test.skip=$TEST_SKIP"} "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
 	) &
 	pids+=($!)
 done

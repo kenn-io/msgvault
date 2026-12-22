@@ -43,6 +43,7 @@ func TestSilent(t *testing.T) {}
 			require := require.New(t)
 			assert := assert.New(t)
 			t.Setenv("SHARD_FAIL", fail)
+			t.Setenv("TEST_SHUFFLE", "on")
 			result, err := run(t)
 			if fail == "1" {
 				require.Error(err, result)

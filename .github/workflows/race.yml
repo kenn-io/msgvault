@@ -12,6 +12,7 @@ permissions:
 env:
   GOPROXY: https://proxy.golang.org|direct
   GOTRACEBACK: all
+  TEST_SHUFFLE: "on"
   GOFLAGS: -race -trimpath
 
 jobs:

@@ -227,7 +227,7 @@ try {
                     '--format', 'standard-verbose', '--format-icons', 'text',
                     '--jsonfile', (Join-Path $scratch "shard$i-batch$($run.Batch).json"),
                     '--raw-command', '--', $test2json, '-t', '-p', $importPath,
-                    $testBinary, '-test.v=test2json', '-test.shuffle=on'
+                    $testBinary, '-test.v=test2json'
                 )) {
                     $startInfo.ArgumentList.Add($argument)
                 }
