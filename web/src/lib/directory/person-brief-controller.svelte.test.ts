@@ -554,7 +554,7 @@ describe('PersonBriefController', () => {
 
   it.each([
     ['person_brief_consent_required',
-      'Brief generation requires active provider consent. Run `msgvault person provider consent`; if you changed the provider since the daemon started, also run `msgvault daemon restart`.'],
+      'Brief generation requires active provider consent. Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart`.'],
     ['person_brief_lane_disabled', 'Brief generation is turned off in the daemon configuration.'],
     ['person_brief_policy_refused',
       'The people inference profile does not allow sensitive content, which every brief carries.'],
