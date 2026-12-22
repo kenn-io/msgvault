@@ -82,6 +82,13 @@ func TestRemoveTableWithMultilineStringEndingInCommentLikeText(t *testing.T) {
 	assert.Equal(t, tail, string(joinTOMLLines(got)))
 }
 
+func TestRemoveTableAfterEscapedQuote(t *testing.T) {
+	const tail = "# Keep this reminder\n"
+	lines := splitTOMLLines("[server]\n" + `username = """work\""""` + "\n" + tail)
+	got := removeTOMLTable(lines, 0, []string{"server"})
+	assert.Equal(t, tail, string(joinTOMLLines(got)))
+}
+
 func TestEditConfigPreservesUntargetedTOML(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -351,6 +358,11 @@ func TestEditConfigReplacesCompleteMultilineStringAssignment(t *testing.T) {
 		before string
 		want   string
 	}{
+		{
+			name:   "escaped quote before closing delimiter",
+			before: "[web]\n" + `theme = """work\"""" # operator note` + "\n",
+			want:   "[web]\ntheme = \"dark\" # operator note\n",
+		},
 		{
 			name: "basic",
 			before: "[web]\n" +

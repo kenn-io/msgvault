@@ -1793,15 +1793,13 @@ func scanTOMLMultilineState(line string, state tomlMultilineString) tomlMultilin
 			if state == tomlBasicMultiline {
 				delimiter = '"'
 			}
-			if line[index] != delimiter {
+			if line[index] != delimiter || (state == tomlBasicMultiline && tomlQuoteEscaped(line, index)) {
 				index++
 				continue
 			}
 			run := quoteRunLength(line[index:], delimiter)
-			if run >= 3 && (state != tomlBasicMultiline || !tomlQuoteEscaped(line, index)) {
+			if run >= 3 {
 				state = tomlNotMultiline
-				index += run
-				continue
 			}
 			index += run
 			continue
@@ -1937,12 +1935,12 @@ func multilineStringAssignmentSpan(lines []tomlLine, start, valueStart int) (int
 		}
 		body := lines[lineIndex].body
 		for position < len(body) {
-			if body[position] != delimiter {
+			if body[position] != delimiter || (delimiter == '"' && tomlQuoteEscaped(body, position)) {
 				position++
 				continue
 			}
 			run := quoteRunLength(body[position:], delimiter)
-			if run < 3 || (delimiter == '"' && tomlQuoteEscaped(body, position)) {
+			if run < 3 {
 				position += run
 				continue
 			}
