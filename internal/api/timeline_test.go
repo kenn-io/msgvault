@@ -159,8 +159,8 @@ func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // 
 	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
 	fx := newTimelineTestServer(t)
 	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
-	read := func() timeline.Timeline {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil)
+	read := func(query string) timeline.Timeline {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?"+query, nil)
 		req.Header.Set("X-Api-Key", "owner-key")
 		rec := httptest.NewRecorder()
 		fx.srv.Router().ServeHTTP(rec, req)
@@ -169,9 +169,16 @@ func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // 
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
 		return tl
 	}
-	require.True(t, read().LoopsIncomplete)
+	const alice = "with=alice@example.test"
+	require.True(t, read(alice).LoopsIncomplete)
 	fx.srv.importWG.Wait()
-	assert.False(t, read().LoopsIncomplete)
+	require.False(t, read(alice).LoopsIncomplete)
+
+	// Bob's messages should still need preparation after viewing Alice.
+	const day = "date=2026-10-22"
+	require.True(t, read(day).LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	assert.False(t, read(day).LoopsIncomplete)
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
