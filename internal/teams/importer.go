@@ -723,15 +723,28 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 			} else if opts.Limit <= 0 {
 				since, _ := time.Parse(time.RFC3339Nano, state.ChannelReplyCursor(key))
+				var roots []ChatMessage
+				var ids []string
 				err := imp.client.walkChannelThreads(ctx, team.ID, ch.ID, func(root ChatMessage) bool {
 					if _, exists := seen[root.ID]; !exists {
-						addMsg(root)
+						roots = append(roots, root)
+						ids = append(ids, channelSourceMessageID(team.ID, ch.ID, root.ID))
 					}
 					latest, ok := readReplies(root, true)
 					return ctx.Err() == nil && (!ok || !latest.Before(since))
 				})
 				if err != nil {
 					replyErr = graphErrorReason(err)
+				}
+				// The listing can lag behind delta edits. Only backfill missing posts.
+				archived, err := imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
+				if err != nil {
+					return err
+				}
+				for i, id := range ids {
+					if _, exists := archived[id]; !exists {
+						addMsg(roots[i])
+					}
 				}
 			}
 			if replyErr != nil {

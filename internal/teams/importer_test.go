@@ -4857,15 +4857,19 @@ func TestChannelIncrementalReplies(t *testing.T) {
 				run(2, 2, 4)
 			case "new and old threads":
 				run(1, 3, 4)
-				var body string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), channelSourceMessageID("team1", "chanA", "new")).Scan(&body))
-				assert.Equal(t, "edited", body)
+				checkEdit := func() {
+					var body string
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), channelSourceMessageID("team1", "chanA", "new")).Scan(&body))
+					assert.Equal(t, "edited", body)
+				}
+				checkEdit()
 				for _, id := range []string{"new", "d"} {
 					var parent string
 					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "r"+id)).Scan(&parent))
 					assert.Equal(t, channelSourceMessageID("team1", "chanA", id), parent)
 				}
 				run(2, 0, 2)
+				checkEdit()
 			case "ties":
 				run(1, 2, 4)
 			case "one active thread":
