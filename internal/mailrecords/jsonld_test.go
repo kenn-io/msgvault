@@ -289,6 +289,7 @@ func TestGraphReferences(t *testing.T) {
 		graph(reservation + "," + embedded),
 		graph(strings.Replace(pair, `"@id"`, `"@type":"Flight","@id"`, 1)),
 		markup("[" + strings.Replace(pair, `"FlightReservation"`, `"https://schema.org/FlightReservation"`, 1) + "]"),
+		graph(strings.Replace(pair, `"@id"`, `"@context":"https://schema.org","@id"`, 1)),
 		graph(atLimit),
 	} {
 		result := Extract(Input{HTML: body})

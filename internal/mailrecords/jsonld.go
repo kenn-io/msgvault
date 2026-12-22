@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"mime"
 	"slices"
 	"sort"
@@ -173,10 +174,10 @@ type graphRecord struct {
 
 type graphIndex map[string]map[string]any
 
-// A type annotation alone does not supply inline data.
+// Type and context annotations alone do not supply inline data.
 func isReference(object map[string]any) bool {
-	_, typed := object["@type"]
-	return len(object) == 1 || (typed && len(object) == 2)
+	keys := slices.DeleteFunc(slices.Collect(maps.Keys(object)), func(key string) bool { return key == "@type" || key == "@context" })
+	return len(keys) <= 1
 }
 
 // A nil entry keeps duplicate or unsupported definitions unresolved.
