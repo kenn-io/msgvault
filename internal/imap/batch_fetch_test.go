@@ -885,17 +885,32 @@ func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 			items[i].uid = imapapi.UID(i + 1)
 			items[i].idx = i
 		}
-		calls := 0
-		fetch := func(imapapi.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
-			calls++
-			return nil, false, &response
+		for _, onRecheck := range []bool{false, true} {
+			if onRecheck && response.Type == imapapi.StatusResponseTypeBad {
+				continue
+			}
+			wantCalls := 1
+			if onRecheck {
+				wantCalls = 2
+			}
+			calls := 0
+			fetch := func(imapapi.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+				calls++
+				if calls < wantCalls {
+					return nil, false, nil
+				}
+				return nil, false, &response
+			}
+			results := newLabelBatchResults(make([]string, len(items)))
+			err := fetchMailboxItems(t.Context(), items, fetch,
+				func(chunk []batchFetchItem, err error) { markLabelBatchError(results, chunk, err) },
+				func(chunk []batchFetchItem, _ []*imapclient.FetchMessageBuffer) []batchFetchItem { return chunk },
+				func([]batchFetchItem) {})
+			require.NoError(t, err)
+			assert.Equal(t, wantCalls, calls, response.Code)
+			require.ErrorIs(t, results[0].Err, &response)
+			require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
 		}
-		results := newLabelBatchResults(make([]string, len(items)))
-		err := fetchMailboxChunks(t.Context(), items, fetch, func(chunk []batchFetchItem, err error) { markLabelBatchError(results, chunk, err) }, nil)
-		require.NoError(t, err)
-		assert.Equal(t, 1, calls, response.Code)
-		require.ErrorIs(t, results[0].Err, &response)
-		require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
 	}
 }
 
@@ -1122,7 +1137,7 @@ func TestUIDTheMailboxStillReportsIsNotGone(t *testing.T) {
 // HEADER.FIELDS fetch returns every UID but a zero-length section for UID 2,
 // while BODY.PEEK[HEADER] returns the full header. UID 1 answers both
 // correctly. Every UID FETCH command is sent on the returned channel.
-func startEmptyHeaderFieldsIMAPServer(t *testing.T, refuseFull bool) (string, <-chan string) {
+func startEmptyHeaderFieldsIMAPServer(t *testing.T, refuseFull string) (string, <-chan string) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -1158,13 +1173,13 @@ func startEmptyHeaderFieldsIMAPServer(t *testing.T, refuseFull bool) (string, <-
 			case strings.HasPrefix(upper, "UID FETCH"):
 				fetchCommands <- upper
 				fields := strings.Contains(upper, "HEADER.FIELDS")
-				if !fields && refuseFull {
-					_, _ = fmt.Fprintf(conn, "%s NO [SERVERBUG] damaged header\r\n", tag)
+				if !fields && refuseFull != "" {
+					_, _ = fmt.Fprintf(conn, "%s NO %s\r\n", tag, refuseFull)
 					continue
 				}
 				uids := strings.Fields(upper)[2]
 				for _, uid := range []string{"1", "2"} {
-					if !strings.Contains(","+uids+",", ","+uid+",") && uids != "1:2" {
+					if !strings.Contains(","+uids+",", ","+uid+",") && !strings.HasPrefix(uids, "1:") {
 						continue
 					}
 					section, body := "HEADER", headers[uid]
@@ -1198,7 +1213,7 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 	t.Run("label fetch", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		addr, fetchCommands := startEmptyHeaderFieldsIMAPServer(t, false)
+		addr, fetchCommands := startEmptyHeaderFieldsIMAPServer(t, "")
 		client := newTestClient(t, addr)
 
 		results, err := client.GetMessageLabelsBatch(
@@ -1217,7 +1232,7 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 	t.Run("label map", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		addr, _ := startEmptyHeaderFieldsIMAPServer(t, false)
+		addr, _ := startEmptyHeaderFieldsIMAPServer(t, "")
 		client := newTestClient(t, addr)
 
 		client.mu.Lock()
@@ -1237,13 +1252,27 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 }
 
 func TestRefusedFullHeader(t *testing.T) {
-	addr, _ := startEmptyHeaderFieldsIMAPServer(t, true)
+	addr, _ := startEmptyHeaderFieldsIMAPServer(t, "[SERVERBUG] damaged header")
 	client := newTestClient(t, addr)
 	results, err := client.GetMessageLabelsBatch(t.Context(), []string{"INBOX|1", "INBOX|2"})
 	require.NoError(t, err)
 	require.NoError(t, results[0].Err)
 	assert.Equal(t, "uid-1@example.com", results[0].RFC822MessageID)
 	require.ErrorContains(t, results[1].Err, "damaged header")
+}
+
+func TestDeniedFullHeaderStopsFolder(t *testing.T) {
+	addr, fetchCommands := startEmptyHeaderFieldsIMAPServer(t, "[NOPERM] access denied")
+	client := newTestClient(t, addr)
+	ids := make([]string, fetchChunkSize+1)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("INBOX|%d", i+1)
+	}
+	results, err := client.GetMessageLabelsBatch(t.Context(), ids)
+	require.NoError(t, err)
+	require.ErrorContains(t, results[1].Err, "access denied")
+	require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
+	assert.Len(t, fetchCommands, 2)
 }
 
 func TestFullHeaderFallbackReselectFailureEndsTheBatch(t *testing.T) {

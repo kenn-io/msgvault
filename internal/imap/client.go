@@ -1152,22 +1152,17 @@ func (c *Client) fetchMailboxMessageIDs(
 		}
 		return omitted
 	}
-	err := fetchMailboxChunks(ctx, items, fetch, markMissing, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
-		omitted := record(chunk, msgs)
-		return fetchMailboxChunks(ctx, omitted, fetch, markMissing, func(group []batchFetchItem, retry []*imapclient.FetchMessageBuffer) error {
-			withheld := record(group, retry)
-			var absent []imap.UID
-			for _, item := range withheld {
-				absent = append(absent, item.uid)
+	err := fetchMailboxItems(ctx, items, fetch, markMissing, record, func(withheld []batchFetchItem) {
+		var absent []imap.UID
+		for _, item := range withheld {
+			absent = append(absent, item.uid)
+		}
+		present, err := c.confirmOmittedPresent(ctx, mailbox, absent)
+		for _, uid := range absent {
+			if err != nil || present[uid] {
+				missing = append(missing, uid)
 			}
-			present, err := c.confirmOmittedPresent(ctx, mailbox, absent)
-			for _, uid := range absent {
-				if err != nil || present[uid] {
-					missing = append(missing, uid)
-				}
-			}
-			return nil
-		})
+		}
 	})
 	if err != nil {
 		return result, unidentified, missing, err
