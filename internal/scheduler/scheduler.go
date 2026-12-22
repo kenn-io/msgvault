@@ -62,8 +62,7 @@ func (e *RescheduleError) Unwrap() []error { return []error{ErrReschedule, e.Err
 var ErrDeferUntilNextTrigger = errors.New("scheduled job deferred until next trigger")
 
 // yieldPollInterval is how often a running scheduled job checks for waiters.
-// Variable only so tests can shorten it.
-var yieldPollInterval = 5 * time.Second
+const yieldPollInterval = 5 * time.Second
 
 // AccountStatus represents the sync status of a scheduled account.
 type AccountStatus struct {
@@ -133,6 +132,8 @@ type Scheduler struct {
 	runWrapper              func(func(context.Context) error) func(context.Context) error
 	accountWakeSync         SyncFunc
 	accounts                map[string]*accountRegistration
+	yieldPollInterval       time.Duration
+	preemptAfter            time.Duration
 
 	mu        sync.RWMutex
 	jobs      map[string]cron.EntryID // email -> cron entry ID
@@ -201,6 +202,8 @@ func New(syncFunc SyncFunc) *Scheduler {
 		accounts:           make(map[string]*accountRegistration),
 		syncFunc:           syncFunc,
 		logger:             slog.Default(),
+		yieldPollInterval:  yieldPollInterval,
+		preemptAfter:       preemptAfter,
 		jobs:               make(map[string]cron.EntryID),
 		schedules:          make(map[string]string),
 		running:            make(map[string]bool),
@@ -1062,9 +1065,8 @@ func (s *Scheduler) beginWork(label string, counted bool) (func(), bool) {
 }
 
 // preemptAfter is how long a scheduled run may hold the work gate while
-// other scheduled runs are queued before it is asked to yield. Variable only
-// so tests can shorten it.
-var preemptAfter = time.Minute
+// other scheduled runs are queued before it is asked to yield.
+const preemptAfter = time.Minute
 
 // jobContext derives the context a scheduled job runs with. When the work
 // tracker can report waiters, the context is cancelled with cause
@@ -1100,9 +1102,19 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 	if s.work == nil {
 		return preemptCtx, func() { stopBudget(); stopShutdown(); cancelShutdown() }
 	}
+	pollInterval := s.yieldPollInterval
+	if pollInterval <= 0 {
+		pollInterval = yieldPollInterval
+	}
+	preemptWait := s.preemptAfter
+	if preemptWait <= 0 {
+		preemptWait = preemptAfter
+	}
 	ctx, cancel := context.WithCancelCause(preemptCtx)
+	done := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(yieldPollInterval)
+		defer close(done)
+		ticker := time.NewTicker(pollInterval)
 		defer ticker.Stop()
 		preempted := false
 		for {
@@ -1110,6 +1122,9 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
 				if canYield && yc.ShouldYield() && !preempted {
 					preempted = true
 					requestPreemption()
@@ -1118,7 +1133,7 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 					cancel(ErrYieldedToWaiter)
 					return
 				}
-				if preemptible && !preempted && time.Since(started) >= preemptAfter && s.hasQueuedRuns() {
+				if preemptible && !preempted && time.Since(started) >= preemptWait && s.hasQueuedRuns() {
 					preempted = true
 					s.logger.Info("scheduled job asked to yield to queued work",
 						"job", label,
@@ -1128,7 +1143,13 @@ func (s *Scheduler) cooperativeJobContext(parent context.Context, label string, 
 			}
 		}
 	}()
-	return ctx, func() { cancel(nil); stopBudget(); stopShutdown(); cancelShutdown() }
+	return ctx, func() {
+		cancel(nil)
+		<-done
+		stopBudget()
+		stopShutdown()
+		cancelShutdown()
+	}
 }
 
 func (s *Scheduler) hasQueuedRuns() bool {

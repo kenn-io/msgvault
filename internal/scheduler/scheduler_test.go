@@ -2408,15 +2408,12 @@ func TestGenericJobYieldContextFinishesCleanly(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 
-		oldPoll := yieldPollInterval
-		yieldPollInterval = 5 * time.Millisecond
-		defer func() { yieldPollInterval = oldPoll }()
-
 		tracker := &yieldingWorkTracker{}
 		started := make(chan struct{})
 		var runs int
 		causeCh := make(chan error, 1)
 		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(tracker)
+		s.yieldPollInterval = 5 * time.Millisecond
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddJob(Job{
 			Name:     "attachment-maintenance",
@@ -2442,7 +2439,7 @@ func TestGenericJobYieldContextFinishesCleanly(t *testing.T) {
 		}
 
 		tracker.yield.Store(true)
-		synctest.Sleep(yieldPollInterval)
+		synctest.Sleep(s.yieldPollInterval)
 		select {
 		case cause := <-causeCh:
 			require.ErrorIs(cause, ErrYieldedToWaiter, "generic job cancellation cause")
@@ -2528,10 +2525,6 @@ func TestScheduledSyncYieldsToWaiter(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 
-		oldPoll := yieldPollInterval
-		yieldPollInterval = 5 * time.Millisecond
-		defer func() { yieldPollInterval = oldPoll }()
-
 		tracker := &yieldingWorkTracker{}
 		started := make(chan struct{})
 		var runs int
@@ -2546,6 +2539,7 @@ func TestScheduledSyncYieldsToWaiter(t *testing.T) {
 			syncCtxErr <- context.Cause(ctx)
 			return ctx.Err()
 		}).WithWorkTracker(tracker)
+		s.yieldPollInterval = 5 * time.Millisecond
 
 		require.NoError(s.AddAccount("test@gmail.com", "0 0 1 1 *"), "AddAccount")
 		s.Start()
@@ -2562,7 +2556,7 @@ func TestScheduledSyncYieldsToWaiter(t *testing.T) {
 		}
 
 		tracker.yield.Store(true)
-		synctest.Sleep(yieldPollInterval)
+		synctest.Sleep(s.yieldPollInterval)
 		select {
 		case cause := <-syncCtxErr:
 			require.ErrorIs(cause, ErrYieldedToWaiter, "cancellation cause")
@@ -2582,13 +2576,11 @@ func TestScheduledSyncYieldsToWaiter(t *testing.T) {
 
 func TestVisualPostSyncYieldsToQueuedSync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldPoll := yieldPollInterval
-		yieldPollInterval = time.Second
-		defer func() { yieldPollInterval = oldPoll }()
 		started := make(chan struct{})
 		synced := make(chan struct{})
 		yielded := make(chan error, 1)
 		s := New(func(context.Context, string) error { close(synced); return nil }).WithWorkTracker(newSerialWorkTracker())
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(t, s.AddAccount("test@example.com", "0 0 1 1 *"))
 		s.SetVisualPostSyncJob(func(ctx context.Context) error {
@@ -2868,9 +2860,6 @@ func TestLongCooperativeJobYieldsToQueuedJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		oldPoll := yieldPollInterval
-		yieldPollInterval = time.Second
-		defer func() { yieldPollInterval = oldPoll }()
 
 		var shortStarted time.Time
 		var runs int
@@ -2878,6 +2867,7 @@ func TestLongCooperativeJobYieldsToQueuedJob(t *testing.T) {
 			shortStarted = time.Now()
 			return nil
 		}).WithWorkTracker(newSerialWorkTracker())
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddAccount("short@example.com", "0 0 1 1 *"))
 		require.NoError(s.AddJob(Job{Name: "long", Preemptible: true, Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error {
@@ -2903,7 +2893,7 @@ func TestLongCooperativeJobYieldsToQueuedJob(t *testing.T) {
 		synctest.Wait()
 
 		require.False(shortStarted.IsZero(), "short job ran")
-		assert.LessOrEqual(shortStarted.Sub(longStarted), preemptAfter+2*yieldPollInterval)
+		assert.LessOrEqual(shortStarted.Sub(longStarted), preemptAfter+2*s.yieldPollInterval)
 		job := s.JobStatus()[0]
 		assert.Empty(job.LastError, "cooperative yield is not an error")
 		assert.False(job.LastRun.IsZero(), "long job completed normally")
@@ -3026,14 +3016,6 @@ func TestNonPreemptibleAccountCompletesWithQueuedWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		oldPreemptAfter := preemptAfter
-		oldPoll := yieldPollInterval
-		preemptAfter = 10 * time.Second
-		yieldPollInterval = time.Second
-		defer func() {
-			preemptAfter = oldPreemptAfter
-			yieldPollInterval = oldPoll
-		}()
 
 		var syncRuns int
 		var imapCompleted bool
@@ -3056,6 +3038,8 @@ func TestNonPreemptibleAccountCompletesWithQueuedWork(t *testing.T) {
 		}).WithWorkTracker(newSerialWorkTracker()).WithAccountPreemptionPolicy(func(email string) bool {
 			return email != "imap"
 		})
+		s.preemptAfter = 10 * time.Second
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddAccount("imap", "0 0 * * *"))
 		require.NoError(s.AddAccount("waiter", "0 0 * * *"))
@@ -3079,14 +3063,6 @@ func TestPreemptedAccountErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		oldPreemptAfter := preemptAfter
-		oldPoll := yieldPollInterval
-		preemptAfter = 10 * time.Second
-		yieldPollInterval = 5 * time.Second
-		defer func() {
-			preemptAfter = oldPreemptAfter
-			yieldPollInterval = oldPoll
-		}()
 
 		partialErr := errors.New("checkpointed import was partial")
 		var runs int
@@ -3115,6 +3091,8 @@ func TestPreemptedAccountErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 				return ctx.Err()
 			}
 		}).WithLogger(slog.New(slog.NewTextHandler(&logs, nil))).WithWorkTracker(newSerialWorkTracker())
+		s.preemptAfter = 10 * time.Second
+		s.yieldPollInterval = 5 * time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddAccount("account", "0 0 * * *"))
 		require.NoError(s.AddAccount("waiter", "0 0 * * *"))
@@ -3123,7 +3101,7 @@ func TestPreemptedAccountErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 		synctest.Wait()
 		go s.onAccountTick("waiter")
 		synctest.Wait()
-		time.Sleep(preemptAfter + 2*time.Second)
+		time.Sleep(s.preemptAfter + 2*time.Second)
 		synctest.Wait()
 
 		require.Equal([]string{"account", "waiter"}, order,
@@ -3153,14 +3131,6 @@ func TestPreemptedGenericJobErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		oldPreemptAfter := preemptAfter
-		oldPoll := yieldPollInterval
-		preemptAfter = 10 * time.Second
-		yieldPollInterval = 5 * time.Second
-		defer func() {
-			preemptAfter = oldPreemptAfter
-			yieldPollInterval = oldPoll
-		}()
 
 		partialErr := errors.New("checkpointed job was partial")
 		var runs int
@@ -3176,6 +3146,8 @@ func TestPreemptedGenericJobErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 				return ctx.Err()
 			}
 		}).WithLogger(slog.New(slog.NewTextHandler(&logs, nil))).WithWorkTracker(newSerialWorkTracker())
+		s.preemptAfter = 10 * time.Second
+		s.yieldPollInterval = 5 * time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(s.AddAccount("waiter", "0 0 * * *"))
 		require.NoError(s.AddJob(Job{
@@ -3203,7 +3175,7 @@ func TestPreemptedGenericJobErrorQueuesFollowUpAndPreservesError(t *testing.T) {
 		synctest.Wait()
 		go s.onAccountTick("waiter")
 		synctest.Wait()
-		time.Sleep(preemptAfter + 2*time.Second)
+		time.Sleep(s.preemptAfter + 2*time.Second)
 		synctest.Wait()
 
 		select {
@@ -3297,12 +3269,9 @@ func TestRescheduleErrorRecordsFailureAndQueuesFollowUp(t *testing.T) {
 
 func TestNoPreemptionWithoutQueuedWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldPoll := yieldPollInterval
-		yieldPollInterval = time.Second
-		defer func() { yieldPollInterval = oldPoll }()
-
 		preempted := make(chan bool, 1)
 		s := New(func(context.Context, string) error { return nil }).WithWorkTracker(newSerialWorkTracker())
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(t, s.AddJob(Job{Name: "long", Preemptible: true, Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error {
 			time.Sleep(3 * preemptAfter)
@@ -3866,14 +3835,12 @@ func TestEndedPassKeepsAcceptedTrigger(t *testing.T) {
 
 func TestVisualPostSyncResumesAfterPreemption(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		oldPoll := yieldPollInterval
-		yieldPollInterval = time.Second
-		defer func() { yieldPollInterval = oldPoll }()
 		started := make(chan struct{})
 		synced := make(chan struct{})
 		yielded := make(chan error, 1)
 		resumed := 0
 		s := New(func(context.Context, string) error { close(synced); return errors.New("sync failed") }).WithWorkTracker(newSerialWorkTracker())
+		s.yieldPollInterval = time.Second
 		defer func() { <-s.Stop().Done() }()
 		require.NoError(t, s.AddAccount("test@example.com", "0 0 1 1 *"))
 		s.SetVisualPostSyncJob(func(ctx context.Context) error {
