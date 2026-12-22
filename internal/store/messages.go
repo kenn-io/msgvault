@@ -9499,8 +9499,12 @@ func (s *Store) soleAddressParticipantContext(ctx context.Context, query, addres
 	return ids[0], nil
 }
 
+// DiscordPinNoticeType is Discord's CHANNEL_PINNED_MESSAGE message type.
+const DiscordPinNoticeType = 6
+
 // ResolveDeferredMessageRepliesContext links archived replies whose metadata
-// contains referenced_message_id once their parent is available.
+// contains referenced_message_id once their parent is available. A Discord pin
+// notice names the message it pinned there but does not reply to it.
 func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, sourceID int64, messageType string, pageSize int) error {
 	afterID := int64(0)
 	for {
@@ -9513,11 +9517,12 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 		for _, reply := range unresolved {
 			var metadata struct {
 				ReferencedMessageID string `json:"referenced_message_id"`
+				DiscordMessageType  int    `json:"discord_message_type"`
 			}
 			if err := json.Unmarshal([]byte(reply.Metadata), &metadata); err != nil {
 				return fmt.Errorf("decode reply metadata for %s: %w", reply.SourceMessageID, err)
 			}
-			if metadata.ReferencedMessageID != "" {
+			if metadata.ReferencedMessageID != "" && metadata.DiscordMessageType != DiscordPinNoticeType {
 				if err := s.SetReplyToContext(ctx, sourceID, reply.SourceMessageID, metadata.ReferencedMessageID); err != nil {
 					return fmt.Errorf("resolve deferred reply %s: %w", reply.SourceMessageID, err)
 				}
