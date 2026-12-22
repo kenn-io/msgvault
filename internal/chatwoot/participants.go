@@ -62,6 +62,12 @@ func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor) 
 	if pid, ok := imp.resolvedActors[cacheKey]; ok {
 		return pid, nil
 	}
+	// Skip unusable phones for both identity matching and contact observations.
+	if a.PhoneNumber != "" {
+		if _, err := store.NormalizeServiceValue(nil, store.ContactAddressPhone, a.PhoneNumber); err != nil {
+			a.PhoneNumber = ""
+		}
+	}
 	pid, _, err := imp.store.ParticipantByIdentifierContext(ctx, SourceType, identifier)
 	if err != nil {
 		return 0, err

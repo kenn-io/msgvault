@@ -764,3 +764,40 @@ func TestImportContractRelatedMessageSubset(t *testing.T) {
 	must.NoError(err)
 	checks.Nil(queried.RelatedMessageID)
 }
+
+func TestImportContractShortPhone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"fresh", "previously_failed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			contact := map[string]any{"id": int64(8), "type": "contact", "phone_number": "+12345"}
+			api := newContractAPI(t, 100, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+			api.AddMessage(43, 102, now())
+			api.UpdatedAt[43]--
+			st := testutil.NewTestStore(t)
+			imp, _ := contractRegister(t, st, api)
+			var previousID int64
+			if name == "previously_failed" {
+				// Older imports bound the participant before the phone observation failed.
+				var err error
+				previousID, err = st.EnsureParticipantByPhone(ctx, "+12345", "", SourceType)
+				require.NoError(t, err)
+				identifier := imp.actorIdentifier(Actor{ID: 8, Type: "contact"})
+				require.NoError(t, st.SetParticipantIdentifierContext(ctx, previousID, SourceType, identifier))
+			}
+			_, err := imp.Import(ctx, ImportOptions{InboxID: 7})
+			require.NoError(t, err)
+			assert.Equal(t, []int64{101, 102}, contractMessageIDs(t, st))
+			sender := contractSender(t, st, contractArchivedMessageID(t, st, "101"))
+			require.True(t, sender.Valid)
+			if previousID != 0 {
+				assert.Equal(t, previousID, sender.Int64)
+			} else {
+				var phone sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT phone_number FROM participants WHERE id = ?"), sender.Int64).Scan(&phone))
+				assert.False(t, phone.Valid)
+			}
+		})
+	}
+}
