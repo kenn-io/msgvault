@@ -114,6 +114,7 @@ type RichTextBlock struct {
 }
 
 type blockContent struct {
+	Checked    bool           `json:"checked"`
 	RichText   []RichText     `json:"rich_text"`
 	Caption    []RichText     `json:"caption"`
 	Title      jsontext.Value `json:"title"`
@@ -190,8 +191,10 @@ func (b Block) PlainText() string {
 	return richTextPlainText(parts)
 }
 
+var tableCellReplacer = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "|", "\\|")
+
 func (c blockContent) plainText() string {
-	lines := make([]string, 0, 2+len(c.Cells))
+	lines := make([]string, 0, 2)
 	appendRichText := func(parts []RichText) {
 		if text := richTextPlainText(parts); text != "" {
 			lines = append(lines, text)
@@ -215,8 +218,12 @@ func (c blockContent) plainText() string {
 	if expression := strings.TrimSpace(c.Expression); expression != "" {
 		lines = append(lines, expression)
 	}
-	for _, cell := range c.Cells {
-		appendRichText(cell)
+	if len(c.Cells) > 0 {
+		cells := make([]string, len(c.Cells))
+		for i, cell := range c.Cells {
+			cells[i] = tableCellReplacer.Replace(richTextPlainText(cell))
+		}
+		lines = append(lines, "| "+strings.Join(cells, " | ")+" |")
 	}
 	return strings.Join(lines, "\n")
 }

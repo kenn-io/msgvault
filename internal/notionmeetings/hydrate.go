@@ -446,6 +446,12 @@ func renderTree(tree blockTree) string {
 			continue
 		}
 		switch block.Type {
+		case "to_do":
+			if block.content.Checked {
+				text = "- [x] " + text
+			} else {
+				text = "- [ ] " + text
+			}
 		case "bulleted_list_item":
 			text = "- " + text
 		case "numbered_list_item":
