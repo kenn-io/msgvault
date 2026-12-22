@@ -254,23 +254,27 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 	return msg, rawTimestamp
 }
 
-// extractQBody extracts text content from a <q> element, converting <br> to newlines.
+// extractQBody extracts text content from a <q> element, converting <br> to
+// newlines, including those nested in inline elements.
 func extractQBody(q *html.Node) string {
 	var b strings.Builder
-	for c := q.FirstChild; c != nil; c = c.NextSibling {
+	walkNodes(q, func(n *html.Node) bool {
 		switch {
-		case c.Type == html.TextNode:
-			b.WriteString(c.Data)
-		case c.Type == html.ElementNode && c.Data == "br":
-			// Trailing <br> in GV HTML — only add newline if there's more content after
-			if c.NextSibling != nil && (c.NextSibling.Type != html.TextNode || strings.TrimSpace(c.NextSibling.Data) != "") {
+		case n.Type == html.TextNode:
+			b.WriteString(n.Data)
+		case n.Type == html.ElementNode && n.Data == "br":
+			// Trailing <br> in GV HTML — only add newline if there's more content after,
+			// looking past the end of any enclosing inline elements.
+			last := n
+			for last.NextSibling == nil && last.Parent != q {
+				last = last.Parent
+			}
+			if next := last.NextSibling; next != nil && (next.Type != html.TextNode || strings.TrimSpace(next.Data) != "") {
 				b.WriteString("\n")
 			}
-		case c.Type == html.ElementNode:
-			// Recurse for inline elements like <a>
-			b.WriteString(textContent(c))
 		}
-	}
+		return false
+	})
 	return strings.TrimRight(b.String(), "\n")
 }
 

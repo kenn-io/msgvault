@@ -417,3 +417,21 @@ func TestSnippet(t *testing.T) {
 	s = snippet("  hello   world  ")
 	assert.Equal(t, "hello world", s)
 }
+
+func TestExtractQBodyLineBreaks(t *testing.T) {
+	cases := map[string]string{
+		`<span>Gate 1<br>2 tickets</span>`:     "Gate 1\n2 tickets",
+		`Gate 1<br>2 tickets`:                  "Gate 1\n2 tickets",
+		`<b><i>Gate 1<br></i></b>2 tickets`:    "Gate 1\n2 tickets",
+		`Gate 1<span><br>2 tickets</span>`:     "Gate 1\n2 tickets",
+		`<span>Gate 1<br></span>`:              "Gate 1",
+		`<span>see <a>this</a><br></span><br>`: "see this",
+	}
+	for body, want := range cases {
+		page := `<div class="message"><abbr class="dt" title="2020-02-05T11:16:14Z"></abbr><q>` + body + `</q></div>`
+		messages, _, _, err := parseTextHTML(strings.NewReader(page))
+		require.NoError(t, err)
+		require.Len(t, messages, 1)
+		assert.Equal(t, want, messages[0].Body, body)
+	}
+}
