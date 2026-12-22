@@ -2439,9 +2439,6 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 			return 0, err
 		}
 		if hash == incoming {
-			if binder, ok := s.client.(interface{ BindMatchingCopy(string, int64) }); ok && len(ids) > 1 && !repeated {
-				binder.BindMatchingCopy(raw.ID, id)
-			}
 			return id, nil
 		}
 		if matcher == nil || distinct || hash == empty || s.relocationRowProtectedByID(id) {
@@ -2453,7 +2450,7 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 		}
 		folder, _, ok := strings.CutLast(old, "|")
 		if !ok || old == raw.ID || isInvalidatedIMAPSourceID(old) ||
-			(folder != mailbox && !repeated) {
+			folder != mailbox {
 			continue
 		}
 		matches, conclusive, err := matcher.SourceMessageMatches(ctx, old, rfcID)
