@@ -888,7 +888,12 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 		}
 		if page.NextCursor == "" {
 			if cc.present != nil && len(cs.PendingThreads) == 0 {
-				_, err := imp.store.ReconcileConversationMessageSnapshot(ctx, cc.sourceID, cc.convID, cc.present)
+				// Slack's clock can put archived messages beyond our inclusive history pin.
+				covered := func(id string) bool {
+					ts, ok := strings.CutPrefix(id, cc.channelID+":")
+					return ok && !tsLess(ts, oldest) && !tsLess(prevBackfillLatest, ts)
+				}
+				_, err := imp.store.ReconcileConversationMessageWindow(ctx, cc.sourceID, cc.convID, cc.present, covered)
 				if err != nil {
 					// Replay the whole window to rebuild the in-memory set of IDs.
 					cs.Done, cs.Cursor = prevDone, prevCursor
