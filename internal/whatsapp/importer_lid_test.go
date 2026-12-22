@@ -25,7 +25,8 @@ func TestImportDirectChatLidSender(t *testing.T) {
 			INSERT INTO message VALUES
 				(300, 30, 0, 'explicit', 6, 1700000002000, 0, 'first', 0, 0),
 				(301, 30, 0, 'implicit', NULL, 1700000003000, 0, 'second', 0, 0),
-				(400, 40, 0, 'unmapped', NULL, 1700000004000, 0, 'third', 0, 0);
+				(400, 40, 0, 'unmapped', NULL, 1700000004000, 0, 'third', 0, 0),
+				(401, 40, 0, 'phone', 3, 1700000005000, 0, 'fourth', 0, 0);
 		`)
 		require.NoError(t, err)
 	})
@@ -64,17 +65,27 @@ func TestImportDirectChatLidSender(t *testing.T) {
 		assert.Equal(t, 2, hits)
 	}
 
-	stale, err := st.EnsureParticipantByPhone(t.Context(), "+987654321012345", "", "whatsapp")
+	assertMember := func(key, phone string) {
+		t.Helper()
+		var members int
+		err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT COUNT(*) FROM conversation_participants cp
+			JOIN participants p ON p.id = cp.participant_id
+			JOIN messages m ON m.conversation_id = cp.conversation_id
+			WHERE m.source_message_id = ? AND p.phone_number = ?`), key, phone).Scan(&members)
+		require.NoError(t, err)
+		assert.Equal(t, 1, members, key)
+	}
+	assertMember("phone", "+12025550124")
+	assertMember("implicit", "+12025550125")
+
+	db, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
-	var conversation int64
-	err = st.DB().QueryRowContext(t.Context(), `SELECT conversation_id FROM messages WHERE source_message_id = 'implicit'`).Scan(&conversation)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM jid_map`)
+	require.NoError(t, db.Close())
 	require.NoError(t, err)
-	require.NoError(t, st.EnsureConversationParticipantContext(t.Context(), conversation, stale, "member"))
 	summary, err = NewImporter(st, nil).Import(t.Context(), path, opts)
 	require.NoError(t, err)
 	require.Zero(t, summary.Errors)
-	var members int
-	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`), conversation).Scan(&members)
-	require.NoError(t, err)
-	assert.Equal(t, 2, members)
+	assertMember("implicit", "+12025550125")
 }
