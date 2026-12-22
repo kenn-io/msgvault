@@ -8,8 +8,6 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 	"github.com/jhillyerd/enmime/v2/mediatype"
-	"golang.org/x/net/html/charset"
-	"golang.org/x/text/encoding"
 )
 
 var declaredCharsetParser = enmime.NewParser(
@@ -59,6 +57,9 @@ func isUTF8Charset(charset string) bool {
 // Skip quoted strings so a semicolon inside an ordinary filename can't start a parameter.
 var extendedName = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|;\s*(filename|name)\*(?:0\*)?\s*=\s*"?([^'";\s]+)'[^'";]*'`)
 
+// Use the body charset table without calling our media type parser recursively.
+var attachmentNameParser = enmime.NewParser(enmime.DisableCharacterDetection(true))
+
 func parseAttachmentParams(value string) (string, map[string]string, []string, error) {
 	if !strings.Contains(value, "*") {
 		return mediatype.Parse(value)
@@ -67,29 +68,40 @@ func parseAttachmentParams(value string) (string, map[string]string, []string, e
 	// Go's MIME parser joins and unescapes RFC 2231 segments but drops the
 	// first segment for unsupported charsets. It returns UTF-8 bytes verbatim,
 	// so use that path to assemble the bytes before decoding them once.
-	var encodings map[string]encoding.Encoding
+	original := value
+	var encodings map[string]string
 	value = extendedName.ReplaceAllStringFunc(value, func(match string) string {
 		if match[0] != ';' {
 			return match
 		}
 		m := extendedName.FindStringSubmatchIndex(match)
 		label := match[m[4]:m[5]]
-		enc, canonical := charset.Lookup(label)
-		if enc == nil || canonical == "utf-8" || strings.EqualFold(label, "us-ascii") {
+		if strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
 			return match
 		}
 		if encodings == nil {
-			encodings = make(map[string]encoding.Encoding)
+			encodings = make(map[string]string)
 		}
-		encodings[strings.ToLower(match[m[2]:m[3]])] = enc
+		encodings[strings.ToLower(match[m[2]:m[3]])] = label
 		return match[:m[4]] + "utf-8''"
 	})
 	kind, params, invalid, err := mediatype.Parse(value)
-	for key, enc := range encodings {
-		if raw, ok := params[key]; ok {
-			if decoded, decodeErr := enc.NewDecoder().String(raw); decodeErr == nil {
-				params[key] = decoded
-			}
+	for key, label := range encodings {
+		raw, ok := params[key]
+		if !ok {
+			continue
+		}
+		part, readErr := attachmentNameParser.ReadParts(strings.NewReader("Content-Type: text/plain; charset=" + label + "\r\n\r\n" + raw))
+		// Some charset labels select a decoder that emits only U+FFFD.
+		if readErr == nil && len(part.Errors) == 0 && string(part.Content) != "\uFFFD" {
+			params[key] = string(part.Content)
+			continue
+		}
+		_, fallback, _, _ := mediatype.Parse(original)
+		if plain, ok := fallback[key]; ok {
+			params[key] = plain
+		} else {
+			delete(params, key)
 		}
 	}
 	return kind, params, invalid, err
