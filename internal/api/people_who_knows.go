@@ -285,13 +285,14 @@ func (s *Server) handleWhoKnows(w http.ResponseWriter, r *http.Request) {
 }
 
 // whoKnowsPool keeps the matches, best first, up to the one that fills the pool
-// with messages contacts wrote. Newsletters, notifications, and your own
-// messages do not use up the pool.
+// with messages contacts wrote. Notifications and your own messages do not use
+// up the pool, and mail that ranking counts once per contact uses one place.
 func whoKnowsPool(
 	ctx context.Context, reader WhoKnowsStore, ids, owner []int64, pool int,
 ) ([]int64, map[int64]store.TopicAuthor, error) {
 	authors := make(map[int64]store.TopicAuthor, len(ids))
 	counted := 0
+	countedOnce := map[int64]bool{}
 	for start := 0; start < len(ids); start += pool {
 		batch := ids[start:min(start+pool, len(ids))]
 		found, err := reader.TopicAuthorsContext(ctx, batch, owner)
@@ -300,8 +301,15 @@ func whoKnowsPool(
 		}
 		maps.Copy(authors, found)
 		for i, id := range batch {
-			if !found[id].Counts {
+			a := found[id]
+			if !a.Counts {
 				continue
+			}
+			if whoKnowsCountsOnce(a.ListMail, a.Contact.OneWay, a.MessageType) {
+				if countedOnce[a.Contact.Key] {
+					continue
+				}
+				countedOnce[a.Contact.Key] = true
 			}
 			if counted++; counted == pool {
 				return ids[:start+i+1], authors, nil
@@ -309,6 +317,13 @@ func whoKnowsPool(
 		}
 	}
 	return ids, authors, nil
+}
+
+// whoKnowsCountsOnce reports whether ranking counts a contact's messages of
+// this kind once in total: mailing-list mail, and email from someone you have
+// never written to.
+func whoKnowsCountsOnce(listMail, oneWay bool, messageType string) bool {
+	return listMail || oneWay && store.IsEmailMessageType(messageType)
 }
 
 func buildWhoKnowsCandidates(ids []int64, authors map[int64]store.TopicAuthor) []whoKnowsCandidate {
@@ -447,7 +462,7 @@ func rankWhoKnows(candidates []whoKnowsCandidate, limit, evidence int, now time.
 			var total, bounded float64
 			best := make(map[int64]float64)
 			for _, m := range msgs {
-				if m.listMail || c.oneWay && store.IsEmailMessageType(m.citation.MessageType) {
+				if whoKnowsCountsOnce(m.listMail, c.oneWay, m.citation.MessageType) {
 					bounded = max(bounded, m.weight)
 				} else {
 					total += m.weight * 0.1

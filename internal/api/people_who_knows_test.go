@@ -342,17 +342,19 @@ func TestWhoKnowsPoolLooksPastSendersThatDoNotCount(t *testing.T) {
 	for _, key := range []string{"n1", "n2", "n3"} {
 		ids = append(ids, addMsg(key, "noreply@example.test"))
 	}
-	alice, bob := addMsg("a1", "alice@example.test"), addMsg("b1", "bob@example.test")
-	ids = append(ids, alice, bob, addMsg("c1", "carol@example.test"))
+	// The owner never wrote to these senders, so each one's mail ranks once.
+	alice, again := addMsg("a1", "alice@example.test"), addMsg("a2", "alice@example.test")
+	bob := addMsg("b1", "bob@example.test")
+	ids = append(ids, alice, again, bob, addMsg("c1", "carol@example.test"))
 
 	kept, authors, err := whoKnowsPool(ctx, st, ids, nil, 2)
 	require.NoError(err)
-	assert.Equal(ids[:5], kept, "the pool stops at the message that fills it")
+	assert.Equal(ids[:6], kept, "the pool stops at the message that fills it")
 	var wrote []int64
 	for _, c := range buildWhoKnowsCandidates(kept, authors) {
 		for _, m := range c.messages {
 			wrote = append(wrote, m.citation.MessageID)
 		}
 	}
-	assert.Equal([]int64{alice, bob}, wrote)
+	assert.Equal([]int64{alice, again, bob}, wrote)
 }

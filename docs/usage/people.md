@@ -609,7 +609,8 @@ through at most 2,000 matches to find them. Each counted message weighs its rece
 each conversation, the best message contributes full weight and each additional
 message contributes one tenth, rewarding evidence across threads. The message
 part of the score is `log(1 + total weight)`. List mail and email from a sender
-you never wrote to earn the weight of their best single message only.
+you never wrote to earn the weight of their best single message only,
+and each such sender uses one of the 200 places however often they write.
 
 A matching user- or address-book-declared `ask_me_about` value adds 0.25 and
 prints as `declared: ...`. For someone who wrote about the topic, a value
