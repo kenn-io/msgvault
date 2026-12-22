@@ -2212,29 +2212,7 @@ func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	where, args := e.buildFilterConditions(filter)
 
-	// Build ORDER BY
-	var orderBy string
-	switch filter.Sorting.Field {
-	case MessageSortByDate:
-		orderBy = "msg.sent_at"
-	case MessageSortBySize:
-		orderBy = "msg.size_estimate"
-	case MessageSortBySubject:
-		orderBy = "msg.subject"
-	default:
-		orderBy = "msg.sent_at"
-	}
-	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
-	} else {
-		orderBy += " ASC"
-	}
-	// Append the unique PK as a tiebreaker so messages sharing the primary
-	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
-	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
-	// to both the pagination-determining CTE order and the outer in-page order
-	// below (both consume this orderBy). [C3]
-	orderBy += ", msg.id DESC"
+	orderBy := duckDBMessageOrderBy("msg", filter.Sorting)
 
 	limit := filter.Pagination.Limit
 	if limit == 0 {
@@ -3374,9 +3352,36 @@ func (e *DuckDBEngine) dropSearchCache() {
 	e.searchCacheStats = nil
 }
 
+func duckDBMessageOrderBy(alias string, sorting MessageSorting) string {
+	// Build ORDER BY
+	var orderBy string
+	switch sorting.Field {
+	case MessageSortByDate:
+		orderBy = alias + ".sent_at"
+	case MessageSortBySize:
+		orderBy = alias + ".size_estimate"
+	case MessageSortBySubject:
+		orderBy = alias + ".subject"
+	default:
+		orderBy = alias + ".sent_at"
+	}
+	if sorting.Direction == SortDesc {
+		orderBy += " DESC"
+	} else {
+		orderBy += " ASC"
+	}
+	// Append the unique PK as a tiebreaker so messages sharing the primary
+	// sort key (e.g. identical sent_at) get a total, stable order — otherwise
+	// LIMIT/OFFSET pagination can drop or duplicate rows across pages. Applied
+	// to both the pagination-determining CTE order and the outer in-page order
+	// below (both consume this orderBy). [C3]
+	orderBy += ", " + alias + ".id DESC"
+	return orderBy
+}
+
 // searchPageFromCache executes Phase 3 (paginated results) from the cached temp table.
 // Returns a SearchFastResult with cached count and stats.
-func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool) (*SearchFastResult, error) {
+func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset int, includeStats, includeCold bool, sorting MessageSorting) (*SearchFastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -3388,11 +3393,12 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		}
 		return result, nil
 	}
+	orderBy := duckDBMessageOrderBy("sm", sorting)
 	pageQuery := fmt.Sprintf(`
 		WITH %s,
 		page AS (
 			SELECT sm.id FROM %s sm
-			ORDER BY sm.sent_at DESC, sm.id DESC
+			ORDER BY %s
 			LIMIT ? OFFSET ?
 		),
 		msg_labels AS (
@@ -3429,8 +3435,8 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
-		ORDER BY sm.sent_at DESC, sm.id DESC
-	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, duckDBSenderCTEs("page"), e.searchCacheTable)
+		ORDER BY %s
+	`, e.parquetCTEsWithCold(includeCold), e.searchCacheTable, orderBy, duckDBSenderCTEs("page"), e.searchCacheTable, orderBy)
 
 	rows, err := e.db.QueryContext(ctx, pageQuery, limit, offset)
 	if err != nil {
@@ -3612,7 +3618,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+		return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 	}
 
 	// Cache miss — drop old cache and materialize fresh.
@@ -3687,7 +3693,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	e.searchCacheKey = cacheKey
 
 	// Phase 3: Paginated results from cached temp table.
-	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold)
+	return e.searchPageFromCache(ctx, limit, offset, includeStats, q.IncludeCold, filter.Sorting)
 }
 
 // buildSearchConditions builds WHERE conditions for search queries.

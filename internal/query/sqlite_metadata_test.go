@@ -42,7 +42,7 @@ func metadataSearchDB(tb testing.TB) *sql.DB {
 func metadataPlan(t *testing.T, e *SQLiteEngine, q *search.Query) string {
 	t.Helper()
 	conditions, args, join := e.buildFilteredMetadataSearchQueryParts(t.Context(), q, MessageFilter{})
-	return dbtest.ExplainQueryPlan(t, e.db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
+	return dbtest.ExplainQueryPlan(t, e.db, searchResultsSQL(join, strings.Join(conditions, " AND "), "m.sent_at DESC, m.id DESC"), append(args, 50, 0)...)
 }
 
 func TestMetadataSearchIndexedPlan(t *testing.T) {

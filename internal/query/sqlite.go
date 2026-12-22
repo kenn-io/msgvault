@@ -1178,26 +1178,10 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	// SELECT DISTINCT is unnecessary (and avoided per the SQL guideline:
 	// never DISTINCT + JOIN). The displayed sender uses a scalar subquery
 	// with LIMIT 1 so multiple 'from' rows still produce one result row.
-	var orderBy string
-	switch filter.Sorting.Field {
-	case MessageSortByDate:
-		orderBy = "m.sent_at"
-	case MessageSortBySize:
-		orderBy = "COALESCE(m.size_estimate, 0)"
-	case MessageSortBySubject:
-		orderBy = "COALESCE(m.subject, '')"
-	default:
-		return nil, fmt.Errorf("unsupported message sort field: %d", filter.Sorting.Field)
+	orderBy, err := messageOrderBy(filter.Sorting)
+	if err != nil {
+		return nil, err
 	}
-	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
-	} else {
-		orderBy += " ASC"
-	}
-	// Stable tiebreaker on the PK so pagination is deterministic when the
-	// primary sort field ties (e.g. identical sent_at). m.id is non-null
-	// and unique, mirroring GetDeletionTargetsByFilter's ORDER BY ... , m.id DESC.
-	orderBy += ", m.id DESC"
 
 	limit := filter.Pagination.Limit
 	if limit == 0 {
@@ -2126,7 +2110,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 
 	// Fetch one row past the page to learn whether another page follows.
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	messages, err := e.executeSearchQuery(ctx, conditions, args, "", limit+1, offset)
+	messages, err := e.executeSearchQuery(ctx, conditions, args, "", limit+1, offset, MessageSorting{})
 	if err != nil {
 		return DomainSearchResult{}, err
 	}
@@ -2493,7 +2477,7 @@ func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offse
 		return page, err
 	}
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, MessageSorting{})
 }
 
 const (
@@ -2545,7 +2529,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	}
 	args = append([]any{window - 1}, args...)
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	page, err := e.executeSearchQuery(ctx, conditions, args, "INDEXED BY idx_messages_sent_at", limit, offset)
+	page, err := e.executeSearchQuery(ctx, conditions, args, "INDEXED BY idx_messages_sent_at", limit, offset, MessageSorting{})
 	return page, len(page) == limit, err
 }
 
@@ -2592,7 +2576,7 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	if ftsJoin == "" {
 		ftsJoin = e.dialect.FTSJoin()
 	}
-	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, MessageSorting{})
 	if err != nil {
 		return nil, err
 	}
@@ -2746,7 +2730,7 @@ func (e *SQLiteEngine) SearchDeep(
 ) ([]MessageSummary, error) {
 	conditions, args, ftsJoin := e.buildFilteredDeepSearchQueryParts(ctx, searchQuery, filter)
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, MessageSorting{})
 }
 
 // SearchDeepWithStats builds the body-aware predicate once and reuses it for
@@ -2765,7 +2749,7 @@ func (e *SQLiteEngine) SearchDeepWithStats(
 	if err := store.RunIndependentReads(ctx, e.db,
 		func(ctx context.Context) error {
 			var err error
-			results, err = e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+			results, err = e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, filter.Sorting)
 			return err
 		},
 		func(ctx context.Context) error {
@@ -2793,12 +2777,36 @@ func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, MessageSorting{})
+}
+
+func messageOrderBy(sorting MessageSorting) (string, error) {
+	var orderBy string
+	switch sorting.Field {
+	case MessageSortByDate:
+		orderBy = "m.sent_at"
+	case MessageSortBySize:
+		orderBy = "COALESCE(m.size_estimate, 0)"
+	case MessageSortBySubject:
+		orderBy = "COALESCE(m.subject, '')"
+	default:
+		return "", fmt.Errorf("unsupported message sort field: %d", sorting.Field)
+	}
+	if sorting.Direction == SortDesc {
+		orderBy += " DESC"
+	} else {
+		orderBy += " ASC"
+	}
+	// Stable tiebreaker on the PK so pagination is deterministic when the
+	// primary sort field ties (e.g. identical sent_at). m.id is non-null
+	// and unique, mirroring GetDeletionTargetsByFilter's ORDER BY ... , m.id DESC.
+	orderBy += ", m.id DESC"
+	return orderBy, nil
 }
 
 // executeSearchQuery returns paginated MessageSummary results from conditions
 // and joins or an index hint that follow messages m. Shared by Search and SearchFast.
-func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []string, args []any, pageSource string, limit, offset int) ([]MessageSummary, error) {
+func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []string, args []any, pageSource string, limit, offset int, sorting MessageSorting) ([]MessageSummary, error) {
 	if limit == 0 {
 		limit = 100
 	}
@@ -2810,7 +2818,11 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
-	query := searchResultsSQL(pageSource, whereClause)
+	orderBy, err := messageOrderBy(sorting)
+	if err != nil {
+		return nil, err
+	}
+	query := searchResultsSQL(pageSource, whereClause, orderBy)
 	args = append(args, limit, offset)
 
 	rows, err := e.queryContext(ctx, query, args...)
@@ -2871,7 +2883,7 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 // searchResultsSQL selects the result page before loading sender and
 // conversation details. Tests EXPLAIN it to pin the plan.
-func searchResultsSQL(pageSource, whereClause string) string {
+func searchResultsSQL(pageSource, whereClause, orderBy string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2896,14 +2908,14 @@ func searchResultsSQL(pageSource, whereClause string) string {
 			SELECT m.id FROM messages m
 			%s
 			WHERE %s
-			ORDER BY m.sent_at DESC, m.id DESC
+			ORDER BY %s
 			LIMIT ? OFFSET ?
 		) page
 		JOIN messages m ON m.id = page.id
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
-		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+		ORDER BY %s
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, orderBy, sqliteSenderJoin, orderBy)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.
@@ -3209,7 +3221,7 @@ func (e *SQLiteEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	if limit != 0 {
 		reads = append(reads, func(ctx context.Context) error {
 			var err error
-			results, err = e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+			results, err = e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset, filter.Sorting)
 			return err
 		})
 	}

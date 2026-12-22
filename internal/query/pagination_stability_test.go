@@ -147,3 +147,49 @@ func assertDisjointAndComplete(t *testing.T, want map[int64]struct{}, got []int6
 		assert.True(t, ok, "expected id %d missing from paged results (row skipped)", id)
 	}
 }
+
+func TestSearchSortPagination(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "sort@example.com")
+	require.NoError(t, err)
+	convID, err := st.EnsureConversation(t.Context(), src.ID, "sort", "Sort")
+	require.NoError(t, err)
+	for i, subject := range []string{"invoice B", "invoice A", "invoice C", "unrelated"} {
+		_, err := st.UpsertMessage(&store.Message{
+			ConversationID: convID, SourceID: src.ID, SourceMessageID: strconv.Itoa(i), MessageType: "email",
+			Subject:      sql.NullString{String: subject, Valid: true},
+			SentAt:       sql.NullTime{Time: time.Date(2024, 8, 1+i, 0, 0, 0, 0, time.UTC), Valid: true},
+			SizeEstimate: []int64{300, 100, 200, 400}[i],
+		})
+		require.NoError(t, err)
+	}
+	eng := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	q := search.Parse("subject:invoice")
+	for _, tc := range []struct {
+		field query.MessageSortField
+		asc   []string
+	}{
+		{query.MessageSortByDate, []string{"invoice B", "invoice A", "invoice C"}},
+		{query.MessageSortBySize, []string{"invoice A", "invoice C", "invoice B"}},
+		{query.MessageSortBySubject, []string{"invoice A", "invoice B", "invoice C"}},
+	} {
+		for _, dir := range []query.SortDirection{query.SortAsc, query.SortDesc} {
+			filter := query.MessageFilter{Sorting: query.MessageSorting{Field: tc.field, Direction: dir}}
+			for offset := range tc.asc {
+				index := offset
+				if dir == query.SortDesc {
+					index = len(tc.asc) - 1 - offset
+				}
+				fast, err := eng.SearchFastWithStats(t.Context(), q, "subject:invoice", filter, query.ViewNoStats, 1, offset)
+				require.NoError(t, err)
+				deep, err := eng.SearchDeepWithStats(t.Context(), q, filter, 1, offset)
+				require.NoError(t, err)
+				for _, page := range []*query.SearchFastResult{fast, deep} {
+					require.Len(t, page.Messages, 1)
+					assert.Equal(t, tc.asc[index], page.Messages[0].Subject, "field=%v direction=%v offset=%d", tc.field, dir, offset)
+				}
+			}
+		}
+	}
+}

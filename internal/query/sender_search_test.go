@@ -276,7 +276,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 				assert.ElementsMatch(tc.want, ids)
 			}
 			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
-			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
+			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND "), "m.sent_at DESC, m.id DESC"), append(args, 50, 0)...)
 			if len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
 				assert.NotContains(plan, "recipients_metadata_fts")
 				return

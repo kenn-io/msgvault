@@ -15,7 +15,7 @@ import (
 func explainSearchPlan(t *testing.T, env *testEnv, q *search.Query) string {
 	t.Helper()
 	conditions, args, ftsJoin := env.Engine.buildSearchQueryParts(env.Ctx, q)
-	sqlText := searchResultsSQL(ftsJoin, strings.Join(conditions, " AND "))
+	sqlText := searchResultsSQL(ftsJoin, strings.Join(conditions, " AND "), "m.sent_at DESC, m.id DESC")
 	return dbtest.ExplainQueryPlan(t, env.DB, sqlText, append(args, 50, 0)...)
 }
 
@@ -154,7 +154,7 @@ func TestSearchCommonWordPreservesPages(t *testing.T) {
 			q := search.Parse("visibility")
 			q.DeletionScope = scope
 			conditions, args, ftsJoin := env.Engine.buildSearchQueryParts(env.Ctx, q)
-			want, err := env.Engine.executeSearchQuery(env.Ctx, conditions, args, ftsJoin, 4000, 0)
+			want, err := env.Engine.executeSearchQuery(env.Ctx, conditions, args, ftsJoin, 4000, 0, MessageSorting{})
 			require.NoError(err)
 			require.NotEmpty(want)
 			var pages []MessageSummary

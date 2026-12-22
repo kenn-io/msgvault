@@ -147,3 +147,27 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	require.Len(t, page.Messages, 1)
 	assert.Equal(t, fullID, page.Messages[0].ID)
 }
+
+func TestMetadataSearchCachedSort(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	for _, subject := range []string{"invoice B", "invoice C", "invoice A"} {
+		b.AddMessage(MessageOpt{Subject: subject})
+	}
+	engine := b.BuildEngine()
+	q := search.Parse("subject:invoice")
+	page := func(dir SortDirection) []string {
+		t.Helper()
+		filter := MessageFilter{Sorting: MessageSorting{Field: MessageSortBySubject, Direction: dir}}
+		result, err := engine.SearchFastWithStats(t.Context(), q, "subject:invoice", filter, ViewNoStats, 2, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Messages, 2)
+		return []string{result.Messages[0].Subject, result.Messages[1].Subject}
+	}
+	assert.Equal(t, []string{"invoice A", "invoice B"}, page(SortAsc))
+	table := engine.searchCacheTable
+	require.NotEmpty(t, table)
+	assert.Equal(t, []string{"invoice C", "invoice B"}, page(SortDesc))
+	assert.Equal(t, table, engine.searchCacheTable)
+}
