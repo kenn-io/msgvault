@@ -1366,7 +1366,7 @@ func (s *Store) SupersedeSynctechUnknownNames(ctx context.Context, sourceID int6
 		result, err := tx.ExecContext(ctx, `UPDATE participant_contact_observations AS o
 			SET active_until = CASE WHEN active_from > `+now+` THEN active_from ELSE `+now+` END,
 			    superseded_at = `+now+`, updated_at = `+now+`
-			WHERE source_id = ? AND address_kind = 'display_name' AND TRIM(original_value) = '(Unknown)'
+			WHERE source_id = ? AND address_kind = 'display_name' AND original_value = '(Unknown)'
 			  AND active_until IS NULL AND superseded_at IS NULL
 			  AND NOT EXISTS (SELECT 1 FROM participant_identifiers pi
 			    WHERE pi.participant_id = o.participant_id AND pi.identifier_type = 'synctech_sms'

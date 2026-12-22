@@ -816,7 +816,7 @@ func TestUnknownConversationTitle(t *testing.T) {
 	for _, tc := range []struct{ label, xml, title string }{
 		{"call", `<calls count="1"><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="(Unknown)" /></calls>`, "+15551234567"},
 		{"withheld", `<calls count="1"><call number="" duration="0" date="1717218000000" type="5" presentation="3" contact_name="(Unknown)" /></calls>`, "(Unknown)"},
-		{"short code", `<smses count="1"><sms address="72345" date="1717214400000" type="1" body="hello" contact_name=" (Unknown) " /></smses>`, "72345"},
+		{"short code", `<smses count="1"><sms address="72345" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" /></smses>`, "72345"},
 		{"mms", `<smses count="1"><mms date="1717214460000" msg_box="2" m_id="mms-1" contact_name="(Unknown)">
 			<parts><part seq="0" ct="text/plain" text="hello" /></parts>
 			<addrs><addr address="+15550000001" type="137" /><addr address="+15551234567" type="151" /></addrs>
@@ -886,6 +886,21 @@ func TestUnknownNamedLater(t *testing.T) {
 
 	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Ann Lee" /></calls>`)
 	assert.Equal(t, []string{"Ann Lee", "Ann Lee, +15551234568"}, titles())
+}
+
+func TestUnknownPaddedName(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name=" (Unknown) " /></smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	for range 2 {
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		var title, name string
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id").Scan(&title, &name))
+		assert.Equal(t, " (Unknown) ", title)
+		assert.Equal(t, " (Unknown) ", name)
+	}
 }
 
 func TestUnknownReplay(t *testing.T) {

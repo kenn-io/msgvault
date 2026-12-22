@@ -564,7 +564,7 @@ func (i *Importer) participantID(ctx context.Context, address, displayName strin
 }
 
 func contactName(address, value string) string {
-	if strings.TrimSpace(value) == "(Unknown)" && !strings.HasPrefix(address, "unknown-call:") {
+	if value == "(Unknown)" && !strings.HasPrefix(address, "unknown-call:") {
 		return ""
 	}
 	return value
@@ -578,7 +578,7 @@ func (i *Importer) repairUnknownNames(ctx context.Context, sourceID int64) error
 	var repairs []store.ParticipantDisplayNameRepair
 	seen := make(map[int64]bool)
 	for _, row := range rows {
-		if !seen[row.ParticipantID] && strings.TrimSpace(row.DisplayName) == "(Unknown)" && !strings.HasPrefix(row.Address, "unknown-call:") {
+		if !seen[row.ParticipantID] && row.DisplayName == "(Unknown)" && !strings.HasPrefix(row.Address, "unknown-call:") {
 			repairs = append(repairs, store.ParticipantDisplayNameRepair{ParticipantID: row.ParticipantID})
 			seen[row.ParticipantID] = true
 		}
@@ -611,13 +611,13 @@ func fallbackTitles(members []store.SynctechMember, owner string) map[int64]stri
 		if m.Address == "" || strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
 			continue
 		}
-		current[m.ConversationID] = strings.TrimSpace(m.Title)
+		current[m.ConversationID] = m.Title
 		numbers[m.ConversationID] = append(numbers[m.ConversationID], m.Address)
 		labels[m.ConversationID] = append(labels[m.ConversationID], cmp.Or(m.RecordedName, m.Address))
 	}
 	titles := make(map[int64]string)
 	for id, title := range current {
-		if title == "" || title == "(Unknown)" || title == strings.Join(numbers[id], ", ") {
+		if strings.TrimSpace(title) == "" || title == "(Unknown)" || strings.TrimSpace(title) == strings.Join(numbers[id], ", ") {
 			titles[id] = strings.Join(labels[id], ", ")
 		}
 	}
