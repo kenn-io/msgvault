@@ -472,6 +472,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle reactions.
 				if reactions, ok := reactionMap[waMsg.RowID]; ok {
+					refs := make([]store.ReactionRef, 0, len(reactions))
+					senderFailed := false
 					for _, r := range reactions {
 						reactionValue := mapReaction(r)
 						if reactionValue == "" {
@@ -479,15 +481,19 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						}
 
 						reactorID := selfParticipantID
-						if !r.FromMe.Valid || r.FromMe.Int64 != 1 {
+						if r.FromMe != 1 {
 							var phone string
 							if r.SenderServer.String == "lid" {
 								phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
-							} else if r.SenderUser.String != "" {
+							} else {
 								phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
 							}
-							if phone == "" && r.FromMe.Valid && r.FromMe.Int64 == 0 && !isGroupChat(chat) {
-								phone = NormalizePhone(chat.User, chat.Server)
+							if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
+								if chat.Server == "lid" {
+									phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+								} else {
+									phone = NormalizePhone(chat.User, chat.Server)
+								}
 							}
 							if phone == "" {
 								summary.Errors++
@@ -497,17 +503,24 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
 							if err != nil {
 								summary.Errors++
-								continue
+								imp.progress.OnError(fmt.Errorf("ensure reaction sender: %w", err))
+								senderFailed = true
+								break
 							}
 							reactorID = pid
 						}
 
-						createdAt := time.Unix(r.Timestamp/1000, 0).UTC()
-						if err := imp.store.UpsertReaction(ctx, messageID, reactorID, reactionTypeEmoji, reactionValue, createdAt); err != nil {
+						refs = append(refs, store.ReactionRef{
+							ParticipantID: reactorID, Type: reactionTypeEmoji, Value: reactionValue,
+							CreatedAt: time.Unix(r.Timestamp/1000, 0).UTC(),
+						})
+					}
+					if !senderFailed {
+						if err := imp.store.ReplaceReactionsContext(ctx, messageID, refs); err != nil {
 							summary.Errors++
-							imp.progress.OnError(fmt.Errorf("upsert reaction: %w", err))
+							imp.progress.OnError(fmt.Errorf("replace reactions: %w", err))
 						} else {
-							summary.ReactionsAdded++
+							summary.ReactionsAdded += int64(len(refs))
 						}
 					}
 				}
