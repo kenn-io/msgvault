@@ -172,6 +172,10 @@ func buildTextContactsEngine(t *testing.T) *DuckDBEngine {
 	bob := b.AddPhoneParticipant("+14155550002", "Bob")
 	emailSender := b.AddParticipant("carol@example.com", "example.com", "Carol")
 
+	code := b.AddParticipant("", "", "72404")
+	b.AddParticipantIdentifier(code, "imessage", "72404", "72404", true)
+	b.AddMessage(MessageOpt{MessageType: "sms", SourceID: smsSrc, SenderID: &code})
+
 	// Two iMessages from Alice, sender on messages.sender_id (direct shape).
 	m1 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
 	m2 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
@@ -206,9 +210,10 @@ func TestDuckDBTextAggregate_Contacts(t *testing.T) {
 		absent   string           // key that must not appear (the email sender)
 	}{
 		{
-			name: "contacts (phone/email key)",
+			name: "contacts (phone/email/handle key)",
 			view: TextViewContacts,
 			wantKeys: map[string]int64{
+				"72404":        1,
 				"+14155550001": 2, // Alice, via sender_id
 				"+14155550002": 1, // Bob, via 'from' recipient fallback
 			},

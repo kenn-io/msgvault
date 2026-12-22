@@ -561,34 +561,37 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Equal(1, labels)
 }
 
+func TestImportIgnoresOwnerName(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), "UPDATE message SET is_from_me=1")
+	require.NoError(t, err)
+	f.importChat(t, f.client(t, WithOwnerHandle("Rod")))
+	var missing bool
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), "SELECT sender_id IS NULL FROM messages").Scan(&missing))
+	assert.True(t, missing)
+}
+
 func TestImportShortCodeAndNamedSenders(t *testing.T) {
 	for _, handle := range []string{"72404", "ParcelDesk"} {
 		t.Run(handle, func(t *testing.T) {
 			ctx := t.Context()
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(ctx, "UPDATE handle SET id=?", handle)
+			f := newChatFixture(t)
+			f.addChatMessage(t, 1)
+			_, err := f.chat.ExecContext(ctx, "UPDATE handle SET id=?", handle)
 			require.NoError(t, err)
-			_, err = db.ExecContext(ctx, `
-				INSERT INTO message (date,text) VALUES (725760000,'Alert');
-				INSERT INTO chat SELECT 'SMS;-;' || id, '', id FROM handle;
+			_, err = f.chat.ExecContext(ctx, `INSERT INTO chat SELECT 'SMS;-;' || id, '', id FROM handle;
 				INSERT INTO chat_message_join VALUES (1,1);
 				INSERT INTO chat_handle_join VALUES (1,1);`)
 			require.NoError(t, err)
-			client, err := NewClient(ctx, path)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
-			st := testutil.NewTestStore(t)
-			source, err := st.GetOrCreateSource("apple_messages", "alerts")
-			require.NoError(t, err)
-			_, err = client.Import(ctx, st, source.ID)
-			require.NoError(t, err)
+			f.importChat(t, f.client(t))
 
 			var name string
-			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`
+			require.NoError(t, f.st.DB().QueryRowContext(ctx, f.st.Rebind(`
 				SELECT p.display_name FROM messages m
 				JOIN participants p ON p.id=m.sender_id
 				JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.participant_id=p.id
-				WHERE m.source_id=?`), source.ID).Scan(&name))
+				WHERE m.source_id=?`), f.srcID).Scan(&name))
 			assert.Equal(t, handle, name)
 		})
 	}

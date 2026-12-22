@@ -1067,7 +1067,7 @@ func (c *Client) resolveParticipant(
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	phone, email, name := resolveHandle(handleID)
+	phone, email, _ := resolveHandle(handleID)
 
 	if phone != "" {
 		if pid, ok := phoneCache[phone]; ok {
@@ -1111,20 +1111,7 @@ func (c *Client) resolveParticipant(
 		return pid, nil
 	}
 
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, nil
-	}
-	if pid, ok := phoneCache[name]; ok {
-		return pid, nil
-	}
-	pid, err := s.EnsureParticipantByIdentifierContext(ctx, "imessage", name, name)
-	if err != nil {
-		return 0, fmt.Errorf("resolve iMessage handle participant: %w", err)
-	}
-	phoneCache[name] = pid
-	summary.ParticipantsResolved++
-	return pid, nil
+	return 0, nil
 }
 
 func (c *Client) resolveImportedParticipant(
@@ -1136,7 +1123,23 @@ func (c *Client) resolveImportedParticipant(
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	_, email, _ := resolveHandle(handleID)
+	phone, email, name := resolveHandle(handleID)
+	if phone == "" && email == "" {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return 0, nil
+		}
+		if pid, ok := phoneCache[name]; ok {
+			return pid, nil
+		}
+		pid, err := s.EnsureParticipantByIdentifierContext(ctx, "imessage", name, name)
+		if err != nil {
+			return 0, fmt.Errorf("resolve iMessage handle participant: %w", err)
+		}
+		phoneCache[name] = pid
+		summary.ParticipantsResolved++
+		return pid, nil
+	}
 	_, wasResolved := emailCache[email]
 	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -633,9 +634,9 @@ func (e *SQLiteEngine) ListConversations(
 }
 
 // eligibleTextContactExpr keeps contact grouping and filtering on the same
-// eligible phone-first address.
+// phone, email, or service identifier.
 func eligibleTextContactExpr(alias string) string {
-	return "COALESCE(NULLIF(" + eligibleParticipantPhoneExpr(alias) + ", ''), NULLIF(" + eligibleParticipantEmailExpr(alias) + ", ''))"
+	return "COALESCE(NULLIF(" + eligibleParticipantPhoneExpr(alias) + ", ''), NULLIF(" + eligibleParticipantEmailExpr(alias) + ", ''), " + identityindex.ParticipantIdentifierExpr(alias, "") + ")"
 }
 
 // textAggSQLiteDimension returns the dimension definition for a text aggregate view.
