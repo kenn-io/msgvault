@@ -43,8 +43,8 @@ TEST_TIMEOUT := 60m
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
-	$(if $(TEST_SHUFFLE),--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json") \
-	--packages "$(2)" -- $(if $(TEST_SHUFFLE),-shuffle=$(TEST_SHUFFLE)) $(3)
+	--post-run-command "sed -n /-test.shuffle/p gotestsum/$(1).json" \
+	--packages "$(2)" -- $(if $(TEST_SHUFFLE),-shuffle="$$TEST_SHUFFLE") $(3)
 
 # Cap on test binaries the PostgreSQL lanes run at once. go test defaults -p
 # to the host CPU count, and every PostgreSQL-backed test binary opens its own

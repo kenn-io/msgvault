@@ -189,7 +189,7 @@ try {
                     # so a reader of the log can tell which package they belong to.
                     $duration = $elapsed.TotalSeconds.ToString('F3', [cultureinfo]::InvariantCulture) + 's'
                     if ($run.Process.ExitCode -eq 0) {
-                        $stdout -split '\r?\n' | Where-Object { $_ -match '^-test\.shuffle |^\s*--- (PASS|SKIP): ' } | ForEach-Object { Write-Host $_ }
+                        $stdout -split '\r?\n' | Where-Object { $_ -match '^\s*--- (PASS|SKIP): ' } | ForEach-Object { Write-Host $_ }
                         Write-Host "ok  `t$importPath`t$duration"
                         Write-Host ("ok shard {0}, batch {1}/{2} ({3:N1}s)" -f ($i + 1), ($run.Batch + 1), $batches[$i].Count, $elapsed.TotalSeconds)
                     } else {
