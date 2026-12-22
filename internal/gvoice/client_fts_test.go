@@ -232,7 +232,6 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 			assert.Equal(map[int64]string{earlier: split}, stored(t, st))
 		})
 	}
-
 }
 
 func TestImportFTSFailureContinues(t *testing.T) {
