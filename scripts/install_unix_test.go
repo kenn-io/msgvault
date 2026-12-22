@@ -78,7 +78,7 @@ exit 1
 			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "FIXTURE=" + fixture,
 				"PATH=" + home + ":" + transport + ":" + tools, "MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest)}
 			out, err := cmd.CombinedOutput()
-			assert.Error(t, err, string(out))
+			require.Error(t, err, string(out))
 			assert.NotContains(t, string(out), "Installed from GitHub release")
 			if failure == "tar" {
 				data, err := os.ReadFile(dest)
