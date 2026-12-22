@@ -163,7 +163,7 @@ type payloadSource struct {
 func payloadSources(m *Message) []payloadSource {
 	var src []payloadSource
 	add := func(textType, text string) {
-		src = append(src, payloadSource{BlockText: BlockText{Type: textType, Text: text}})
+		src = append(src, payloadSource{Type: textType, Text: text})
 	}
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
@@ -180,9 +180,10 @@ func payloadSources(m *Message) []payloadSource {
 		}
 		for _, f := range a.Fields {
 			src = append(src, payloadSource{
-				BlockText: BlockText{Type: valueType, Text: f.Value},
-				label:     f.Title,
-				fallback:  a.Fallback,
+				Type:     valueType,
+				Text:     f.Value,
+				label:    f.Title,
+				fallback: a.Fallback,
 			})
 		}
 		if a.Fallback == "" {
@@ -211,7 +212,7 @@ func payloadSources(m *Message) []payloadSource {
 // containsWords reports whether text contains the non-blank phrase as a run of
 // whole words, ignoring spacing. The phrase must match exactly, so "[1, 5]" is
 // not found in "[1, 5)", but text may put brackets or sentence punctuation
-// around it, as in "(Severity: 1)."
+// around it, so "Severity: 1" is found in "Outage (Severity: 1).".
 func containsWords(text, phrase string) bool {
 	text = " " + strings.Join(strings.Fields(text), " ") + " "
 	phrase = strings.Join(strings.Fields(phrase), " ")
