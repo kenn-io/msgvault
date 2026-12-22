@@ -26,3 +26,6 @@ func ClassifyStatement(*sql.Conn, string) (StatementKind, error) {
 func RegisterFold(context.Context, *sql.DB) error {
 	return errors.New("this build does not include DuckDB")
 }
+
+// DecimalText is false because this build cannot produce DuckDB values.
+func DecimalText(any) (string, bool) { return "", false }

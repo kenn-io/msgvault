@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -440,6 +441,9 @@ func (e *DuckDBEngine) QuerySQL(
 		for i, v := range vals {
 			if b, ok := v.([]byte); ok {
 				vals[i] = string(b)
+			} else if text, ok := duckdbutil.DecimalText(v); ok {
+				// A raw JSON number keeps digits that float64 would round.
+				vals[i] = jsontext.Value(text)
 			}
 		}
 		if size += sqlValueSize(vals); size > maxSQLResultBytes {

@@ -42,6 +42,41 @@ func TestDuckDBEngine_QuerySQL(t *testing.T) {
 	assert.Equal(1, result.RowCount)
 }
 
+func TestDuckDBEngine_QuerySQLDecimals(t *testing.T) {
+	t.Parallel()
+	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+
+	for _, tt := range []struct {
+		name string
+		expr string
+		want string
+	}{
+		{"literal", "1.5", "1.5"},
+		{"trailing zeros", "CAST(12.30 AS DECIMAL(10,4))", "12.3"},
+		{"whole amount", "CAST(1200 AS DECIMAL(10,2))", "1200"},
+		{"negative below one", "CAST(-0.05 AS DECIMAL(10,4))", "-0.05"},
+		{"zero", "CAST(0 AS DECIMAL(10,4))", "0"},
+		{"scale zero", "CAST(-120 AS DECIMAL(10,0))", "-120"},
+		{
+			"beyond float64 precision",
+			"CAST('-1234567890123456789012345678901234.5678' AS DECIMAL(38,4))",
+			"-1234567890123456789012345678901234.5678",
+		},
+		{"sum", "(SELECT SUM(a) FROM (VALUES (12.30::DECIMAL(22,4)), (-0.05)) t(a))", "12.25"},
+		{"null", "CAST(NULL AS DECIMAL(10,4))", "null"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := engine.QuerySQL(t.Context(), "SELECT "+tt.expr+" AS amount")
+			require.NoError(t, err)
+			encoded, err := json.Marshal(result.Rows)
+			require.NoError(t, err)
+			assert.Equal(t, "[["+tt.want+"]]", string(encoded))
+		})
+	}
+}
+
 func TestRegisterViews_BaseViews(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
