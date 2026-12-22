@@ -235,7 +235,7 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.88.0**.
 
-Schema 5.119.0 returns `404` when a message, attachment, or inline part is read by an ID that [deduplication](usage/deduplication.md) hid. The `GET /api/v1/cli/message` routes return the code `message_hidden` for a hidden numeric `id` and never try it as a provider message ID.
+Schema 5.119.0 returns `404` on direct reads of a message, attachment, or inline part hidden by [deduplication](usage/deduplication.md); an attachment stays available while any visible message uses it. For a hidden numeric `id`, the `GET /api/v1/cli/message` routes return `404` with code `message_hidden` and never try it as a provider message ID; an agent token that cannot read the hidden message is not told it exists.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 

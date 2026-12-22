@@ -509,7 +509,7 @@ import (
 // 5.115.0 adds attachment counts to message summaries.
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
-// 5.119.0 treats dedup-hidden messages, attachments and inline content as missing on direct reads.
+// 5.119.0 treats dedup-hidden messages, attachments, and inline content as missing on direct reads.
 const APISchemaVersion = "5.119.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

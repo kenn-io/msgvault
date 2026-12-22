@@ -4234,9 +4234,9 @@ the provider-neutral `msgvault-message-export/1` JSONL schema. See the
 
 Export a message as a `.eml` file by passing an internal message ID or a
 provider message ID. When you pass a numeric ID, msgvault checks live internal
-IDs first and falls back to a provider ID if no internal ID matches. A numeric
-ID that belongs to a hidden duplicate returns an error instead. The same lookup
-rule applies with `--thread`.
+IDs first and falls back to a provider ID if no internal ID matches. If that ID
+belongs to a hidden duplicate, msgvault returns an error instead. The same
+lookup rule applies with `--thread`.
 
 If a provider ID matches more than one account, the command returns an error.
 Pass the numeric archive message ID instead to pick one message.

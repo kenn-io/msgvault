@@ -46,7 +46,7 @@ func notFoundMessageErr(ref string, cause error) error {
 			Kind:     cliNotFoundKind,
 			Code:     "message_hidden",
 			Message:  "message " + ref + " is hidden as a duplicate",
-			Hint:     "restore a copy that deduplication hid with 'msgvault deduplicate --undo <batch-id>'",
+			Hint:     "if deduplication hid this copy, restore it with 'msgvault deduplicate --undo <batch-id>'",
 			ExitCode: 4,
 			Err:      cause,
 		}
