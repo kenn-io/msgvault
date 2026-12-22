@@ -2072,7 +2072,7 @@ func (s *Store) putCardDAVPreparedEnvelopeTx(ctx context.Context, tx *loggedTx, 
 func (s *Store) removeCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, bookID int64, href string,
 ) (bool, error) {
-	return s.removeCardDAVResourceWithPersonRetentionTx(ctx, tx, bookID, href, false)
+	return s.removeCardDAVResourceWithModeTx(ctx, tx, bookID, href, false, cardDAVRemovalRemoteDelete)
 }
 
 func (s *Store) removeCardDAVResourceWithPersonRetentionTx(
@@ -2088,6 +2088,7 @@ type cardDAVResourceRemovalMode uint8
 const (
 	cardDAVRemovalPreserveProjection cardDAVResourceRemovalMode = iota
 	cardDAVRemovalRetireProjection
+	cardDAVRemovalRemoteDelete
 )
 
 func (s *Store) removeCardDAVResourceWithModeTx(
@@ -2146,6 +2147,24 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 		if err := s.deleteUntouchedCardDAVImportedPersonTx(
 			ctx, tx, resource, cleanupImportedPerson, personHasUserOwnedState,
 		); err != nil {
+			return false, err
+		}
+	}
+	// A publication protects an imported person from deletion during cleanup above.
+	if mode != cardDAVRemovalRemoteDelete || resource.PersonID == nil {
+		return true, nil
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
+		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *resource.PersonID, bookID, href)
+	if err != nil {
+		return false, fmt.Errorf("clear publication for deleted CardDAV resource: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if deleted > 0 {
+		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, *resource.PersonID); err != nil {
 			return false, err
 		}
 	}

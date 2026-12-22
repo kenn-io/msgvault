@@ -1415,9 +1415,46 @@ func TestCardDAVTombstoneRetainsPublishedImportedPerson(t *testing.T) {
 	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
 	_, err = st.GetPersonContext(t.Context(), personID)
 	require.NoError(err)
-	after, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+}
+
+func TestCardDAVTombstonePreservesPublicationInAnotherBook(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	books := discoverTwoCardDAVBooks(t, st)
+	book, target := books[0], books[1]
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+	account, err := st.GetCardDAVAccountByIDContext(t.Context(), book.AccountID)
 	require.NoError(err)
-	require.True(after.Desired)
+	books, err = st.ListCardDAVAddressBooksContext(t.Context(), account.ID)
+	require.NoError(err)
+	book = books[0]
+	remote := remoteResource(book.CanonicalURL+"alice.vcf", "alice", "Alice", "alice@example.test", `"one"`)
+	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+		SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{remote},
+	})
+	require.NoError(err)
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, remote.Href)
+	require.NoError(err)
+	require.NotNil(resource.PersonID)
+	personID := *resource.PersonID
+	href := bindCardDAVResource(t, st, target, personID, "published-alice")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications
+		(person_id, desired, address_book_id, href) VALUES (?, TRUE, ?, ?)`), personID, target.ID, href)
+	require.NoError(err)
+
+	result, err := st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
+		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+		SyncRevision: book.SyncRevision + 1, RemovedHrefs: []string{remote.Href},
+	})
+	require.NoError(err)
+	assert.Equal(t, 1, result.Removed)
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	assert.True(t, publication.Desired)
+	assert.Equal(t, href, publication.Href)
 }
 
 func TestCardDAVTombstoneRetainsImportedProjectionForUserEditedPerson(t *testing.T) {
