@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -687,9 +688,22 @@ func (s *Syncer) handleLabelChange(ctx context.Context, syncID, sourceID int64, 
 	// Convert Gmail label IDs to internal label IDs
 	var labelIDs []int64
 	for _, gmailID := range gmailLabelIDs {
-		if id, ok := labelMap[gmailID]; ok {
-			labelIDs = append(labelIDs, id)
+		id, ok := labelMap[gmailID]
+		if !ok {
+			if isAdd {
+				continue
+			}
+			// History can report a removal after Gmail has deleted the label.
+			var err error
+			id, err = s.store.LabelIDContext(ctx, sourceID, gmailID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return false, false, err
+			}
 		}
+		labelIDs = append(labelIDs, id)
 	}
 
 	// Apply label diff directly — no API call needed

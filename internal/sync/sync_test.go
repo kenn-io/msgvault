@@ -2718,6 +2718,24 @@ func TestIncrementalSyncWithLabelAdded(t *testing.T) {
 	assertMessageHasLabel(t, env.Store, "msg1", "STARRED")
 }
 
+func TestIncrementalSyncWithLabelRemovedThenDeleted(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.Mock.Profile.MessagesTotal = 1
+	env.Mock.Profile.HistoryID = 12340
+	labels := []*gmail.Label{{ID: "INBOX", Name: "INBOX", Type: "system"}}
+	env.Mock.Labels = append(labels, &gmail.Label{ID: "Label_42", Name: "Clients", Type: "user"})
+	env.Mock.AddMessage("msg1", testMIME(), []string{"INBOX", "Label_42"})
+	runFullSync(t, env)
+	assertMessageHasLabel(t, env.Store, "msg1", "Label_42")
+
+	env.Mock.Labels = labels
+	env.SetHistory(12350, historyLabelRemoved("msg1", "Label_42"))
+	runIncrementalSync(t, env)
+	assertMessageNotHasLabel(t, env.Store, "msg1", "Label_42")
+	assertMessageHasLabel(t, env.Store, "msg1", "INBOX")
+}
+
 func TestIncrementalSyncWithLabelRemoved(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
