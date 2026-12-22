@@ -23,8 +23,8 @@ const (
 	LoopStateDone    = "done"
 	LoopStateSnoozed = "snoozed"
 
-	// Email walks often need the full page. Direct chats usually stop
-	// after the latest exchange, so fetch less history up front.
+	// We always read email threads to the end, so start with a full page.
+	// Direct chats usually stop early, so start with four messages.
 	loopFirstChatMessages = 4
 	// loopChunkConversations is how many conversations load at once.
 	loopChunkConversations = 200

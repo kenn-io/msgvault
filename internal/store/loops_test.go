@@ -115,9 +115,11 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Draft"}, "system")
 	requirements.NoError(f.Store.LinkMessageLabel(t.Context(), draft, labels["DRAFT"]))
 
-	var older []int64
-	for i := range 16 {
-		older = append(older, f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, Body: "Earlier update.", SentAt: loopAgo(time.Duration(80+i) * time.Hour)}))
+	older := make([]int64, 16)
+	for i := len(older) - 1; i >= 0; i-- {
+		// Messages 20 and 21 share a timestamp across the page boundary.
+		sentAt := loopAgo(time.Duration(80+min(i, 14)) * time.Hour)
+		older[i] = f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, Body: "Earlier update.", SentAt: sentAt})
 	}
 	var got []store.LoopMessage
 	var first, seen int
