@@ -205,8 +205,9 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.ConversationID)
 	}
 	if q.PersonID > 0 {
+		// Unary + makes SQLite search this conversation before checking the sender.
 		query += ` AND EXISTS (SELECT 1 FROM person_participants pp WHERE pp.person_id = ? AND (
-			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = c.id AND pm.sender_id = pp.participant_id)
+			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = c.id AND +pm.sender_id = pp.participant_id)
 			OR EXISTS (SELECT 1 FROM message_recipients pr JOIN messages pm ON pm.id = pr.message_id
 				WHERE pm.conversation_id = c.id AND pr.participant_id = pp.participant_id)
 			OR EXISTS (SELECT 1 FROM conversation_participants cp
@@ -545,14 +546,11 @@ func resolvedLoopSenderID(senderID int64, counterparts []ActivityCounterpart) in
 	return fromID
 }
 
-func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map[int64]LoopMessage, error) {
-	out := make(map[int64]LoopMessage, len(messageIDs))
-	// Match the archived From address to the resolved sender first. If that
-	// identity is missing, use an address only when the envelope is unambiguous.
-	// Unary + keeps SQLite from scanning every message by the same sender
-	// for each lookup. Use the message_id index and check the sender afterward.
-	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
-		`SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.list_id, ''),
+// Match the archived From address to the resolved sender first. If that
+// identity is missing, use an address only when the envelope is unambiguous.
+// Unary + keeps SQLite from scanning every message by the same sender
+// for each lookup. Use the message_id index and check the sender afterward.
+const loopMessageDetailsSQL = `SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(m.list_id, ''),
 			COALESCE(
 				(SELECT NULLIF(TRIM(mr.email_address), '')
 				 FROM message_recipients mr
@@ -575,7 +573,12 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 				''),
 			EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
 				AND a.attachment_role = 'standalone')
-		FROM messages m WHERE m.id IN (%s)`,
+		FROM messages m WHERE m.id IN (%s)`
+
+func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map[int64]LoopMessage, error) {
+	out := make(map[int64]LoopMessage, len(messageIDs))
+	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
+		loopMessageDetailsSQL,
 		func(rows *loggedRows) error {
 			var id int64
 			var m LoopMessage
