@@ -1564,11 +1564,9 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
-	var toEmails []string
-	for _, recipient := range cc.toRecipients {
-		if email := imp.res.email(recipient.userID); email != "" && recipient.userID != m.User {
-			toEmails = append(toEmails, email)
-		}
+	from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
+	if err != nil {
+		return preparedSlackMessage{}, err
 	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
@@ -1582,8 +1580,8 @@ func (imp *Importer) prepareSlackMessage(
 			PreserveLabels: true,
 			FTS: &store.FTSDoc{
 				Body:     text,
-				FromAddr: strings.TrimSpace(imp.senderName(m) + " " + imp.res.email(m.User)),
-				ToAddrs:  strings.Join(toEmails, " "),
+				FromAddr: from,
+				ToAddrs:  to,
 			},
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
@@ -1626,6 +1624,37 @@ func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExist
 			sum.MessagesAdded++
 		}
 	}
+}
+
+// searchAddresses returns the sender and direct-recipient text that a search
+// index rebuild derives from the stored rows. Addresses come from the resolved
+// participants: the directory also lists ones that a cold room or an identity
+// conflict kept out of the archive.
+func (imp *Importer) searchAddresses(ctx context.Context, m *Message, senderPID int64, recipients []store.RecipientSet) (from, to string, err error) {
+	var toIDs []int64
+	for _, set := range recipients {
+		if set.Type == "to" {
+			toIDs = set.ParticipantIDs
+		}
+	}
+	fields, err := imp.res.searchFields(ctx, append([]int64{senderPID}, toIDs...))
+	if err != nil {
+		return "", "", err
+	}
+	if senderPID != 0 {
+		name := imp.senderName(m)
+		if name == "" {
+			name = fields[senderPID].DisplayName
+		}
+		from = strings.TrimSpace(name + " " + fields[senderPID].SenderAddress)
+	}
+	addresses := make([]string, 0, len(toIDs))
+	for _, id := range toIDs {
+		if address := fields[id].RecipientAddress; address != "" {
+			addresses = append(addresses, address)
+		}
+	}
+	return from, strings.Join(addresses, " "), nil
 }
 
 // senderName returns the directory name, or the name a bot posted under.

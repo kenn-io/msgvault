@@ -80,7 +80,7 @@ func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
 			}
 			_, _ = w.Write([]byte(`{"value":[
 			  {"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
-			   "from":{"user":{"id":"alice@outlook.com","displayName":"Alice","userIdentityType":"emailUser"}},
+			   "from":{"user":{"id":"alice@example.org","displayName":"Alice","userIdentityType":"emailUser"}},
 			   "body":{"contentType":"text","content":"hello world"}}` + added + `
 			]}`))
 		default:
@@ -102,7 +102,7 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, sum.ChatsProcessed)
 	assert.EqualValues(1, sum.MessagesAdded)
-	before, after := testutil.SearchAroundFTSRebuild(t, st, "Alice", "alice@outlook.com")
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Alice", "alice@example.org")
 	assert.Len(before, 2, "every sender term matches after import")
 	assert.Equal(before, after)
 

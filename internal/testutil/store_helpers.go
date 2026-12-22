@@ -341,14 +341,15 @@ func CreateIndexedSourceMessage(ctx context.Context, st *store.Store, identifier
 }
 
 // SearchAroundFTSRebuild returns the source message IDs that a text search for
-// each term finds before and after rebuilding the search index.
+// each term finds before and after rebuilding the search index, cold
+// conversations included.
 func SearchAroundFTSRebuild(t *testing.T, st *store.Store, terms ...string) (before, after map[string][]string) {
 	t.Helper()
 	require.True(t, st.FTS5Available(), "full-text search")
 	find := func() map[string][]string {
 		found := make(map[string][]string, len(terms))
 		for _, term := range terms {
-			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}}, 0, 100)
+			results, _, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{term}, IncludeCold: true}, 0, 100)
 			require.NoError(t, err)
 			for _, result := range results {
 				found[term] = append(found[term], result.SourceMessageID)

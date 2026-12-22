@@ -523,15 +523,6 @@ func (imp *Importer) importApple(
 		}
 	}
 	for phone, pushName := range pendingPushNames {
-		named, err := imp.store.UpdateParticipantDisplayNameByPhone(ctx, phone, pushName)
-		if err != nil {
-			return summary, fmt.Errorf("name Apple participant: %w", err)
-		}
-		if named {
-			if err := indexMessagesFromPhone(ctx, imp.store, source.ID, phone); err != nil {
-				return summary, err
-			}
-		}
 		if _, err := ensureAppleParticipant(
 			ctx, imp.store, source.ID, phone, pushName, participantIDs, summary,
 		); err != nil {
@@ -872,10 +863,17 @@ func ensureAppleParticipant(
 ) (int64, error) {
 	participantID, cached := participantIDs[phone]
 	if !cached || displayName != "" {
+		var named bool
 		var err error
-		participantID, err = s.EnsureParticipantByPhone(ctx, phone, displayName, "whatsapp")
+		participantID, named, err = s.EnsureNamedParticipantByPhone(ctx, phone, displayName, "whatsapp")
 		if err != nil {
 			return 0, fmt.Errorf("ensure Apple participant: %w", err)
+		}
+		if named {
+			// Messages stored before the name was known are indexed without it.
+			if err := s.RefreshPhoneSenderFTSContext(ctx, phone, "whatsapp"); err != nil {
+				return 0, fmt.Errorf("index Apple messages by sender name: %w", err)
+			}
 		}
 	}
 	if strings.TrimSpace(displayName) != "" {

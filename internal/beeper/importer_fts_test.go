@@ -58,3 +58,21 @@ func TestImportSenderSearchMatchesFTSRebuild(t *testing.T) {
 	assert.Len(before["+15550100010"], 43)
 	assert.Equal(before, after)
 }
+
+func TestImportNicknameInsideParticipantNameIsSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	chat := e2eChat()
+	chat.Msgs[0].SenderName = "Ann"
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := st.EnsureParticipantByPhone(t.Context(), "+15550100010", "JoAnn", "signal")
+	require.NoError(err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Ann", "JoAnn")
+	assert.Len(before["Ann"], 1)
+	assert.NotEmpty(before["JoAnn"])
+	assert.Equal(before, after)
+}

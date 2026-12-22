@@ -195,7 +195,10 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 					}
 				}
 				var members []store.ConversationParticipantRef
+				var recipients []store.RecipientSet
 				if sender.Valid {
+					// The participant may already have another name.
+					recipients = []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender.Int64}, DisplayNames: []string{row.Sender}}}
 					members = []store.ConversationParticipantRef{{ParticipantID: sender.Int64, Role: "member"}}
 				}
 				provenance := textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i], ""}
@@ -211,7 +214,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 					Message:      &store.Message{SourceID: source.ID, ConversationID: convID, SourceMessageID: ids[i], MessageType: "whatsapp", SentAt: sql.NullTime{Time: row.SentAt, Valid: true}, SenderID: sender, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(row.Body)), PreserveAttachmentStats: true},
 					Conversation: &store.ConversationPersistData{SourceConversationID: textChatKey(opts.ChatID), ConversationType: map[bool]string{true: "group_chat", false: "direct_chat"}[opts.ChatType == "group"], Title: opts.ChatTitle, Participants: members, PreserveExistingParticipants: true},
 					BodyText:     sql.NullString{String: row.Body, Valid: true}, RawMIME: raw, RawFormat: "whatsapp_txt", PreserveLabels: true,
-					IndexStoredFTS: true,
+					Recipients: recipients, IndexStoredFTS: true,
 				})
 				if err != nil {
 					return summary, fmt.Errorf("line %d: persist TXT: %w", row.StartLine, err)

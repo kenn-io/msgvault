@@ -3221,7 +3221,7 @@ func (s *Store) persistMessageWithParticipantsTx(
 		if participant.IdentifierType != "" {
 			participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, participant.IdentifierType, participant.IdentifierValue, participant.DisplayName)
 		} else if participant.EmailAddress == "" {
-			participantID, err = s.ensureParticipantByPhoneTx(
+			participantID, _, err = s.ensureParticipantByPhoneTx(
 				ctx, tx, participant.PhoneNumber, participant.DisplayName, PhoneIdentifierType,
 			)
 		} else {
@@ -5387,12 +5387,63 @@ func (s *Store) IndexStoredMessageWithSenderNameContext(ctx context.Context, mes
 // marker while other errors propagate.
 func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID int64) error {
 	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+		return s.refreshStoredMessageFTSTx(boundQuerier{ctx: ctx, q: tx}, messageID)
+	})
+}
+
+func (s *Store) refreshStoredMessageFTSTx(q boundQuerier, messageID int64) error {
+	if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+		return err
+	}
+	return s.refreshStoredMessageFTS(q, messageID)
+}
+
+// senderFTSRefreshPageSize bounds the messages RefreshPhoneSenderFTSContext
+// reindexes in one transaction.
+const senderFTSRefreshPageSize = 500
+
+// RefreshPhoneSenderFTSContext refreshes the search entries of messageType
+// messages sent by phone, for a sender name learned after they were indexed.
+// Each page commits on its own, so a long history holds no long write lock.
+func (s *Store) RefreshPhoneSenderFTSContext(ctx context.Context, phone, messageType string) error {
+	return s.refreshPhoneSenderFTSPages(ctx, phone, messageType, senderFTSRefreshPageSize)
+}
+
+func (s *Store) refreshPhoneSenderFTSPages(ctx context.Context, phone, messageType string, pageSize int) error {
+	if !s.FTS5Available() {
+		return nil
+	}
+	var afterID int64
+	for {
+		var ids []int64
+		err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			rows, err := tx.QueryContext(ctx, `
+				SELECT m.id FROM messages m JOIN participants p ON p.id = m.sender_id
+				WHERE p.phone_number = ? AND m.message_type = ? AND m.id > ?
+				ORDER BY m.id LIMIT ?`, phone, messageType, afterID, pageSize)
+			if err != nil {
+				return fmt.Errorf("find messages from sender: %w", err)
+			}
+			ids, err = scanInt64Rows(rows)
+			if err := errors.Join(err, rows.Close()); err != nil {
+				return fmt.Errorf("find messages from sender: %w", err)
+			}
+			q := boundQuerier{ctx: ctx, q: tx}
+			for _, id := range ids {
+				if err := s.refreshStoredMessageFTSTx(q, id); err != nil {
+					return fmt.Errorf("index message %d: %w", id, err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			return err
 		}
-		return s.refreshStoredMessageFTS(q, messageID)
-	})
+		if len(ids) < pageSize {
+			return nil
+		}
+		afterID = ids[len(ids)-1]
+	}
 }
 
 func (s *Store) refreshStoredMessageFTS(q boundQuerier, messageID int64) error {
@@ -6187,16 +6238,23 @@ func ensureConversationWithTypePolicy(
 // Also creates a participant_identifiers row with the given identifierType
 // (e.g., "whatsapp", "imessage", "google_voice").
 func (s *Store) EnsureParticipantByPhone(ctx context.Context, phone, displayName, identifierType string) (int64, error) {
-	var id int64
-	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+	id, _, err := s.EnsureNamedParticipantByPhone(ctx, phone, displayName, identifierType)
+	return id, err
+}
+
+// EnsureNamedParticipantByPhone is EnsureParticipantByPhone for callers that
+// indexed messages before they knew the sender's name. named reports that an
+// existing participant without a name took displayName.
+func (s *Store) EnsureNamedParticipantByPhone(ctx context.Context, phone, displayName, identifierType string) (id int64, named bool, err error) {
+	err = s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
+		id, named, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
 		return err
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return id, nil
+	return id, named, nil
 }
 
 // EnsurePhoneParticipantContext gets or creates a participant for an E.164
@@ -6205,7 +6263,7 @@ func (s *Store) EnsurePhoneParticipantContext(ctx context.Context, phone, displa
 	var id int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, PhoneIdentifierType)
+		id, _, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, PhoneIdentifierType)
 		return err
 	})
 	if err != nil {
@@ -6234,16 +6292,17 @@ func (s *Store) EnsurePhoneParticipantFromSourceContext(ctx context.Context, sou
 }
 
 // ensureParticipantByPhoneTx is EnsureParticipantByPhone inside a caller's
-// transaction. The caller holds the identity-mutation lock.
+// transaction. It also reports whether an existing participant without a name
+// took displayName. The caller holds the identity-mutation lock.
 func (s *Store) ensureParticipantByPhoneTx(
 	ctx context.Context, tx *loggedTx, phone, displayName, identifierType string,
-) (int64, error) {
+) (int64, bool, error) {
 	if phone == "" {
-		return 0, errors.New("phone number is required")
+		return 0, false, errors.New("phone number is required")
 	}
 	if !strings.HasPrefix(phone, "+") {
 		// Name the rule, not the number: errors reach logs and API responses.
-		return 0, errors.New("phone number must be in E.164 format (starting with +)")
+		return 0, false, errors.New("phone number must be in E.164 format (starting with +)")
 	}
 
 	// The conflict target mirrors the partial unique index on
@@ -6253,8 +6312,8 @@ func (s *Store) ensureParticipantByPhoneTx(
 	// from an existing participant; a guarded UPDATE then reports whether an
 	// existing blank display name was really filled.
 	var id int64
+	displayNameChanged := false
 	err := func() error {
-		displayNameChanged := false
 		now := s.dialect.Now()
 		for range 3 {
 			insertResult, err := tx.ExecContext(ctx, fmt.Sprintf(`
@@ -6403,10 +6462,10 @@ func (s *Store) ensureParticipantByPhoneTx(
 		return finish(result)
 	}()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 
-	return id, nil
+	return id, displayNameChanged, nil
 }
 
 // SplitConversationParticipantContext moves an imported placeholder's archived
@@ -9430,9 +9489,43 @@ func (s *Store) backfillPostgresFTS(ctx context.Context, tx *loggedTx, query str
 	return affected, nil
 }
 
+// ParticipantFTSFields are the participant values storedFTSEnvelopeSQL reads
+// for a chat message whose recipient rows carry no address of their own.
+type ParticipantFTSFields struct {
+	DisplayName      string
+	SenderAddress    string
+	RecipientAddress string
+}
+
+// ParticipantFTSFieldsContext returns the search fields of the given
+// participants, for importers that build an FTSDoc before the rows exist.
+func (s *Store) ParticipantFTSFieldsContext(ctx context.Context, participantIDs []int64) (map[int64]ParticipantFTSFields, error) {
+	fields := make(map[int64]ParticipantFTSFields, len(participantIDs))
+	err := queryInChunksContext(ctx, s.db, participantIDs, nil, `
+		SELECT p.id, COALESCE(p.display_name, ''),
+			TRIM(COALESCE(p.phone_number, '') || ' ' || COALESCE(p.email_address, '')),
+			COALESCE(p.email_address, p.phone_number, '')
+		FROM participants p WHERE p.id IN (%s)`,
+		func(rows *loggedRows) error {
+			var id int64
+			var f ParticipantFTSFields
+			if err := rows.Scan(&id, &f.DisplayName, &f.SenderAddress, &f.RecipientAddress); err != nil {
+				return err
+			}
+			fields[id] = f
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("read participant search fields: %w", err)
+	}
+	return fields, nil
+}
+
 // ftsSenderWithName adds a provider's name for the sender to the stored one.
+// It compares whole words, as search does: "JoAnn" does not cover "Ann".
 func ftsSenderWithName(name, stored string) string {
-	if strings.Contains(stored, name) {
+	words := func(text string) string { return " " + strings.Join(strings.Fields(text), " ") + " " }
+	if strings.TrimSpace(name) == "" || strings.Contains(words(stored), words(name)) {
 		return stored
 	}
 	return strings.TrimSpace(name + " " + stored)
