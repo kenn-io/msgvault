@@ -352,7 +352,10 @@ func TestImportPostQuotedLines(t *testing.T) {
 `)
 	_, err := Import(t.Context(), st, dir, Options{Identifier: "example", Me: ownerURL})
 	require.NoError(t, err)
-	var body, title string
+	var body, title, sourceID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT source_message_id FROM messages").Scan(&sourceID))
+	const rawCommentary = "First line\"\n\"\"\n\"Second line"
+	assert.Equal(t, "post:"+digest("2026-10-02 12:00:00 +0000 UTC", rawCommentary, "", ""), sourceID)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies").Scan(&body))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT title FROM conversations").Scan(&title))
 	assert.Equal(t, "First line\n\nSecond line", body)
