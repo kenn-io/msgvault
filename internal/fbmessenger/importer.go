@@ -897,18 +897,6 @@ func saveFbmessengerCheckpoint(
 	return st.UpdateSyncCheckpoint(syncID, cp)
 }
 
-func nameToEmailsList(m map[string]string, me, skipName string) []string {
-	out := make([]string, 0, len(m)+1)
-	for name, email := range m {
-		if name == skipName {
-			continue
-		}
-		out = append(out, email)
-	}
-	out = append(out, me)
-	return out
-}
-
 func buildSnippet(body string) string {
 	return textcut.PrefixRunes(strings.TrimSpace(body), 200)
 }
