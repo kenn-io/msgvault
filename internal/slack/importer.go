@@ -889,7 +889,14 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 		if page.NextCursor == "" {
 			if cc.present != nil && len(cs.PendingThreads) == 0 {
 				_, err := imp.store.ReconcileConversationMessageSnapshot(ctx, cc.sourceID, cc.convID, cc.present)
-				return err
+				if err != nil {
+					// Replay the whole window to rebuild the in-memory set of IDs.
+					cs.Done, cs.Cursor = prevDone, prevCursor
+					cs.BackfillLatest = prevBackfillLatest
+					cs.SweptThrough = prevSweptThrough
+					cs.AuditedThrough = ""
+					return err
+				}
 			}
 			return nil
 		}

@@ -4171,6 +4171,35 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	assert.Len(t, state.Conversations, 3)
 }
 
+func TestFullSyncRetriesMissingMessages(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail deletion marking")
+	f := testWorkspace(t)
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	c := f.conv("C01")
+	f.mu.Lock()
+	c.Msgs = c.Msgs[1:]
+	f.mu.Unlock()
+
+	db := imp.store.DB()
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER fail_mark BEFORE UPDATE OF deleted_from_source_at ON messages
+		WHEN NEW.deleted_from_source_at IS NOT NULL
+		BEGIN SELECT RAISE(ABORT, 'failed deletion mark'); END`)
+	require.NoError(t, err)
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "failed deletion mark")
+	_, err = db.ExecContext(t.Context(), "DROP TRIGGER fail_mark")
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+
+	var marked sql.NullTime
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?", "C01:"+ts(0)).Scan(&marked))
+	assert.True(t, marked.Valid)
+}
+
 func TestFullSyncMarksMessagesMissingFromSlack(t *testing.T) {
 	t.Parallel()
 	f := testWorkspace(t)
