@@ -245,6 +245,40 @@ func TestBuildRFC5322_WithAttachments(t *testing.T) {
 	assert.Contains(s, "application/pdf", "attachment content type not found")
 }
 
+func TestBuildRFC5322_AttachmentFilenameRoundTrip(t *testing.T) {
+	filenames := []struct{ desc, name string }{
+		{"narrow no-break space", "Screenshot 2026-10-05 at 10.00.00\u202fAM.csv"},
+		{"no-break space", "Facture n°\u00a012.pdf"},
+		{"emoji with zero-width joiner", "Family \U0001F468\u200D\U0001F469\u200D\U0001F467.png"},
+		{"quotes and semicolon", `Notes "final"; v2.txt`},
+		{"plain ASCII", "report.pdf"},
+	}
+	dispositions := []struct{ name, contentID string }{
+		{"attachment", ""},
+		{"inline", "part@example.com"},
+	}
+	for _, disposition := range dispositions {
+		for _, tt := range filenames {
+			t.Run(disposition.name+"/"+tt.desc, func(t *testing.T) {
+				raw, err := BuildRFC5322(&MessageEntry{BodyText: "Body"}, []AttachmentEntry{{
+					Filename:  tt.name,
+					MIMEType:  "application/octet-stream",
+					ContentID: disposition.contentID,
+					Content:   []byte("content"),
+				}})
+				require.NoError(t, err)
+				parsed, err := msgmime.Parse(raw)
+				require.NoError(t, err)
+				require.Len(t, parsed.Attachments, 1)
+				got := parsed.Attachments[0]
+				assert.Equal(t, tt.name, got.Filename)
+				assert.Equal(t, disposition.name, got.Disposition)
+				assert.Equal(t, disposition.contentID, got.ContentID)
+			})
+		}
+	}
+}
+
 func TestBuildRFC5322_EmptyBody(t *testing.T) {
 	msg := &MessageEntry{
 		EntryID:     "1",
