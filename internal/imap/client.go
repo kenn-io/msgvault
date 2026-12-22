@@ -19,6 +19,7 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gmailapi "go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/namematch"
 	"golang.org/x/time/rate"
 )
 
@@ -1335,6 +1336,11 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		if listErr != nil {
 			return listErr
 		}
+		for _, folder := range c.folderFilterInclude {
+			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
+				return unknownFolderError(folder, mailboxes)
+			}
+		}
 		for _, folder := range c.folderFilterExclude {
 			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
 				c.logger.Warn("IMAP folder exclusion matches no selectable mailbox", "mailbox", folder)
@@ -1763,6 +1769,24 @@ func (c *Client) effectiveFolderIncludeLocked() []string {
 		return c.folderFilterInclude
 	}
 	return c.config.Folders
+}
+
+func unknownFolderError(folder string, mailboxes []string) error {
+	want := strings.ToLower(folder)
+	var suggestions []string
+	for _, mailbox := range mailboxes {
+		name := strings.ToLower(mailbox)
+		if strings.Contains(name, want) || namematch.AtMostOne(name, want) {
+			suggestions = append(suggestions, strconv.Quote(mailbox))
+			if len(suggestions) == 3 {
+				break
+			}
+		}
+	}
+	if len(suggestions) == 0 {
+		return fmt.Errorf("unknown IMAP folder %q", folder)
+	}
+	return fmt.Errorf("unknown IMAP folder %q. Did you mean %s?", folder, strings.Join(suggestions, ", "))
 }
 
 // filterMailboxes applies an include list (allow-list) and/or an

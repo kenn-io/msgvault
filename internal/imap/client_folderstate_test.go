@@ -1392,3 +1392,19 @@ func TestConfiguredSentPlacementSurvivesDiscoveryReset(t *testing.T) {
 		"rediscovery must not discard the per-source Sent configuration")
 	assert.False(t, client.isSentPlacementMailboxLocked("INBOX"))
 }
+
+func TestListMessages_UnknownFolder(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"Archive": 1, "INBOX.Work": 1})
+	for _, tc := range []struct {
+		include []string
+		want    string
+	}{
+		{[]string{"Archives"}, "Archive"},
+		{[]string{"Archive", "Work"}, "INBOX.Work"},
+	} {
+		client := newTestClient(t, addr, WithFolderFilter(tc.include, nil))
+		_, err := client.ListMessages(t.Context(), "", "")
+		require.ErrorContains(t, err, tc.include[len(tc.include)-1])
+		assert.ErrorContains(t, err, `"`+tc.want+`"`)
+	}
+}
