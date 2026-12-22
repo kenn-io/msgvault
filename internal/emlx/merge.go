@@ -2,9 +2,12 @@ package emlx
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"mime/quotedprintable"
 	"strconv"
 	"strings"
 )
@@ -21,8 +24,8 @@ type MergeResult struct {
 // It never charges preserved bytes against a lower new-material budget. A part
 // in preserve that the occurrence has not acknowledged keeps its archived
 // bytes; the occurrence only records the content it holds, so a later change
-// to its cache can replace the part. A cached file smaller than its recorded
-// size never replaces archived content at least as long, and is not recorded.
+// to its cache can replace the part. A cached file holding only the start of
+// the archived content never replaces it, and is not recorded.
 func MergeAttachments(
 	original, restored, archived []byte, parts []RestorationPart, maxBytes int64,
 	acknowledged map[string]string, preserve map[string]bool,
@@ -74,7 +77,7 @@ func MergeAttachments(
 				observed[part.Key] = true
 				continue
 			}
-			if part.Short && len(fresh[i]) <= len(old[i]) && PopulatedParts(result.Raw)[part.Key] {
+			if cutShort(orig[i], fresh[i], old[i]) {
 				continue
 			}
 			if !bytes.Equal(fresh[i], old[i]) {
@@ -124,6 +127,57 @@ func MergeAttachments(
 	}
 	result.Raw = bytes.Join(chosen, nil)
 	return result, nil
+}
+
+// cutShort reports whether the cached part holds only the start of the
+// archived content. An empty file is complete when the email records size 0.
+func cutShort(original, cached, archived []byte) bool {
+	got, err := partContent(cached)
+	if err != nil {
+		return false
+	}
+	want, err := partContent(archived)
+	if err != nil || len(got) >= len(want) || !bytes.HasPrefix(want, got) {
+		return false
+	}
+	return len(got) > 0 || partHeader(original, "X-Apple-Content-Length") != "0"
+}
+
+// partContent returns a part's body with base64 or quoted-printable undone,
+// without the line break that precedes the next boundary.
+func partContent(part []byte) ([]byte, error) {
+	lines := strings.Split(string(part), "\n")
+	end := indexBlank(lines, 0)
+	if end < 0 {
+		return nil, errors.New("missing EMLX part headers")
+	}
+	body := strings.Join(lines[end+1:], "\n")
+	if trimmed, ok := strings.CutSuffix(body, "\n"); ok {
+		body = strings.TrimSuffix(trimmed, "\r")
+	}
+	switch strings.ToLower(partHeader(part, "Content-Transfer-Encoding")) {
+	case "base64":
+		return base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
+	case "quoted-printable":
+		return io.ReadAll(quotedprintable.NewReader(strings.NewReader(body)))
+	default:
+		return []byte(body), nil
+	}
+}
+
+// partHeader returns the trimmed value of a part's header, or "" when absent.
+func partHeader(part []byte, name string) string {
+	lines := strings.Split(string(part), "\n")
+	end := indexBlank(lines, 0)
+	if end < 0 {
+		return ""
+	}
+	for h := range strings.SplitSeq(unfold(lines[:end]), "\n") {
+		if key, value, ok := strings.Cut(h, ":"); ok && strings.EqualFold(key, name) {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 // PopulatedParts reports which top-level parts of archived MIME already hold

@@ -85,10 +85,7 @@ func TestImportEmlxShortCacheKeepsArchivedAttachment(t *testing.T) {
 	st, tmp := openTestStore(t)
 	root := filepath.Join(tmp, "Inbox.mbox")
 	full := "Item,Amount\nDeposit,100\nRefund,-20\n"
-	// 36 bytes are 48 base64 characters and one line break.
-	raw := bytes.Replace(partialRaw(nil, "statement.csv"),
-		[]byte("X-Apple-Content-Length: 12"), []byte("X-Apple-Content-Length: 49"), 1)
-	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
+	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": partialRaw(nil, "statement.csv")})
 	cached := filepath.Join(root, "Attachments", "1", "2", "statement.csv")
 	cacheAttachment(t, root, "1", "2", "statement.csv", []byte(full))
 	opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}

@@ -3,6 +3,7 @@ package emlx
 import (
 	"bytes"
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,37 +74,44 @@ func TestEmlxMergePartIdentityAndAmbiguousLayout(t *testing.T) {
 
 func TestEmlxMergeShortCachedFile(t *testing.T) {
 	const prefix = "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/octet-stream\n"
-	populated := func(size int) []byte {
-		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), size))
-		return []byte(prefix + "Content-Transfer-Encoding: base64\n\n" + encoded + "\n--b--\n")
+	populated := func(encoding, body string) []byte {
+		return []byte(prefix + "Content-Transfer-Encoding: " + encoding + "\n\n" + body + "\n--b--\n")
 	}
+	encoded := func(content string) []byte {
+		return populated("base64", base64.StdEncoding.EncodeToString([]byte(content)))
+	}
+	full := strings.Repeat("a", 42)
 	for _, tc := range []struct {
-		name             string
-		recorded         string
-		archived, cached int // attachment bytes; archived 0 is a placeholder
-		want             int
+		name     string
+		recorded string
+		archived []byte // nil is a placeholder
+		cached   string
+		want     string
 	}{
-		{name: "fills a placeholder", recorded: "60", cached: 12, want: 12},
-		{name: "longer than archived replaces", recorded: "60", archived: 12, cached: 24, want: 24},
-		{name: "same encoded length keeps archived", recorded: "60", archived: 42, cached: 41, want: 42},
-		{name: "meeting the recorded size replaces", recorded: "17", archived: 42, cached: 12, want: 12},
-		{name: "unreadable recorded size replaces", recorded: "many", archived: 42, cached: 12, want: 12},
+		{name: "fills a placeholder", recorded: "60", cached: "abc", want: "abc"},
+		{name: "longer than archived replaces", recorded: "60", archived: encoded("abc"), cached: "abcdef", want: "abcdef"},
+		{name: "one byte short keeps archived", recorded: "60", archived: encoded(full), cached: full[:41], want: full},
+		{name: "meeting the recorded size keeps archived", recorded: "17", archived: encoded(full), cached: full[:12], want: full},
+		{name: "unreadable recorded size keeps archived", recorded: "many", archived: encoded(full), cached: full[:12], want: full},
+		{name: "same size edit replaces", recorded: "60", archived: encoded("Deposit,100"), cached: "Deposit,900", want: "Deposit,900"},
+		{name: "cut 7bit part keeps archived", recorded: "60", archived: populated("7bit", "Item,Amount\nDeposit,100"), cached: "Item,Amount\n", want: "Item,Amount\nDeposit,100"},
+		{name: "cut quoted-printable part keeps archived", recorded: "60", archived: populated("quoted-printable", "a=3Db=\nc"), cached: "a=b", want: "a=bc"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, a := require.New(t), assert.New(t)
 			original := []byte(prefix + "X-Apple-Content-Length: " + tc.recorded + "\n\n\n--b--\n")
-			archived := original
-			if tc.archived > 0 {
-				archived = populated(tc.archived)
+			archived := tc.archived
+			if archived == nil {
+				archived = original
 			}
 			path := writePartial(t, t.TempDir(), 7, string(original),
-				map[string][]byte{"1/a.bin": bytes.Repeat([]byte("a"), tc.cached)})
+				map[string][]byte{"1/a.bin": []byte(tc.cached)})
 			merged, err := MergeAttachmentsFromFile(t.Context(), original, archived, path, 4096, nil, nil)
 			r.NoError(err)
 			parsed, err := mime.Parse(merged.Raw)
 			r.NoError(err)
 			r.Len(parsed.Attachments, 1)
-			a.Len(parsed.Attachments[0].Content, tc.want)
+			a.Equal(tc.want, string(parsed.Attachments[0].Content))
 		})
 	}
 }
