@@ -288,15 +288,26 @@ semantics, and clears the mark if Slack returns the message again.
 - Any reread, including `--full` and `--maintenance`, marks a deleted message
   that Slack still returns as a placeholder, such as a deleted message with
   replies.
-- A `--full` repair also marks messages and replies that Slack no longer
-  returns, including ones removed by a retention rule.
+- The first complete read of a channel also marks archived messages and replies
+  that Slack no longer returns, including ones removed by a retention rule.
+  `--full` starts a new first read of every selected channel. An ordinary sync
+  can do one too, such as for a channel that was turned off during a `--full`
+  repair and later turned back on.
 
-A `--full` repair marks missing messages in a channel only after reading the
-whole channel and its threads in one run. It skips a channel whose read is split
-across runs, fails, or uses `--no-threads`. To cover a skipped channel, run
-`sync-slack` without `--limit` or `--no-threads` until it finishes without
-errors, then run `--full` again. Channels with history hidden by Slack's free
-plan limit are always skipped, because hidden messages aren't deleted.
+A complete read covers the whole channel and its threads in one run. A channel
+gets no marks for missing messages if its read is split across runs, fails, or
+uses `--no-threads`. Channels with history hidden by Slack's free plan limit
+never get them, because hidden messages aren't deleted.
+
+Until a `--full` repair finishes, running `--full` again continues it without
+rereading finished channels, so messages deleted there since stay unmarked. To
+check every channel again:
+
+1. Run `sync-slack` without `--limit` or `--no-threads` until it finishes
+   without errors. If a channel keeps failing, add it to `exclude_channels`
+   under `[slack]` first. For DMs and group DMs, use `--dms=false` or
+   `--group-dms=false`.
+2. Run `sync-slack --full`, keeping any exclusions that are still needed.
 
 ### Files
 
