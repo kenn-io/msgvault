@@ -3,8 +3,10 @@ package gvoice
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +68,6 @@ func TestImportIndexesMessageBodies(t *testing.T) {
 
 func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	const timestamp = "2024-01-02T03:04:05.678Z"
-	const phone = "+12025550101"
 	prefix := strings.Repeat("shared opening ", 4)
 	first, second := prefix+"first ending", prefix+"second ending"
 
@@ -74,38 +75,32 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		t.Helper()
 		require := require.New(t)
 		voice := writeVoice(t)
-		var page strings.Builder
-		page.WriteString(`<html><body><div class="hChatLog hfeed">`)
-		for _, body := range bodies {
-			page.WriteString(`<div class="message"><abbr class="dt" title="` + timestamp + `">x</abbr>:` +
-				`<cite class="sender vcard"><a class="tel" href="tel:` + phone + `"><span class="fn">Synthetic Peer</span></a></cite>:` +
-				`<q>` + body + `</q></div>`)
-		}
-		page.WriteString(`</div></body></html>`)
 		require.NoError(os.WriteFile(
 			filepath.Join(voice, "Calls", "Synthetic Peer - Text - 2024-01-02T03_04_05Z.html"),
-			[]byte(page.String()), 0o600,
+			[]byte(textHTML(timestamp, bodies...)), 0o600,
 		))
 		return voice
 	}
-	stored := func(t *testing.T, st *store.Store) map[string]int64 {
+	// stored returns every message row's body, empty when it has none.
+	stored := func(t *testing.T, st *store.Store) map[int64]string {
 		t.Helper()
 		require := require.New(t)
 		rows, err := st.DB().QueryContext(t.Context(), `
-			SELECT m.id, b.body_text FROM messages m
-			JOIN message_bodies b ON b.message_id = m.id`)
+			SELECT m.id, COALESCE(b.body_text, '') FROM messages m
+			LEFT JOIN message_bodies b ON b.message_id = m.id`)
 		require.NoError(err)
 		defer func() { _ = rows.Close() }()
-		result := map[string]int64{}
+		result := map[int64]string{}
 		for rows.Next() {
 			var id int64
 			var body string
 			require.NoError(rows.Scan(&id, &body))
-			result[body] = id
+			result[id] = body
 		}
 		require.NoError(rows.Err())
 		return result
 	}
+	bodiesOf := func(rows map[int64]string) []string { return slices.Collect(maps.Values(rows)) }
 
 	t.Run("fresh archive", func(t *testing.T) {
 		assert := assert.New(t)
@@ -114,9 +109,7 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 
 		importVoice(t, st, voice, "")
 		imported := stored(t, st)
-		assert.Len(imported, 2)
-		assert.Contains(imported, first)
-		assert.Contains(imported, second)
+		assert.ElementsMatch([]string{first, second}, bodiesOf(imported))
 
 		importVoice(t, st, voice, "")
 		assert.Equal(imported, stored(t, st))
@@ -130,9 +123,11 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		sentAt, err := time.Parse(time.RFC3339, timestamp)
 		require.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?`),
-			computeMessageID(phone, sentAt.Format(time.RFC3339Nano), body[:50]))
+			computeMessageID(textHTMLPhone, sentAt.Format(time.RFC3339Nano), body[:50]))
 		require.NoError(err)
-		return stored(t, st)[body]
+		var id int64
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&id))
+		return id
 	}
 
 	t.Run("earlier import stopped before the body", func(t *testing.T) {
@@ -143,11 +138,28 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		require.NoError(err)
 
 		importVoice(t, st, writeTexts(t, first), "")
-		assert.Equal(map[string]int64{first: earlier}, stored(t, st))
-		var count int
-		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-		assert.Equal(1, count)
+		assert.Equal(map[int64]string{earlier: first}, stored(t, st))
 	})
+
+	// The row left without a body must not be taken by a different simultaneous text.
+	long := strings.Repeat(prefix, 3)
+	for name, pair := range map[string][2]string{
+		"same size":    {first, prefix + "other ending"},
+		"same snippet": {long + "end", long + "ending"},
+	} {
+		t.Run("stopped before the body, then another text with the "+name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			earlier := seedEarlier(t, st, pair[0])
+			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+			require.NoError(err)
+
+			importVoice(t, st, writeTexts(t, pair[1]), "")
+			imported := stored(t, st)
+			assert.ElementsMatch([]string{"", pair[1]}, bodiesOf(imported))
+			assert.Empty(imported[earlier])
+		})
+	}
 
 	// A text of exactly 50 bytes must not take the ID of the longer text it begins.
 	exact := first[:50]
@@ -163,9 +175,8 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 			voice := writeTexts(t, bodies...)
 			importVoice(t, st, voice, "")
 			imported := stored(t, st)
-			assert.Len(imported, 2)
-			assert.Equal(earlier, imported[first])
-			assert.Contains(imported, exact)
+			assert.ElementsMatch([]string{first, exact}, bodiesOf(imported))
+			assert.Equal(first, imported[earlier])
 
 			importVoice(t, st, voice, "")
 			assert.Equal(imported, stored(t, st))
@@ -175,21 +186,18 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	// An earlier version stored only one of the pair.
 	for name, kept := range map[string]string{"archive kept first": first, "archive kept second": second} {
 		t.Run(name, func(t *testing.T) {
-			assert, require := assert.New(t), require.New(t)
+			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
 			earlier := seedEarlier(t, st, kept)
 
 			voice := writeTexts(t, first, second)
 			importVoice(t, st, voice, "")
 			imported := stored(t, st)
-			assert.Len(imported, 2)
-			assert.Equal(earlier, imported[kept])
+			assert.ElementsMatch([]string{first, second}, bodiesOf(imported))
+			assert.Equal(kept, imported[earlier])
 
 			importVoice(t, st, voice, "")
 			assert.Equal(imported, stored(t, st))
-			var count int
-			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
-			assert.Equal(2, count)
 		})
 	}
 }

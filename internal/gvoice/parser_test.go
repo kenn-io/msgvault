@@ -216,12 +216,21 @@ func TestParseTextHTML_MMS(t *testing.T) {
 	assert.Equal("Group Conversation - 2020-02-05T17_16_14Z-7-1", att.HrefInHTML)
 }
 
-func textHTMLWithTimestamp(title string) string {
-	return `<html><body><div class="hChatLog hfeed">
+const textHTMLPhone = "+12025550101"
+
+// textHTML builds a text thread of bodies that all carry the same timestamp.
+func textHTML(title string, bodies ...string) string {
+	var page strings.Builder
+	page.WriteString(`<html><body><div class="hChatLog hfeed">`)
+	for _, body := range bodies {
+		page.WriteString(`
 <div class="message"><abbr class="dt" title="` + title + `">Jan 2</abbr>:
-<cite class="sender vcard"><a class="tel" href="tel:+12025550101"><span class="fn">Synthetic Peer</span></a></cite>:
-<q>Bring notes</q>
-</div></div></body></html>`
+<cite class="sender vcard"><a class="tel" href="tel:` + textHTMLPhone + `"><span class="fn">Synthetic Peer</span></a></cite>:
+<q>` + body + `</q>
+</div>`)
+	}
+	page.WriteString(`</div></body></html>`)
+	return page.String()
 }
 
 func TestParseTextHTML_TimestampSpellings(t *testing.T) {
@@ -232,7 +241,7 @@ func TestParseTextHTML_TimestampSpellings(t *testing.T) {
 		"2026-01-02T13:14:15+00:00",
 	} {
 		t.Run(title, func(t *testing.T) {
-			messages, _, unreadable, err := parseTextHTML(strings.NewReader(textHTMLWithTimestamp(title)))
+			messages, _, unreadable, err := parseTextHTML(strings.NewReader(textHTML(title, "Bring notes")))
 			require.NoError(t, err)
 			assert.Empty(t, unreadable)
 			require.Len(t, messages, 1)
@@ -249,7 +258,7 @@ func TestIndexWarnsOnUnreadableTextTimestamp(t *testing.T) {
 	calls := filepath.Join(voice, "Calls")
 	require.NoError(os.Mkdir(calls, 0o700))
 	require.NoError(os.WriteFile(filepath.Join(voice, "Phones.vcf"), []byte("BEGIN:VCARD\nVERSION:3.0\nitem1.TEL:+12025550100\nitem1.X-ABLabel:Google Voice\nEND:VCARD\n"), 0o600))
-	content := textHTMLWithTimestamp("Jan 2, 2026 1:14 PM")
+	content := textHTML("Jan 2, 2026 1:14 PM", "Bring notes")
 	require.NoError(os.WriteFile(filepath.Join(calls, "Synthetic Peer - Text - 2026-01-02T13_14_15Z.html"), []byte(content), 0o600))
 
 	var logs bytes.Buffer

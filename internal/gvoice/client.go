@@ -421,8 +421,8 @@ func (c *Client) importTextEntry(
 
 // textSourceMessageID returns the source message ID to store a text under.
 // Earlier versions hashed only the first 50 bytes of the body; a row archived
-// under that ID keeps it when its stored body is this message's body, or is
-// empty because that import stopped before writing it.
+// under that ID keeps it when its stored body is this message's body, or when
+// that import stopped before the body and its snippet and size still match.
 func textSourceMessageID(
 	ctx context.Context,
 	s *store.Store,
@@ -438,19 +438,19 @@ func textSourceMessageID(
 		msg.Timestamp.Format(time.RFC3339Nano),
 		msg.Body[:legacyIDBodyBytes],
 	)
-	existing, err := s.MessageExistsBatchContext(ctx, sourceID, []string{legacyID})
+	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", []string{legacyID})
 	if err != nil {
 		return "", fmt.Errorf("find earlier import: %w", err)
 	}
-	msgID, ok := existing[legacyID]
+	earlier, ok := stored[legacyID]
 	if !ok {
 		return id, nil
 	}
-	body, err := s.GetMessageBodyText(ctx, msgID)
+	body, err := s.GetMessageBodyText(ctx, earlier.ID)
 	if err != nil {
 		return "", fmt.Errorf("read earlier import body: %w", err)
 	}
-	if body != "" && body != msg.Body {
+	if body != msg.Body && (body != "" || earlier.Snippet.String != snippet(msg.Body) || earlier.SizeEstimate != int64(len(msg.Body))) {
 		return id, nil
 	}
 	return legacyID, nil
