@@ -351,7 +351,7 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	sourceMessageID, err := textSourceMessageID(ctx, s, sourceID, entry.ID, msg)
+	sourceMessageID, err := textSourceMessageID(ctx, s, sourceID, entry.ID, msg, messages)
 	if err != nil {
 		return 0, err
 	}
@@ -430,6 +430,7 @@ func textSourceMessageID(
 	sourceID int64,
 	id string,
 	msg textMessage,
+	messages []textMessage,
 ) (string, error) {
 	if len(msg.Body) < legacyIDBodyBytes {
 		return id, nil
@@ -451,12 +452,22 @@ func textSourceMessageID(
 	if err != nil {
 		return "", fmt.Errorf("read earlier import body: %w", err)
 	}
-	for _, text := range []string{msg.Body, msg.idBody} {
-		if body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text)) {
-			return legacyID, nil
+	matches := func(text string) bool {
+		return body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
+	}
+	if matches(msg.Body) {
+		return legacyID, nil
+	}
+	if msg.idBody == msg.Body || !matches(msg.idBody) {
+		return id, nil
+	}
+	// Reserve the joined wording for a simultaneous text that matches it exactly.
+	for _, other := range messages {
+		if other.SenderPhone == msg.SenderPhone && other.Timestamp.Equal(msg.Timestamp) && other.Body == msg.idBody {
+			return id, nil
 		}
 	}
-	return id, nil
+	return legacyID, nil
 }
 
 func (c *Client) importCallEntry(
