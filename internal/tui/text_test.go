@@ -245,16 +245,6 @@ func runTextSearch(t *testing.T, model Model, text string) Model {
 	return sendMsg(t, model, cmd())
 }
 
-// reverseTimeline presses r and applies the reload, if the key started one.
-func reverseTimeline(t *testing.T, model Model) Model {
-	t.Helper()
-	model, cmd := sendKey(t, model, key('r'))
-	if cmd != nil {
-		model = sendMsg(t, model, cmd())
-	}
-	return model
-}
-
 func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
 	assert := assert.New(t)
 	model, _ := newTextTimelineDetailModel(t)
@@ -265,7 +255,8 @@ func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
 	assert.Equal([]int64{2, 1}, textMessageIDs(model))
 	model.textState.cursor = 1
 
-	model = reverseTimeline(t, model)
+	model, cmd := sendKey(t, model, key('r'))
+	require.Nil(t, cmd, "reversing global hits must not start a reload")
 	assert.Equal([]int64{1, 2}, textMessageIDs(model))
 	assert.True(model.textState.globalSearchTimeline)
 	assert.False(model.loading)
@@ -278,7 +269,8 @@ func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
 	model = runTextSearch(t, model, "Itinerary")
 	assert.Equal([]int64{1, 2}, textMessageIDs(model), "a new search keeps the chosen order")
 
-	model = reverseTimeline(t, model)
+	model, cmd = sendKey(t, model, key('r'))
+	require.Nil(t, cmd, "reversing global hits must not start a reload")
 	assert.Equal([]int64{2, 1}, textMessageIDs(model))
 	assert.True(model.textState.globalSearchTimeline)
 }
@@ -288,11 +280,15 @@ func TestConversationTimelineReverseReloadsConversation(t *testing.T) {
 	model, _ := newTextTimelineDetailModel(t)
 	model.textEngine = reverseTimelineTextEngine{}
 
-	model = reverseTimeline(t, model)
+	model, cmd := sendKey(t, model, key('r'))
+	require.NotNil(t, cmd)
+	model = sendMsg(t, model, cmd())
 	assert.Equal([]int64{1, 3}, textMessageIDs(model))
 	assert.False(model.textState.globalSearchTimeline)
 
-	model = reverseTimeline(t, model)
+	model, cmd = sendKey(t, model, key('r'))
+	require.NotNil(t, cmd)
+	model = sendMsg(t, model, cmd())
 	assert.Equal([]int64{3, 1}, textMessageIDs(model))
 }
 
