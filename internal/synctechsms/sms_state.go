@@ -47,7 +47,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
 	legacy := sms
-	legacy.Body = cmp.Or(sms.oldBody, sms.Body)
+	legacy.Body = oldKeyText(cmp.Or(sms.oldBody, sms.Body), sms.Body)
 	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	address := strings.TrimSpace(sms.Address)
 	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
@@ -90,7 +90,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		}
 		var previous SMS
 		parsed := json.Unmarshal(stored.Raw, &previous) == nil
-		if parsed && !claimable(&previous, sms, legacy.Body) {
+		if parsed && !claimable(&previous, sms, cmp.Or(sms.oldBody, sms.Body)) {
 			continue
 		}
 		if key == original {

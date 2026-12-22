@@ -835,6 +835,13 @@ func TestImportFindsOldSurrogateRows(t *testing.T) {
 				assert.Equal(t, old.MessageIDs, repaired.MessageIDs)
 				assert.Equal(t, "😀😀", archivedBody(t, st, old.MessageIDs[0]))
 			})
+			t.Run("literal emoji finds its repaired row", func(t *testing.T) {
+				st, run := setup(t)
+				old := run("��")
+				require.Equal(t, old.MessageIDs, run(pair).MessageIDs)
+				assert.Empty(t, run("😀").MessageIDs)
+				assert.Equal(t, "😀", archivedBody(t, st, old.MessageIDs[0]))
+			})
 			t.Run("repaired row is not claimed by another emoji", func(t *testing.T) {
 				st, run := setup(t)
 				old := run("��")
@@ -848,27 +855,4 @@ func TestImportFindsOldSurrogateRows(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestImportRepairsSurrogateContactName(t *testing.T) {
-	st := storetest.New(t).Store
-	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
-	const record = `<sms address="+15551234567" date="1717214400000" type="1" body="hi" contact_name="%s"/>`
-	name := func() (name string) {
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT display_name FROM participants WHERE phone_number = '+15551234567'`).Scan(&name))
-		return name
-	}
-	importOne(t, imp, fmt.Sprintf(record, "Alex ��"))
-	before, err := st.ParticipantDisplayNameRevision()
-	require.NoError(t, err)
-	importOne(t, imp, fmt.Sprintf(record, "Alex &#55357;&#56832;"))
-	assert.Equal(t, "Alex 😀", name())
-	after, err := st.ParticipantDisplayNameRevision()
-	require.NoError(t, err)
-	assert.Greater(t, after, before)
-
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = 'Sam' WHERE phone_number = '+15551234567'`)
-	require.NoError(t, err)
-	importOne(t, imp, fmt.Sprintf(record, "Alex &#55357;&#56832;"))
-	assert.Equal(t, "Sam", name())
 }

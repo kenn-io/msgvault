@@ -177,8 +177,18 @@ func holdsText(raw []byte, texts ...string) bool {
 	return json.Unmarshal(raw, &stored) != nil || slices.Contains(texts, mmsPartsText(stored, true))
 }
 
-// Display names keep no record of their source references, so every character
-// above U+FFFF counts as one an older import broke into two.
+// oldKeyText is the text to look up an older import's key by. recorded is the
+// text as the parser says older imports read it; current means it recorded none.
+func oldKeyText(recorded, current string) string {
+	if recorded != current {
+		return recorded
+	}
+	return legacySurrogateText(current)
+}
+
+// A backup may now write literally an emoji that an earlier one wrote as a pair
+// of references, so every character above U+FFFF counts as one an older import
+// broke into two.
 func legacySurrogateText(text string) string {
 	var out strings.Builder
 	start := 0

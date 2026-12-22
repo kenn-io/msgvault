@@ -285,8 +285,8 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	}
 	keys := ids(text)
 	oldText := oldPartsText(mms)
-	if oldText != text {
-		keys = append(keys, ids(oldText)...)
+	if lookup := oldKeyText(oldText, text); lookup != text {
+		keys = append(keys, ids(lookup)...)
 	}
 	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
 	if err != nil {
@@ -545,23 +545,6 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 }
 
 func (i *Importer) participantID(ctx context.Context, address, displayName string) (int64, error) {
-	id, err := i.ensureParticipant(ctx, address, displayName)
-	if err != nil {
-		return 0, err
-	}
-	return id, i.repairDisplayName(ctx, id, displayName)
-}
-
-// repairDisplayName replaces the broken form of a name an older import stored.
-func (i *Importer) repairDisplayName(ctx context.Context, participantID int64, name string) error {
-	broken := legacySurrogateText(name)
-	if broken == name {
-		return nil
-	}
-	return i.store.ReplaceParticipantDisplayNameContext(ctx, participantID, broken, name)
-}
-
-func (i *Importer) ensureParticipant(ctx context.Context, address, displayName string) (int64, error) {
 	n := textimport.NormalizeAddress(address)
 	if n.Kind == textimport.AddressPhone {
 		return i.store.EnsureParticipantByPhone(ctx, n.Value, displayName, ParticipantIdentifierType)
