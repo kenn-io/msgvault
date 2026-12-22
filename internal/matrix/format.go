@@ -2,7 +2,6 @@ package matrix
 
 import (
 	"strings"
-	"unicode"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"golang.org/x/net/html"
@@ -14,24 +13,23 @@ func formattedText(body string) string {
 	z := html.NewTokenizer(strings.NewReader(body))
 	var out, fragment strings.Builder
 	pre := false
-	first := true
-	flush := func(last bool) {
+	flush := func() {
 		text := msgmime.StripHTMLFragment(fragment.String(), pre)
-		if first {
-			text = strings.TrimLeftFunc(text, unicode.IsSpace)
-		}
-		if last && !pre {
-			text = strings.TrimRightFunc(text, unicode.IsSpace)
+		if pre {
+			text = strings.TrimSuffix(text, "\n")
 		}
 		out.WriteString(text)
 		fragment.Reset()
-		first = false
 	}
 	for {
 		kind := z.Next()
 		if kind == html.ErrorToken {
-			flush(true)
-			return out.String()
+			flush()
+			return strings.Trim(out.String(), "\n")
+		}
+		if kind == html.TextToken {
+			fragment.WriteString(z.Token().String())
+			continue
 		}
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken && kind != html.EndTagToken {
 			fragment.Write(z.Raw())
@@ -44,10 +42,10 @@ func formattedText(body string) string {
 			fragment.WriteString(html.EscapeString(emojiAlt(token)))
 		case token.Data == "pre" && kind == html.StartTagToken && !pre:
 			fragment.WriteString(raw)
-			flush(false)
+			flush()
 			pre = true
 		case token.Data == "pre" && kind == html.EndTagToken && pre:
-			flush(false)
+			flush()
 			fragment.WriteString(raw)
 			pre = false
 		default:

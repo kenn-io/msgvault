@@ -1045,6 +1045,9 @@ func TestMessageBodyFormattedText(t *testing.T) {
 		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
 		{`<img alt="photo">a   <b>word</b>`, "a word"},
 		{"<pre><code>  if a &lt; b:\n      run()\n\n\n  done()</code></pre>", "  if a < b:\n      run()\n\n\n  done()"},
+		{"<pre><code>if a < b:\n    go()</code></pre>", "if a < b:\n    go()"},
+		{"<pre></pre><p>hello</p><pre></pre>", "hello"},
+		{"<pre><code>b: 1\n</code></pre><p>done</p>", "b: 1\n\ndone"},
 		{"<p>Some   YAML</p><pre>key:<br>  value</pre><p>End</p>", "Some YAML\n\nkey:\n  value\n\nEnd"},
 	} {
 		content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML, FormattedBody: tc.html, Body: "fallback"}
