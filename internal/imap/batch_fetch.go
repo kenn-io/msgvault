@@ -391,8 +391,8 @@ func (c *Client) fetchMessageIDChunk(
 	}
 
 	full, fatal, err := c.fetchChunk(ctx, mailbox, emptySet, fullHeaderFetchOptions())
-	if fatal {
-		return nil, true, err
+	if fatal || fetchRefused(err) {
+		return nil, fatal, err
 	}
 	if err != nil {
 		// The first response stands; its empty sections surface to the caller
@@ -417,7 +417,16 @@ func fetchRefused(err error) bool {
 		return false
 	}
 	_, throttled := commandRetryDelay(err)
-	return !throttled && !strings.EqualFold(string(response.Code), string(imap.ResponseCodeUnavailable))
+	return !throttled && !folderFetchFailure(response.Code)
+}
+
+func folderFetchFailure(code imap.ResponseCode) bool {
+	switch strings.ToUpper(string(code)) {
+	case string(imap.ResponseCodeUnavailable), string(imap.ResponseCodeNoPerm), string(imap.ResponseCodeAuthenticationFailed),
+		string(imap.ResponseCodeAuthorizationFailed), string(imap.ResponseCodeExpired), string(imap.ResponseCodePrivacyRequired):
+		return true
+	}
+	return false
 }
 
 // fetchMailboxChunks retries refused chunks one UID at a time. Other

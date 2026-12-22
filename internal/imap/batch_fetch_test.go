@@ -872,6 +872,11 @@ func TestReturnedUIDWithoutHeadersKeepsMembershipObservation(t *testing.T) {
 func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 	for _, response := range []imapapi.Error{
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeUnavailable},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeNoPerm},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeAuthenticationFailed},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeAuthorizationFailed},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeExpired},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodePrivacyRequired},
 		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeLimit},
 		{Type: imapapi.StatusResponseTypeBad},
 	} {
@@ -889,8 +894,8 @@ func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 		err := fetchMailboxChunks(t.Context(), items, fetch, func(chunk []batchFetchItem, err error) { markLabelBatchError(results, chunk, err) }, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 1, calls, response.Code)
-		assert.ErrorIs(t, results[0].Err, &response)
-		assert.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
+		require.ErrorIs(t, results[0].Err, &response)
+		require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
 	}
 }
 
@@ -928,8 +933,8 @@ func TestRefusedUIDDoesNotBlockMailbox(t *testing.T) {
 	require.NoError(t, err)
 	for i, id := range ids {
 		if id == "INBOX|2" {
-			assert.ErrorContains(t, raw[i].Err, "message damaged")
-			assert.ErrorContains(t, labels[i].Err, "message damaged")
+			require.ErrorContains(t, raw[i].Err, "message damaged")
+			require.ErrorContains(t, labels[i].Err, "message damaged")
 			continue
 		}
 		require.NoError(t, raw[i].Err, id)
@@ -1117,7 +1122,7 @@ func TestUIDTheMailboxStillReportsIsNotGone(t *testing.T) {
 // HEADER.FIELDS fetch returns every UID but a zero-length section for UID 2,
 // while BODY.PEEK[HEADER] returns the full header. UID 1 answers both
 // correctly. Every UID FETCH command is sent on the returned channel.
-func startEmptyHeaderFieldsIMAPServer(t *testing.T) (string, <-chan string) {
+func startEmptyHeaderFieldsIMAPServer(t *testing.T, refuseFull bool) (string, <-chan string) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -1153,6 +1158,10 @@ func startEmptyHeaderFieldsIMAPServer(t *testing.T) (string, <-chan string) {
 			case strings.HasPrefix(upper, "UID FETCH"):
 				fetchCommands <- upper
 				fields := strings.Contains(upper, "HEADER.FIELDS")
+				if !fields && refuseFull {
+					_, _ = fmt.Fprintf(conn, "%s NO [SERVERBUG] damaged header\r\n", tag)
+					continue
+				}
 				uids := strings.Fields(upper)[2]
 				for _, uid := range []string{"1", "2"} {
 					if !strings.Contains(","+uids+",", ","+uid+",") && uids != "1:2" {
@@ -1189,7 +1198,7 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 	t.Run("label fetch", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		addr, fetchCommands := startEmptyHeaderFieldsIMAPServer(t)
+		addr, fetchCommands := startEmptyHeaderFieldsIMAPServer(t, false)
 		client := newTestClient(t, addr)
 
 		results, err := client.GetMessageLabelsBatch(
@@ -1208,7 +1217,7 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 	t.Run("label map", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		addr, _ := startEmptyHeaderFieldsIMAPServer(t)
+		addr, _ := startEmptyHeaderFieldsIMAPServer(t, false)
 		client := newTestClient(t, addr)
 
 		client.mu.Lock()
@@ -1225,6 +1234,16 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 		assert.Empty(unidentified)
 		assert.Empty(missing)
 	})
+}
+
+func TestRefusedFullHeader(t *testing.T) {
+	addr, _ := startEmptyHeaderFieldsIMAPServer(t, true)
+	client := newTestClient(t, addr)
+	results, err := client.GetMessageLabelsBatch(t.Context(), []string{"INBOX|1", "INBOX|2"})
+	require.NoError(t, err)
+	require.NoError(t, results[0].Err)
+	assert.Equal(t, "uid-1@example.com", results[0].RFC822MessageID)
+	require.ErrorContains(t, results[1].Err, "damaged header")
 }
 
 func TestFullHeaderFallbackReselectFailureEndsTheBatch(t *testing.T) {
