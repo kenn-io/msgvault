@@ -749,6 +749,12 @@ func TestParseOPML(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoFeedsInOPML)
 }
 
+func TestParseOPMLRejectsStrayClosingTag(t *testing.T) {
+	t.Parallel()
+	_, err := ParseOPML(strings.NewReader(`<opml><body><outline xmlUrl="a"/></outline><outline xmlUrl="b"/></body></opml>`))
+	require.Error(t, err)
+}
+
 func TestParseOPMLLatin1(t *testing.T) {
 	t.Parallel()
 	doc := `<?xml version="1.0" encoding="ISO-8859-1"?>
