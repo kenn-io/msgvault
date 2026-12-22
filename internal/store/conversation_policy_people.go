@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,17 +23,10 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	}
 	ref, err := peoplesweep.DecodePersonSweepEvidenceRef(input.SourceRef)
 	if err == nil {
-		// Policy excludes evidence only when its cited message exists in a
-		// non-Full room. A hard-deleted message (source removal or GC) is
-		// retired as source-deleted by the people sweep, not conversation-cold.
-		// A source merge moves the message to the destination source, so the
-		// reference's source is its current one or any source that merged,
-		// directly or through others, into it.
-		sources, err := sourceMergeChainTx(ctx, tx, ref.SourceID)
-		if err != nil {
+		matched, err := s.liveCitation(ctx, tx.callerTransaction(), ref)
+		if err != nil || !matched {
 			return false, err
 		}
-		marks, args := sortedIDPlaceholders(sources)
 		var eligible bool
 		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m
 			WHERE m.id=? AND m.source_id IN (`+marks+`) AND NOT (`+FullMessageWhere("m")+`))`,
@@ -43,28 +35,6 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 	}
 	// Unsupported archive evidence belongs to another aligner.
 	return true, nil
-}
-
-// sourceMergeChainTx returns the source and every source it was merged into,
-// directly or through others.
-func sourceMergeChainTx(ctx context.Context, tx *loggedTx, source int64) ([]int64, error) {
-	chain := []int64{source}
-	for current := source; len(chain) < 64; {
-		var next int64
-		err := tx.QueryRowContext(ctx, `SELECT into_source_id FROM source_merges WHERE from_source_id=?`, current).Scan(&next)
-		if errors.Is(err, sql.ErrNoRows) {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(chain, next) {
-			break
-		}
-		chain = append(chain, next)
-		current = next
-	}
-	return chain, nil
 }
 
 // queueConversationPolicyPeopleRefreshTx records rooms whose tier changed so

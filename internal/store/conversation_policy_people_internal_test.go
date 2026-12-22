@@ -402,12 +402,17 @@ func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *
 	decoded.SourceMessageID = fmt.Sprintf("msgvault-archive:%d:%d", a, decoded.MessageID)
 	ref, err = peoplesweep.EncodePersonSweepEvidenceRef(decoded)
 	require.NoError(t, err)
-	_, err = s.db.Exec(`UPDATE person_fact_evidence SET source_ref=? WHERE id=?`, ref, id)
+	_, err = s.db.Exec(`UPDATE person_fact_evidence SET excerpt='quote', source_url='https://example.test', source_ref=? WHERE id=?`, ref, id)
 	require.NoError(t, err)
 	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: sources[0], IntoSourceID: sources[1]})
 	require.NoError(t, err)
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	assert.Len(t, policyFactValues(t, s, person), 1)
+	require.NoError(t, s.eraseDeletedMessageEvidence(t.Context(), s.db.DB))
+	var excerpt, url string
+	require.NoError(t, s.db.QueryRow(`SELECT excerpt, source_url FROM person_fact_evidence WHERE id=?`, id).Scan(&excerpt, &url))
+	assert.Equal(t, "quote", excerpt)
+	assert.Equal(t, "https://example.test", url)
 }
 
 func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
