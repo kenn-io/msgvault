@@ -428,3 +428,16 @@ func TestRenderKeepsEarlierSegmentOnlySpeech(t *testing.T) {
 	require.Len(t, packet.Meetings, 2)
 	assert.Equal(t, []Segment{segment}, packet.Meetings[0].Content.Transcript.Segments)
 }
+
+func TestRenderKeepsShortTranscriptWhenSegmentReplacesNotice(t *testing.T) {
+	const speech = "Set the deposit to $500"
+	first := Decode("meeting_json", []byte(`{"summary_markdown":"`+strings.Repeat("s", 2927)+`","transcript":"`+speech+`","action_items":[]}`), nil)
+	first.Transcript.Segments = []Segment{{Text: speech, OffsetSeconds: new(145.0)}}
+	second := Decode("meeting_json", []byte(`{"transcript":"`+strings.Repeat("x", 4000)+`","action_items":[]}`), nil)
+	entries := []Entry{renderEntry(1, "Deposit confirmation", first), renderEntry(2, "Quarterly review meeting", second)}
+	options := PacketOptions{Format: FormatMarkdown, IncludeTranscript: true, MaxBytes: 4096}
+	result, err := Render("archive-2026-west", entries, options)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
+	assert.Contains(t, result.Content, speech)
+}
