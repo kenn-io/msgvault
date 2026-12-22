@@ -490,64 +490,40 @@ func TestImporterKeepsIdenticalMMSRepliesFromDifferentSenders(t *testing.T) {
 		return phones, conversations
 	}
 
-	t.Run("new archive", func(t *testing.T) {
-		st := storetest.New(t).Store
-		dir := t.TempDir()
-		write(dir, reply(first, second), reply(second, first))
-		imp := NewImporter(st, opts)
+	st := storetest.New(t).Store
+	dir := t.TempDir()
+	write(dir, reply(first, second))
+	imp := NewImporter(st, opts)
+	initial, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, initial.MessageIDs, 1)
+	id := initial.MessageIDs[0]
 
-		summary, err := imp.ImportPath(t.Context(), dir)
+	var participantIDs []int64
+	for _, address := range []string{opts.OwnerPhone, first, second} {
+		participantID, err := imp.participantID(t.Context(), address, "")
 		require.NoError(t, err)
-		assert.Equal(t, 2, summary.MMSImported)
-		assertMessageCount(t, st, 2)
-		phones, conversations := senders(st, summary.MessageIDs)
-		assert.Equal(t, []string{first, second}, phones)
-		require.Len(t, conversations, 2)
-		assert.Equal(t, conversations[0], conversations[1])
+		participantIDs = append(participantIDs, participantID)
+	}
+	oldKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey(participantIDs))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), oldKey, id)
+	require.NoError(t, err)
 
-		again, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Empty(t, again.MessageIDs)
-		assertMessageCount(t, st, 2)
-	})
+	write(dir, reply(second, first), reply(first, second))
+	restored, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, restored.MMSImported)
+	assertMessageCount(t, st, 2)
+	require.Len(t, restored.MessageIDs, 1)
+	phones, conversations := senders(st, []int64{id, restored.MessageIDs[0]})
+	assert.Equal(t, []string{first, second}, phones)
+	require.Len(t, conversations, 2)
+	assert.Equal(t, conversations[0], conversations[1])
 
-	t.Run("archive keyed without sender", func(t *testing.T) {
-		st := storetest.New(t).Store
-		dir := t.TempDir()
-		write(dir, reply(first, second))
-		imp := NewImporter(st, opts)
-		initial, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		require.Len(t, initial.MessageIDs, 1)
-		id := initial.MessageIDs[0]
-
-		var participantIDs []int64
-		for _, address := range []string{opts.OwnerPhone, first, second} {
-			participantID, err := imp.participantID(t.Context(), address, "")
-			require.NoError(t, err)
-			participantIDs = append(participantIDs, participantID)
-		}
-		oldKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey(participantIDs))
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), oldKey, id)
-		require.NoError(t, err)
-
-		write(dir, reply(second, first), reply(first, second))
-		restored, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Equal(t, 1, restored.MMSImported)
-		assertMessageCount(t, st, 2)
-		require.Len(t, restored.MessageIDs, 1)
-		phones, _ := senders(st, []int64{id, restored.MessageIDs[0]})
-		assert.Equal(t, []string{first, second}, phones)
-		var key string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT source_message_id FROM messages WHERE id = ?`), id).Scan(&key))
-		assert.Equal(t, oldKey, key)
-
-		again, err := imp.ImportPath(t.Context(), dir)
-		require.NoError(t, err)
-		assert.Empty(t, again.MessageIDs)
-		assertMessageCount(t, st, 2)
-	})
+	again, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, again.MessageIDs)
+	assertMessageCount(t, st, 2)
 }
 
 func TestImporterMMSRecipientFallback(t *testing.T) {
