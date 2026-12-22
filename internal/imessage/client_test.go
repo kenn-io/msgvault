@@ -1089,6 +1089,20 @@ func TestImportRCS(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{rcs, custom}, labels)
 	assert.Zero(t, run().MessagesUpdated)
+
+	sms, err := st.EnsureLabel(ctx, sourceID, "SMS", "SMS", "user")
+	require.NoError(t, err)
+	for _, change := range []struct {
+		service string
+		label   int64
+	}{{"SMS", sms}, {"RCS", rcs}} {
+		_, err = db.ExecContext(ctx, `UPDATE message SET service = ?`, change.service)
+		require.NoError(t, err)
+		require.Equal(t, 1, run().MessagesUpdated)
+		labels, err = st.MessageLabelIDsContext(ctx, id)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{change.label, custom}, labels)
+	}
 }
 
 func TestImportRepairsMissingProviderLabel(t *testing.T) {

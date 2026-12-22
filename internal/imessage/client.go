@@ -555,16 +555,14 @@ func (c *Client) importMessage(
 		}
 	}
 
-	// Determine message type from service field
-	msgType, labelID := "imessage", imessageLabelID
+	serviceLabels := map[string]int64{"imessage": imessageLabelID, "sms": smsLabelID, "rcs": rcsLabelID}
+	msgType := "imessage"
 	if msg.Service != nil {
-		switch {
-		case strings.EqualFold(*msg.Service, "SMS"):
-			msgType, labelID = "sms", smsLabelID
-		case strings.EqualFold(*msg.Service, "RCS"):
-			msgType, labelID = "rcs", rcsLabelID
+		if service := strings.ToLower(*msg.Service); serviceLabels[service] != 0 {
+			msgType = service
 		}
 	}
+	labelID := serviceLabels[msgType]
 
 	rev := parseRevisions(msg.SummaryInfo)
 	edited := msg.DateEdited > 0 || rev.changed()
@@ -671,8 +669,9 @@ func (c *Client) importMessage(
 			return c.finishMessageAttachments(ctx, s, existing.ID, msg, summary, true, true)
 		}
 	}
-	if msgType == "rcs" && existing.MessageType == "imessage" {
-		labels = slices.DeleteFunc(labels, func(id int64) bool { return id == imessageLabelID })
+	if exists && existing.MessageType != msgType {
+		previous := serviceLabels[existing.MessageType]
+		labels = slices.DeleteFunc(labels, func(id int64) bool { return id == previous })
 	}
 	if !slices.Contains(labels, labelID) {
 		labels = append(labels, labelID)
