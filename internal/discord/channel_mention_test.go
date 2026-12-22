@@ -11,7 +11,7 @@ import (
 func TestImporterNamesChannelMentionsFromGuildChannelList(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := testutil.NewTestStore(t)
 	general := importerTestChannel("300", "general")
 	api := newImporterFakeAPI(general)
 	api.messages["300"] = []Message{
@@ -47,7 +47,7 @@ func TestImporterNamesChannelMentionsFromGuildChannelList(t *testing.T) {
 
 func TestImporterPrefersMessageChannelNames(t *testing.T) {
 	require := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := testutil.NewTestStore(t)
 	api := newImporterFakeAPI(importerTestChannel("300", "general"))
 	message := importerTestMessage("103", "300", "from <#300> and <#500>")
 	message.MentionChannels = []ChannelMention{{ID: "300", Name: "announcements"}, {ID: "500", Name: "releases"}}
@@ -62,7 +62,7 @@ func TestImporterPrefersMessageChannelNames(t *testing.T) {
 
 func TestPublicChannelImportNamesOnlySelectedChannels(t *testing.T) {
 	require := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
+	st := testutil.NewTestStore(t)
 	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "private-plans"))
 	api.messages["300"] = []Message{importerTestMessage("103", "300", "from <#300> to <#301>")}
 
