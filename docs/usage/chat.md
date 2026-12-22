@@ -1202,9 +1202,21 @@ keep their own capability checks. Delegated sessions with `search.read` can use
 `list_changes` for their granted sources; all other operational tools below are
 owner-only.
 
+On unreleased `main`, call `list_changes` with `{"start":"now"}` to skip the
+initial archive walk. Save the empty page's `next_cursor`. On the next call,
+send it as `cursor`, omit `start`, and repeat your filters. The default is
+`beginning`. The tool returns `operation_not_supported` for `now` unless the
+daemon reports API schema 5.121.0 or a later 5.x version.
+
+If the daemon has no safe starting position yet, `list_changes` returns
+`feature_unavailable` without a cursor. MCP omits the HTTP `Retry-After`
+header. Wait at least one second and retry with `start` set to `now` and the
+same filters. Omitting `start` would begin an archive walk. See the
+[change feed](../api-server.md#get-apiv1messageschanges) for details.
+
 | Tool | Use | Parameters |
 |---|---|---|
-| `list_changes` | Follow arrivals and in-scope edits with a cursor. | Optional `cursor`, `limit`, `person_id`, `source_ids`, `conversation_ids`, `incoming_only` |
+| `list_changes` | Follow arrivals and in-scope edits with a cursor. | Optional `start`, `cursor`, `limit`, `person_id`, `source_ids`, `conversation_ids`, `incoming_only` |
 | `get_operation_status` | Read operation lane readiness and latest runs. | — |
 | `list_operation_runs` | List durable operation history. Repeat filters when using a cursor. | Optional `kind`, `lane`, `state`, `started_from`, `started_before`, `limit`, `cursor` |
 | `get_operation_run` | Read one durable operation run. | Required opaque `id` from operation status or history |

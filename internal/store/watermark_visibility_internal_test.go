@@ -127,7 +127,7 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 	t.Run("never having had visibility refuses the page", func(t *testing.T) {
 		d := &PostgreSQLDialect{}
 		_, err := d.visibilityFloor(at(5), at(6), 3)
-		require.Error(err,
+		require.ErrorIs(err, ErrChangeFeedBoundUnavailable,
 			"with a writer this role cannot see and no fully-visible reading ever "+
 				"taken there is nothing to fall back to; publishing the live bound "+
 				"anyway steps the consumer's cursor over that writer's change and "+

@@ -3,6 +3,8 @@ package apiprotocol
 import (
 	"net/http"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -30,4 +32,16 @@ func BearerAuthorization(r *http.Request) (string, bool) {
 	}
 	scheme, credential, found := strings.Cut(values[0], " ")
 	return credential, found && credential != "" && strings.EqualFold(scheme, "Bearer")
+}
+
+// ChangesStartNowMinVersion is the first API that honors start=now.
+const ChangesStartNowMinVersion = "5.121.0"
+
+// SupportsChangesStartNow requires a complete numeric schema version in the
+// same major. An older daemon silently ignores start and returns history.
+func SupportsChangesStartNow(version string) bool {
+	const minimum = "v" + ChangesStartNowMinVersion
+	v := "v" + version
+	return semver.Canonical(v) == v && semver.Prerelease(v) == "" &&
+		semver.Major(v) == semver.Major(minimum) && semver.Compare(v, minimum) >= 0
 }

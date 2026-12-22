@@ -1352,7 +1352,12 @@ func semanticMessageFilterParams() []*huma.Param {
 // that what the feed tracks can change without breaking consumers: nothing
 // outside this server is allowed to depend on its contents.
 func changesParams() []*huma.Param {
+	start := queryStringParam("start",
+		"Initial position without a cursor. Use now on API 5.121.0 or later for an empty page with a cursor at the safe commit bound. Retry a 503 with Retry-After if no bound exists yet", false)
+	start.Schema.Enum = []any{"beginning", "now"}
+	start.Schema.Default = "beginning"
 	return []*huma.Param{
+		start,
 		queryIntegerParam("person_id", "Only messages sent by a linked identity of this person"),
 		queryIntegerArrayParam("source_id", "Source IDs; repeat for multiple sources (maximum 50)"),
 		queryIntegerArrayParam("conversation_id", "Conversation IDs; repeat for multiple conversations (maximum 50)"),
@@ -1360,8 +1365,8 @@ func changesParams() []*huma.Param {
 		queryStringParam("cursor",
 			"Opaque cursor from the next_cursor of the previous response, sent back "+
 				"verbatim. Do not parse, construct, compare, or order it; its contents may "+
-				"change without notice. Omit, or send it empty, to start from the beginning "+
-				"of the archive. The token is not authenticated: the server does not sign "+
+				"change without notice. Omit or send it empty to use the start parameter. "+
+				"The token is not authenticated: the server does not sign "+
 				"it and cannot tell one it issued from a well-formed one you built, so a "+
 				"fabricated cursor naming this archive is accepted and simply moves your "+
 				"own position. Rejected with 400 invalid_cursor, rather than read as the "+

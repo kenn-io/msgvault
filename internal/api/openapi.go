@@ -1632,6 +1632,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				}
 			}
 		}
+		if operation.OperationID == "listChangedMessages" {
+			for _, parameter := range operation.Parameters {
+				if parameter.Name == "start" {
+					setEnumNames(parameter.Schema, qualifiedEnumNames("ListChangedMessagesQueryStart", []string{"beginning", "now"}))
+				}
+			}
+		}
 	}
 
 	for schemaName, properties := range map[string]map[string][]any{

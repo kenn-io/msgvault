@@ -711,6 +711,9 @@ type ListMessagesQuery struct {
 }
 
 type ListChangedMessagesQuery struct {
+	// Start Initial position without a cursor. Use now on API 5.121.0 or later for an empty page with a cursor at the safe commit bound. Retry a 503 with Retry-After if no bound exists yet
+	Start *ListChangedMessagesQueryStart `json:"start,omitempty"`
+
 	// PersonID Only messages sent by a linked identity of this person
 	PersonID *int64 `json:"person_id,omitempty"`
 
@@ -723,11 +726,26 @@ type ListChangedMessagesQuery struct {
 	// IncomingOnly Best-effort incoming filter; direction corrections alone do not redeliver changes
 	IncomingOnly *bool `json:"incoming_only,omitempty"`
 
-	// Cursor Opaque cursor from the next_cursor of the previous response, sent back verbatim. Do not parse, construct, compare, or order it; its contents may change without notice. Omit, or send it empty, to start from the beginning of the archive. The token is not authenticated: the server does not sign it and cannot tell one it issued from a well-formed one you built, so a fabricated cursor naming this archive is accepted and simply moves your own position. Rejected with 400 invalid_cursor, rather than read as the beginning: a token the server cannot read, one carrying a cursor format this build does not speak, and one issued against a different archive
+	// Cursor Opaque cursor from the next_cursor of the previous response, sent back verbatim. Do not parse, construct, compare, or order it; its contents may change without notice. Omit or send it empty to use the start parameter. The token is not authenticated: the server does not sign it and cannot tell one it issued from a well-formed one you built, so a fabricated cursor naming this archive is accepted and simply moves your own position. Rejected with 400 invalid_cursor, rather than read as the beginning: a token the server cannot read, one carrying a cursor format this build does not speak, and one issued against a different archive
 	Cursor *string `json:"cursor,omitempty"`
 
 	// Limit Maximum number of rows to return (default 100, max 500; values below 1 fall back to the default)
 	Limit *int64 `json:"limit,omitempty"`
+}
+
+func (l ListChangedMessagesQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if l.Start != nil {
+		if v, ok := any(l.Start).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Start", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type FilterMessagesQuery struct {
