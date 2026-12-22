@@ -2473,9 +2473,6 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 		{"unrelated change", "[integrations.kata]\nenabled = true\n", `{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`, false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.available && runtime.GOOS == "windows" {
-				t.Skip("local discovery is unavailable on Windows")
-			}
 			home := t.TempDir()
 			t.Setenv("KATA_HOME", home)
 			t.Setenv("KATA_DSN", "")
@@ -2493,7 +2490,7 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 			resp := patchSettings(t, srv, tc.patch)
 			require.Equal(t, tc.wantStatus, resp.Code, resp.Body.String())
 			if tc.wantStatus == http.StatusUnprocessableEntity {
-				assert.Contains(t, resp.Body.String(), taskclient.LocalKataMessage())
+				assert.Contains(t, resp.Body.String(), taskclient.NoLocalKataMessage)
 			}
 		})
 	}

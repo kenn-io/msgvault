@@ -12,10 +12,10 @@ Kata owns the issue, including its title, state, and history.
 ## Connect Kata
 
 Kata issues share the [`[integrations.kata]`](../configuration.md#integrationskata)
-connection used by person agendas. On macOS or Linux, leave the address blank
+connection used by person agendas. On Windows, macOS, or Linux, leave the address and API key blank
 to use Kata on the same computer. msgvault creates the default `msgvault`
-project on first connection if needed; other projects must already exist. On
-Windows, enter Kata’s address and API key. Restart msgvault after saving.
+project on first connection if needed; other projects must already exist.
+Restart msgvault after saving.
 Connecting with a blank address requires Kata 0.27.0 or later.
 
 msgvault attributes its writes to the actor associated with your Kata
@@ -24,7 +24,7 @@ credential. Because a static Kata token has no actor, msgvault writes as
 
 In the message reader, linked Tasks and Kata issues appear together under a
 **Tasks** heading on each message. Linked Tasks use the separate
-`[integrations.tasks]` connection.
+`[integrations.tasks]` connection, which doesn’t connect to Kata.
 
 ## Check before asking the owner again
 

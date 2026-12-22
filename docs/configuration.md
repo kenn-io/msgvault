@@ -1291,7 +1291,7 @@ messages only. See
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
-tasks. Person agendas use the separate `[integrations.kata]` connection below.
+tasks. To link messages to Kata issues, use `[integrations.kata]` instead.
 
 | Key | Default | Description |
 |---|---|---|
@@ -1316,15 +1316,15 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
+On Windows, macOS, or Linux, enable Kata and leave the endpoint and API key blank to use the Kata
 running on the same computer. msgvault creates the default `msgvault` project
 when it first connects if it does not exist. Other projects must already exist.
-On Windows, enter the address and API key. For a configured address, create the
+For a configured address, create the
 project in Kata first, then configure the connection on the daemon:
 
 ```toml

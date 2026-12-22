@@ -62,6 +62,8 @@ export const BLOCKS: Readonly<Partial<Record<CategoryID, readonly Block[]>>> = {
     },
     {
       title: 'Task service',
+      description:
+        'Not for Kata. To use Kata, turn this off and turn on Kata tasks and agendas above.',
       rows: [
         'integrations.tasks.enabled',
         ['integrations.tasks.endpoint', 'integrations.tasks.default_project'],

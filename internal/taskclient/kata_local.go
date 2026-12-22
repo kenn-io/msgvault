@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -14,13 +13,9 @@ import (
 )
 
 const NoLocalKataMessage = "msgvault couldn't find Kata on this computer. Start Kata, or enter its address."
-const WindowsLocalKataMessage = "msgvault doesn't look for Kata on Windows yet. To connect, enter Kata's address and API key."
 
 // DiscoverLocalKata finds the Kata for the configured local SQLite database.
 func DiscoverLocalKata(ctx context.Context) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", ErrUnreachable
-	}
 	home := os.Getenv("KATA_HOME")
 	if home == "" {
 		userHome, err := os.UserHomeDir()
@@ -73,11 +68,4 @@ func DiscoverLocalKata(ctx context.Context) (string, error) {
 		return endpoint.ConfigAddress(), nil
 	}
 	return endpoint.BaseURL(), nil
-}
-
-func LocalKataMessage() string {
-	if runtime.GOOS == "windows" {
-		return WindowsLocalKataMessage
-	}
-	return NoLocalKataMessage
 }

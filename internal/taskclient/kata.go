@@ -58,6 +58,7 @@ func NewKata(options ClientOptions) (*KataClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport.allowUnknownMembers = true
 	return &KataClient{transport: transport}, nil
 }
 
@@ -80,6 +81,7 @@ func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error
 	if err != nil {
 		return nil, err
 	}
+	transport.allowUnknownMembers = true
 	client := &KataClient{transport: transport}
 	if err := client.checkSchema(ctx); err != nil {
 		return nil, err

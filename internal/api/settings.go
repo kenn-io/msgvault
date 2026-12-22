@@ -654,7 +654,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if touched && enabled && strings.TrimSpace(endpoint) == "" {
 		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.NoLocalKataMessage)
 			return
 		}
 	}
