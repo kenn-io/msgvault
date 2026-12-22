@@ -153,6 +153,12 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = closeFn() }()
 	if before := api.BeforeGeneration(ctx); before != nil {
+		// Account families may have gained sources while a staged build
+		// waited for the operation gate. Compare the scope the worker will use.
+		approved, ok := api.PublishedVectorConfig(ctx)
+		if !ok || approved.Embed.Scope.BuildScope().Fingerprint() != cfg.Vector.Embed.Scope.BuildScope().Fingerprint() {
+			return errors.New("embedding scope changed while waiting to build; review setup again")
+		}
 		if err := before(ctx, backend); err != nil {
 			return err
 		}
@@ -458,7 +464,7 @@ type embedGenerationOpts struct {
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
 	if opts.SetupIfNeeded {
-		if err := refuseNewerActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
+		if _, err := setupActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
 			return 0, false, err
 		}
 	}
