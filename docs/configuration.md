@@ -1321,11 +1321,13 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-On Windows, macOS, or Linux, enable Kata and leave the endpoint and API key blank to use the Kata
-running on the same computer. msgvault creates the default `msgvault` project
-when it first connects if it does not exist. Other projects must already exist.
-For a configured address, create the
-project in Kata first, then configure the connection on the daemon:
+To use Kata on the same computer, start Kata, set `enabled = true`, and leave
+`endpoint` blank. Leave `api_key` blank too, unless Kata uses auth tokens.
+msgvault creates the default `msgvault` project when it first connects if it
+does not exist. Other projects must already exist.
+
+To use Kata at another address, create the project in Kata first, then configure
+the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1345,9 +1347,8 @@ network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
 environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
 `kata.db` in `KATA_HOME`. If Kata was launched with different environment
-variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
-and an API key if Kata uses auth tokens.
-`[integrations.tasks]` does not configure person agendas.
+variables, enter its address explicitly. Also enter an address
+if Kata uses PostgreSQL. `[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
 `msgvault.person` stores the person's canonical vCard UID rather than their

@@ -351,7 +351,7 @@ var settingsValidation = map[string]SettingValidation{
 	"people.enrichment.batch_size":     atLeast(1),
 	"people.enrichment.lease_duration": {Hint: "Duration such as 5m or 1h.", Required: true},
 	"integrations.tasks.endpoint":      {Hint: "HTTPS URL, loopback HTTP URL, or a Unix socket you own."},
-	"integrations.kata.endpoint":       {Hint: "Leave blank to use Kata on this computer, or enter an HTTPS, loopback HTTP, trusted private-network HTTP, or Unix socket address."},
+	"integrations.kata.endpoint":       {Hint: "If blank, msgvault uses Kata on this computer. Otherwise, enter an HTTPS, loopback HTTP, or trusted private-network HTTP address, or a Unix socket you own."},
 }
 
 func atLeast(minimum float64) SettingValidation {
