@@ -23,8 +23,8 @@ func TestImportEmlxFullReconcileRepairsPaddedDelimiterArchive(t *testing.T) {
 		return bytes.Replace(raw, []byte("--=-b\n"), []byte("--=-b \n"), 1)
 	}
 	padLast := func(raw []byte) []byte {
-		i := bytes.LastIndex(raw, []byte("--=-b\n"))
-		return append(append(bytes.Clone(raw[:i]), "--=-b \n"...), raw[i+len("--=-b\n"):]...)
+		before, after, _ := bytes.CutLast(raw, []byte("--=-b\n"))
+		return append(append(bytes.Clone(before), "--=-b \n"...), after...)
 	}
 	for _, tc := range []struct {
 		name string
