@@ -134,6 +134,9 @@ type Syncer struct {
 	// Syncer copy a single full() run uses and never persists.
 	failedRelocationGuards *failedRelocationGuards
 
+	// Cache only raw fingerprints for this run. Membership and source IDs can change after moves.
+	imapRawHashes map[int64]imapRawHash
+
 	// Required label observations must complete before advancing the page.
 	requireLabelRefresh bool
 }
@@ -233,7 +236,7 @@ type fetchedSourceMessageMatcher interface {
 
 type validatedMessageDedupSeeder interface {
 	SeedValidatedMessageDedup(
-		messageID, rfc822MessageID string,
+		messageID, rfc822MessageID string, legacy bool,
 	) error
 }
 
@@ -659,6 +662,7 @@ type batchResult struct {
 }
 
 type inconclusiveLabelRefresh struct {
+	legacyRowID      int64
 	labelIDs         []int64
 	rfc822MessageID  string
 	snapshotComplete bool
@@ -973,12 +977,15 @@ func (s *Syncer) processBatchWithArchivedRows(
 					continue
 				}
 				if !conclusive {
-					inconclusiveRefreshes[sourceMessageID] =
-						inconclusiveLabelRefresh{
-							labelIDs:         labelIDs,
-							rfc822MessageID:  labelResult.RFC822MessageID,
-							snapshotComplete: snapshotComplete,
-						}
+					pending := inconclusiveLabelRefresh{
+						labelIDs:         labelIDs,
+						rfc822MessageID:  labelResult.RFC822MessageID,
+						snapshotComplete: snapshotComplete,
+					}
+					if mime.NormalizeMessageID(existing.RFC822MessageID.String) != labelResult.RFC822MessageID {
+						pending.legacyRowID = existing.ID
+					}
+					inconclusiveRefreshes[sourceMessageID] = pending
 					fetchIDs = append(fetchIDs, sourceMessageID)
 					continue
 				}
@@ -1018,7 +1025,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 
 			changed, err := s.reconcileValidatedMessageLabels(
 				ctx,
-				existing.ID,
+				existing.ID, existing.RFC822MessageID.String,
 				sourceMessageID,
 				labelResult.RFC822MessageID,
 				labelIDs,
@@ -1146,7 +1153,7 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			if needsRawComparison {
-				archivedRaw, err := s.store.GetMessageRawContext(ctx, existing.ID)
+				archivedRaw, err := s.imapRawHash(ctx, existing.ID)
 				if err != nil {
 					s.logger.Warn("failed to load archived message for identity comparison",
 						"id", sourceMessageID, "error", err)
@@ -1161,10 +1168,10 @@ func (s *Syncer) processBatchWithArchivedRows(
 					checkpoint.ErrorsCount++
 					continue
 				}
-				if bytes.Equal(archivedRaw, raw.Raw) {
+				if archivedRaw == sha256.Sum256(raw.Raw) {
 					changed, err := s.reconcileValidatedMessageLabels(
 						ctx,
-						existing.ID,
+						existing.ID, existing.RFC822MessageID.String,
 						sourceMessageID,
 						pendingRefresh.rfc822MessageID,
 						pendingRefresh.labelIDs,
@@ -1597,6 +1604,9 @@ func (s *Syncer) full(
 	scoped := *s
 	scoped.store = s.store.ScopedToSync(source.ID, state.syncID)
 	scoped.failedRelocationGuards = newFailedRelocationGuards()
+	if s.opts.SourceType == sourceTypeIMAP {
+		scoped.imapRawHashes = make(map[int64]imapRawHash)
+	}
 	scoped.requireLabelRefresh = reconcilePresence || s.opts.RefreshLabels
 	s = &scoped
 	summary.SyncRunID = state.syncID
@@ -2291,6 +2301,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if err != nil {
 		return 0, err
 	}
+	s.rememberIMAPRaw(messageID, data.rawMIME)
 	if gmailMaterialization {
 		if s.pendingAcquisitions == nil {
 			s.pendingAcquisitions = make(map[string]struct{})
@@ -2393,6 +2404,77 @@ func labelIDsFor(sourceLabelIDs []string, labelMap map[string]int64) []int64 {
 	return labelIDs
 }
 
+type imapRawHash struct {
+	sum [sha256.Size]byte
+	err error
+}
+
+func (s *Syncer) rememberIMAPRaw(id int64, raw []byte) {
+	if s.imapRawHashes != nil {
+		s.imapRawHashes[id] = imapRawHash{sum: sha256.Sum256(raw)}
+	}
+}
+
+func (s *Syncer) imapRawHash(ctx context.Context, id int64) ([sha256.Size]byte, error) {
+	if cached, ok := s.imapRawHashes[id]; ok {
+		return cached.sum, cached.err
+	}
+	raw, err := s.store.GetMessageRawContext(ctx, id)
+	sum := sha256.Sum256(raw)
+	if s.imapRawHashes != nil {
+		s.imapRawHashes[id] = imapRawHash{sum, err}
+	}
+	return sum, err
+}
+
+// Prefer identical bytes. A different live UID distinguishes a second
+// delivery from a move or an edit that replaced the old UID.
+func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID string, raw *gmail.RawMessage) (int64, error) {
+	ids, err := s.store.GetMessageIDsByRFC822ID(ctx, sourceID, rfcID)
+	if err != nil || len(ids) == 0 {
+		return 0, err
+	}
+	mailbox, _, _ := strings.CutLast(raw.ID, "|")
+	repeats, _ := s.client.(interface{ MailboxRepeatsMessageID(string, string) bool })
+	repeated := repeats != nil && repeats.MailboxRepeatsMessageID(mailbox, rfcID)
+	matcher, _ := s.client.(sourceMessageMatcher)
+	distinct := false
+	incoming, empty := sha256.Sum256(raw.Raw), sha256.Sum256(nil)
+	for _, id := range ids {
+		hash, err := s.imapRawHash(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrInvalidMessageRaw) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if hash == incoming {
+			return id, nil
+		}
+		if matcher == nil || distinct || hash == empty || s.relocationRowProtectedByID(id) {
+			continue
+		}
+		old, err := s.store.GetMessageSourceID(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		folder, _, ok := strings.CutLast(old, "|")
+		if !ok || old == raw.ID || isInvalidatedIMAPSourceID(old) ||
+			folder != mailbox {
+			continue
+		}
+		matches, conclusive, err := matcher.SourceMessageMatches(ctx, old, rfcID)
+		if err != nil {
+			return 0, err
+		}
+		distinct = matches && conclusive
+	}
+	if distinct || repeated {
+		return 0, nil
+	}
+	return ids[0], nil
+}
+
 // ingestMessage parses and stores a single message. The boolean reports
 // whether RFC822 dedup reconciliation changed an existing message. It returns
 // errDuplicateRFC822 or errDeferredIMAPIdentity for IMAP deduplication skips.
@@ -2417,9 +2499,7 @@ func (s *Syncer) ingestMessage(
 	// labels replace the stored memberships or merge with them.
 	if s.opts.SourceType == sourceTypeIMAP &&
 		data.message.RFC822MessageID.Valid && s.matchesByMessageID(data.message) {
-		existingID, err := s.store.GetMessageIDByRFC822ID(
-			ctx,
-			sourceID, data.message.RFC822MessageID.String)
+		existingID, err := s.imapDedupCandidate(ctx, sourceID, data.message.RFC822MessageID.String, raw)
 		if err != nil {
 			return false, fmt.Errorf("check rfc822 dedup: %w", err)
 		}
@@ -2483,11 +2563,11 @@ func (s *Syncer) ingestMessage(
 			if matches {
 				if (complete || scopedComplete) && oldSourceMessageID != data.message.SourceMessageID {
 					if destinationOrigin.canRefresh(savedOrigin, true) && destinationOrigin.canRefresh(canonicalOrigin, true) {
-						storedRaw, err := s.store.GetMessageRawContext(ctx, existingID)
+						storedRaw, err := s.imapRawHash(ctx, existingID)
 						if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
 							return false, fmt.Errorf("read canonical IMAP raw: %w", err)
 						}
-						if err != nil || !bytes.Equal(storedRaw, raw.Raw) {
+						if err != nil || storedRaw != sha256.Sum256(raw.Raw) {
 							// A missing or unreadable snapshot still needs the fetched copy.
 							expected := store.MessageIdentityGuard{
 								ID: existingID, SourceID: sourceID,
@@ -2634,6 +2714,7 @@ func (s *Syncer) preserveReusedIMAPSource(
 func (s *Syncer) reconcileValidatedMessageLabels(
 	ctx context.Context,
 	existingID int64,
+	archivedRFC822ID string,
 	sourceMessageID string,
 	rfc822MessageID string,
 	labelIDs []int64,
@@ -2651,7 +2732,7 @@ func (s *Syncer) reconcileValidatedMessageLabels(
 	}
 	if seeder, ok := s.client.(validatedMessageDedupSeeder); ok {
 		if err := seeder.SeedValidatedMessageDedup(
-			sourceMessageID, rfc822MessageID); err != nil {
+			sourceMessageID, rfc822MessageID, mime.NormalizeMessageID(archivedRFC822ID) != rfc822MessageID); err != nil {
 			return false, fmt.Errorf("seed validated message dedup: %w", err)
 		}
 	}
