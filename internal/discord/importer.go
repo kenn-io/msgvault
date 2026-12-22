@@ -103,10 +103,11 @@ type ContainerIssue struct {
 // Importer ingests one Discord guild through the shared store and sync-run
 // lifecycle.
 type Importer struct {
-	store    *store.Store
-	api      API
-	pageSize int
-	now      func() time.Time
+	channelNames map[string]string
+	store        *store.Store
+	api          API
+	pageSize     int
+	now          func() time.Time
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -176,13 +177,29 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	defer func() {
 		summary.Duration = time.Since(started)
 	}()
-	if lowerBound == "" {
+	channels, channelsErr := imp.api.GuildChannels(ctx, opts.GuildID)
+	names := make(map[string]string)
+	for _, ch := range channels {
+		if ch.Name != "" && ContainerIncluded(config.DiscordGuildConfig{Include: opts.PublicChannels}, ch.ID, "") {
+			names[ch.ID] = ch.Name
+		}
+	}
+	if lowerBound == "" && channelsErr == nil {
+		first, err := saveChannelNames(ctx, imp.store, source.ID, names)
+		if err != nil {
+			return summary, fmt.Errorf("save Discord channel names: %w", err)
+		}
 		// The automatic pass scans the complete source. Defer it for bounded
 		// imports so --after leaves earlier archive rows untouched.
-		repairSummary, repairRan, repairErr := rederive.RunIfStale(
-			ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress,
-		)
-		summary.RepairRan = repairRan
+		var repairSummary *rederive.Summary
+		var repairErr error
+		if first {
+			// An offline repair may already have recorded this version without guild names.
+			repairSummary, repairErr = rederive.Run(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
+			summary.RepairRan = true
+		} else {
+			repairSummary, summary.RepairRan, repairErr = rederive.RunIfStale(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
+		}
 		if repairSummary != nil {
 			summary.MessageMetadataRepaired = repairSummary.MessageMetadataRewritten
 			summary.AttachmentsRetagged = repairSummary.AttachmentsTagged
@@ -263,6 +280,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	}
 	catalog, catalogErr := discoverCatalog(
 		ctx, imp.api, opts.GuildID, opts.GuildConfig, state.ThreadCatalog, catalogScan{
+			channels: channels, channelsErr: channelsErr,
 			full:         opts.Full || !hadBaseline || opts.PublicChannels != nil,
 			publicOnly:   opts.PublicChannels != nil,
 			knownParents: knownParents,
@@ -332,6 +350,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err != nil {
 		return summary, err
 	}
+	imp.channelNames, err = loadChannelNames(ctx, imp.store, source.ID)
+	if err != nil {
+		return summary, fmt.Errorf("load Discord channel names: %w", err)
+	}
+	maps.Copy(imp.channelNames, names)
 	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, source.ID)
 	if err != nil {
 		return summary, err
@@ -1764,7 +1787,7 @@ func (imp *Importer) persistPage(
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
-		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID, imp.channelNames)
 		if err != nil {
 			return err
 		}

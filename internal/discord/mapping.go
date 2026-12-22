@@ -117,11 +117,11 @@ type messageMetadata struct {
 	ReactionSummaries   []reactionSummary          `json:"reaction_summaries,omitempty"`
 }
 
-func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage, error) {
+func mapMessage(message *Message, conversationID, sourceID int64, names map[string]string) (mappedMessage, error) {
 	if message == nil {
 		return mappedMessage{}, errors.New("map Discord message: message is nil")
 	}
-	body := renderMessageBody(message)
+	body := renderMessageBody(message, names)
 	raw := append([]byte(nil), message.Raw...)
 	if len(raw) == 0 {
 		var err error
@@ -206,13 +206,14 @@ func discordSnippet(text string) string {
 	return text
 }
 
+var channelMentionPattern = regexp.MustCompile(`<#[0-9]+>`)
 var customEmojiPattern = regexp.MustCompile(`<a?:([^:>]+):[0-9]+>`)
 
-func renderMessageBody(message *Message) string {
+func renderMessageBody(message *Message, names map[string]string) string {
 	if message == nil {
 		return ""
 	}
-	content := resolveDiscordMarkup(message.Content, message)
+	content := resolveDiscordMarkup(message.Content, message, names)
 	var parts []string
 	if isAuthoredMessageType(message.Type) {
 		if content != "" {
@@ -255,15 +256,15 @@ func isAuthoredMessageType(messageType int) bool {
 
 // resolveDiscordMarkup resolves mentions and custom emoji outside Markdown
 // code, leaving inline code spans and fenced blocks exactly as written.
-func resolveDiscordMarkup(content string, message *Message) string {
+func resolveDiscordMarkup(content string, message *Message, names map[string]string) string {
 	var b strings.Builder
 	for content != "" {
 		start, end := nextCodeSpan(content)
 		if start < 0 {
-			b.WriteString(resolveDiscordText(content, message))
+			b.WriteString(resolveDiscordText(content, message, names))
 			break
 		}
-		b.WriteString(resolveDiscordText(content[:start], message))
+		b.WriteString(resolveDiscordText(content[:start], message, names))
 		b.WriteString(content[start:end])
 		content = content[end:]
 	}
@@ -315,7 +316,7 @@ func backtickRunLen(s string) int {
 	return n
 }
 
-func resolveDiscordText(content string, message *Message) string {
+func resolveDiscordText(content string, message *Message, names map[string]string) string {
 	resolved := content
 	for _, user := range message.Mentions {
 		name := userDisplayName(user)
@@ -325,13 +326,18 @@ func resolveDiscordText(content string, message *Message) string {
 		resolved = strings.ReplaceAll(resolved, "<@"+user.ID+">", "@"+name)
 		resolved = strings.ReplaceAll(resolved, "<@!"+user.ID+">", "@"+name)
 	}
-	for _, channel := range message.MentionChannels {
-		name := channel.Name
-		if name == "" {
-			name = channel.ID
+	resolved = channelMentionPattern.ReplaceAllStringFunc(resolved, func(token string) string {
+		id := token[2 : len(token)-1]
+		for _, channel := range message.MentionChannels {
+			if channel.ID == id && channel.Name != "" {
+				return "#" + channel.Name
+			}
 		}
-		resolved = strings.ReplaceAll(resolved, "<#"+channel.ID+">", "#"+name)
-	}
+		if name := names[id]; name != "" {
+			return "#" + name
+		}
+		return token
+	})
 	return customEmojiPattern.ReplaceAllString(resolved, `:$1:`)
 }
 

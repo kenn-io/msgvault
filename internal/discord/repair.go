@@ -14,11 +14,12 @@ import (
 )
 
 // discordRederiveVersion identifies this package's derivation logic. Bump it
-// when the same archived payload would produce different metadata, so existing
+// when the same archived payload would produce different text or metadata, so existing
 // archives re-derive on their next sync.
 //
 //	v1 — preserve Discord message flags and voice attachment metadata.
-const discordRederiveVersion = "v1"
+//	v2 — resolve channel mentions from archived names.
+const discordRederiveVersion = "v2"
 
 const discordRepairBatchSize = 500
 
@@ -29,13 +30,17 @@ func init() {
 		})
 }
 
-// RepairSource derives Discord metadata from archived JSON without contacting
-// Discord or changing message content and stored media.
+// RepairSource derives Discord text and metadata from archived JSON without contacting
+// Discord or changing raw messages or stored media.
 func (imp *Importer) RepairSource(
 	ctx context.Context, sourceID int64, progress func(string),
 ) (*rederive.Summary, error) {
 	start := time.Now()
 	sum := &rederive.Summary{}
+	names, err := loadChannelNames(ctx, imp.store, sourceID)
+	if err != nil {
+		return sum, err
+	}
 	var afterID int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -57,7 +62,7 @@ func (imp *Importer) RepairSource(
 			item := &batch[i]
 			afterID = item.MessageID
 			sum.MessagesScanned++
-			imp.repairMessage(ctx, item, sourceID, sum)
+			imp.repairMessage(ctx, item, sourceID, names, sum)
 		}
 		if progress != nil {
 			progress(fmt.Sprintf("%d scanned, %d message metadata rewritten, %d attachments tagged",
@@ -69,7 +74,7 @@ func (imp *Importer) RepairSource(
 }
 
 func (imp *Importer) repairMessage(ctx context.Context,
-	item *store.ArchivedRawMessage, sourceID int64, sum *rederive.Summary,
+	item *store.ArchivedRawMessage, sourceID int64, names map[string]string, sum *rederive.Summary,
 ) {
 	var message Message
 	if err := json.Unmarshal(item.RawData, &message); err != nil {
@@ -77,7 +82,7 @@ func (imp *Importer) repairMessage(ctx context.Context,
 		return
 	}
 
-	mapped, err := mapMessage(&message, item.ConversationID, sourceID)
+	mapped, err := mapMessage(&message, item.ConversationID, sourceID, names)
 	if err != nil {
 		sum.Errors++
 		return
@@ -87,6 +92,14 @@ func (imp *Importer) repairMessage(ctx context.Context,
 		return
 	}
 
+	if item.BodyText != mapped.BodyText || item.Snippet != mapped.Message.Snippet.String {
+		body := sql.NullString{String: mapped.BodyText, Valid: mapped.BodyText != ""}
+		if err := imp.store.RepairMessageBodyContext(ctx, item.MessageID, body, mapped.Message.Snippet); err != nil {
+			sum.Errors++
+			return
+		}
+		sum.BodiesRewritten++
+	}
 	attachmentMetadata := make(map[string]string, len(mapped.Attachments))
 	if message.Flags&discordVoiceMessageFlag != 0 {
 		for _, attachment := range mapped.Attachments {

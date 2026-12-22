@@ -128,3 +128,26 @@ func mustRaw(t *testing.T, st *store.Store, messageID int64) []byte {
 	require.NoError(t, err)
 	return raw
 }
+
+func TestRepairThreadMentionPreservesParticipantSearch(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"))
+	msg := importerTestMessage("501", "300", "see <#401>")
+	msg.Author.Username = "sendername"
+	msg.Mentions = []User{{ID: "601", Username: "recipientname"}}
+	api.messages["300"] = []Message{msg}
+	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	_, err = st.EnsureConversationWithType(summary.SourceID, "401", "thread", "roadmap")
+	require.NoError(t, err)
+	repaired, err := rederive.Run(ctx, st, sourceTypeDiscord, "200", summary.SourceID, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, repaired.BodiesRewritten)
+	assertArchivedMention(t, st, summary.SourceID, "see #roadmap")
+	for _, term := range []string{"roadmap", "sendername", "recipientname"} {
+		_, total, err := st.SearchMessagesContext(ctx, term, 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, total, term)
+	}
+}

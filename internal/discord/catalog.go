@@ -99,12 +99,18 @@ func DiscoverCatalog(
 	prior map[string]ThreadCatalogState,
 	full bool,
 ) (CatalogResult, error) {
-	return discoverCatalog(ctx, api, guildID, guildConfig, prior, catalogScan{full: full})
+	if api == nil {
+		return CatalogResult{ThreadCatalog: cloneThreadCatalog(prior)}, errors.New("discover Discord catalog: nil API")
+	}
+	channels, err := api.GuildChannels(ctx, guildID)
+	return discoverCatalog(ctx, api, guildID, guildConfig, prior, catalogScan{full: full, channels: channels, channelsErr: err})
 }
 
 // catalogScan selects how much archived-thread history discovery revisits.
 // The public profile admits selected parents and their public threads only.
 type catalogScan struct {
+	channels     []Channel
+	channelsErr  error
 	full         bool
 	publicOnly   bool
 	knownParents map[string]string
@@ -118,11 +124,7 @@ func discoverCatalog(
 ) (CatalogResult, error) {
 	full, publicOnly := scan.full, scan.publicOnly
 	result := CatalogResult{ThreadCatalog: cloneThreadCatalog(prior)}
-	if api == nil {
-		return result, errors.New("discover Discord catalog: nil API")
-	}
-
-	channels, err := api.GuildChannels(ctx, guildID)
+	channels, err := scan.channels, scan.channelsErr
 	if err != nil {
 		issue := newCatalogIssue(CatalogScopeGuildChannels, guildID, "", err)
 		result.Issues = append(result.Issues, issue)

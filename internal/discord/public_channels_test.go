@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T) {
@@ -31,7 +32,7 @@ func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T)
 		}}, nil
 	}
 	catalog, err := discoverCatalog(t.Context(), peer, "200", config.DiscordGuildConfig{Include: []string{"301"}}, nil,
-		catalogScan{full: true, publicOnly: true})
+		catalogScan{channels: peer.channels, full: true, publicOnly: true})
 	require.NoError(err)
 	assert.Equal([]string{"301"}, queriedParents)
 	ids := make([]string, 0, len(catalog.Containers))
@@ -39,4 +40,13 @@ func TestPublicChannelCatalogExcludesPrivateThreadsAndOtherParents(t *testing.T)
 		ids = append(ids, container.Channel.ID)
 	}
 	assert.ElementsMatch([]string{"301", "401", "404"}, ids)
+}
+
+func TestPublicChannelMentionExcludesUnselectedNames(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "private"))
+	api.messages["300"] = []Message{importerTestMessage("501", "300", "ask in <#301>")}
+	summary, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
+	require.NoError(t, err)
+	assertArchivedMention(t, st, summary.SourceID, "ask in <#301>")
 }

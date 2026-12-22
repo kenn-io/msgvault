@@ -86,7 +86,7 @@ func TestMapMessageBasicsMentionsRepliesAndRaw(t *testing.T) {
 	}
 	msg.Thread = &Channel{ID: "800", ParentID: "200", Type: 11, Name: "reply thread"}
 
-	got, err := mapMessage(&msg, 10, 20)
+	got, err := mapMessage(&msg, 10, 20, nil)
 	require.NoError(err)
 	assert.Equal("discord", got.Message.MessageType)
 	assert.Equal("300", got.Message.SourceMessageID)
@@ -154,9 +154,9 @@ func TestMapWebhookPresentationOverridesRemainPerMessage(t *testing.T) {
 	assert.NotEqual(firstObservation.PresentationDisplayName, secondObservation.PresentationDisplayName)
 	assert.NotEqual(firstObservation.PresentationAvatar, secondObservation.PresentationAvatar)
 
-	first, err := mapMessage(messages[0], 30, 40)
+	first, err := mapMessage(messages[0], 30, 40, nil)
 	require.NoError(err)
-	second, err := mapMessage(messages[1], 30, 40)
+	second, err := mapMessage(messages[1], 30, 40, nil)
 	require.NoError(err)
 	assert.JSONEq(`{
 		"discord_message_type":0,
@@ -195,7 +195,7 @@ func TestDecodeAndMapRetainsUnknownAttachmentAndEmbedFields(t *testing.T) {
 	var message Message
 	require.NoError(json.Unmarshal([]byte(raw), &message))
 
-	got, err := mapMessage(&message, 50, 60)
+	got, err := mapMessage(&message, 50, 60, nil)
 	require.NoError(err)
 	assert.JSONEq(raw, string(got.Raw))
 	assert.Equal([]store.AttachmentRef{{
@@ -233,7 +233,7 @@ func TestRenderMessageBodyIncludesAuthoredRichContent(t *testing.T) {
 		},
 	}
 
-	got := renderMessageBody(msg)
+	got := renderMessageBody(msg, nil)
 	assert.Contains(got, "Choose a route")
 	assert.Contains(got, "Poll: Where next?")
 	assert.Contains(got, "🌕 Moon — 4 votes")
@@ -256,28 +256,29 @@ func TestKnownDiscordSystemMessagesRenderReadableText(t *testing.T) {
 			body := renderMessageBody(&Message{
 				Type: messageType, Content: "provider detail", Author: User{Username: "alice"},
 				MessageReference: &MessageReference{MessageID: "100", ChannelID: "200"},
-			})
+			}, nil)
+
 			assert.NotEmpty(body)
 			assert.NotContains(body, "unknown")
 			assert.NotContains(body, "type ")
 		})
 	}
 
-	outerAssert.Equal("alice joined the server.", renderMessageBody(&Message{Type: 7, Author: User{Username: "alice"}}))
-	outerAssert.Equal("alice boosted the server to level 2.", renderMessageBody(&Message{Type: 10, Author: User{Username: "alice"}}))
+	outerAssert.Equal("alice joined the server.", renderMessageBody(&Message{Type: 7, Author: User{Username: "alice"}}, nil))
+	outerAssert.Equal("alice boosted the server to level 2.", renderMessageBody(&Message{Type: 10, Author: User{Username: "alice"}}, nil))
 	outerAssert.Equal("alice pinned a message. (message 100)", renderMessageBody(&Message{
 		Type: 6, Author: User{Username: "alice"}, MessageReference: &MessageReference{MessageID: "100"},
-	}))
+	}, nil))
 	outerAssert.Equal("alice raised a hand to speak on stage.", renderMessageBody(&Message{
 		Type: 30, Author: User{Username: "alice"},
-	}))
+	}, nil))
 }
 
 func TestUnknownDiscordMessageTypeFallsBackConservatively(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	msg := &Message{ID: "1", Type: 999, Content: "future provider detail", Raw: []byte(`{"id":"1","type":999,"future":true}`)}
-	got, err := mapMessage(msg, 11, 21)
+	got, err := mapMessage(msg, 11, 21, nil)
 	require.NoError(err)
 	assert.Equal("[Discord message type 999]\nfuture provider detail", got.BodyText)
 	assert.JSONEq(`{"discord_message_type":999}`, string(got.Metadata))
@@ -315,7 +316,7 @@ func TestMapDiscordAttachments(t *testing.T) {
 		},
 	}, got)
 
-	mapped, err := mapMessage(msg, 12, 22)
+	mapped, err := mapMessage(msg, 12, 22, nil)
 	require.NoError(err)
 	assert.True(mapped.Message.HasAttachments)
 	assert.Equal(2, mapped.Message.AttachmentCount)
@@ -332,7 +333,7 @@ func TestMapDiscordVoiceMessageMetadata(t *testing.T) {
 			{ID: "wave", Filename: "voice.ogg", ContentType: "audio/ogg", Duration: 5.94, Waveform: "%%%"},
 		},
 	}
-	mapped, err := mapMessage(voice, 10, 20)
+	mapped, err := mapMessage(voice, 10, 20, nil)
 	require.NoError(err)
 	assert.JSONEq(`{"discord_message_type":0,"discord_message_flags":8192}`, string(mapped.Metadata))
 	assert.JSONEq(`{"discord":{}}`, mapped.Attachments[0].Metadata)
@@ -344,7 +345,8 @@ func TestMapDiscordVoiceMessageMetadata(t *testing.T) {
 		mapped, err := mapMessage(&Message{
 			Type: 0, Flags: flags,
 			Attachments: []Attachment{{ID: "ordinary", Filename: "voice.ogg", ContentType: "audio/ogg", Waveform: "%%%"}},
-		}, 10, 20)
+		}, 10, 20, nil)
+
 		require.NoError(err)
 		if flags == 0 {
 			assert.NotContains(string(mapped.Metadata), "discord_message_flags")
@@ -413,16 +415,22 @@ func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, resolveDiscordMarkup(tt.content, message))
+			assert.Equal(t, tt.want, resolveDiscordMarkup(tt.content, message, nil))
 		})
 	}
 
 	t.Run("mapped body and snippet", func(t *testing.T) {
 		got, err := mapMessage(&Message{
 			ID: "300", Content: "<@401> please document `<@401>`", Mentions: message.Mentions,
-		}, 10, 20)
+		}, 10, 20, nil)
+
 		require.NoError(t, err)
 		assert.Equal(t, "@casey please document `<@401>`", got.BodyText)
 		assert.Equal(t, "@casey please document `<@401>`", got.Message.Snippet.String)
 	})
+}
+
+func TestChannelMentionNames(t *testing.T) {
+	msg := &Message{Content: "<#301> <#302> <#303> `<#302>` <@&302>", MentionChannels: []ChannelMention{{ID: "301", Name: "original"}}}
+	assert.Equal(t, "#original #general <#303> `<#302>` <@&302>", renderMessageBody(msg, map[string]string{"301": "renamed", "302": "general"}))
 }

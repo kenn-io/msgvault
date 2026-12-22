@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -2839,4 +2840,67 @@ func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
+}
+
+func TestImporterChannelMentionNames(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "alerts"))
+	api.messages["300"] = []Message{importerTestMessage("501", "300", "ask in <#301>")}
+	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200"})
+	require.NoError(t, err)
+	assertArchivedMention(t, st, summary.SourceID, "ask in #alerts")
+	_, total, err := st.SearchMessagesContext(ctx, "alerts", 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+}
+
+func assertArchivedMention(t *testing.T, st *store.Store, sourceID int64, want string) {
+	t.Helper()
+	rows, err := st.ScanArchivedRawMessagesContext(t.Context(), sourceID, discordRawFormat, 0, 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, want, rows[0].BodyText)
+	assert.Equal(t, want, rows[0].Snippet)
+}
+
+func TestImporterRepairsChannelMentionNames(t *testing.T) {
+	for _, mode := range []string{"upgrade", "offline first", "catalog failure"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource(sourceTypeDiscord, "200")
+			require.NoError(t, err)
+			conversation, err := st.EnsureConversationWithType(source.ID, "300", "channel", "general")
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "501", MessageType: discordMessageType})
+			require.NoError(t, err)
+			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"501","channel_id":"300","content":"ask in <#301>"}`), discordRawFormat))
+			api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "voicechat", Type: 2})
+			imp := newTestImporter(st, api)
+			opts := ImportOptions{GuildID: "200"}
+			switch mode {
+			case "offline first":
+				_, err = rederive.Run(ctx, st, sourceTypeDiscord, "200", source.ID, nil)
+				require.NoError(t, err)
+				assertArchivedMention(t, st, source.ID, "ask in <#301>")
+			case "catalog failure":
+				api.catalogErr = errors.New("unavailable")
+				summary, err := imp.Import(ctx, opts)
+				require.Error(t, err)
+				assert.False(t, summary.RepairRan)
+				pending, err := rederive.Pending(ctx, st, sourceTypeDiscord, "200")
+				require.NoError(t, err)
+				assert.True(t, pending)
+				api.catalogErr = nil
+			}
+			summary, err := imp.Import(ctx, opts)
+			require.NoError(t, err)
+			assert.True(t, summary.RepairRan)
+			assertArchivedMention(t, st, source.ID, "ask in #voicechat")
+			repaired, err := rederive.Run(ctx, st, sourceTypeDiscord, "200", source.ID, nil)
+			require.NoError(t, err)
+			assert.Zero(t, repaired.BodiesRewritten)
+		})
+	}
 }
