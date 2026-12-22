@@ -50,3 +50,15 @@ func TestPublicChannelMentionExcludesUnselectedNames(t *testing.T) {
 	require.NoError(t, err)
 	assertArchivedMention(t, st, summary.SourceID, "ask in <#301>")
 }
+
+func TestPublicChannelMentionAfterNarrowingSelection(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), importerTestChannel("301", "alerts"))
+	imp := newTestImporter(st, api)
+	_, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300", "301"}})
+	require.NoError(t, err)
+	api.messages["300"] = []Message{importerTestMessage("501", "300", "see <#300> and <#301>")}
+	summary, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
+	require.NoError(t, err)
+	assertArchivedMention(t, st, summary.SourceID, "see #general and <#301>")
+}

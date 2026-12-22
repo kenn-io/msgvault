@@ -2865,7 +2865,7 @@ func assertArchivedMention(t *testing.T, st *store.Store, sourceID int64, want s
 }
 
 func TestImporterRepairsChannelMentionNames(t *testing.T) {
-	for _, mode := range []string{"upgrade", "offline first", "catalog failure"} {
+	for _, mode := range []string{"upgrade", "catalog failure"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
@@ -2879,12 +2879,7 @@ func TestImporterRepairsChannelMentionNames(t *testing.T) {
 			api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "voicechat", Type: 2})
 			imp := newTestImporter(st, api)
 			opts := ImportOptions{GuildID: "200"}
-			switch mode {
-			case "offline first":
-				_, err = rederive.Run(ctx, st, sourceTypeDiscord, "200", source.ID, nil)
-				require.NoError(t, err)
-				assertArchivedMention(t, st, source.ID, "ask in <#301>")
-			case "catalog failure":
+			if mode == "catalog failure" {
 				api.catalogErr = errors.New("unavailable")
 				summary, err := imp.Import(ctx, opts)
 				require.Error(t, err)
@@ -2903,4 +2898,18 @@ func TestImporterRepairsChannelMentionNames(t *testing.T) {
 			assert.Zero(t, repaired.BodiesRewritten)
 		})
 	}
+}
+
+func TestImporterAfterPreservesChannelMentionNames(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "general"), Channel{ID: "301", Name: "voicechat", Type: 2})
+	api.messages["300"] = []Message{importerTestMessage("1500000000000000000", "300", "ask in <#301>")}
+	summary, err := newTestImporter(st, api).Import(ctx, ImportOptions{GuildID: "200", After: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	require.NoError(t, err)
+	assert.False(t, summary.RepairRan)
+	assertArchivedMention(t, st, summary.SourceID, "ask in #voicechat")
+	repaired, err := rederive.Run(ctx, st, sourceTypeDiscord, "200", summary.SourceID, nil)
+	require.NoError(t, err)
+	assert.Zero(t, repaired.BodiesRewritten)
 }

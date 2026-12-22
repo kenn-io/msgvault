@@ -26,16 +26,15 @@ func readSyncConfig(ctx context.Context, st *store.Store, sourceID int64) (disco
 }
 
 // Keep names for deleted channels, which Discord no longer lists.
-func saveChannelNames(ctx context.Context, st *store.Store, sourceID int64, names map[string]string) (bool, error) {
+func saveChannelNames(ctx context.Context, st *store.Store, sourceID int64, names map[string]string) error {
 	cfg, err := readSyncConfig(ctx, st, sourceID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	first := cfg.ChannelNames == nil
-	if first {
+	if cfg.ChannelNames == nil {
 		cfg.ChannelNames = make(map[string]string)
 	}
-	changed := first
+	changed := false
 	for id, name := range names {
 		if cfg.ChannelNames[id] != name {
 			cfg.ChannelNames[id] = name
@@ -43,13 +42,13 @@ func saveChannelNames(ctx context.Context, st *store.Store, sourceID int64, name
 		}
 	}
 	if !changed {
-		return false, nil
+		return nil
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
-		return false, err
+		return err
 	}
-	return first, st.UpdateSourceSyncConfig(ctx, sourceID, string(data))
+	return st.UpdateSourceSyncConfig(ctx, sourceID, string(data))
 }
 
 // Conversations supply thread names missing from the guild channel list.

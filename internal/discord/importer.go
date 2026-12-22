@@ -184,22 +184,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 			names[ch.ID] = ch.Name
 		}
 	}
-	if lowerBound == "" && channelsErr == nil {
-		first, err := saveChannelNames(ctx, imp.store, source.ID, names)
-		if err != nil {
+	if channelsErr == nil {
+		if err := saveChannelNames(ctx, imp.store, source.ID, names); err != nil {
 			return summary, fmt.Errorf("save Discord channel names: %w", err)
 		}
+	}
+	if lowerBound == "" && channelsErr == nil {
 		// The automatic pass scans the complete source. Defer it for bounded
 		// imports so --after leaves earlier archive rows untouched.
 		var repairSummary *rederive.Summary
 		var repairErr error
-		if first {
-			// An offline repair may already have recorded this version without guild names.
-			repairSummary, repairErr = rederive.Run(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
-			summary.RepairRan = true
-		} else {
-			repairSummary, summary.RepairRan, repairErr = rederive.RunIfStale(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
-		}
+		repairSummary, summary.RepairRan, repairErr = rederive.RunIfStale(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
 		if repairSummary != nil {
 			summary.MessageMetadataRepaired = repairSummary.MessageMetadataRewritten
 			summary.AttachmentsRetagged = repairSummary.AttachmentsTagged
@@ -350,11 +345,13 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err != nil {
 		return summary, err
 	}
-	imp.channelNames, err = loadChannelNames(ctx, imp.store, source.ID)
-	if err != nil {
-		return summary, fmt.Errorf("load Discord channel names: %w", err)
+	imp.channelNames = names
+	if opts.PublicChannels == nil {
+		imp.channelNames, err = loadChannelNames(ctx, imp.store, source.ID)
+		if err != nil {
+			return summary, fmt.Errorf("load Discord channel names: %w", err)
+		}
 	}
-	maps.Copy(imp.channelNames, names)
 	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, source.ID)
 	if err != nil {
 		return summary, err
