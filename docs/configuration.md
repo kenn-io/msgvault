@@ -305,6 +305,10 @@ consent to a provider. You also need to track a person before the sweep
 maintains their facts. [Conversation briefs](usage/people-briefs.md) share this
 provider and schedule, with separate enrollment and interval controls.
 
+If a scheduled sweep would start more than an hour late, for example because the
+computer was asleep, msgvault skips it. Pending work waits for the next scheduled
+sweep. Manual runs are unaffected.
+
 | Key                      | Default      | Description                                                                                                                                                                                        |
 | ------------------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                | `false`      | Run the scheduled people sweep with the selected provider.                                                                                                                                         |
