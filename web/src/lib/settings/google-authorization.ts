@@ -1,8 +1,8 @@
 import { beginGoogleCardDAVAuthorization, completeGoogleCardDAVAuthorization, startGoogleCardDAVSignIn } from '../api/generated/api/api';
 import type { APIClient } from '../api/client';
 import { readSignInEvents } from '../sources/mail-account';
+import { channelName } from './google-return';
 
-const channelName = 'msgvault-carddav-oauth';
 
 function responseMessage(error: unknown, fallback: string): string {
   return typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
@@ -70,18 +70,4 @@ export async function authorizeGoogleContacts(
     channel.close();
     popup.close();
   }
-}
-
-// Run before application bootstrap so the callback page neither loads archive
-// data nor leaves an authorization code in browser history.
-export function receiveGoogleContactsCallback(): boolean {
-  const params = new URLSearchParams(window.location.search);
-  const state = params.get('state');
-  if (!state?.startsWith('msgvault-carddav-')) return false;
-  window.history.replaceState(null, '', window.location.pathname);
-  const channel = new BroadcastChannel(channelName);
-  channel.postMessage({ state, code: params.get('code'), error: params.get('error') });
-  channel.close();
-  window.close();
-  return true;
 }

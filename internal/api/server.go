@@ -407,6 +407,7 @@ type Server struct {
 	activityLabel string
 	activitySince time.Time
 	cfgMu         sync.RWMutex // protects cfg.Accounts
+	mailSignIns   pendingSignIns
 	// vectorMu guards the vector subsystem state: the daemon installs
 	// hybridEngine/backend/vectorCfg from a background init goroutine
 	// after the server is already handling requests.
@@ -1430,6 +1431,7 @@ func (s *Server) requestTimeoutForPath(path string) (time.Duration, bool) {
 func isLongDaemonRequest(path string) bool {
 	switch path {
 	case "/api/v1/mail-sign-in",
+		gmailReconnectPath,
 		"/api/v1/carddav/google/sign-in",
 		"/api/v1/cli/build-cache",
 		"/api/v1/cli/account/merge",

@@ -154,6 +154,9 @@ type SourceStatus struct {
 	// failing, which takes several failures in a row.
 	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
 	FailingSince        *string `json:"failing_since,omitempty"`
+	// NeedsSignIn reports a Gmail source whose latest sync failed because its
+	// Google sign-in expired, was revoked, or is missing.
+	NeedsSignIn bool `json:"needs_sign_in,omitzero"`
 	// Unresolved summarizes the messages a source's syncs or imports
 	// left out until a later run brings them in.
 	Unresolved *UnresolvedSummary `json:"unresolved,omitempty"`
@@ -2376,6 +2379,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
+	status.NeedsSignIn = s.gmailNeedsSignIn(source, latest)
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync); err != nil {
 		return SourceStatus{}, err
 	}

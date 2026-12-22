@@ -51,7 +51,7 @@ export function isOnDemandSourceType(code: string): boolean {
   return ON_DEMAND_SOURCE_TYPES.has(code);
 }
 
-type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'scheduler_queued' | 'scheduler_started_at' | 'unresolved'>>;
+type StateSource = Pick<SourceStatus, 'active_sync' | 'latest_sync'> & Partial<Pick<SourceStatus, 'scheduler_queued' | 'scheduler_started_at' | 'unresolved' | 'needs_sign_in'>>;
 
 export function syncRunning(source: StateSource): boolean {
   return Boolean(source.active_sync || source.scheduler_started_at || source.latest_sync?.status === 'running');
@@ -66,6 +66,7 @@ export function sourceRunState(source: StateSource): string | undefined {
   if (!latest) return undefined;
   if (latest.status === 'paused') return 'paused';
   if (latest.status === 'cancelled') return 'cancelled';
+  if (source.needs_sign_in) return 'needs_sign_in';
   // A file import that skipped items ends failed, yet the rest of the file imported.
   if (latest.status === 'failed') return latest.errors_count > 0 && source.unresolved ? 'partial' : 'failed';
   if (latest.status === 'completed') return partial ? 'partial' : 'succeeded';

@@ -6516,6 +6516,94 @@ func (o *StartMailSignInRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
+// CompleteMailSignInRequestOptions is the options needed to make a request to CompleteMailSignIn.
+type CompleteMailSignInRequestOptions struct {
+	Body *CompleteMailSignInBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *CompleteMailSignInRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *CompleteMailSignInRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *CompleteMailSignInRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *CompleteMailSignInRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *CompleteMailSignInRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// ReconnectGmailSourceRequestOptions is the options needed to make a request to ReconnectGmailSource.
+type ReconnectGmailSourceRequestOptions struct {
+	Body *ReconnectGmailSourceBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ReconnectGmailSourceRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ReconnectGmailSourceRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ReconnectGmailSourceRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ReconnectGmailSourceRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ReconnectGmailSourceRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // McpEventsSubscribeRequestOptions is the options needed to make a request to McpEventsSubscribe.
 type McpEventsSubscribeRequestOptions struct {
 	Body *McpEventsSubscribeBody

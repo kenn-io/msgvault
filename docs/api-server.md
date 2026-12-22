@@ -235,6 +235,8 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.88.0**.
 
+Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
+
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
 `POST /api/v1/relationships`.
@@ -901,6 +903,8 @@ See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clie
 ## Mail sign-in
 
 `GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports success and whether the Gmail grant is read-only, and `error` reports a failure. Closing the request cancels sign-in.
+
+`GET /api/v1/sources/status` sets `needs_sign_in` on a Gmail source whose latest sync failed because its Google sign-in expired, was revoked, or is missing. `POST /api/v1/mail-sign-in/reconnect` accepts that source's `source_id` and streams the same events, keeping the account's OAuth app and granted scopes. Google returns to the request's `Origin` when the OAuth client accepts it. Otherwise the `url` event has `loopback: true`, and Google returns to `http://localhost:8089/callback` on the server. Pass the `state` and `code` from the address Google returned to `POST /api/v1/mail-sign-in/callback`; an empty `code` reports that the user declined. Each `state` works once.
 
 ## Historical import jobs {#historical-import-jobs}
 

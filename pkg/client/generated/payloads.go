@@ -158,6 +158,10 @@ type SnoozeLoopBody = SnoozeLoopRequest
 
 type StartMailSignInBody = MailSignInRequest
 
+type CompleteMailSignInBody = MailSignInCallbackRequest
+
+type ReconnectGmailSourceBody = GmailReconnectRequest
+
 type McpEventsSubscribeBody = MCPEventsSubscribeRequest
 
 type McpEventsUnsubscribeBody = MCPEventsUnsubscribeRequest

@@ -38,6 +38,9 @@ type mailSignInEvent struct {
 	URL      string `json:"url,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Readonly bool   `json:"readonly,omitzero"`
+	// Loopback marks a sign-in URL that returns to this computer's loopback
+	// callback, which a browser on another computer can't load.
+	Loopback bool `json:"loopback,omitzero"`
 }
 
 var errMailAlreadyAdded = errors.New("mail account already added")

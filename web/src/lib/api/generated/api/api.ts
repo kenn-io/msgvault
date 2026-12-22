@@ -228,6 +228,7 @@ import type {
   GetTextStatsParams,
   GetTotalStatsParams,
   GmailIDsResponse,
+  GmailReconnectRequest,
   HealthResponse,
   HexRemoteRequest,
   HexRemoteResult,
@@ -314,6 +315,7 @@ import type {
   MCPEventsUnsubscribeRequest,
   MCPEventsUnsubscribeResult,
   MailFilesResponse,
+  MailSignInCallbackRequest,
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
@@ -2554,6 +2556,40 @@ export const startMailSignIn = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: mailSignInRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Return Google's code to a waiting sign-in
+ */
+export const completeMailSignIn = (
+  mailSignInCallbackRequest: MailSignInCallbackRequest,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/mail-sign-in/callback`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailSignInCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Sign in again to a Gmail source
+ */
+export const reconnectGmailSource = (
+  gmailReconnectRequest: GmailReconnectRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/mail-sign-in/reconnect`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: gmailReconnectRequest,
     },
     options,
   );
