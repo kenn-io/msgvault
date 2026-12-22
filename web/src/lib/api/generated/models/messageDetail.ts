@@ -43,6 +43,7 @@ export interface MessageDetail {
   linked_message_ids?: number[];
   message_type?: string;
   related_message_id?: number;
+  reply_to_message_id?: number;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */
   sender_class?: MessageDetailSenderClass;
