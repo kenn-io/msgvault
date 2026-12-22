@@ -398,9 +398,6 @@
       event.preventDefault();
       await moveTo(target);
       if (event.key === 'j' || event.key === 'PageDown') loadAhead(activeIndex);
-    } else if (event.key === 'ArrowDown') {
-      // The grid's own handler moves the row after this one returns.
-      loadAhead(activeIndex + 1);
     } else if (event.key === 'End') {
       event.preventDefault();
       if (hasMore) await onLoadThroughEnd?.();

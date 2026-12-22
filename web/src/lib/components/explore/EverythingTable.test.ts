@@ -314,7 +314,7 @@ describe('EverythingTable', () => {
     expect(onLoadMore).not.toHaveBeenCalled();
   });
 
-  it.each(['j', 'ArrowDown', 'PageDown'])('loads ahead after a %s move within 200 rows of the end', async (key) => {
+  it.each(['j', 'PageDown'])('loads ahead after a %s move within 200 rows of the end', async (key) => {
     const onLoadMore = vi.fn().mockResolvedValue(undefined);
     render(EverythingTable, {
       rows: Array.from({ length: 500 }, (_, index) => row(index)),
