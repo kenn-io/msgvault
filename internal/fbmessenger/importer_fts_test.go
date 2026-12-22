@@ -158,3 +158,18 @@ func TestImportDYI_ShareWithoutTypeReimportUpdatesInPlace(t *testing.T) {
 		assert.Equal(originalID, id, "fts match for %q", term)
 	}
 }
+
+func TestImportDYISenderSearchMatchesFTSRebuild(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
+	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Test User").Email, RootDir: root, Format: "json", AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+	terms := []string{"Alice", Address("Alice").Email}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, terms...)
+	for _, term := range terms {
+		assert.Len(before[term], 1, term)
+	}
+	assert.Equal(before, after)
+}

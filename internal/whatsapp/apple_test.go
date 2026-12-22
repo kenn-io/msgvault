@@ -472,6 +472,9 @@ func TestImportApplePushNames(t *testing.T) {
 	need.NoError(rows.Err())
 	check.Equal("Push Roster Only", names["+15555550103"])
 	check.Equal("Push Name Only", names["+15555550104"])
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Push Roster Only", "Push Name Only")
+	check.Len(before, 2, "every sender term matches after import")
+	check.Equal(before, after)
 
 	var messageCount int
 	need.NoError(st.DB().QueryRowContext(

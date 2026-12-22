@@ -99,6 +99,9 @@ func TestImportNetworksChannelsAndQueries(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "alex")
+	assert.NotEmpty(before["alex"])
+	assert.Equal(before, after)
 
 	// A second run finds nothing new.
 	summary, err = Import(t.Context(), st, opts)

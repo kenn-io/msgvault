@@ -167,7 +167,7 @@ func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.Messa
 		FTS: &store.FTSDoc{
 			Subject:  snapshot.Title,
 			Body:     snapshot.BodyText,
-			FromAddr: senderAddress,
+			FromAddr: strings.TrimSpace(sender.Name + " " + senderAddress),
 		},
 	}
 }

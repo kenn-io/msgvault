@@ -356,7 +356,7 @@ func (m *Message) persistData(sourceID int64, key string) *store.MessagePersistD
 		BodyText:  sql.NullString{String: m.Text, Valid: m.Text != ""},
 		RawMIME:   m.RawPayload,
 		RawFormat: m.RawFormat,
-		FTS:       &store.FTSDoc{Body: m.Text},
+		FTS:       &store.FTSDoc{Body: m.Text, FromAddr: m.FromName},
 	}
 }
 

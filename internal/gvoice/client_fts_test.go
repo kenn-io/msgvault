@@ -60,7 +60,8 @@ func TestImportIndexesMessageBodies(t *testing.T) {
 			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"replacementmarker"}}, 10)
 			require.NoError(err)
 			assert.Equal([]int64{id}, ids)
-			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{token}}, 10)
+			// The caller keeps the first name, so match the old body text.
+			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"Voicemail from " + strings.Repeat("padding ", 20) + token}}, 10)
 			require.NoError(err)
 			assert.Empty(ids)
 		})

@@ -76,23 +76,6 @@ func appleSearchIDs(t *testing.T, st *store.Store, query string) []string {
 	return ids
 }
 
-// appleSearchNamesSender reports whether a message's search document carries
-// the sender phone, as an import writes it.
-func appleSearchNamesSender(t *testing.T, st *store.Store, sourceMessageID, body, phone string) bool {
-	t.Helper()
-	var id int64
-	require.NoError(t, st.DB().QueryRowContext(
-		t.Context(),
-		st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), sourceMessageID,
-	).Scan(&id))
-	matches, err := st.MessageContentMatchesContext(
-		t.Context(), id, sql.NullString{String: body, Valid: true},
-		store.FTSDoc{Body: body, FromAddr: phone},
-	)
-	require.NoError(t, err)
-	return matches
-}
-
 func appleTestOptions() ImportOptions {
 	return ImportOptions{Phone: "+15555550100", DisplayName: "Test Owner", BatchSize: 2}
 }
@@ -244,7 +227,7 @@ func TestImportAppleRerunReattributesLIDSenders(t *testing.T) {
 	conversation, phone = attribution("group-in")
 	assert.Equal("120363000000000000@g.us", conversation)
 	assert.Equal("+15555550103", phone)
-	assert.True(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	assert.Equal([]string{"group-in"}, appleSearchIDs(t, st, "+15555550103"))
 
 	third, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
 	require.NoError(err)
@@ -381,7 +364,7 @@ func TestImportAppleRerunRepairsPartialWrites(t *testing.T) {
 		[]byte("not zlib"), ids["lid-in"],
 	)
 	require.NoError(err)
-	require.False(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	require.Empty(appleSearchIDs(t, st, "+15555550103"))
 	markAppleMessagesUnwritten(t, st)
 
 	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
@@ -392,7 +375,7 @@ func TestImportAppleRerunRepairsPartialWrites(t *testing.T) {
 	raw, err := st.GetMessageRaw(ids["lid-in"])
 	require.NoError(err)
 	assert.Contains(string(raw), "lid prototype text")
-	assert.True(appleSearchNamesSender(t, st, "group-in", "group prototype text", "+15555550103"))
+	assert.Equal([]string{"group-in"}, appleSearchIDs(t, st, "+15555550103"))
 	assert.Equal("direct prototype text", appleBodyText(t, st, "direct-in"))
 
 	again, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
@@ -474,7 +457,13 @@ func TestImportAppleRerunRefreshesNamesWithoutWrites(t *testing.T) {
 	summary, err := importer.Import(t.Context(), chatDBPath, appleTestOptions())
 	require.NoError(err)
 	assert.Equal(int64(0), summary.MessagesAdded)
-	assert.Empty(rewrittenAppleMessages(t, st))
+	if st.IsPostgreSQL() {
+		// The search entry is a column of the message row there.
+		assert.Equal([]string{"push-name-only"}, rewrittenAppleMessages(t, st))
+	} else {
+		assert.Empty(rewrittenAppleMessages(t, st))
+	}
+	assert.Equal([]string{"push-name-only"}, appleSearchIDs(t, st, "Push Name Only"))
 	var name string
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),

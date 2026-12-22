@@ -454,7 +454,10 @@ Rebuilding does not make an oversized document indexable.
 
 Reindexing reads retained data rather than fetching a provider copy. Stored
 envelope reconstruction is shared by comparison, email repair and backfill;
-the PostgreSQL backfill also recovers Beeper sender names from retained JSON.
+backfill also recovers Beeper sender names from retained JSON. Chat messages
+index the sender's name with their address or phone number. The name saved with
+the message takes precedence over the participant's current name. Email,
+calendar events and meetings index the sender's address only.
 It cannot preserve arbitrary search-only terms that a caller supplied but
 never stored. Index availability, version and non-NULL state alone do not
 prove coverage or freshness.

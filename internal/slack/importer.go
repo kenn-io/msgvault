@@ -1564,6 +1564,12 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
+	var toEmails []string
+	for _, recipient := range cc.toRecipients {
+		if email := imp.res.email(recipient.userID); email != "" && recipient.userID != m.User {
+			toEmails = append(toEmails, email)
+		}
+	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
 			Message:        &msg,
@@ -1576,7 +1582,8 @@ func (imp *Importer) prepareSlackMessage(
 			PreserveLabels: true,
 			FTS: &store.FTSDoc{
 				Body:     text,
-				FromAddr: imp.res.displayName(m.User),
+				FromAddr: strings.TrimSpace(imp.senderName(m) + " " + imp.res.email(m.User)),
+				ToAddrs:  strings.Join(toEmails, " "),
 			},
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
@@ -1621,20 +1628,24 @@ func (imp *Importer) recordProcessedMessage(cc *convScope, smid string, wasExist
 	}
 }
 
+// senderName returns the directory name, or the name a bot posted under.
+func (imp *Importer) senderName(m *Message) string {
+	if name := imp.res.displayName(m.User); name != "" {
+		return name
+	}
+	return m.Username
+}
+
 // buildMessageRecipients constructs the sender, direct-chat, and mention
 // recipient sets for PersistMessageContext. Newly inserted messages omit empty
 // sets because they have no prior rows to clear.
 func (imp *Importer) buildMessageRecipients(ctx context.Context, room int64, m *Message, senderPID int64, toRecipients []messageRecipient, wasExisting bool) ([]store.RecipientSet, error) {
 	var sets []store.RecipientSet
 	if senderPID != 0 {
-		senderName := imp.res.displayName(m.User)
-		if senderName == "" {
-			senderName = m.Username
-		}
 		sets = append(sets, store.RecipientSet{
 			Type:           "from",
 			ParticipantIDs: []int64{senderPID},
-			DisplayNames:   []string{senderName},
+			DisplayNames:   []string{imp.senderName(m)},
 		})
 	} else if wasExisting {
 		sets = append(sets, store.RecipientSet{Type: "from"})

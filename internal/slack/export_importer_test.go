@@ -96,6 +96,9 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 	assert.EqualValues(1, total)
 	require.Len(results, 1)
 	assert.Equal(rootSourceID, results[0].SourceMessageID)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "alice@example.com")
+	assert.NotEmpty(before["alice@example.com"])
+	assert.Equal(before, after)
 }
 
 func TestImportSlackdumpNamesListedConversationsWithoutFolder(t *testing.T) {

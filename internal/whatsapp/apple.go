@@ -409,9 +409,6 @@ func (imp *Importer) importApple(
 						pendingPushNames[senderPhone] = pushName
 					}
 				}
-				if sourceMessage.FromMe != 0 {
-					senderPhone = opts.Phone
-				}
 				if senderID.Valid {
 					if err := imp.store.EnsureConversationParticipantContext(
 						ctx,
@@ -434,10 +431,7 @@ func (imp *Importer) importApple(
 					RawMIME:        rawJSON,
 					RawFormat:      appleRawFormat,
 					PreserveLabels: true,
-					FTS: &store.FTSDoc{
-						Body:     sourceMessage.Text.String,
-						FromAddr: senderPhone,
-					},
+					IndexStoredFTS: true,
 				}
 				existing, exists := stored[sourceMessage.StanzaID]
 				if exists && !SameMessage(existing, &message) {
@@ -458,8 +452,8 @@ func (imp *Importer) importApple(
 					}
 				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
-					unchanged, err := imp.store.MessageContentMatchesContext(
-						ctx, existing.ID, data.BodyText, *data.FTS,
+					unchanged, err := imp.store.StoredMessageContentMatchesContext(
+						ctx, existing.ID, data.BodyText,
 					)
 					if err != nil {
 						return summary, fmt.Errorf("compare stored Apple message: %w", err)
@@ -527,6 +521,15 @@ func (imp *Importer) importApple(
 		}
 	}
 	for phone, pushName := range pendingPushNames {
+		named, err := imp.store.UpdateParticipantDisplayNameByPhone(ctx, phone, pushName)
+		if err != nil {
+			return summary, fmt.Errorf("name Apple participant: %w", err)
+		}
+		if named {
+			if err := indexMessagesFromPhone(ctx, imp.store, source.ID, phone); err != nil {
+				return summary, err
+			}
+		}
 		if _, err := ensureAppleParticipant(
 			ctx, imp.store, source.ID, phone, pushName, participantIDs, summary,
 		); err != nil {
