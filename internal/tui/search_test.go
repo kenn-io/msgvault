@@ -2382,21 +2382,21 @@ func TestSortedSearchNextPageKeepsSort(t *testing.T) {
 			}
 			model := New(engine, Options{DataDir: t.TempDir()})
 			model.level = levelMessageList
-			model.messages = makeMessages(searchPageSize)
+			model.messages = makeMessages(2)
 			model.searchQuery = "invoice"
 			model.searchMode = mode
-			model.searchOffset = searchPageSize
-			model.searchTotalCount = searchPageSize + 25
+			model.searchOffset = 2
+			model.searchTotalCount = 3
 			model.msgSortField = query.MessageSortBySubject
 			model.msgSortDirection = query.SortAsc
-			model.cursor = searchPageSize - 1
+			model.cursor = 1
 			model.loading = false
 
 			_, cmd := applyMessageListKeyWithCmd(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
 			require.NotNil(cmd)
 			runBatchCommand(t, cmd)
 
-			assert.Equal(searchPageSize, gotOffset)
+			assert.Equal(2, gotOffset)
 			assert.Equal(query.MessageSorting{
 				Field: query.MessageSortBySubject, Direction: query.SortAsc,
 			}, gotSorting)
