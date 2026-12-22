@@ -291,6 +291,43 @@ describe('EverythingTable', () => {
     expect(onLoadMore).toHaveBeenCalled();
   });
 
+  it('loads the next page while 200 rows still lie ahead, and not on End', async () => {
+    const onLoadMore = vi.fn().mockResolvedValue(undefined);
+    render(EverythingTable, {
+      rows: Array.from({ length: 500 }, (_, index) => row(index)),
+      hasMore: true,
+      onLoadMore
+    });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    const box = scrollBoxOf(grid);
+    grid.focus();
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 250 * 36, writable: true });
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+
+    onLoadMore.mockClear();
+    await fireEvent.keyDown(grid, { key: 'End' });
+    expect(onLoadMore).not.toHaveBeenCalled();
+  });
+
+  it.each(['j', 'ArrowDown', 'PageDown'])('loads ahead after a %s move within 200 rows of the end', async (key) => {
+    const onLoadMore = vi.fn().mockResolvedValue(undefined);
+    render(EverythingTable, {
+      rows: Array.from({ length: 500 }, (_, index) => row(index)),
+      focusedKey: 'message:320',
+      hasMore: true,
+      onLoadMore
+    });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    grid.focus();
+    await fireEvent.keyDown(grid, { key });
+    await waitFor(() => expect(onLoadMore).toHaveBeenCalled());
+  });
+
   it('uses lowercase a to select only non-overscan viewport rows', async () => {
     const selection = new ExploreSelectionState();
     render(EverythingTable, {
