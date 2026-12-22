@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -123,6 +124,7 @@ func TestMCPListDirectoryPeopleMapsKnownErrors(t *testing.T) {
 	}{
 		{code: "invalid_cursor", want: "invalid_cursor: directory cursor is invalid"},
 		{code: "invalid_query", want: "invalid_query: directory query is invalid"},
+		{code: "ambiguous_locality", want: "Specify region or country"},
 		{code: "directory_projection_stale", want: "directory_projection_stale: directory data is refreshing"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
@@ -229,4 +231,55 @@ func TestMCPDirectoryCadence(t *testing.T) {
 	assert.Equal("due", backend.query.Cadence)
 	require.NotNil(backend.query.DueWithinDays)
 	assert.Equal(7, *backend.query.DueWithinDays)
+}
+
+func TestMCPListDirectoryPeopleLocation(t *testing.T) {
+	backend := &directoryPeopleBackend{page: &store.DirectoryPeoplePage{
+		People:           []store.DirectoryPersonSummary{{ID: 7, LocationMatches: []store.DirectoryLocationMatch{{Locality: "King City", DistanceKM: new(33.0)}}}},
+		LocationCoverage: &store.DirectoryLocationCoverage{Total: 2, Matched: 1, NoCoordinates: 1},
+	}}
+	opts := directoryToolOptions(backend)
+	result := rawCallTool(t, opts, ToolListDirectoryPeople, map[string]any{
+		"near_latitude": 43.65, "near_longitude": -79.38, "radius_km": 40, "present_from": "2020-03-01", "present_until": "2020-03-31",
+	})
+	require.NotEqual(t, true, result["isError"], "%#v", result)
+	assert.Equal(t, &store.DirectoryLocationFilter{NearLatitude: new(43.65), NearLongitude: new(-79.38), RadiusKM: new(40.0),
+		PresentFrom: new(time.Date(2020, 3, 1, 0, 0, 0, 0, time.UTC)), PresentUntil: new(time.Date(2020, 4, 1, 0, 0, 0, -1, time.UTC))}, backend.query.Location)
+	page := decodeDirectoryToolPage(t, result)
+	assert.Equal(t, backend.page.LocationCoverage, page.LocationCoverage)
+	assert.Equal(t, backend.page.People[0].LocationMatches, page.People[0].LocationMatches)
+	result = rawCallTool(t, opts, ToolListDirectoryPeople, map[string]any{"locality": "Toronto", "region": "Ontario", "country": "CA"})
+	require.NotEqual(t, true, result["isError"])
+	assert.Equal(t, &store.DirectoryLocationFilter{Locality: "Toronto", Region: "Ontario", Country: "CA"}, backend.query.Location)
+	bad := rawCallTool(t, opts, ToolListDirectoryPeople, map[string]any{"locality": "Toronto", "present_from": "2020-03-01"})
+	assert.Equal(t, true, bad["isError"])
+	tools := toolsByName(t, rawListTools(t, opts, true))
+	schema, ok := tools[ToolListDirectoryPeople]["outputSchema"].(map[string]any)
+	require.True(t, ok)
+	props, ok := schema["properties"].(map[string]any)
+	require.True(t, ok)
+	assert.Contains(t, props, "location_coverage")
+	assert.Contains(t, props, "location")
+}
+
+func TestMCPListDirectoryPeopleLocationUnsupported(t *testing.T) {
+	backend := &directoryPeopleBackend{err: daemonclient.ErrDirectoryLocationUnsupported}
+	result := rawCallTool(t, directoryToolOptions(backend), ToolListDirectoryPeople, map[string]any{"locality": "Toronto"})
+	assert.Equal(t, true, result["isError"])
+	assert.Contains(t, toolErrorTextFromResult(t, result), "5.125.0")
+}
+
+func TestMCPListDirectoryPeopleLocationTypes(t *testing.T) {
+	backend := &directoryPeopleBackend{}
+	h := &handlers{directoryBackend: backend}
+	for _, args := range []map[string]any{
+		{"locality": nil}, {"locality": true}, {"locality": 42.0},
+		{"locality": "Toronto", "region": []string{"Ontario"}},
+		{"near_latitude": 0.0, "near_longitude": 0.0, "radius_km": "40"},
+	} {
+		result, err := h.listDirectoryPeople(t.Context(), toolRequest{arguments: args})
+		require.NoError(t, err)
+		assert.True(t, result.isError, args)
+		assert.Zero(t, backend.query)
+	}
 }

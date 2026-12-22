@@ -674,7 +674,16 @@ func TestResourceEnvelopeV3ViewRendersOnlyConvertibleGeoURIs(t *testing.T) {
 			name: "default crs", value: "geo:37.386013,-122.082932;crs=wgs84",
 			wantV3: "GEO:37.386013;-122.082932",
 		},
+		{
+			name: "legacy signed coordinates", value: "geo:+37.300,-122.0",
+			wantV3: "GEO:37.300;-122.0",
+		},
+		{
+			name: "legacy padded coordinates", value: "geo:043,-079",
+			wantV3: "GEO:043;-079",
+		},
 		{name: "other crs", value: "geo:37.386013,-122.082932;crs=Moon"},
+		{name: "extension", value: "geo:37.386013,-122.082932;foo=bar"},
 		{name: "uncertainty", value: "geo:37.386013,-122.082932;u=35"},
 		{name: "altitude", value: "geo:37.386013,-122.082932,250"},
 		{name: "other scheme", value: "https://example.com/places/exampleville"},
@@ -1266,4 +1275,29 @@ func TestResourceMetadataRejectsInconsistentOccurrences(t *testing.T) {
 		func(envelope *ResourceEnvelope) {
 			envelope.PropertyTree[2].Classification = HandlingPreserve
 		})
+}
+
+func TestParseGeoURI(t *testing.T) {
+	for _, params := range []string{"foo=bar", "crs=wgs84;u=1;flag;x-label=a%20b"} {
+		point, valid := ParseGeoURI("geo:43.65,-79.38;" + params)
+		require.True(t, valid, params)
+		assert.True(t, point.HasExtensions)
+		assert.InDelta(t, 43.65, point.Latitude, 1e-9)
+		assert.InDelta(t, -79.38, point.Longitude, 1e-9)
+	}
+	for _, params := range []string{"foo=", "foo=%zz", "bad name", "foo;u=1", "foo;crs=wgs84", "crs=wgs84;CRS=Moon"} {
+		_, valid := ParseGeoURI("geo:0,0;" + params)
+		assert.False(t, valid, params)
+	}
+	point, ok := ParseGeoURI("GEO:43.6500,-79.30,-12;crs=WGS84;u=3.5")
+	require.True(t, ok)
+	assert.Equal(t, GeoPoint{LatitudeText: "43.6500", LongitudeText: "-79.30", Latitude: 43.65, Longitude: -79.3, HasAltitude: true, UncertaintyM: new(3.5)}, point)
+	for _, value := range []string{
+		"geo:043,-079", "geo:-043.1,0", "geo:43,-0079", "geo:0,0001.2", "geo:+37.3,-122.0",
+		"geo:0,0;crs=Moon", "geo:0,181", "geo:-91,0", "geo:0,0,", "geo:0,0,1,2",
+		"geo:0,0;u=-1", "geo:0,0;u=1;u=2", "geo:NaN,0", "geo:0,1e2", "geo:0,0;", "geo:0,0;u=", "geo:0,+1",
+	} {
+		_, valid := ParseGeoURI(value)
+		assert.False(t, valid, value)
+	}
 }

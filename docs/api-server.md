@@ -233,7 +233,21 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.125.0**.
+
+Schema 5.125.0 adds [saved location filters](usage/people.md#find-people-by-saved-location)
+to owner-only `GET /api/v1/people/directory`. Supply `locality` with optional
+`region` and `country`, or `near_latitude`, `near_longitude` and `radius_km`
+(greater than zero and at most 20,000). Either accepts paired `present_from`
+and `present_until` bounds in RFC3339 or `YYYY-MM-DD`, including the whole UTC
+end date. The response adds `location`, `location_coverage` and per-person
+`location_matches`. For a radius, `location_coverage.no_coordinates` counts
+people with eligible addresses but no usable geo URI on any of them.
+If matching localities have conflicting or incomplete region or country
+evidence that prevents identifying a single place, the server returns HTTP
+400 with `ambiguous_locality` before pagination. Retry with `region`,
+`country` or both. Older servers may ignore unknown parameters.
+Check the schema before sending a location query.
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to

@@ -4054,11 +4054,55 @@ type DirectoryCadenceCoverage struct {
 	Unknown   int64 `json:"unknown"`
 }
 
+type DirectoryLocationCoverage struct {
+	Matched       int64 `json:"matched"`
+	NoAddress     int64 `json:"no_address"`
+	NoCoordinates int64 `json:"no_coordinates"`
+	NoLocality    int64 `json:"no_locality"`
+	PastOnly      int64 `json:"past_only"`
+	Total         int64 `json:"total"`
+}
+
+type DirectoryLocationFilter struct {
+	Country       *string    `json:"country,omitzero"`
+	Locality      *string    `json:"locality,omitzero"`
+	NearLatitude  *float64   `json:"near_latitude,omitempty"`
+	NearLongitude *float64   `json:"near_longitude,omitempty"`
+	PresentFrom   *time.Time `json:"present_from,omitempty"`
+	PresentUntil  *time.Time `json:"present_until,omitempty"`
+	RadiusKm      *float64   `json:"radius_km,omitempty"`
+	Region        *string    `json:"region,omitzero"`
+}
+
+type DirectoryLocationMatch struct {
+	ActiveFrom   *time.Time `json:"active_from,omitempty"`
+	ActiveUntil  *time.Time `json:"active_until,omitempty"`
+	AddressID    int64      `json:"address_id"`
+	Conflicting  *bool      `json:"conflicting,omitempty"`
+	CountryCode  *string    `json:"country_code,omitzero"`
+	CountryName  *string    `json:"country_name,omitzero"`
+	DistanceKm   *float64   `json:"distance_km,omitempty"`
+	Kind         string     `json:"kind" validate:"required"`
+	Locality     *string    `json:"locality,omitzero"`
+	Presence     string     `json:"presence" validate:"required"`
+	Reason       string     `json:"reason" validate:"required"`
+	RecordedAt   time.Time  `json:"recorded_at" validate:"required"`
+	Region       *string    `json:"region,omitzero"`
+	Source       string     `json:"source" validate:"required"`
+	UncertaintyM *float64   `json:"uncertainty_m,omitempty"`
+}
+
+func (d DirectoryLocationMatch) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+}
+
 type DirectoryPeopleResponse struct {
-	CadenceCoverage *DirectoryCadenceCoverage `json:"cadence_coverage,omitempty"`
-	CadencePresets  []Preset                  `json:"cadence_presets,omitempty"`
-	NextCursor      *string                   `json:"next_cursor,omitzero"`
-	People          []DirectoryPersonSummary  `json:"people" validate:"required"`
+	CadenceCoverage  *DirectoryCadenceCoverage  `json:"cadence_coverage,omitempty"`
+	CadencePresets   []Preset                   `json:"cadence_presets,omitempty"`
+	Location         *DirectoryLocationFilter   `json:"location,omitempty"`
+	LocationCoverage *DirectoryLocationCoverage `json:"location_coverage,omitempty"`
+	NextCursor       *string                    `json:"next_cursor,omitzero"`
+	People           []DirectoryPersonSummary   `json:"people" validate:"required"`
 }
 
 func (d DirectoryPeopleResponse) Validate() error {
@@ -4074,6 +4118,20 @@ func (d DirectoryPeopleResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("CadencePresets[%d]", i), err)
+			}
+		}
+	}
+	if d.Location != nil {
+		if v, ok := any(d.Location).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Location", err)
+			}
+		}
+	}
+	if d.LocationCoverage != nil {
+		if v, ok := any(d.LocationCoverage).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("LocationCoverage", err)
 			}
 		}
 	}
@@ -4102,6 +4160,7 @@ type DirectoryPersonSummary struct {
 	ID                 int64                     `json:"id"`
 	LastContactAt      *time.Time                `json:"last_contact_at,omitempty"`
 	LastContactChannel *string                   `json:"last_contact_channel,omitzero"`
+	LocationMatches    []DirectoryLocationMatch  `json:"location_matches,omitempty"`
 	Organizations      []string                  `json:"organizations" validate:"required"`
 	PrimaryChannel     *string                   `json:"primary_channel,omitzero"`
 	ReachOutContext    *DirectoryReachOutContext `json:"reach_out_context,omitempty"`
@@ -4133,6 +4192,13 @@ func (d DirectoryPersonSummary) Validate() error {
 	}
 	if err := typesValidator.Var(d.ContactState, "required"); err != nil {
 		errors = errors.Append("ContactState", err)
+	}
+	for i, item := range d.LocationMatches {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("LocationMatches[%d]", i), err)
+			}
+		}
 	}
 	if err := typesValidator.Var(d.Organizations, "required"); err != nil {
 		errors = errors.Append("Organizations", err)

@@ -20,55 +20,56 @@ func (b *PeopleBrowser) ListDirectoryPeople(
 	ctx context.Context,
 	query store.DirectoryPeopleQuery,
 ) (*store.DirectoryPeoplePage, error) {
-	options := &generated.ListDirectoryPeopleRequestOptions{
-		Query: &generated.ListDirectoryPeopleQuery{
-			Q:                 optionalString(query.Query),
-			Address:           optionalString(strings.TrimSpace(query.Address)),
-			Cadence:           optionalString(query.Cadence),
-			Cursor:            optionalString(query.Cursor),
-			Limit:             int64FromInt(query.Limit),
-			ContactState:      optionalString(query.ContactState),
-			Category:          optionalString(query.Category),
-			Organization:      optionalString(query.Organization),
-			PrimaryChannel:    optionalString(query.PrimaryChannel),
-			LastContactAfter:  query.LastContactAfter,
-			LastContactBefore: query.LastContactBefore,
-		},
+	q := generated.ListDirectoryPeopleQuery{
+		Q:                 optionalString(query.Query),
+		Address:           optionalString(strings.TrimSpace(query.Address)),
+		Cadence:           optionalString(query.Cadence),
+		Cursor:            optionalString(query.Cursor),
+		Limit:             int64FromInt(query.Limit),
+		ContactState:      optionalString(query.ContactState),
+		Category:          optionalString(query.Category),
+		Organization:      optionalString(query.Organization),
+		PrimaryChannel:    optionalString(query.PrimaryChannel),
+		LastContactAfter:  query.LastContactAfter,
+		LastContactBefore: query.LastContactBefore,
 	}
 	if query.DueWithinDays != nil {
 		days := int64(*query.DueWithinDays)
-		options.Query.DueWithinDays = &days
+		q.DueWithinDays = &days
 	}
 	if query.OrganizationID > 0 {
-		options.Query.OrganizationID = &query.OrganizationID
+		q.OrganizationID = &query.OrganizationID
 	}
 	if query.Sort != "" {
 		sort := generated.ListDirectoryPeopleQuerySort(query.Sort)
-		options.Query.Sort = &sort
+		q.Sort = &sort
 	}
 
-	resp, err := APIResponse(b.engine.store,
-		func(client *apiclient.Client) (*generated.ListDirectoryPeopleResp, error) {
-			return client.ListDirectoryPeopleWithResponse(ctx, options)
-		})
+	resp, err := b.engine.store.DirectoryPeople(ctx, q, query.Location)
 	if err != nil {
 		return nil, err
 	}
-	if resp.JSON200 == nil {
-		return nil, errors.New("empty directory people response")
-	}
-
 	page := &store.DirectoryPeoplePage{
-		People:     make([]store.DirectoryPersonSummary, len(resp.JSON200.People)),
-		NextCursor: stringValue(resp.JSON200.NextCursor),
+		People:     make([]store.DirectoryPersonSummary, len(resp.People)),
+		NextCursor: stringValue(resp.NextCursor),
 	}
-	for _, preset := range resp.JSON200.CadencePresets {
+	if f := resp.Location; f != nil {
+		page.Location = &store.DirectoryLocationFilter{Locality: stringValue(f.Locality), Region: stringValue(f.Region), Country: stringValue(f.Country),
+			NearLatitude: f.NearLatitude, NearLongitude: f.NearLongitude, RadiusKM: f.RadiusKm, PresentFrom: f.PresentFrom, PresentUntil: f.PresentUntil}
+	}
+	if c := resp.LocationCoverage; c != nil {
+		page.LocationCoverage = &store.DirectoryLocationCoverage{
+			Total: int(c.Total), Matched: int(c.Matched), NoAddress: int(c.NoAddress),
+			NoLocality: int(c.NoLocality), NoCoordinates: int(c.NoCoordinates), PastOnly: int(c.PastOnly),
+		}
+	}
+	for _, preset := range resp.CadencePresets {
 		page.CadencePresets = append(page.CadencePresets, contactcadence.Preset{List: preset.List, Days: preset.Days})
 	}
-	if coverage := resp.JSON200.CadenceCoverage; coverage != nil {
+	if coverage := resp.CadenceCoverage; coverage != nil {
 		page.CadenceCoverage = &store.DirectoryCadenceCoverage{Total: int(coverage.Total), NoList: int(coverage.NoList), Unknown: int(coverage.Unknown), Scheduled: int(coverage.Scheduled)}
 	}
-	for i, person := range resp.JSON200.People {
+	for i, person := range resp.People {
 		page.People[i] = store.DirectoryPersonSummary{
 			ID:                 person.ID,
 			VCardUID:           person.VcardUID,
@@ -81,6 +82,13 @@ func (b *PeopleBrowser) ListDirectoryPeople(
 			LastContactChannel: stringValue(person.LastContactChannel),
 			Categories:         append([]string{}, person.Categories...),
 			Organizations:      append([]string{}, person.Organizations...),
+		}
+		for _, m := range person.LocationMatches {
+			page.People[i].LocationMatches = append(page.People[i].LocationMatches, store.DirectoryLocationMatch{
+				AddressID: m.AddressID, Locality: stringValue(m.Locality), Region: stringValue(m.Region), CountryCode: stringValue(m.CountryCode), CountryName: stringValue(m.CountryName),
+				Kind: m.Kind, Presence: m.Presence, Reason: m.Reason, DistanceKM: m.DistanceKm, UncertaintyM: m.UncertaintyM, Source: store.Provenance(m.Source),
+				RecordedAt: m.RecordedAt, ActiveFrom: m.ActiveFrom, ActiveUntil: m.ActiveUntil, Conflicting: m.Conflicting != nil && *m.Conflicting,
+			})
 		}
 		if c := person.Cadence; c != nil {
 			page.People[i].Cadence = store.DirectoryCadence{FrequencyDays: c.FrequencyDays, List: stringValue(c.List), DueAt: copyTime(c.DueAt), Status: c.Status, Stale: c.Stale, DaysOverdue: directoryInt(c.DaysOverdue)}
@@ -98,4 +106,30 @@ func directoryInt(value *int64) *int {
 	}
 	n := int(*value)
 	return &n
+}
+
+// ErrDirectoryLocationUnsupported prevents a location filter from silently disappearing.
+var ErrDirectoryLocationUnsupported = errors.New("location filters require daemon API 5.125.0 or newer")
+
+// DirectoryPeople relies on the connection's schema check. Also require location
+// metadata in each filtered response in case a replacement daemon ignores the filter.
+func (c *Client) DirectoryPeople(ctx context.Context, q generated.ListDirectoryPeopleQuery, f *store.DirectoryLocationFilter) (*generated.DirectoryPeopleResponse, error) {
+	if f != nil {
+		q.Locality, q.Region, q.Country = optionalString(f.Locality), optionalString(f.Region), optionalString(f.Country)
+		q.NearLatitude, q.NearLongitude, q.RadiusKm = f.NearLatitude, f.NearLongitude, f.RadiusKM
+		q.PresentFrom, q.PresentUntil = optionalTimeRFC3339(f.PresentFrom), optionalTimeRFC3339(f.PresentUntil)
+	}
+	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.ListDirectoryPeopleResp, error) {
+		return client.ListDirectoryPeopleWithResponse(ctx, &generated.ListDirectoryPeopleRequestOptions{Query: &q})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON200 == nil {
+		return nil, errors.New("empty directory people response")
+	}
+	if f != nil && (resp.JSON200.Location == nil || resp.JSON200.LocationCoverage == nil) {
+		return nil, ErrDirectoryLocationUnsupported
+	}
+	return resp.JSON200, nil
 }

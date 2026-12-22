@@ -70,10 +70,12 @@ type PeopleResponse struct {
 // DirectoryPeopleResponse is the non-sensitive, paginated Directory view of
 // durable person roots.
 type DirectoryPeopleResponse struct {
-	CadencePresets  []contactcadence.Preset         `json:"cadence_presets,omitempty" nullable:"false"`
-	CadenceCoverage *store.DirectoryCadenceCoverage `json:"cadence_coverage,omitempty" doc:"People matching the other filters, counted by cadence before the cadence filter. Present only when the request uses a cadence filter or sort."`
-	People          []store.DirectoryPersonSummary  `json:"people"`
-	NextCursor      string                          `json:"next_cursor,omitempty"`
+	Location         *store.DirectoryLocationFilter   `json:"location,omitempty"`
+	LocationCoverage *store.DirectoryLocationCoverage `json:"location_coverage,omitempty" doc:"People before cadence filtering and pagination."`
+	CadencePresets   []contactcadence.Preset          `json:"cadence_presets,omitempty" nullable:"false"`
+	CadenceCoverage  *store.DirectoryCadenceCoverage  `json:"cadence_coverage,omitempty" doc:"People matching the other filters, counted by cadence before the cadence filter. Present only when the request uses a cadence filter or sort."`
+	People           []store.DirectoryPersonSummary   `json:"people"`
+	NextCursor       string                           `json:"next_cursor,omitempty"`
 }
 
 // PersonSearchEngine is the semantic people service consumed by the HTTP
@@ -382,7 +384,11 @@ func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 		s.writeDirectoryPeopleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, DirectoryPeopleResponse{People: page.People, NextCursor: page.NextCursor, CadencePresets: page.CadencePresets, CadenceCoverage: page.CadenceCoverage})
+	writeJSON(w, http.StatusOK, DirectoryPeopleResponse{
+		People: page.People, NextCursor: page.NextCursor,
+		Location: page.Location, LocationCoverage: page.LocationCoverage,
+		CadencePresets: page.CadencePresets, CadenceCoverage: page.CadenceCoverage,
+	})
 }
 
 // directoryPeopleQuery reads each Directory query parameter once so the route
@@ -399,6 +405,11 @@ func directoryPeopleQuery(values url.Values) (store.DirectoryPeopleQuery, error)
 		Sort:           values.Get("sort"),
 		Cadence:        values.Get("cadence"),
 	}
+	location, err := store.ParseDirectoryLocation(func(key string) (string, bool) { return values.Get(key), values.Has(key) })
+	if err != nil {
+		return query, err
+	}
+	query.Location = location
 	if values.Has("due_within_days") {
 		days, err := strconv.Atoi(strings.TrimSpace(values.Get("due_within_days")))
 		if err != nil {
@@ -450,6 +461,8 @@ func (s *Server) writeDirectoryPeopleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalidDirectoryCursor):
 		writeError(w, http.StatusBadRequest, "invalid_cursor", "Directory cursor is invalid")
+	case errors.Is(err, store.ErrAmbiguousDirectoryLocality):
+		writeError(w, http.StatusBadRequest, "ambiguous_locality", "Multiple places match this locality. Specify region or country to narrow the search.")
 	case errors.Is(err, store.ErrInvalidDirectoryQuery):
 		writeError(w, http.StatusBadRequest, "invalid_query", "Directory query is invalid")
 	case errors.Is(err, store.ErrDirectoryProjectionStale):
@@ -579,7 +592,25 @@ func addDirectoryPeopleParameters(operation *huma.Operation) {
 		store.DirectoryPeopleSortLastContactAsc,
 		store.DirectoryPeopleSortMostOverdue, store.DirectoryPeopleSortNextDue,
 	}
+	coordinate := func(name, description string, low, high float64) *huma.Param {
+		param := queryNumberParam(name, description)
+		param.Schema.Format = "double"
+		param.Schema.Minimum = &low
+		param.Schema.Maximum = &high
+		return param
+	}
+	radius := coordinate("radius_km", "Circle radius in kilometers", 0, 20000)
+	radius.Schema.ExclusiveMinimum = radius.Schema.Minimum
+	radius.Schema.Minimum = nil
 	operation.Parameters = append(operation.Parameters,
+		queryStringParam("locality", "Exact saved locality without metro expansion", false),
+		queryStringParam("region", "Exact region with locality", false),
+		queryStringParam("country", "Country code or name with locality", false),
+		coordinate("near_latitude", "Circle center latitude with near_longitude and radius_km", -90, 90),
+		coordinate("near_longitude", "Circle center longitude", -180, 180),
+		radius,
+		queryStringParam("present_from", "Inclusive start with present_until, RFC3339 or YYYY-MM-DD", false),
+		queryStringParam("present_until", "Inclusive end, RFC3339 or whole UTC day", false),
 		queryStringParam("q", "Lexical query over person names, contact points, and organizations", false),
 		queryStringParam("address", "Literal case-insensitive substring of current bound participant identities or curated contact points", false),
 		queryStringParam("cursor", "Opaque cursor returned by the previous Directory page", false),
