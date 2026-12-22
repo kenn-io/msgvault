@@ -576,11 +576,9 @@ func (i *Importer) repairUnknownNames(ctx context.Context, sourceID int64) error
 		return err
 	}
 	var repairs []store.ParticipantDisplayNameRepair
-	seen := make(map[int64]bool)
 	for _, row := range rows {
-		if !seen[row.ParticipantID] && row.DisplayName == "(Unknown)" && !strings.HasPrefix(row.Address, "unknown-call:") {
+		if row.DisplayName == "(Unknown)" && !strings.HasPrefix(row.Address, "unknown-call:") {
 			repairs = append(repairs, store.ParticipantDisplayNameRepair{ParticipantID: row.ParticipantID})
-			seen[row.ParticipantID] = true
 		}
 	}
 	if err := i.store.RepairParticipantDisplayNames(ctx, repairs); err != nil {
@@ -602,13 +600,13 @@ func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64
 	return nil
 }
 
-// fallbackTitles names each chat whose title is blank, a placeholder, or just
+// fallbackTitles names each chat whose title is empty, a placeholder, or just
 // its members' numbers. A member without a recorded name keeps the number.
 func fallbackTitles(members []store.SynctechMember, owner string) map[int64]string {
 	current := make(map[int64]string)
 	numbers, labels := make(map[int64][]string), make(map[int64][]string)
 	for _, m := range members {
-		if m.Address == "" || strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
+		if strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
 			continue
 		}
 		current[m.ConversationID] = m.Title
@@ -617,7 +615,7 @@ func fallbackTitles(members []store.SynctechMember, owner string) map[int64]stri
 	}
 	titles := make(map[int64]string)
 	for id, title := range current {
-		if strings.TrimSpace(title) == "" || title == "(Unknown)" || strings.TrimSpace(title) == strings.Join(numbers[id], ", ") {
+		if title == "" || title == "(Unknown)" || title == strings.Join(numbers[id], ", ") {
 			titles[id] = strings.Join(labels[id], ", ")
 		}
 	}
