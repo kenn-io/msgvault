@@ -13,6 +13,7 @@ func formattedText(body string) string {
 	z := html.NewTokenizer(strings.NewReader(body))
 	var out, fragment strings.Builder
 	pre := false
+	afterPreStart := false
 	flush := func() {
 		text := msgmime.StripHTMLFragment(fragment.String(), pre)
 		if pre {
@@ -27,8 +28,14 @@ func formattedText(body string) string {
 			flush()
 			return strings.Trim(out.String(), "\n")
 		}
+		stripNewline := afterPreStart
+		afterPreStart = false
 		if kind == html.TextToken {
-			fragment.WriteString(z.Token().String())
+			text := z.Token().String()
+			if stripNewline {
+				text = strings.TrimPrefix(text, "\n")
+			}
+			fragment.WriteString(text)
 			continue
 		}
 		if kind != html.StartTagToken && kind != html.SelfClosingTagToken && kind != html.EndTagToken {
@@ -44,6 +51,7 @@ func formattedText(body string) string {
 			fragment.WriteString(raw)
 			flush()
 			pre = true
+			afterPreStart = true
 		case token.Data == "pre" && kind == html.EndTagToken && pre:
 			flush()
 			fragment.WriteString(raw)
