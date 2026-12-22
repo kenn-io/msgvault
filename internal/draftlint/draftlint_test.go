@@ -24,6 +24,8 @@ func TestCheck(t *testing.T) {
 		{name: "literal braces", body: "use {1,2}"},
 		{name: "empty", body: " \n", code: CodeEmptyBody, severity: "error"},
 		{name: "forward empty", kind: "forward"},
+		{name: "index", body: "row[name]"},
+		{name: "markdown link", body: "[company](url)"},
 		{name: "clean", body: "Thanks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
