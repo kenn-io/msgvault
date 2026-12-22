@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/jsonexact"
 	"golang.org/x/net/html"
@@ -50,23 +52,21 @@ func Extract(input Input) Result {
 		if json.Unmarshal([]byte(block), &value, jsonexact.PreserveNumbers) != nil {
 			continue
 		}
-		walk(value, contextAbsent, 0, &nodes, func(object map[string]any, context jsonldContext) {
+		var pending []graphRecord
+		walk(value, contextAbsent, 0, &nodes, nil, &pending)
+		for _, item := range pending {
 			if len(result.Records) >= MaxRecords {
-				return
+				break
 			}
-			name := recordType(object["@type"], context == contextSchema)
-			if name == "" {
-				return
-			}
-			record := extractRecord(name, object, context, source, visible, origin)
+			record := extractRecord(item, source, visible, origin)
 			result.Records = append(result.Records, record)
 			result.Dropped += record.Dropped
 			if result.Kind == "none" {
-				result.Kind = kinds[name]
+				result.Kind = kinds[item.name]
 				result.KindSource = "json_ld"
 				result.KindTrust = "claimed_by_sender"
 			}
-		})
+		}
 		if nodes >= maxNodes || len(result.Records) >= MaxRecords {
 			break
 		}
@@ -166,7 +166,31 @@ func objectContext(object map[string]any, inherited jsonldContext) jsonldContext
 	return inherited
 }
 
-func walk(value any, context jsonldContext, depth int, nodes *int, visit func(map[string]any, jsonldContext)) {
+type graphRecord struct {
+	name    string
+	object  map[string]any
+	context jsonldContext
+	graph   graphIndex
+}
+
+type graphIndex map[string]map[string]any
+
+// Only direct siblings in one @graph can define a fragment. A nil entry
+// marks a duplicate so later definitions cannot make it unique again.
+func (g graphIndex) add(object map[string]any, context jsonldContext) {
+	id, _ := object["@id"].(string)
+	if len(id) < 2 || id[0] != '#' || len(object) == 1 || utf8.RuneCountInString(id) > MaxStringRunes ||
+		strings.Contains(id[1:], "#") || strings.IndexFunc(id, unicode.IsSpace) >= 0 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return
+	}
+	if _, exists := g[id]; exists || objectContext(object, context) == contextUnsupported {
+		g[id] = nil
+		return
+	}
+	g[id] = object
+}
+
+func walk(value any, context jsonldContext, depth int, nodes *int, graph graphIndex, pending *[]graphRecord) {
 	if depth > maxDepth || *nodes >= maxNodes {
 		return
 	}
@@ -174,11 +198,13 @@ func walk(value any, context jsonldContext, depth int, nodes *int, visit func(ma
 	switch v := value.(type) {
 	case []any:
 		for _, child := range v {
-			walk(child, context, depth+1, nodes, visit)
+			walk(child, context, depth+1, nodes, graph, pending)
 		}
 	case map[string]any:
 		context = objectContext(v, context)
-		visit(v, context)
+		if name := recordType(v["@type"], context == contextSchema); name != "" && len(*pending) < MaxRecords {
+			*pending = append(*pending, graphRecord{name, v, context, graph})
+		}
 		keys := make([]string, 0, len(v))
 		for key := range v {
 			if key != "@context" {
@@ -187,7 +213,21 @@ func walk(value any, context jsonldContext, depth int, nodes *int, visit func(ma
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			walk(v[key], context, depth+1, nodes, visit)
+			if key != "@graph" {
+				walk(v[key], context, depth+1, nodes, graph, pending)
+				continue
+			}
+			local := make(graphIndex)
+			walk(v[key], context, depth+1, nodes, local, pending)
+			members, _ := v[key].([]any)
+			// A truncated graph may hide a conflicting definition.
+			if *nodes < maxNodes && depth+2 <= maxDepth {
+				for _, member := range members {
+					if object, ok := member.(map[string]any); ok {
+						local.add(object, context)
+					}
+				}
+			}
 		}
 	}
 }

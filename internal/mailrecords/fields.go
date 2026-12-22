@@ -72,10 +72,10 @@ var fields = map[string][]fieldSpec{
 	},
 }
 
-func extractRecord(name string, object map[string]any, context jsonldContext, source, visible guardSource, origin string) Record {
-	record := Record{Type: name, Source: "json_ld", Fields: map[string]Field{}}
-	for _, spec := range fields[name] {
-		raw, exists := atPath(object, spec.paths, context)
+func extractRecord(item graphRecord, source, visible guardSource, origin string) Record {
+	record := Record{Type: item.name, Source: "json_ld", Fields: map[string]Field{}}
+	for _, spec := range fields[item.name] {
+		raw, exists := atPath(item, spec.paths)
 		if !exists {
 			continue
 		}
@@ -100,10 +100,10 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 	return record
 }
 
-func atPath(object map[string]any, paths string, context jsonldContext) (any, bool) {
+func atPath(item graphRecord, paths string) (any, bool) {
 	for path := range strings.SplitSeq(paths, "|") {
-		var value any = object
-		pathContext := context
+		var value any = item.object
+		pathContext := item.context
 		found := true
 		for key := range strings.SplitSeq(path, ".") {
 			m, ok := value.(map[string]any)
@@ -115,6 +115,11 @@ func atPath(object map[string]any, paths string, context jsonldContext) (any, bo
 			if pathContext == contextUnsupported {
 				found = false
 				break
+			}
+			// Resolve only bare references, once per allowlisted path step.
+			// Inline data stays authoritative and cycles cannot extend the path.
+			if id, ref := m["@id"].(string); ref && len(m) == 1 {
+				m = item.graph[id]
 			}
 			value, ok = m[key]
 			if !ok {

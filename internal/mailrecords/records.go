@@ -3,7 +3,7 @@
 package mailrecords
 
 const (
-	ExtractorVersion = "jsonld-v1"
+	ExtractorVersion = "jsonld-v2"
 	MaxHTMLBytes     = 1 << 20
 	MaxRecords       = 20
 	MaxStringRunes   = 512
