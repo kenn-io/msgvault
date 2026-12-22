@@ -225,7 +225,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return summary, nil
 	}
 
-	// Pre-create iMessage and SMS labels
+	// Pre-create service labels
 	imessageLabelID, err := s.EnsureLabel(
 		ctx,
 		sourceID, "iMessage", "iMessage", "user",
@@ -236,6 +236,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	smsLabelID, err := s.EnsureLabel(ctx, sourceID, "SMS", "SMS", "user")
 	if err != nil {
 		return nil, fmt.Errorf("ensure SMS label: %w", err)
+	}
+	rcsLabelID, err := s.EnsureLabel(ctx, sourceID, "RCS", "RCS", "user")
+	if err != nil {
+		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
 	// Resolve owner participant for sender attribution on is_from_me messages.
@@ -350,7 +354,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
-				imessageLabelID, smsLabelID,
+				imessageLabelID, smsLabelID, rcsLabelID,
 				phoneCache, emailCache, convCache,
 				ownerPID, summary,
 			); err != nil {
@@ -505,7 +509,7 @@ func (c *Client) importMessage(
 	msg *messageRow,
 	stored map[string]store.StoredMessage,
 	storedLabels map[int64][]int64,
-	imessageLabelID, smsLabelID int64,
+	imessageLabelID, smsLabelID, rcsLabelID int64,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	convCache map[string]int64,
@@ -551,11 +555,14 @@ func (c *Client) importMessage(
 		}
 	}
 
-	// Determine message type from service field
+	serviceLabels := map[string]int64{"imessage": imessageLabelID, "sms": smsLabelID, "rcs": rcsLabelID}
 	msgType := "imessage"
-	if msg.Service != nil && strings.EqualFold(*msg.Service, "SMS") {
-		msgType = "sms"
+	if msg.Service != nil {
+		if service := strings.ToLower(*msg.Service); serviceLabels[service] != 0 {
+			msgType = service
+		}
 	}
+	labelID := serviceLabels[msgType]
 
 	rev := parseRevisions(msg.SummaryInfo)
 	edited := msg.DateEdited > 0 || rev.changed()
@@ -644,10 +651,6 @@ func (c *Client) importMessage(
 	if err != nil {
 		return fmt.Errorf("resolve message recipients: %w", err)
 	}
-	labelID := imessageLabelID
-	if msgType == "sms" {
-		labelID = smsLabelID
-	}
 	labels := storedLabels[existing.ID]
 	if exists && existing.Matches(message, raw) && slices.Contains(labels, labelID) {
 		storedBody, err := s.GetMessageBodyText(ctx, existing.ID)
@@ -664,6 +667,10 @@ func (c *Client) importMessage(
 			}
 			return c.finishMessageAttachments(ctx, s, existing.ID, msg, summary, true, true)
 		}
+	}
+	if exists && existing.MessageType != msgType {
+		previous := serviceLabels[existing.MessageType]
+		labels = slices.DeleteFunc(labels, func(id int64) bool { return id == previous })
 	}
 	if !slices.Contains(labels, labelID) {
 		labels = append(labels, labelID)
