@@ -276,7 +276,7 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
     selectedRow: null,
     inspectorPinned: false,
     conversationAnchor: null,
-    scrollAnchor: { key: `message:${target - 10}`, offset: 7 }
+    scrollAnchor: { key: `message:${target - 10}`, offset: 7, row: target - 11 }
   };
   const url = `/?feature=preview&explore=${encodeURIComponent(JSON.stringify(state))}`;
 
