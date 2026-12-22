@@ -992,6 +992,21 @@ oauth_app = "personal"
 	require.Truef(src.Backend == "drive" && src.OwnerPhone == "+15550000001" && src.FolderID == "drive-folder-id" && src.GoogleAccount == "user@example.com" && src.StableAfter == "10m", "source mismatch: %#v", src)
 }
 
+func TestAddSynctechSMSSourcePreservesInlineSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[synctech_sms]
+sources = [{name="old", backend="drive", owner_phone="+15550000001", folder_id="old-folder", google_account="user@example.com", include_sms=true}]
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	require.NoError(t, AddSynctechSMSSource(path, source))
+	cfg, err := Load(path, "")
+	require.NoError(t, err)
+	require.Len(t, cfg.SynctechSMS.Sources, 2)
+	require.Equal(t, "old-folder", cfg.SynctechSMS.Sources[0].FolderID)
+	require.Equal(t, "new-folder", cfg.SynctechSMS.Sources[1].FolderID)
+}
+
 func TestSynctechSMSScheduledSources(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.SynctechSMS.Sources = []SynctechSMSSource{

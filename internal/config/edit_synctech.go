@@ -22,20 +22,25 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 			return nil, fmt.Errorf("synctech-sms source %q already exists", source.Name)
 		}
 
-		var entry bytes.Buffer
-		entry.WriteString("[[synctech_sms.sources]]\n")
-		if err := toml.NewEncoder(&entry).Encode(source); err != nil {
-			return nil, err
-		}
+		sources := []SynctechSMSSource{source}
+		target := []string{"synctech_sms", "sources"}
 		lines := splitTOMLLines(string(content))
 		eol := []byte(preferredEOL(lines))
-		if len(current.SynctechSMS.Sources) == 0 {
-			// An explicit sources = [] conflicts with the first array of tables.
-			lines, err := editTOMLPath(lines, []string{"synctech_sms", "sources"}, "", true)
+		if tomlPathAssignedAsValue(lines, target) {
+			// TOML can't mix an inline list with array-of-table headers.
+			sources = append(current.SynctechSMS.Sources, source)
+			lines, err := editTOMLPath(lines, target, "", true)
 			if err != nil {
 				return nil, err
 			}
 			content = joinTOMLLines(lines)
+		}
+		var entry bytes.Buffer
+		for _, src := range sources {
+			entry.WriteString("[[synctech_sms.sources]]\n")
+			if err := toml.NewEncoder(&entry).Encode(src); err != nil {
+				return nil, err
+			}
 		}
 		if len(content) > 0 {
 			if !bytes.HasSuffix(content, []byte("\n")) {
