@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
@@ -152,6 +153,25 @@ func newTimelineTestServer(t *testing.T) timelineAPIFixture {
 		msg1ID: msg1ID,
 		evtRef: "evt:" + strconv.FormatInt(evtID, 10),
 	}
+}
+
+func TestTimelineContinuesLoopEvidence(t *testing.T) { //nolint:paralleltest // overrides the package-wide evidence budget
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(0))
+	fx := newTimelineTestServer(t)
+	t.Cleanup(func() { shutdownLoopServer(t, fx.srv) })
+	read := func() timeline.Timeline {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline?date=2026-10-22", nil)
+		req.Header.Set("X-Api-Key", "owner-key")
+		rec := httptest.NewRecorder()
+		fx.srv.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var tl timeline.Timeline
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+		return tl
+	}
+	require.True(t, read().LoopsIncomplete)
+	fx.srv.importWG.Wait()
+	assert.False(t, read().LoopsIncomplete)
 }
 
 func TestTimelineHTTPEndpoint(t *testing.T) {
@@ -448,6 +468,7 @@ func TestTimelineHTTPEndpoint(t *testing.T) {
 		fx.srv.Router().ServeHTTP(rec, req)
 		require.Equal(http.StatusOK, rec.Code, rec.Body.String())
 
+		fx.srv.importWG.Wait()
 		var cached int
 		require.NoError(fx.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&cached))
 		assert.Equal(0, cached, "timeline GET must not write loop evidence while operationGate is busy")
