@@ -2599,35 +2599,11 @@ var cacheCSVSampleSize int
 // while creating the temporary table; the final cache projection decodes and
 // repairs display text or rejects invalid identity keys.
 func participantExportQuery(hexEncodeText bool) string {
-	value := func(eligible, column string) string {
-		expression := "CASE WHEN " + eligible + " THEN " + column + " END"
-		if hexEncodeText {
-			return "HEX(CAST(" + expression + " AS BLOB))"
-		}
-		return expression
-	}
-	return fmt.Sprintf(`SELECT p.id,
-		%s AS email_address,
-		%s AS domain,
-		%s AS display_name,
-		%s AS phone_number
-		FROM participants p`,
-		value(store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"), "p.email_address"),
-		value(store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"), "p.domain"),
-		value(store.FullParticipantNameWhere("p.id", "p.display_name"), "p.display_name"),
-		value(store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number"), "p.phone_number"),
-	)
+	return store.ParticipantExportQuerySQLite(hexEncodeText)
 }
 
 func participantIdentifierExportQuery(hexEncodeText bool) string {
-	identifierType, identifierValue, displayValue := "pi.identifier_type", "pi.identifier_value", "pi.display_value"
-	if hexEncodeText {
-		identifierType = "HEX(CAST(" + identifierType + " AS BLOB))"
-		identifierValue = "HEX(CAST(" + identifierValue + " AS BLOB))"
-		displayValue = "HEX(CAST(" + displayValue + " AS BLOB))"
-	}
-	return `SELECT pi.participant_id, ` + identifierType + ` AS identifier_type, ` + identifierValue + ` AS identifier_value, ` + displayValue + ` AS display_value, pi.is_primary
-		FROM participant_identifiers pi WHERE ` + store.FullParticipantIdentifierWhereSQLite("pi")
+	return store.ParticipantIdentifierExportQuerySQLite(hexEncodeText)
 }
 
 func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheSnapshotTable) error {
