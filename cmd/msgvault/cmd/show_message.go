@@ -117,7 +117,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
-	_, _ = fmt.Fprintf(output, "Message ID: %d (Gmail: %s)\n", msg.ID, msg.SourceMessageID)
+	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
 	if msg.RelatedMessageID != nil {
 		_, _ = fmt.Fprintf(output, "Related message: %d (show-message %d)\n", *msg.RelatedMessageID, *msg.RelatedMessageID)
 	}

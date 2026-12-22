@@ -112,7 +112,7 @@ func TestShowMessageUsesLocalDaemonHTTPAndPreservesTextOutput(t *testing.T) {
 	require.NoError(err, "show-message")
 
 	assert.Equal(1, int(messageRequests.Load()), "message endpoint calls")
-	assert.Contains(out, "Message ID: 42 (Gmail: remote-42)", "message id")
+	assert.Contains(out, "Message ID: 42 (Source ID: remote-42)", "message id")
 	assert.Contains(out, "From:    Alice <alice@example.com>", "from")
 	assert.Contains(out, "To:      Bob <bob@example.com>", "to")
 	assert.Contains(out, "Subject: Test Subject", "subject")
