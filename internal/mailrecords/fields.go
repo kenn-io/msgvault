@@ -79,7 +79,7 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 		if !exists {
 			continue
 		}
-		value, trust, valid := typedValue(raw, spec.kind)
+		value, trust, valid := typedValue(trimDollar(raw, spec.kind), spec.kind)
 		field := Field{Trust: trust, Origin: origin}
 		backed := source.verify(value)
 		if decoded, ok := raw.(string); ok && valid {
@@ -133,6 +133,15 @@ var decimal = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,4})?$`)
 var numberToken = regexp.MustCompile(`-?[0-9]+(?:[,.][0-9]+)*(?:[eE][+-]?[0-9]+)?(?:[kKmMbB])?`)
 var groupedDecimal = regexp.MustCompile(`^-?[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$`)
 
+// trimDollar drops the "$" some senders put before a markup amount.
+// Importer claims must already be plain decimals.
+func trimDollar(raw any, kind string) any {
+	if text, ok := raw.(string); ok && kind == "decimal" {
+		return strings.TrimPrefix(text, "$")
+	}
+	return raw
+}
+
 func typedValue(raw any, kind string) (any, string, bool) {
 	trust := "untrusted_text"
 	value, ok := raw.(string)
@@ -144,7 +153,6 @@ func typedValue(raw any, kind string) (any, string, bool) {
 	}
 	switch kind {
 	case "decimal":
-		value = strings.TrimPrefix(value, "$")
 		if !decimal.MatchString(value) {
 			return nil, trust, false
 		}

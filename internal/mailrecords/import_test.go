@@ -69,3 +69,12 @@ func TestImportedClaimsRejectInvalidEvidence(t *testing.T) {
 	_, err := ProjectImported(make([]ImportedRecord, MaxRecords+1))
 	require.ErrorContains(t, err, "at most")
 }
+
+func TestInvoiceDollarAmountOnlyAllowedInMarkup(t *testing.T) {
+	got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","totalPaymentDue":{"price":"$70.00"}}`)})
+	require.Len(t, got.Records, 1)
+	assert.Equal(t, jsontext.Value("70.00"), got.Records[0].Fields["amount"].Value)
+
+	_, err := ProjectImported([]ImportedRecord{{Type: "Invoice", Fields: map[string]string{"amount": "$70.00"}}})
+	require.Error(t, err)
+}
