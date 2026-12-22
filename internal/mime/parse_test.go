@@ -929,6 +929,14 @@ func TestParse_ExtendedAttachmentName(t *testing.T) {
 		{"application/pdf", "attachment; filename=fallback.pdf; filename*=gb2312''%D6.pdf", "fallback.pdf"},
 		{"application/pdf", "attachment; filename*=gb2312''%D6.pdf", "\uFFFD.pdf"},
 		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*0*=ISO-8859-1''; filename*1*=Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*0*=ISO-8859-1''; name*1*=Fa%E7ade.pdf", "attachment", "Façade.pdf"},
+		{"application/pdf", `attachment; filename="~{VP~}.pdf"; filename*=hz-gb-2312''~%7BVP~%7D.pdf`, "中.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf", "中\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf; filename=report.pdf", "report.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="a; filename*1=b.pdf"; filename*0*=unknown-8bit''%E7; filename*1=".pdf"`, "a; filename*1=b.pdf"},
+		{"application/pdf", "attachment; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", ".pdf"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			raw := "From: sender@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
