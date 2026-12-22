@@ -1615,6 +1615,41 @@ func cardDAVHasUsableFullName(envelope vcard.ResourceEnvelope) (bool, error) {
 	return false, nil
 }
 
+// releaseStaleCardDAVNamesTx drops the ownership of imported names that no
+// longer match the text of their unchanged FN, so the rebase replaces them. An
+// earlier version stored encoded vCard 2.1 names without decoding them. Imported
+// rows are never edited in place, so a mismatch is never a local change.
+func (s *Store) releaseStaleCardDAVNamesTx(
+	ctx context.Context, tx *loggedTx, personID int64, href string, incoming *vcard.ResourceEnvelope,
+) error {
+	for _, occurrence := range incoming.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "FN") {
+			continue
+		}
+		value, err := vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, occurrence.Property)
+		if err != nil {
+			return fmt.Errorf("decode CardDAV FN: %w", err)
+		}
+		for index, mapping := range incoming.NativeMappings {
+			if mapping.Table != personNamesTableName || mapping.Field != "formatted" || !mapping.Identity.Equal(occurrence.Identity) {
+				continue
+			}
+			var stale bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_names
+				WHERE id = ? AND `+cardDAVImportedRowFilter+` AND formatted <> ?)`,
+				mapping.RowID, personID, ProvenanceCardDAVImport, incoming.SourceRef, href,
+				strings.TrimSpace(value)).Scan(&stale); err != nil {
+				return fmt.Errorf("compare imported CardDAV name: %w", err)
+			}
+			if stale {
+				incoming.NativeMappings = slices.Delete(incoming.NativeMappings, index, index+1)
+			}
+			break
+		}
+	}
+	return nil
+}
+
 // Rebase replaces changed source rows while retaining unchanged and protected owners.
 func (s *Store) rebaseCardDAVImportedProjectionTx(
 	ctx context.Context, tx *loggedTx, bookID, personID int64, input CardDAVRemoteResource,
@@ -1652,6 +1687,9 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 		return false, err
 	}
 
+	if err := s.releaseStaleCardDAVNamesTx(ctx, tx, personID, input.Href, incoming); err != nil {
+		return false, err
+	}
 	for _, table := range []string{personNamesTableName, personContactPointsTableName} {
 		var query strings.Builder
 		query.WriteString(`UPDATE ` + table + ` SET superseded_at = ` + s.dialect.Now() + `, updated_at = ` + s.dialect.Now() + `

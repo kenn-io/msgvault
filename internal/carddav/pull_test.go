@@ -1240,6 +1240,10 @@ func TestSyncDecodesLegacyFullName(t *testing.T) {
 		{"unknown charset", "FN;CHARSET=X-UNKNOWN:Alex Example", "Alex Example"},
 		{"invalid UTF-8", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Alex=FF", "Alex=FF"},
 		{"encoded NUL", "FN;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded NUL in a URI value", "FN;VALUE=uri;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded backslash", "FN;ENCODING=QUOTED-PRINTABLE:DOMAIN=5Cnick", `DOMAIN\nick`},
+		{"plain backslash", `FN:DOMAIN\nick`, `DOMAIN\nick`},
+		{"undecodable backslash", `FN;CHARSET=X-UNKNOWN:DOMAIN\nick`, `DOMAIN\nick`},
 		{"encoded blank before a name", "FN;ENCODING=QUOTED-PRINTABLE:=20\r\nFN:Alex Example", "Alex Example"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
