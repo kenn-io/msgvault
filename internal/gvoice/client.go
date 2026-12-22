@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -44,8 +43,6 @@ type Client struct {
 	lastFilePath string
 	lastMessages []textMessage
 	lastGroupPar []string
-
-	formattedBodies map[string][]string
 }
 
 // ClientOption configures a Client.
@@ -354,7 +351,7 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	if err := c.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
+	if err := rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
 		return 0, err
 	}
 
@@ -424,7 +421,7 @@ func (c *Client) importTextEntry(
 // Move a matching earlier row to the full ID before updating its body.
 // Otherwise a formatting change can prevent the next replay from matching it.
 // If the earlier import stopped before writing the body, compare snippet and size.
-func (c *Client) rekeyEarlierText(
+func rekeyEarlierText(
 	ctx context.Context,
 	s *store.Store,
 	sourceID int64,
@@ -443,11 +440,8 @@ func (c *Client) rekeyEarlierText(
 	if err != nil {
 		return fmt.Errorf("find earlier import: %w", err)
 	}
-	if _, exists := stored[id]; exists {
-		return nil
-	}
 	earlier, ok := stored[legacyID]
-	if !ok {
+	if _, taken := stored[id]; taken || !ok {
 		return nil
 	}
 	body, err := s.GetMessageBodyText(ctx, earlier.ID)
@@ -455,9 +449,9 @@ func (c *Client) rekeyEarlierText(
 		return fmt.Errorf("read earlier import body: %w", err)
 	}
 	matches := func(text string) bool {
-		return body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
+		return strings.ReplaceAll(body, "\n", "") == strings.ReplaceAll(text, "\n", "") || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
 	}
-	if matches(msg.idBody) || slices.ContainsFunc(c.formattedBodies[id], matches) {
+	if matches(msg.Body) || matches(msg.idBody) {
 		_, err = s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
 		return err
 	}
@@ -1079,13 +1073,6 @@ func (c *Client) indexTextFile(
 			parts = append(parts, "full-body")
 		}
 		id := computeMessageID(parts...)
-		// A plain copy may arrive before the formatted copy in the earlier archive.
-		if len(msg.idBody) >= legacyIDBodyBytes && msg.Body != msg.idBody {
-			if c.formattedBodies == nil {
-				c.formattedBodies = make(map[string][]string)
-			}
-			c.formattedBodies[id] = append(c.formattedBodies[id], msg.Body)
-		}
 
 		var threadID string
 		if ft == fileTypeGroup {
