@@ -327,6 +327,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 		SELECT
 			gp.gjid,
 			gp.jid,
+			j._id,
 			COALESCE(j.user, ''),
 			COALESCE(j.server, ''),
 			COALESCE(gp.admin, 0)
@@ -346,7 +347,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 	for rows.Next() {
 		var m waGroupMember
 		if err := rows.Scan(
-			&m.GroupJID, &m.MemberJID,
+			&m.GroupJID, &m.MemberJID, &m.MemberJIDRowID,
 			&m.MemberUser, &m.MemberServer, &m.Admin,
 		); err != nil {
 			return nil, fmt.Errorf("scan group participant: %w", err)
