@@ -283,9 +283,20 @@ automatically without search.
 
 Deleted messages never erase their archived content locally. msgvault marks
 them deleted-at-source so active-message queries match Teams and Discord
-semantics. This holds on every re-read path, including `--full` and
-`--maintenance`: a deleted thread root that Slack still returns as a tombstone
-row never overwrites the archived body, raw JSON, attachments, or reactions.
+semantics, and clears the mark if Slack returns the message again.
+
+- Any reread, including `--full` and `--maintenance`, marks a deleted message
+  that Slack still returns as a placeholder, such as a deleted message with
+  replies.
+- A `--full` repair also marks messages and replies that Slack no longer
+  returns, including ones removed by a retention rule.
+
+A `--full` repair marks missing messages in a channel only after reading the
+whole channel and its threads in one run. It skips a channel whose read is split
+across runs, fails, or uses `--no-threads`. To cover a skipped channel, run
+`sync-slack` without `--limit` or `--no-threads` until it finishes without
+errors, then run `--full` again. Channels with history hidden by Slack's free
+plan limit are always skipped, because hidden messages aren't deleted.
 
 ### Files
 
