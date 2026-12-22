@@ -6577,6 +6577,29 @@ func TestIMAPReusedMessageID(t *testing.T) {
 	}
 }
 
+func TestIMAPReusedMessageIDAfterUIDValidityChange(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0, "Archive": 0})
+	testutil.AppendIMAPMessageWithMessageID(t, user, "Archive", "old@example.test")
+	first := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(first, env.Store, opts)
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+	saved := first.ObservedFolderStates()
+	require.NoError(t, first.Close())
+
+	require.NoError(t, user.Delete("Archive"))
+	require.NoError(t, user.Create("Archive", nil))
+	testutil.AppendIMAPRawMessage(t, user, "Archive", scanMessage("Tuesday"))
+	testutil.AppendIMAPRawMessage(t, user, "Archive", scanMessage("Wednesday"))
+	env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithFolderStates(saved)), env.Store, opts)
+	assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
+	assertScan(t, env.Store, "Archive|1", "Tuesday")
+	assertScan(t, env.Store, "Archive|2", "Wednesday")
+}
+
 func TestIMAPReusedMessageIDAcrossSyncs(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

@@ -2462,7 +2462,7 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 		}
 		distinct = matches && conclusive
 	}
-	if distinct {
+	if distinct || repeated {
 		return 0, nil
 	}
 	return ids[0], nil
