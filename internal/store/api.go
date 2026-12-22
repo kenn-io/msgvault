@@ -49,12 +49,13 @@ var participantDisplaySQL = func() string {
 		participantNameValueSQL("p.display_name") + `)`
 	address := `COALESCE(` + participantSenderAddressSQL + `,` +
 		participantContactValueSQL(ContactAddressPhone, "p.phone_number") + `)`
-	return `COALESCE(CASE
-		WHEN NULLIF(TRIM(` + name + `), '') IS NOT NULL
-		 AND NULLIF(` + address + `, '') IS NOT NULL
-		THEN ` + name + ` || ' <' || ` + address + ` || '>'
-		ELSE COALESCE(NULLIF(` + address + `, ''), NULLIF(TRIM(` + name + `), ''), ` + participantIdentifierSQL + `, '')
-	END, '')`
+	// Evaluate the eligibility checks once; repeating them makes PostgreSQL compile thousands of query functions.
+	return `(WITH display_values AS MATERIALIZED (SELECT ` + name + ` AS name, ` + address + ` AS address)
+		SELECT COALESCE(CASE
+			WHEN NULLIF(TRIM(name), '') IS NOT NULL AND NULLIF(address, '') IS NOT NULL
+			THEN name || ' <' || address || '>'
+			ELSE COALESCE(NULLIF(address, ''), NULLIF(TRIM(name), ''), ` + participantIdentifierSQL + `, '')
+		END, '') FROM display_values)`
 }()
 
 var (
