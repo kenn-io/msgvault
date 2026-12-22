@@ -1408,3 +1408,24 @@ func TestListMessages_UnknownFolder(t *testing.T) {
 		assert.ErrorContains(t, err, `"`+tc.want+`"`)
 	}
 }
+
+func TestListMessages_UnknownFolderKeepsConnection(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"Archive": 1})
+	client := newTestClient(t, addr, WithFolderFilter([]string{"EOF"}, nil))
+	require.NoError(t, client.connect(t.Context()))
+	conn := client.conn
+	_, err := client.ListMessages(t.Context(), "", "")
+	require.ErrorContains(t, err, "EOF")
+	assert.Same(t, conn, client.conn)
+}
+
+func TestListMessages_UnknownFolderListsAllSuggestions(t *testing.T) {
+	folders := map[string]int{"Artwork": 1, "Coursework": 1, "Homework": 1, "INBOX.Work": 1}
+	addr, _ := testutil.StartIMAPMemServer(t, folders)
+	client := newTestClient(t, addr, WithFolderFilter([]string{"Work"}, nil))
+	_, err := client.ListMessages(t.Context(), "", "")
+	require.Error(t, err)
+	for name := range folders {
+		assert.ErrorContains(t, err, name)
+	}
+}

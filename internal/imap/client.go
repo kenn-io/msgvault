@@ -1331,11 +1331,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 
 	var allMailboxes, listMailboxes []string
 	var isGmailAllMail bool
-	buildMailboxPlan := func() error {
-		mailboxes, listErr := c.listMailboxesLocked(ctx)
-		if listErr != nil {
-			return listErr
-		}
+	buildMailboxPlan := func(mailboxes []string) error {
 		for _, folder := range c.folderFilterInclude {
 			if len(filterMailboxes(mailboxes, []string{folder}, nil)) == 0 {
 				return unknownFolderError(folder, mailboxes)
@@ -1376,18 +1372,19 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 		return nil
 	}
 
-	err := buildMailboxPlan()
+	mailboxes, err := c.listMailboxesLocked(ctx)
+	if isNetworkError(err) {
+		if reconErr := c.reconnect(ctx); reconErr != nil {
+			return fmt.Errorf("reconnect after LIST error: %w", reconErr)
+		}
+		c.clearMailboxDiscoveryLocked()
+		mailboxes, err = c.listMailboxesLocked(ctx)
+	}
 	if err != nil {
-		if isNetworkError(err) {
-			if reconErr := c.reconnect(ctx); reconErr != nil {
-				return fmt.Errorf("reconnect after LIST error: %w", reconErr)
-			}
-			c.clearMailboxDiscoveryLocked()
-			err = buildMailboxPlan()
-		}
-		if err != nil {
-			return err
-		}
+		return err
+	}
+	if err := buildMailboxPlan(mailboxes); err != nil {
+		return err
 	}
 	// Folder-state tracking skips unchanged mailboxes via STATUS
 	// UIDVALIDITY/UIDNEXT. Disabled under a date filter because a
@@ -1424,8 +1421,12 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 				return fmt.Errorf("reconnect after QRESYNC failure: %w", reconErr)
 			}
 			c.clearMailboxDiscoveryLocked()
-			if listErr := buildMailboxPlan(); listErr != nil {
+			mailboxes, listErr := c.listMailboxesLocked(ctx)
+			if listErr != nil {
 				return fmt.Errorf("LIST after QRESYNC fallback: %w", listErr)
+			}
+			if err := buildMailboxPlan(mailboxes); err != nil {
+				return err
 			}
 			c.observedFolderStates = make(map[string]FolderState, len(allMailboxes))
 			folderStatuses = c.observeFolderStates(ctx, allMailboxes)
@@ -1778,9 +1779,6 @@ func unknownFolderError(folder string, mailboxes []string) error {
 		name := strings.ToLower(mailbox)
 		if strings.Contains(name, want) || namematch.AtMostOne(name, want) {
 			suggestions = append(suggestions, strconv.Quote(mailbox))
-			if len(suggestions) == 3 {
-				break
-			}
 		}
 	}
 	if len(suggestions) == 0 {
