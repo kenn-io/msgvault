@@ -60,5 +60,5 @@ func TestPublicChannelMentionAfterNarrowingSelection(t *testing.T) {
 	api.messages["300"] = []Message{importerTestMessage("501", "300", "see <#300> and <#301>")}
 	summary, err := imp.Import(t.Context(), ImportOptions{GuildID: "200", PublicChannels: []string{"300"}})
 	require.NoError(t, err)
-	assertArchivedMention(t, st, summary.SourceID, "see #general and <#301>")
+	assertArchivedMention(t, st, summary.SourceID, "see #general and #alerts")
 }

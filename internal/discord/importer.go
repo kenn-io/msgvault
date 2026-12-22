@@ -345,12 +345,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if err != nil {
 		return summary, err
 	}
-	imp.channelNames = names
-	if opts.PublicChannels == nil {
-		imp.channelNames, err = loadChannelNames(ctx, imp.store, source.ID)
-		if err != nil {
-			return summary, fmt.Errorf("load Discord channel names: %w", err)
-		}
+	imp.channelNames, err = loadChannelNames(ctx, imp.store, source.ID)
+	if err != nil {
+		return summary, fmt.Errorf("load Discord channel names: %w", err)
 	}
 	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, source.ID)
 	if err != nil {
