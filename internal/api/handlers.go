@@ -4733,18 +4733,8 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if enabled, ok, err := queryBool(r, "attachments_only"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.WithAttachmentsOnly = enabled
-	}
-	if enabled, ok, err := queryBool(r, "hide_deleted"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.HideDeletedFromSource = enabled
-	}
+	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
+	opts.HideDeletedFromSource = filter.HideDeletedFromSource
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		q := search.ParseOR(v)
 		if err := q.Err(); err != nil {
