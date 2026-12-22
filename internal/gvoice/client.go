@@ -1,12 +1,14 @@
 package gvoice
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -438,7 +440,8 @@ func rekeyEarlierText(
 ) error {
 	ids := []string{id}
 	sender := msg.SenderPhone
-	if shortCode.MatchString(sender) {
+	isShortCode := shortCode.MatchString(sender)
+	if isShortCode {
 		// Earlier imports dropped short codes before hashing the sender.
 		sender = ""
 		ids = append(ids, textMessageID(sender, msg))
@@ -460,6 +463,18 @@ func rekeyEarlierText(
 		earlier, ok := stored[legacyID]
 		if !ok {
 			continue
+		}
+		if isShortCode && len(earlier.Raw) != 0 {
+			// The archive stores the whole conversation page for each text.
+			original, _, _, err := parseTextHTML(bytes.NewReader(earlier.Raw))
+			if err != nil {
+				return fmt.Errorf("parse earlier import: %w", err)
+			}
+			if !slices.ContainsFunc(original, func(old textMessage) bool {
+				return old.Timestamp.Equal(msg.Timestamp) && old.idBody == msg.idBody && old.SenderPhone == msg.SenderPhone
+			}) {
+				continue
+			}
 		}
 		body, err := s.GetMessageBodyText(ctx, earlier.ID)
 		if err != nil {

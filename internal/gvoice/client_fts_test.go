@@ -309,6 +309,13 @@ func TestImportShortCodeSenders(t *testing.T) {
 			// Earlier imports hashed an empty sender and shared one conversation.
 			write(false)
 			importVoice(t, st, voice, "")
+			// The old parser dropped the sender, but the archived HTML kept it.
+			for code, body := range texts {
+				var id int64
+				require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT id FROM messages WHERE snippet = ?"), snippet(body)).Scan(&id))
+				page := strings.ReplaceAll(textHTML("2026-01-02T15:00:00Z", body), textHTMLPhone, code)
+				require.NoError(t, st.UpsertMessageRawWithFormatContext(ctx, id, []byte(page), "gvoice_html"))
+			}
 		}
 		write(true)
 		importVoice(t, st, voice, "")
@@ -327,4 +334,29 @@ func TestImportShortCodeSenders(t *testing.T) {
 			assert.Equal(t, code, thread)
 		}
 	}
+}
+
+func TestImportShortCodeKeepsOtherSendersText(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	voice := writeVoice(t)
+	const timestamp = "2026-01-02T15:00:00Z"
+	path := filepath.Join(voice, "Calls", "Alert - Text - 2026-01-02T15_00_00Z.html")
+	write := func(code string) {
+		t.Helper()
+		page := strings.ReplaceAll(textHTML(timestamp, "Alert"), textHTMLPhone, code)
+		require.NoError(t, os.WriteFile(path, []byte(page), 0o600))
+		importVoice(t, st, voice, "")
+	}
+	write("72975")
+	legacyID := computeMessageID("", timestamp, "Alert")
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id = NULL, source_message_id = ?"), legacyID)
+	require.NoError(t, err)
+	write("022000")
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT COUNT(*) FROM messages WHERE source_message_id = ?"), legacyID).Scan(&count))
+	assert.Equal(t, 1, count)
+	write("72975")
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&count))
+	assert.Equal(t, 2, count)
 }
