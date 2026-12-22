@@ -55,7 +55,7 @@
     scrollAnchor?: ExploreScrollAnchor | null;
     restoring?: boolean;
     onOpen?: (row: EntryRow) => void;
-    onScrollAnchor?: (key: string, offset: number) => void;
+    onScrollAnchor?: (key: string, offset: number, row: number) => void;
     onLoadMore?: () => Promise<unknown>;
     onLoadThroughEnd?: () => Promise<void>;
     onActiveKey?: (key: string) => void;
@@ -446,17 +446,19 @@
       persistAnchor(height);
     }
     const renderedEnd = Math.min(rows.length, Math.ceil((scrollTop + viewport) / height) + OVERSCAN);
-    loadAhead(renderedEnd);
+    loadAhead(renderedEnd, OVERSCAN);
   }
 
-  function loadAhead(reached: number): void {
-    if (!restoring && hasMore && !loadingMore && reached >= rows.length - LOAD_AHEAD_ROWS) void onLoadMore?.();
+  // After a failed page, only a caller that names a retry distance asks again.
+  function loadAhead(reached: number, retryWithin = -1): void {
+    const within = pageError ? retryWithin : LOAD_AHEAD_ROWS;
+    if (!restoring && hasMore && !loadingMore && reached >= rows.length - within) void onLoadMore?.();
   }
 
   function persistAnchor(height: number): void {
     const { index, offset } = scrollPositionAnchor(scrollTop, height, rows.length);
     const row = rows[index];
-    if (row) onScrollAnchor?.(row.key, offset);
+    if (row) onScrollAnchor?.(row.key, offset, index);
   }
 
   function toggleLoadedSelection(): void {

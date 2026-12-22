@@ -1209,7 +1209,7 @@ describe('EverythingWorkspace', () => {
 
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 12, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
-    await waitFor(() => expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 12 }));
+    await waitFor(() => expect(state.current.scrollAnchor).toEqual({ key: 'message:1', offset: 12, row: 0 }));
 
     expect(requests).toHaveLength(1);
     state.destroy();

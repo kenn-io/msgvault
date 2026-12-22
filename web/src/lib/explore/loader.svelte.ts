@@ -482,13 +482,17 @@ export class ExploreLoader {
       }
       return;
     }
+    const savedRows = (this.state.current.scrollAnchor?.row ?? -1) + 1;
     while (
       generation === this.requestGeneration &&
       this.state.peekRestorationEpoch() === epoch &&
       this.nextCursor &&
       keys.some((key) => !this.hasRestorationKey(key))
     ) {
-      const outcome = await this.loadMore(EXPLORE_BULK_ROWS);
+      // Ask only as far as the saved position; past it, or without one, page as usual.
+      const page = this.pagePredicate?.limit ?? 500;
+      const ahead = Math.ceil((savedRows - this.rows.length) / page) * page;
+      const outcome = await this.loadMore(Math.min(EXPLORE_BULK_ROWS, Math.max(page, ahead)));
       if (outcome.status === 'advanced') continue;
       if (outcome.status !== 'exhausted') return;
       break;

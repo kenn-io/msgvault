@@ -204,7 +204,9 @@ describe('ExploreLoader', () => {
       }));
     });
     const state = new ExploreState(window);
-    if (action === 'Back') state.replaceTransient({ activeRow: 'message:10500' });
+    if (action === 'Back') {
+      state.replaceTransient({ activeRow: 'message:10500', scrollAnchor: { key: 'message:10500', offset: 0, row: 10_499 } });
+    }
     const { loader, cleanup } = setup(fetchFn, state);
     if (action === 'Back') {
       await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined(), { timeout: 5000 });
@@ -215,6 +217,32 @@ describe('ExploreLoader', () => {
     }
     expect(limits).toEqual(action.startsWith('End during') ? [500, 500, 5000, 4500] : [500, 5000, 5000]);
     expect(loader.rows.at(-1)?.key).toBe('message:10500');
+    cleanup();
+    state.destroy();
+  });
+
+  it.each([
+    ['its saved position', { key: 'message:600', offset: 0, row: 599 }],
+    ['no saved position', null]
+  ])('loads no more rows than paging to row 600 for Back with %s', async (_, scrollAnchor) => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const limits: number[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input as Request;
+      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
+      const { cursor, limit } = await request.clone().json();
+      limits.push(limit);
+      const offset = Number(cursor ?? 0);
+      return Response.json(exploreResponse({
+        rows: Array.from({ length: limit }, (_, index) => entry(offset + index + 1)),
+        total_count: 40_000, next_cursor: String(offset + limit)
+      }));
+    });
+    const state = new ExploreState(window);
+    state.replaceTransient({ activeRow: 'message:600', scrollAnchor });
+    const { cleanup } = setup(fetchFn, state);
+    await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined());
+    expect(limits).toEqual([500, 500]);
     cleanup();
     state.destroy();
   });

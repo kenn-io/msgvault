@@ -328,6 +328,35 @@ describe('EverythingTable', () => {
     await waitFor(() => expect(onLoadMore).toHaveBeenCalled());
   });
 
+  it.each(['j', 'PageDown'])('requests a failed page once for a %s move past the last row', async (key) => {
+    const props = { rows: Array.from({ length: 500 }, (_, index) => row(index)), focusedKey: 'message:499', hasMore: true };
+    const onLoadMore = vi.fn(async () => { await view.rerender({ pageError: 'Could not load more' }); });
+    const view = render(EverythingTable, { ...props, onLoadMore });
+    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
+    grid.focus();
+    await fireEvent.keyDown(grid, { key });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it('retries a failed page on scroll only at the end of the list', async () => {
+    const onLoadMore = vi.fn().mockResolvedValue(undefined);
+    render(EverythingTable, {
+      rows: Array.from({ length: 500 }, (_, index) => row(index)),
+      hasMore: true,
+      pageError: 'Could not load more',
+      onLoadMore
+    });
+    const box = scrollBoxOf(screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement);
+    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 295 * 36, writable: true });
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 490 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
   it('uses lowercase a to select only non-overscan viewport rows', async () => {
     const selection = new ExploreSelectionState();
     render(EverythingTable, {
@@ -466,7 +495,7 @@ describe('EverythingTable', () => {
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
     await fireEvent.scroll(scrollBoxOf(grid));
 
-    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0);
+    expect(onScrollAnchor).toHaveBeenCalledWith('message:2', 0, 1);
   });
 
   it('supports Space, Shift range, A visible, x clear, and Enter open', async () => {
