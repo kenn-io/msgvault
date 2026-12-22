@@ -328,6 +328,29 @@ func TestReincludedDMRepaysThreadDebt(t *testing.T) {
 	assertions.Equal(1, replies)
 }
 
+func TestImportMissingDirectoryUsers(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.userInfo = map[string]map[string]any{"UALICE": f.users[1]}
+	f.users = f.users[:1]
+	f.convs = []*fakeConv{f.convs[3], {
+		ID: "C01", Name: "shared", Kind: "public", Members: []string{"UME", "UBOB"},
+		Msgs: []fakeMsg{{TS: ts(1), User: "UEXT", Text: "hi"}, {TS: ts(2), User: "UEXT", Text: "again"}},
+	}}
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"UALICE", "UBOB", "UEXT"}, f.infoCalls)
+	var title, name, email sql.NullString
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `
+		SELECT c.title, p.display_name, p.email_address FROM conversations c
+		JOIN messages m ON m.conversation_id = c.id JOIN participants p ON p.id = m.sender_id
+		WHERE c.source_conversation_id = 'D01'`).Scan(&title, &name, &email))
+	assert.Equal(t, "Alice", title.String)
+	assert.Equal(t, "Alice", name.String)
+	assert.Equal(t, "alice@example.com", email.String)
+}
+
 func TestImportEndToEnd(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

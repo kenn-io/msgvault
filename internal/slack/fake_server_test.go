@@ -138,9 +138,11 @@ type fakeSlack struct {
 	pageSize int
 	scopes   string
 
-	mu    sync.Mutex
-	users []map[string]any
-	convs []*fakeConv
+	mu        sync.Mutex
+	users     []map[string]any
+	userInfo  map[string]map[string]any
+	infoCalls []string
+	convs     []*fakeConv
 	// failHistory / failReplies / failMembers make the named channel / root
 	// ts answer a method error (a non-retryable fetch failure).
 	failHistory  map[string]bool
@@ -254,6 +256,17 @@ func (f *fakeSlack) serve() *httptest.Server {
 		})
 	})
 	mux.HandleFunc("/users.list", f.handleUsersList)
+	mux.HandleFunc("/users.info", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := r.FormValue("user")
+		f.infoCalls = append(f.infoCalls, id)
+		if user := f.userInfo[id]; user != nil {
+			f.reply(w, map[string]any{"user": user})
+			return
+		}
+		f.replyErr(w, "user_not_found")
+	})
 	mux.HandleFunc("/users.conversations", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.list", f.handleUsersConversations)
 	mux.HandleFunc("/conversations.members", f.handleMembers)
