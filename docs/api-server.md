@@ -235,6 +235,8 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.88.0**.
 
+Schema 5.119.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
+
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
@@ -2266,6 +2268,18 @@ Schema 3.42.0 adds an optional `sender_auth` object to message details and
 always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
+
+For a reply, message details and `GET /api/v1/cli/message` include
+`reply_to_message_id`, the archive ID of the message it answers. The field is
+left out when:
+
+- The archive has no parent linked to the message.
+- The parent was deleted from its source or hidden as a duplicate.
+- The parent belongs to a different source.
+- The caller's access does not cover the parent.
+
+An omitted field therefore does not prove that a message is not a reply.
+Conversation windows, lists, and search results never include it.
 
 ---
 

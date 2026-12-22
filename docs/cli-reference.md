@@ -6766,6 +6766,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` in place of each inline U+FFFC marker in iMessages with
 attachments. JSON output keeps the original markers.
 
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
