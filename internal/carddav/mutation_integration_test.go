@@ -656,6 +656,52 @@ func TestTimedOutCreateRecoveryRoutesDivergentCanonicalCardToConflict(t *testing
 	assert.Empty(publication.PendingOperation)
 }
 
+func TestRemoteDeleteUnpublishesPerson(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &mutationFixture{}
+	service, st, personID, book := seededMutationService(t, fixture)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	publication, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.NoError(err)
+	fixture.setRemote(nil, "")
+
+	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	assert.Equal(t, 1, result.Removed)
+	assert.Equal(t, 1, fixture.puts)
+	conflicts, err := service.ListConflicts(t.Context())
+	require.NoError(err)
+	assert.Empty(t, conflicts)
+	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, publication.Href)
+	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	_, err = st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	assert.Equal(t, 1, fixture.puts)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(t, 2, fixture.puts)
+}
+
+func TestRemoteDeleteRetainsPublishedImport(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture, service, st, personID := publishedImportFixture(t)
+	fixture.setRemote(nil, "")
+
+	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	assert.Equal(t, 1, result.Removed)
+	_, err = st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+}
+
 func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

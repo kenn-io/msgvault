@@ -1356,12 +1356,6 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 			if !removed {
 				return ErrCardDAVConflictStale
 			}
-			if publicationPersonID != nil {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications WHERE person_id = ? AND address_book_id=? AND href=?`,
-					*publicationPersonID, conflict.AddressBookID, conflict.Href); err != nil {
-					return fmt.Errorf("cancel retained CardDAV remote tombstone publication: %w", err)
-				}
-			}
 		} else {
 			if input.Remote.Href != conflict.Href || input.Remote.RemoteETag != conflict.RemoteETag ||
 				!bytes.Equal(input.Remote.RemoteBody, conflict.RemoteBody) || input.Remote.SemanticHash == "" {

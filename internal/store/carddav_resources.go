@@ -2064,7 +2064,23 @@ func (s *Store) putCardDAVPreparedEnvelopeTx(ctx context.Context, tx *loggedTx, 
 func (s *Store) removeCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, bookID int64, href string,
 ) (bool, error) {
-	return s.removeCardDAVResourceWithPersonRetentionTx(ctx, tx, bookID, href, false)
+	mapping, err := s.findCardDAVResourceTx(ctx, tx, bookID, href)
+	if errors.Is(err, ErrCardDAVResourceNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Keep the publication visible while removal decides whether to retain an imported person.
+	removed, err := s.removeCardDAVResourceWithPersonRetentionTx(ctx, tx, bookID, href, false)
+	if err != nil || !removed || mapping.PersonID == nil {
+		return removed, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
+		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *mapping.PersonID, bookID, href); err != nil {
+		return false, fmt.Errorf("clear publication for deleted CardDAV resource: %w", err)
+	}
+	return true, nil
 }
 
 func (s *Store) removeCardDAVResourceWithPersonRetentionTx(
