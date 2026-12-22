@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -45,7 +47,11 @@ func TestImportIndexesMessageBodies(t *testing.T) {
 			require.Len(ids, 1)
 			id := ids[0]
 
-			// Keep the text identity's first 50 body bytes fixed and use a fresh parser cache.
+			// A text's body is part of its identity, so only a call record is rewritten in place.
+			if kind == "Text" {
+				return
+			}
+			// Use a fresh parser cache.
 			require.NoError(os.WriteFile(htmlPath, []byte(strings.ReplaceAll(content, token, "replacementmarker")), 0o600))
 			importVoice(t, st, voice, t.TempDir())
 			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"replacementmarker"}}, 10)
@@ -54,6 +60,92 @@ func TestImportIndexesMessageBodies(t *testing.T) {
 			ids, _, err = st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{token}}, 10)
 			require.NoError(err)
 			assert.Empty(ids)
+		})
+	}
+}
+
+func TestImportKeepsSimultaneousTexts(t *testing.T) {
+	const timestamp = "2024-01-02T03:04:05.678Z"
+	const phone = "+12025550101"
+	prefix := strings.Repeat("shared opening ", 4)
+	first, second := prefix+"first ending", prefix+"second ending"
+
+	writeTexts := func(t *testing.T, bodies ...string) string {
+		t.Helper()
+		require := require.New(t)
+		voice := writeVoice(t)
+		var page strings.Builder
+		page.WriteString(`<html><body><div class="hChatLog hfeed">`)
+		for _, body := range bodies {
+			page.WriteString(`<div class="message"><abbr class="dt" title="` + timestamp + `">x</abbr>:` +
+				`<cite class="sender vcard"><a class="tel" href="tel:` + phone + `"><span class="fn">Synthetic Peer</span></a></cite>:` +
+				`<q>` + body + `</q></div>`)
+		}
+		page.WriteString(`</div></body></html>`)
+		require.NoError(os.WriteFile(
+			filepath.Join(voice, "Calls", "Synthetic Peer - Text - 2024-01-02T03_04_05Z.html"),
+			[]byte(page.String()), 0o600,
+		))
+		return voice
+	}
+	stored := func(t *testing.T, st *store.Store) map[string]int64 {
+		t.Helper()
+		require := require.New(t)
+		rows, err := st.DB().QueryContext(t.Context(), `
+			SELECT m.id, b.body_text FROM messages m
+			JOIN message_bodies b ON b.message_id = m.id`)
+		require.NoError(err)
+		defer func() { _ = rows.Close() }()
+		result := map[string]int64{}
+		for rows.Next() {
+			var id int64
+			var body string
+			require.NoError(rows.Scan(&id, &body))
+			result[body] = id
+		}
+		require.NoError(rows.Err())
+		return result
+	}
+
+	t.Run("fresh archive", func(t *testing.T) {
+		assert := assert.New(t)
+		voice := writeTexts(t, first, second)
+		st := testutil.NewTestStore(t)
+
+		importVoice(t, st, voice, "")
+		imported := stored(t, st)
+		assert.Len(imported, 2)
+		assert.Contains(imported, first)
+		assert.Contains(imported, second)
+
+		importVoice(t, st, voice, "")
+		assert.Equal(imported, stored(t, st))
+	})
+
+	// An earlier version stored one of the pair under an ID hashing 50 body bytes.
+	for name, kept := range map[string]string{"archive kept first": first, "archive kept second": second} {
+		t.Run(name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			importVoice(t, st, writeTexts(t, kept), "")
+			sentAt, err := time.Parse(time.RFC3339, timestamp)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?`),
+				computeMessageID(phone, sentAt.Format(time.RFC3339Nano), kept[:50]))
+			require.NoError(err)
+			earlier := stored(t, st)[kept]
+
+			voice := writeTexts(t, first, second)
+			importVoice(t, st, voice, "")
+			imported := stored(t, st)
+			assert.Len(imported, 2)
+			assert.Equal(earlier, imported[kept])
+
+			importVoice(t, st, voice, "")
+			assert.Equal(imported, stored(t, st))
+			var count int
+			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+			assert.Equal(2, count)
 		})
 	}
 }

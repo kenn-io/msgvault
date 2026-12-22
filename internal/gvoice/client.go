@@ -19,6 +19,10 @@ import (
 
 const defaultPageSize = 500
 
+// legacyIDBodyBytes is how much of a text body earlier versions hashed into
+// its source message ID.
+const legacyIDBodyBytes = 50
+
 // Client reads from a Google Voice Takeout export and imports messages
 // into the msgvault store.
 type Client struct {
@@ -347,9 +351,14 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
+	sourceMessageID, err := textSourceMessageID(ctx, s, sourceID, entry.ID, msg)
+	if err != nil {
+		return 0, err
+	}
+
 	msgID, err := s.UpsertMessageContext(ctx, &store.Message{
 		SourceID:        sourceID,
-		SourceMessageID: entry.ID,
+		SourceMessageID: sourceMessageID,
 		ConversationID:  convID,
 		Snippet:         nullStr(snippet(msg.Body)),
 		SentAt:          sentAt,
@@ -408,6 +417,42 @@ func (c *Client) importTextEntry(
 
 	summary.MessagesImported++
 	return 1, nil
+}
+
+// textSourceMessageID returns the source message ID to store a text under.
+// Earlier versions hashed only the first 50 bytes of the body; a row archived
+// under that ID keeps it when its stored body is this message's body.
+func textSourceMessageID(
+	ctx context.Context,
+	s *store.Store,
+	sourceID int64,
+	id string,
+	msg textMessage,
+) (string, error) {
+	if len(msg.Body) <= legacyIDBodyBytes {
+		return id, nil
+	}
+	legacyID := computeMessageID(
+		msg.SenderPhone,
+		msg.Timestamp.Format(time.RFC3339Nano),
+		msg.Body[:legacyIDBodyBytes],
+	)
+	existing, err := s.MessageExistsBatchContext(ctx, sourceID, []string{legacyID})
+	if err != nil {
+		return "", fmt.Errorf("find earlier import: %w", err)
+	}
+	msgID, ok := existing[legacyID]
+	if !ok {
+		return id, nil
+	}
+	body, err := s.GetMessageBodyText(ctx, msgID)
+	if err != nil {
+		return "", fmt.Errorf("read earlier import body: %w", err)
+	}
+	if body != msg.Body {
+		return id, nil
+	}
+	return legacyID, nil
 }
 
 func (c *Client) importCallEntry(
@@ -1019,14 +1064,10 @@ func (c *Client) indexTextFile(
 
 	var result []indexEntry
 	for i, msg := range messages {
-		bodyPrefix := msg.Body
-		if len(bodyPrefix) > 50 {
-			bodyPrefix = bodyPrefix[:50]
-		}
 		id := computeMessageID(
 			msg.SenderPhone,
 			msg.Timestamp.Format(time.RFC3339Nano),
-			bodyPrefix,
+			msg.Body,
 		)
 
 		var threadID string
