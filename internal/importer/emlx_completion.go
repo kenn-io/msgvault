@@ -536,14 +536,17 @@ func (r *emlxOccurrenceImporter) mergeCandidate(ctx context.Context, v *emlxVisi
 	msg := c.msg
 	// Source-part acknowledgments are independent of completion settings,
 	// filesystem cache eligibility and which parts fit the current budget.
-	if c.target.HasRaw && v.decoded && v.receipt.Target == c.targetID {
+	// Older imports numbered the parts of a padded message differently, so
+	// what they recorded per part cannot be trusted.
+	renumbered := emlx.HasPaddedOpeningDelimiter(msg.OriginalRaw)
+	if c.target.HasRaw && v.decoded && v.receipt.Target == c.targetID && !renumbered {
 		c.acknowledged = v.receipt.SourceParts
 	}
 	acknowledged := c.acknowledged
 	// A message archived before receipts keeps the attachment content an
 	// earlier import stored until a copy observes a change to its own cache.
 	var preserve map[string]bool
-	if c.legacy {
+	if c.legacy && !renumbered {
 		preserve = emlx.PopulatedParts(c.current)
 	}
 	if len(c.current) == 0 && len(msg.RestorationParts) == 0 {

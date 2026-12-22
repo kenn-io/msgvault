@@ -33,7 +33,10 @@ func MergeAttachmentsFromFile(
 		return result, err
 	}
 	if len(orig) != len(old) {
-		return result, errors.New("incompatible EMLX attachment layout")
+		// MergeAttachments decides whether a full restore can replace the archive.
+		restored, _, parts, err := restoreSelectedAttachments(original, messagePath, maxBytes, "")
+		merged, mergeErr := MergeAttachments(original, restored, archived, parts, maxBytes, acknowledged, preserve)
+		return merged, errors.Join(err, mergeErr)
 	}
 	for i := range orig {
 		if stablePartKey(orig[i]) != stablePartKey(old[i]) {

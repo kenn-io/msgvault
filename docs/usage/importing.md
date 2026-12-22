@@ -355,6 +355,11 @@ string when it is absent, while analytics queries keep SQL `NULL` for absent
 identifiers. Re-importing fills missing identifiers without overwriting
 existing message content or nonempty identifiers.
 
+Earlier versions could lose an attachment, or store it under the wrong name,
+when a message's MIME delimiter had trailing spaces or tabs. After upgrading,
+run `import-emlx --full-reconcile` once to repair those messages from Apple
+Mail's cache. A plain re-import skips them because their files are unchanged.
+
 To build a Mail.app link, wrap the stored ID in angle brackets and URL-encode
 it. For example, `Case-ID@example.test` becomes
 `message://%3CCase-ID%40example.test%3E`.

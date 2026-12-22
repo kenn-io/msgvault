@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -44,6 +45,16 @@ func MergeAttachments(
 	old, err := splitParts(result.Raw)
 	if err != nil {
 		return result, err
+	}
+	// Older imports dropped a part whose opening delimiter was padded, so their
+	// archive cannot be merged part by part. A fully cached restore replaces it.
+	if len(orig) == len(fresh) && len(orig) != len(old) && allSupplied(parts) {
+		result.Raw, result.ChangedParts = restored, len(parts)
+		result.SourceParts = make(map[string]string, len(parts))
+		for _, part := range parts {
+			result.SourceParts[part.Key] = part.ContentHash
+		}
+		return result, nil
 	}
 	if len(orig) != len(fresh) || len(orig) != len(old) {
 		return result, errors.New("incompatible EMLX attachment layout")
@@ -120,6 +131,10 @@ func MergeAttachments(
 	}
 	result.Raw = bytes.Join(chosen, nil)
 	return result, nil
+}
+
+func allSupplied(parts []RestorationPart) bool {
+	return !slices.ContainsFunc(parts, func(p RestorationPart) bool { return p.State != RestorationSupplied })
 }
 
 // PopulatedParts reports which top-level parts of archived MIME already hold
