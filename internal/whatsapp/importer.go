@@ -478,11 +478,20 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							continue
 						}
 
-						var reactorID int64
-						if r.SenderServer.Valid && r.SenderServer.String == "lid" {
-							// Lid JID — resolve via jid_map first.
-							phone := resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
+						reactorID := selfParticipantID
+						if !r.FromMe.Valid || r.FromMe.Int64 != 1 {
+							var phone string
+							if r.SenderServer.String == "lid" {
+								phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
+							} else if r.SenderUser.String != "" {
+								phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
+							}
+							if phone == "" && r.FromMe.Valid && r.FromMe.Int64 == 0 && !isGroupChat(chat) {
+								phone = NormalizePhone(chat.User, chat.Server)
+							}
 							if phone == "" {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
 								continue
 							}
 							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
@@ -491,20 +500,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 								continue
 							}
 							reactorID = pid
-						} else if r.SenderUser.Valid && r.SenderUser.String != "" {
-							phone := NormalizePhone(r.SenderUser.String, r.SenderServer.String)
-							if phone == "" {
-								continue // Non-phone JID — skip reaction.
-							}
-							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-							if err != nil {
-								summary.Errors++
-								continue
-							}
-							reactorID = pid
-						} else {
-							// Self reaction.
-							reactorID = selfParticipantID
 						}
 
 						createdAt := time.Unix(r.Timestamp/1000, 0).UTC()

@@ -265,6 +265,7 @@ func fetchReactions(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		query := fmt.Sprintf(`
 			SELECT
 				ao.parent_message_row_id,
+				ao.from_me,
 				ao.sender_jid_row_id,
 				sj.raw_string,
 				sj.user,
@@ -305,7 +306,7 @@ func scanReactionChunk(rows *sql.Rows, result map[int64][]waReaction) error {
 	for rows.Next() {
 		var r waReaction
 		if err := rows.Scan(
-			&r.MessageRowID, &r.SenderJIDRowID,
+			&r.MessageRowID, &r.FromMe, &r.SenderJIDRowID,
 			&r.SenderRawString, &r.SenderUser, &r.SenderServer,
 			&r.ReactionValue, &r.Timestamp,
 		); err != nil {
