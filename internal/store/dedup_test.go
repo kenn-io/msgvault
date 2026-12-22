@@ -1331,7 +1331,7 @@ func TestRemoveSourceHiddenCopies(t *testing.T) {
 func TestRemoveSourceHiddenCopiesByContent(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
-	kept := newRFC822Message(t, f, "kept", "")
+	kept := newRFC822Message(t, f, "kept", "legacy@example.test")
 	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(t, err)
 	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
@@ -1355,6 +1355,35 @@ func TestRemoveSourceHiddenCopiesByContent(t *testing.T) {
 	visible := storetest.NewMessage(other.ID, conv).Create(t, f.Store)
 	require.NoError(t, f.Store.UpsertMessageRaw(visible, []byte("Subject: Invoice\n\nBody")))
 	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}
+
+// A legacy backfill stored a hidden copy's ID without its brackets, so
+// unrelated mail that really has that ID is not another copy of it.
+func TestRemoveSourceHiddenCopiesWithLegacyID(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	const raw = "Message-ID: <<legacy@example.test>>\r\n\r\nBody"
+	kept := newRFC822Message(t, f, "kept", "legacy@example.test")
+	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+	add := func(raw string) int64 {
+		t.Helper()
+		msg := storetest.NewMessage(other.ID, conv).Build()
+		msg.RFC822MessageID = sql.NullString{String: "legacy@example.test", Valid: true}
+		id, err := f.Store.UpsertMessage(msg)
+		require.NoError(t, err)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte(raw)))
+		return id
+	}
+	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{add(raw)}, "batch-legacy")
+	require.NoError(t, err)
+	add("Message-ID: <legacy@example.test>\r\n\r\nUnrelated")
+
+	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
+	require.ErrorContains(t, err, "msgvault deduplicate --undo batch-legacy")
 }
 
 func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {

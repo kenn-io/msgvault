@@ -1307,42 +1307,53 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	return normalizedID, normalizedID != ""
 }
 
+type hiddenCopy struct {
+	batch                                string
+	hasRaw, ignoreID, removed, remaining bool
+}
+
 // Mail deleted upstream remains visible in the archive. A legacy backfill
 // could strip extra brackets, so confirm stored IDs against available MIME
-// before counting a visible copy, just as duplicate discovery does.
-func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
+// on both copies before counting a visible one, just as duplicate discovery
+// does. Only copies the removed account also holds by ID, or that no other
+// account visibly holds by ID, are read.
+func (s *Store) hiddenCopies(ctx context.Context, q accountIdentityQuerier, sourceID int64) (map[int64]hiddenCopy, error) {
 	canonical := s.dialect.RFC822CanonicalIDExpr
 	key := canonical("h.rfc822_message_id")
-	query := `SELECT h.id, h.delete_batch_id, EXISTS (SELECT 1 FROM message_raw hr WHERE hr.message_id = h.id AND COALESCE(hr.raw_format, 'mime') <> 'ics'), COALESCE(` + key + `, ''), m.source_id, r.message_id, r.raw_data, r.compression
+	held := func(alias, source string) string {
+		return `EXISTS (SELECT 1 FROM messages ` + alias + ` WHERE ` + key + ` != '' AND ` +
+			canonical(alias+".rfc822_message_id") + ` = ` + key + ` AND ` +
+			alias + `.source_id ` + source + ` ? AND ` + LiveMessagesWhere(alias, false) + `)`
+	}
+	query := `SELECT h.id, h.delete_batch_id, hr.message_id, hr.raw_data, hr.compression, COALESCE(` + key + `, ''), m.source_id, r.message_id, r.raw_data, r.compression
 		FROM messages h
+		LEFT JOIN message_raw hr ON hr.message_id = h.id AND COALESCE(hr.raw_format, 'mime') <> 'ics'
 		LEFT JOIN messages m ON ` + key + ` != '' AND ` + canonical("m.rfc822_message_id") + ` = ` + key + `
 			AND ` + LiveMessagesWhere("m", false) + `
 		LEFT JOIN message_raw r ON r.message_id = m.id
-		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL`
-	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
+			AND (` + held("x", "=") + ` OR NOT ` + held("o", "<>") + `)`
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	type matches struct {
-		batch                      string
-		hasRaw, removed, remaining bool
-	}
-	copies := make(map[int64]matches)
+	copies := make(map[int64]hiddenCopy)
 	for rows.Next() {
 		var id int64
 		var batch, key string
-		var hasRaw bool
-		var source, rawID sql.NullInt64
-		var compression sql.NullString
-		var raw []byte
-		if err := rows.Scan(&id, &batch, &hasRaw, &key, &source, &rawID, &raw, &compression); err != nil {
+		var hiddenRawID, source, rawID sql.NullInt64
+		var hiddenCompression, compression sql.NullString
+		var hiddenRaw, raw []byte
+		if err := rows.Scan(&id, &batch, &hiddenRawID, &hiddenRaw, &hiddenCompression, &key, &source, &rawID, &raw, &compression); err != nil {
 			return nil, err
 		}
-		match := copies[id]
-		match.batch = batch
-		match.hasRaw = hasRaw
-		if source.Valid && (!rawID.Valid || rawMatchesMessageID(raw, compression.String, key)) {
+		match, seen := copies[id]
+		if !seen {
+			match = hiddenCopy{batch: batch, hasRaw: hiddenRawID.Valid}
+			match.ignoreID = match.hasRaw && key != "" && !rawMatchesMessageID(hiddenRaw, hiddenCompression.String, key)
+		}
+		if !match.ignoreID && source.Valid && (!rawID.Valid || rawMatchesMessageID(raw, compression.String, key)) {
 			if source.Int64 == sourceID {
 				match.removed = true
 			} else {
@@ -1351,7 +1362,14 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 		}
 		copies[id] = match
 	}
-	if err := rows.Err(); err != nil {
+	return copies, rows.Err()
+}
+
+// hiddenDuplicateBatches names the dedup runs that hid mail whose only
+// visible copy is in the account being removed.
+func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
+	copies, err := s.hiddenCopies(ctx, q, sourceID)
+	if err != nil {
 		return nil, err
 	}
 	var batches []string
