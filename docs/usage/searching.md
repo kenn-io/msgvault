@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-15"
 title: Searching
 description: Find archived messages by words, meaning, account, conversation, or message type.
 ---
@@ -46,6 +46,36 @@ msgvault search <query>
 
 !!! note
     Sync populates the full-text search index (FTS5) automatically. If an older archive needs an index backfill, msgvault fills missing entries in the background and preserves completed work across restarts while keeping indexed messages searchable. Automatic backfill does not refresh stale content in entries it considers complete or repair malformed SQLite search tables. To fix those problems, run `msgvault rebuild-fts`, which discards and rebuilds the full index. Search queries the current index and warns about incomplete results only for a known gap or rebuild, including a queued rebuild; a completeness check alone stays quiet. See the [CLI reference](../cli-reference.md#search) for details.
+
+## Find conversations
+
+On newer `main` builds, group keyword results to see which conversations
+mention a topic, even when one thread has many replies.
+
+```bash
+msgvault search "quarterly report" --group-by conversation --limit 10
+msgvault search "quarterly report" --group-by conversation --offset 10 --json
+```
+
+Search still returns individual messages by default. With grouping, each
+conversation appears once, ordered by its newest matching message, undated
+last. `DATE` shows that newest date. The ID, subject and excerpt come from
+the best-ranked match, which can be older. When an excerpt is unavailable,
+the row shows that message’s stored preview. Pass the ID to
+`msgvault show-thread <id>`.
+
+Full-text ranking uses [the archive backend’s scoring rules](../architecture/search-ranking.md).
+Ties, filter-only searches, OR queries and searches without a full-text
+index use the newest match, breaking date ties by higher message ID.
+JSON keeps the representative’s `sent_at` and adds `newest_match_at`.
+
+`MATCHES` counts matching messages. `WITH` lists their senders and To/Cc
+recipients. Bcc-only addresses stay hidden even after a participant merge.
+Two people with the same display name can appear separately. Other messages
+in the thread do not contribute.
+Each page groups all matches, so broad queries can take longer even with a
+small limit. A large thread can also return a long list of participants.
+Vector and hybrid searches do not support grouping.
 
 ## Search metadata
 

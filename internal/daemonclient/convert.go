@@ -1,7 +1,9 @@
 package daemonclient
 
 import (
+	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1057,4 +1059,20 @@ func senderAuthFromGenerated(v *generated.SenderAuthVerdict) *senderauth.Verdict
 		return nil
 	}
 	return &senderauth.Verdict{Verified: v.Verified, Domain: stringValue(v.Domain), AuthservID: stringValue(v.AuthservID), SPF: stringValue(v.Spf), DKIM: stringValue(v.Dkim), DMARC: stringValue(v.Dmarc)}
+}
+
+func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generated.ConversationHit) ([]query.ConversationHit, error) {
+	if rows == nil {
+		return nil, errors.New("daemon did not return grouped search results; upgrade the daemon to API schema 5.135.0 or newer")
+	}
+	hits := make([]query.ConversationHit, len(rows))
+	for i, row := range rows {
+		msg := queryMessageSummaryFromGenerated(row.Message)
+		msg.WebURL = c.messageWebURL(ctx, msg.ID)
+		hits[i] = query.ConversationHit{
+			MessageSummary: msg, NewestMatchAt: row.NewestMatchAt,
+			MatchedCount: row.MatchedCount, Participants: row.Participants,
+		}
+	}
+	return hits, nil
 }

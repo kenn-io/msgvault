@@ -2751,6 +2751,42 @@ and parameter names, with `text` marking free text. It excludes query values
 and unknown operator names. `remote_addr` is the connected peer address;
 forwarded-address headers do not replace it.
 
+#### Group keyword matches by conversation
+
+API schema 5.135.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
+With DuckDB, grouped searches run against the live SQL database.
+Each endpoint applies its usual filters before grouping. Omit `group_by` for
+individual messages. Empty, repeated or unsupported `group_by` values return
+`400 invalid_group_by`. Engines without grouped search return
+`501 conversation_search_unavailable`.
+
+`limit` and `offset` count conversations. The `conversations` array contains
+one entry per conversation, ordered by `newest_match_at` descending. Each
+entry includes the best-ranked matching `message`, `matched_count`, and
+`participants` from matching senders and To/Cc recipients. Participants are
+distinct by identity and relay address. The API returns all eligible labels,
+even when distinct people have identical labels. Both `participants` and the
+representative sender exclude Bcc-only addresses, including after a participant merge.
+Ties and searches without a relevance score use the newest match.
+The nested `message.sent_at` can precede `newest_match_at`.
+Undated groups use the same zero timestamp as undated messages.
+Use `has_more` to page forward.
+An omitted `has_more` means the page is final.
+
+On the final page of grouped body search, `total_count` gives the total
+number of matching conversations when known. It is `-1` on earlier pages
+and on empty pages with a positive offset.
+
+The ordinary `messages` or `results` array is empty. Body search
+returns `body_contexts` for those message IDs. It uses the body index for
+counts, participants and dates, and checks stored text only for the returned
+messages when extracting excerpts. An undetected stale index entry for another
+message can affect these fields and pagination until the index is rebuilt.
+CLI search includes available match excerpts automatically. Grouped fast
+search returns `total_count: -1` and requires a positive page size with no
+`view_type`.
+
 ### Find archived chats {#find-archived-chats}
 
 **Endpoint:** `GET /api/v1/conversations/search`

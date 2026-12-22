@@ -9708,6 +9708,7 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 
 	for _, tc := range []struct{ query, want string }{
+		{"archive", "archive@example.org"},
 		{"needle", "needle arrives tomorrow"},
 		{"hello", "hello.needle.example.org"}, // Only the URL matches.
 		{"unsubscribe", "unsubscribe"},        // Path hits remain searchable.
@@ -9727,6 +9728,22 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 		assert.NotContains(t, snippet, "\x01")
 		assert.NotContains(t, snippet, "\x02")
 	}
+
+	// Grouped search must suppress an envelope-only excerpt even when requested.
+	w := doGet(t.Context(), srv, "/api/v1/cli/search?q=archive&include_snippet=true&group_by=conversation")
+	req.Equal(http.StatusOK, w.Code, w.Body.String())
+	var page cliSearchResponse
+	req.NoError(json.Unmarshal(w.Body.Bytes(), &page))
+	req.Len(page.Conversations, 1)
+	assert.NotContains(t, w.Body.String(), "archive@example.org")
+}
+
+type hybridHintEngine struct {
+	querytest.MockEngine
+}
+
+func (*hybridHintEngine) SearchConversations(context.Context, *search.Query, int, int) (*query.SearchFastResult, error) {
+	return &query.SearchFastResult{}, nil
 }
 
 func TestCLISearchHybridHintAvailability(t *testing.T) {
@@ -9735,8 +9752,10 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		active, want   bool
 		offset         int
 		stale, scoped  bool
+		grouped        bool
 	}{
 		{name: "usable generation", q: "intent", active: true, want: true},
+		{name: "grouped conversations", q: "intent", active: true, grouped: true},
 		{name: "account filter", q: "intent account:archive@example.org", active: true},
 		{name: "received filter", q: "intent received:archive@example.org", active: true},
 		{name: "no generation", q: "intent"},
@@ -9761,11 +9780,14 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 				backend.active = &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: fingerprint}
 			}
 			engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &querytest.MockEngine{SearchFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) { return nil, nil }}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &hybridHintEngine{}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q="+url.QueryEscape(tc.q)+"&deletion_scope="+tc.scope+"&offset="+strconv.Itoa(tc.offset), nil))
+			path := "/api/v1/cli/search?q=" + url.QueryEscape(tc.q) + "&deletion_scope=" + tc.scope + "&offset=" + strconv.Itoa(tc.offset)
+			if tc.grouped {
+				path += "&group_by=conversation"
+			}
+			w := doGet(t.Context(), srv, path)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var out struct {
 				HybridAvailable bool `json:"hybrid_available"`
@@ -10210,5 +10232,122 @@ func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
 		if want == http.StatusConflict {
 			assert.Contains(t, w.Body.String(), "search_index_incomplete")
 		}
+	}
+}
+
+type reindexBeforeExcerptStore struct {
+	*store.Store
+}
+
+func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet store.SearchSnippetMode) (map[int64]store.SearchMetadata, error) {
+	// Simulate a sync updating the index after ranking but before excerpt lookup.
+	if err := s.UpsertFTSContext(store.WithoutReadSnapshotContext(ctx), ids[0], "Budget", "revised project", "", "", ""); err != nil {
+		return nil, err
+	}
+	return s.Store.GetSearchMetadata(ctx, ids, q, snippet)
+}
+
+func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, "writer@example.org", "1", "Budget", "original project")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: reindexBeforeExcerptStore{st},
+		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=project&group_by=conversation", nil)
+	w := &agentStreamBarrier{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), resume: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Router().ServeHTTP(w, req)
+	}()
+	select {
+	case <-w.started:
+		assert.Zero(t, st.DB().Stats().InUse, "a slow client must not hold the search snapshot")
+		close(w.resume)
+		<-done
+	case <-done:
+		require.FailNow(t, "missing search response body")
+	}
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "original project")
+	assert.NotContains(t, w.Body.String(), "revised project")
+}
+
+func TestConversationSearchHTTP(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	for i, account := range []string{"first@example.org", "second@example.org"} {
+		_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, account, strconv.Itoa(i), "Budget", "a project estimate")
+		require.NoError(t, err)
+	}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir()}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
+	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=budget", "/api/v1/search/deep?q=project&scope=body"} {
+		for _, value := range []string{"subject", "", "conversation&group_by=subject"} {
+			bad := doGet(ctx, srv, path+"&group_by="+value)
+			require.Equal(t, http.StatusBadRequest, bad.Code, "%s group_by=%s", path, value)
+			assert.Contains(t, bad.Body.String(), "invalid_group_by")
+		}
+		w := doGet(ctx, srv, path+"&group_by=conversation&limit=1")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var page struct {
+			Conversations []ConversationHit      `json:"conversations"`
+			HasMore       bool                   `json:"has_more"`
+			Results       []query.MessageSummary `json:"results"`
+			Messages      []query.MessageSummary `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(t, page.Conversations, 1)
+		hit := page.Conversations[0]
+		assert.Equal(t, int64(1), hit.MatchedCount)
+		assert.True(t, page.HasMore)
+		last := doGet(ctx, srv, path+"&group_by=conversation&limit=1&offset=1")
+		require.Equal(t, http.StatusOK, last.Code, last.Body.String())
+		var final struct {
+			HasMore       bool              `json:"has_more"`
+			Conversations []ConversationHit `json:"conversations"`
+		}
+		require.NoError(t, json.Unmarshal(last.Body.Bytes(), &final))
+		require.Len(t, final.Conversations, 1)
+		assert.False(t, final.HasMore)
+		if strings.Contains(path, "/cli/") {
+			assert.Equal(t, []query.MessageSummary{}, page.Results)
+			if !st.IsPostgreSQL() {
+				assert.Contains(t, hit.Message.MatchSnippet, "project")
+			}
+		} else {
+			assert.Equal(t, []query.MessageSummary{}, page.Messages)
+		}
+	}
+	for _, value := range []string{"limit=-1", "limit=0", "view_type=senders"} {
+		bad := doGet(ctx, srv, "/api/v1/search/fast?q=budget&group_by=conversation&"+value)
+		require.Equal(t, http.StatusBadRequest, bad.Code, value)
+		assert.Contains(t, bad.Body.String(), "invalid_group_by")
+	}
+	assert.Equal(t, http.StatusOK, doGet(ctx, srv, "/api/v1/search/fast?q=budget&limit=-1").Code)
+}
+
+func TestConversationSearchUnavailable(t *testing.T) {
+	// The analytics engine advertises grouped search but needs a direct engine.
+	st := testutil.NewSQLiteTestStore(t)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: st,
+		Engine: &query.DuckDBEngine{}, Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	srv.ftsIndexComplete.Store(true)
+	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=project", "/api/v1/search/deep?q=project&scope=body"} {
+		w := doGet(t.Context(), srv, path+"&group_by=conversation")
+		require.Equal(t, http.StatusNotImplemented, w.Code, "%s: %s", path, w.Body.String())
+		assert.Contains(t, w.Body.String(), "conversation_search_unavailable")
 	}
 }
