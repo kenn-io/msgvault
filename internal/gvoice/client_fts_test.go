@@ -122,18 +122,62 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		assert.Equal(imported, stored(t, st))
 	})
 
-	// An earlier version stored one of the pair under an ID hashing 50 body bytes.
+	// seedEarlier archives body as an earlier version did, under an ID hashing 50 body bytes.
+	seedEarlier := func(t *testing.T, st *store.Store, body string) int64 {
+		t.Helper()
+		require := require.New(t)
+		importVoice(t, st, writeTexts(t, body), "")
+		sentAt, err := time.Parse(time.RFC3339, timestamp)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?`),
+			computeMessageID(phone, sentAt.Format(time.RFC3339Nano), body[:50]))
+		require.NoError(err)
+		return stored(t, st)[body]
+	}
+
+	t.Run("earlier import stopped before the body", func(t *testing.T) {
+		assert, require := assert.New(t), require.New(t)
+		st := testutil.NewTestStore(t)
+		earlier := seedEarlier(t, st, first)
+		_, err := st.DB().ExecContext(t.Context(), `DELETE FROM message_bodies`)
+		require.NoError(err)
+
+		importVoice(t, st, writeTexts(t, first), "")
+		assert.Equal(map[string]int64{first: earlier}, stored(t, st))
+		var count int
+		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+		assert.Equal(1, count)
+	})
+
+	// A text of exactly 50 bytes must not take the ID of the longer text it begins.
+	exact := first[:50]
+	for name, bodies := range map[string][]string{
+		"exact prefix after longer text":  {first, exact},
+		"exact prefix before longer text": {exact, first},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := assert.New(t)
+			st := testutil.NewTestStore(t)
+			earlier := seedEarlier(t, st, first)
+
+			voice := writeTexts(t, bodies...)
+			importVoice(t, st, voice, "")
+			imported := stored(t, st)
+			assert.Len(imported, 2)
+			assert.Equal(earlier, imported[first])
+			assert.Contains(imported, exact)
+
+			importVoice(t, st, voice, "")
+			assert.Equal(imported, stored(t, st))
+		})
+	}
+
+	// An earlier version stored only one of the pair.
 	for name, kept := range map[string]string{"archive kept first": first, "archive kept second": second} {
 		t.Run(name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			st := testutil.NewTestStore(t)
-			importVoice(t, st, writeTexts(t, kept), "")
-			sentAt, err := time.Parse(time.RFC3339, timestamp)
-			require.NoError(err)
-			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ?`),
-				computeMessageID(phone, sentAt.Format(time.RFC3339Nano), kept[:50]))
-			require.NoError(err)
-			earlier := stored(t, st)[kept]
+			earlier := seedEarlier(t, st, kept)
 
 			voice := writeTexts(t, first, second)
 			importVoice(t, st, voice, "")

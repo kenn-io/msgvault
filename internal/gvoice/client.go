@@ -421,7 +421,8 @@ func (c *Client) importTextEntry(
 
 // textSourceMessageID returns the source message ID to store a text under.
 // Earlier versions hashed only the first 50 bytes of the body; a row archived
-// under that ID keeps it when its stored body is this message's body.
+// under that ID keeps it when its stored body is this message's body, or is
+// empty because that import stopped before writing it.
 func textSourceMessageID(
 	ctx context.Context,
 	s *store.Store,
@@ -429,7 +430,7 @@ func textSourceMessageID(
 	id string,
 	msg textMessage,
 ) (string, error) {
-	if len(msg.Body) <= legacyIDBodyBytes {
+	if len(msg.Body) < legacyIDBodyBytes {
 		return id, nil
 	}
 	legacyID := computeMessageID(
@@ -449,7 +450,7 @@ func textSourceMessageID(
 	if err != nil {
 		return "", fmt.Errorf("read earlier import body: %w", err)
 	}
-	if body != msg.Body {
+	if body != "" && body != msg.Body {
 		return id, nil
 	}
 	return legacyID, nil
@@ -1064,11 +1065,12 @@ func (c *Client) indexTextFile(
 
 	var result []indexEntry
 	for i, msg := range messages {
-		id := computeMessageID(
-			msg.SenderPhone,
-			msg.Timestamp.Format(time.RFC3339Nano),
-			msg.Body,
-		)
+		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.Body}
+		if len(msg.Body) >= legacyIDBodyBytes {
+			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
+			parts = append(parts, "full-body")
+		}
+		id := computeMessageID(parts...)
 
 		var threadID string
 		if ft == fileTypeGroup {
