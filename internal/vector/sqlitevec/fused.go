@@ -417,6 +417,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
+	var senderSQL strings.Builder
 	// Resolve sender terms before building the fused query. SQLite expands the
 	// filtered CTE at each reference, and sender eligibility reads enough tables
 	// for those copies to exceed SQLite's nesting limit.
@@ -428,7 +429,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 			}
 			name := fmt.Sprintf("sender_term_%d", len(senderArgs))
 			senderArgs = append(senderArgs, sql.Named(name, ids))
-			filterWhere += fmt.Sprintf(" AND m.id %s (SELECT value FROM json_each(:%s))", operator, name)
+			fmt.Fprintf(&senderSQL, " AND m.id %s (SELECT value FROM json_each(:%s))", operator, name)
 		}
 		return nil
 	}
@@ -438,6 +439,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if err := addSenderTerms(req.Filter.Exclude.SenderTerms, "NOT IN"); err != nil {
 		return nil, false, err
 	}
+	filterWhere += senderSQL.String()
 	if req.Filter.SenderDomain != "" {
 		filterWhere += " AND " + search.SenderDomainCondition(":sender_domain", b.senderEligibility())
 		senderArgs = append(senderArgs, sql.Named("sender_domain", req.Filter.SenderDomain))
