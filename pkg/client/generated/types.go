@@ -2965,6 +2965,7 @@ type CliMessageResponse struct {
 	MessageType       *string                `json:"message_type,omitzero"`
 	ReceivedAt        *time.Time             `json:"received_at" validate:"required"`
 	RelatedMessageID  *int64                 `json:"related_message_id,omitempty"`
+	ReplyToMessageID  *int64                 `json:"reply_to_message_id,omitempty"`
 	Rfc822MessageID   *string                `json:"rfc822_message_id,omitzero"`
 	SenderAuth        *SenderAuthVerdict     `json:"sender_auth,omitempty"`
 
@@ -9134,6 +9135,7 @@ type MessageDetail struct {
 	LinkedMessageIds []int64            `json:"linked_message_ids,omitempty"`
 	MessageType      *string            `json:"message_type,omitzero"`
 	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	ReplyToMessageID *int64             `json:"reply_to_message_id,omitempty"`
 	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.

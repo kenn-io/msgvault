@@ -62,8 +62,11 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 	var args []any
 	var placeholders []string
 	for _, message := range messages {
-		if message.RelatedMessageID != nil {
-			args = append(args, *message.RelatedMessageID)
+		for _, id := range []*int64{message.RelatedMessageID, message.ReplyToMessageID} {
+			if id == nil {
+				continue
+			}
+			args = append(args, *id)
 			placeholders = append(placeholders, "?")
 		}
 	}
@@ -89,6 +92,12 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 	}
 	for i := range messages {
 		message := &messages[i]
+		if id := message.ReplyToMessageID; id != nil {
+			target, found := byID[*id]
+			if !found || *id == message.ID || target.SourceID != message.SourceID {
+				message.ReplyToMessageID = nil
+			}
+		}
 		if message.RelatedMessageID != nil {
 			target, found := byID[*message.RelatedMessageID]
 			if !found || !RelatedMessageTargetMatches(message.SourceID, message.MessageType, target.SourceID, target.MessageType) {

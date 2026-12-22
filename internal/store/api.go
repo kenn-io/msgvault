@@ -76,6 +76,7 @@ type APIMessage struct {
 	LinkedMessageIDs []int64
 
 	SenderAuth           *senderauth.Verdict
+	ReplyToMessageID     *int64
 	RelatedMessageID     *int64
 	ConversationTitle    string
 	ConversationType     string
@@ -327,7 +328,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata
+			m.metadata, m.reply_to_message_id
 		FROM messages m
 		LEFT JOIN message_recipients mr ON mr.id = (
 			SELECT mr2.id FROM message_recipients mr2
@@ -368,7 +369,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata,
+		&metadata, &m.ReplyToMessageID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -385,6 +386,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {
 		return nil, err
 	}
+	m.ReplyToMessageID = messages[0].ReplyToMessageID
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool

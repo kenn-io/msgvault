@@ -733,7 +733,7 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 		_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{tc.address}}}})
 		requirements.NoError(err)
 	}
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ?, metadata = ? WHERE id = ?"), "chatwoot", fmt.Sprintf(`{"meeting_message_id":%d}`, target), allowed)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ?, metadata = ?, reply_to_message_id = ? WHERE id = ?"), "chatwoot", fmt.Sprintf(`{"meeting_message_id":%d}`, target), target, allowed)
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ? WHERE id = ?"), "meeting_transcript", target)
 	requirements.NoError(err)
@@ -743,6 +743,10 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 		message, err := engine.GetMessage(ctx, allowed)
 		requirements.NoError(err)
 		requirements.Equal(want, message.RelatedMessageID)
+		requirements.Equal(want, message.ReplyToMessageID)
+		detail, err := st.GetMessageContext(ctx, allowed)
+		requirements.NoError(err)
+		requirements.Equal(want, detail.ReplyToMessageID)
 	}
 	checkRelated(nil)
 	participant, err := st.EnsureParticipant("codes@example.test", "", "example.test")
@@ -752,4 +756,24 @@ func TestRelatedMessageIncomingScope(t *testing.T) {
 	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "meeting_transcript", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{"codes@example.test"}}}})
 	requirements.NoError(err)
 	checkRelated(&target)
+}
+
+func TestReplyParentVisibility(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	_, child, err := testutil.CreateIndexedSourceMessage(ctx, st, "owner@example.test", "child", "child", "")
+	require.NoError(t, err)
+	_, other, err := testutil.CreateIndexedSourceMessage(ctx, st, "other@example.test", "other", "other", "")
+	require.NoError(t, err)
+	_, deleted, err := testutil.CreateIndexedSourceMessage(ctx, st, "owner@example.test", "deleted", "deleted", "")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?"), deleted)
+	require.NoError(t, err)
+	for _, parent := range []int64{other, deleted, child} {
+		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET reply_to_message_id = ? WHERE id = ?"), parent, child)
+		require.NoError(t, err)
+		detail, err := st.GetMessageContext(ctx, child)
+		require.NoError(t, err)
+		assert.Nil(t, detail.ReplyToMessageID, "parent %d", parent)
+	}
 }

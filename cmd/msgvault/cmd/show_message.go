@@ -118,6 +118,9 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
 	_, _ = fmt.Fprintf(output, "Message ID: %d (Gmail: %s)\n", msg.ID, msg.SourceMessageID)
+	if msg.ReplyToMessageID != nil {
+		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
+	}
 	if msg.RelatedMessageID != nil {
 		_, _ = fmt.Fprintf(output, "Related message: %d (show-message %d)\n", *msg.RelatedMessageID, *msg.RelatedMessageID)
 	}
@@ -266,6 +269,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	}
 	if msg.SenderRelationship != "" {
 		output["sender_relationship"] = msg.SenderRelationship
+	}
+	if msg.ReplyToMessageID != nil {
+		output["reply_to_message_id"] = *msg.ReplyToMessageID
 	}
 	if msg.RelatedMessageID != nil {
 		output["related_message_id"] = *msg.RelatedMessageID

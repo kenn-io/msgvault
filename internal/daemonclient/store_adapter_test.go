@@ -1520,6 +1520,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id": 42,
+            "reply_to_message_id": 41,
             "related_message_id": 43,
 			"source_message_id": "remote-42",
 			"conversation_id": 7,
@@ -1543,6 +1544,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 
 	require.NotNil(t, msg, "message")
 	assert.Equal(int64(42), msg.ID, "ID")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
 	assert.Equal("remote-42", msg.SourceMessageID, "SourceMessageID")
 	assert.Empty(msg.RFC822MessageID, "older daemons may omit the RFC Message-ID")
@@ -1789,6 +1791,7 @@ func TestGetMessage_Success(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(generated.MessageDetail{
 			ID:               42,
+			ReplyToMessageID: new(int64(41)),
 			RelatedMessageID: new(int64(43)),
 			Subject:          "Test Subject",
 			From:             "sender@example.com",
@@ -1810,7 +1813,9 @@ func TestGetMessage_Success(t *testing.T) {
 	require.NotNil(msg, "GetMessage returned nil")
 	assert.Equal("Test Subject", msg.Subject, "Subject")
 	assert.Equal("Hello, world!", msg.Body, "Body")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
+	assert.Equal(msg.ReplyToMessageID, queryDetailFromAPIMessage(msg).ReplyToMessageID)
 	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg).RelatedMessageID)
 	require.Len(msg.Attachments, 1, "len(Attachments)")
 	assert.Equal("doc.pdf", msg.Attachments[0].Filename, "Attachments[0].Filename")
