@@ -53,7 +53,9 @@ func unwrapFlowed(text string, delSp bool) string {
 			}
 		}
 		softBreak, depth = "", lineDepth
-		if !signature && strings.HasSuffix(content, " ") {
+		// Only a space before a line break is a soft break. Text can end without
+		// one, as when the last break belongs to a multipart boundary.
+		if ending != "" && !signature && strings.HasSuffix(content, " ") {
 			softBreak, ending = ending, ""
 			if delSp {
 				content = strings.TrimSuffix(content, " ")

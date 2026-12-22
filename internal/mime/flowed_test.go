@@ -33,6 +33,7 @@ func TestParse_FlowedText(t *testing.T) {
 		{"quote depth change ends the paragraph", flowedDel, ">> inner=20\r\n> outer=20\r\nreply\r\n", ">> inner\r\n> outer\r\nreply\r\n"},
 		{"blank line ends the paragraph", flowed, "Hello=20\r\n\r\nNext\r\n", "Hello \r\n\r\nNext\r\n"},
 		{"soft break at the end", flowed, "last=20\r\n", "last \r\n"},
+		{"trailing space without a line ending is kept", flowedDel, "soft=20\r\nwrap\r\nlast=20", "softwrap\r\nlast "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := parseEmail(t, emailOptions{
@@ -56,4 +57,16 @@ func TestParse_FlowedTextLeavesAttachmentBytes(t *testing.T) {
 	assert.Equal(t, "body", msg.GetBodyText())
 	require.Len(t, msg.Attachments, 1)
 	assert.Equal(t, "no \r\ntes", string(msg.Attachments[0].Content))
+}
+
+func TestParse_FlowedMultipartKeepsFinalSpace(t *testing.T) {
+	// The CRLF before the closing boundary belongs to the boundary, so the
+	// decoded part ends in a space with no line break after it.
+	msg := mustParse(t, []byte("From: sender@example.com\r\n"+
+		"Content-Type: multipart/mixed; boundary=B\r\n\r\n"+
+		"--B\r\nContent-Type: text/plain; charset=utf-8; format=flowed; delsp=yes\r\n"+
+		"Content-Transfer-Encoding: quoted-printable\r\n\r\n"+
+		"reser=20\r\nvation\r\nlast=20\r\n--B--\r\n"))
+
+	assert.Equal(t, "reservation\r\nlast ", msg.GetBodyText())
 }
