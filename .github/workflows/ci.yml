@@ -22,19 +22,21 @@ on:
     - cron: '23 8 * * 1'
 jobs:
   changes:
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
     runs-on: ${{ github.repository == 'kenn-io/msgvault' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: read
     outputs:
-      groups: ${{ steps.changes.outputs.groups }}
-      all: ${{ steps.changes.outputs.all }}
+      groups: ${{ steps.queue.outputs.changes || steps.changes.outputs.groups }}
+      # Outside pull requests the changes action always asks for every job.
+      all: ${{ steps.queue.outcome != 'success' && steps.changes.outputs.all || 'false' }}
     steps:
       - uses: kenn-io/actions/changes@e7ba4b0b573de976989328726cdcc83f8a463367
         id: changes
         with:
-          filters: |
+          filters: &path-filters |
             go:
               - '!{web/**,docs/**,*.md}'
               - 'docs/assets/**'
@@ -46,6 +48,23 @@ jobs:
               - 'web/tests/e2e/fixtures/operations-private-sentinels.json'
             frontend:
               - '!{docs/**,*.md}'
+            # The frontend job runs no daemon. Its only Go input is the archive
+            # fixture that internal/query generates; web-e2e covers the rest.
+            web:
+              - '!{docs/**,*.md,cmd/**,internal/**,pkg/**}'
+              - 'internal/query/**'
+              - 'internal/identityindex/**'
+
+      # A merge group is compared with its base, which the queue tests separately.
+      - uses: actions/checkout@v7.0.1
+        if: github.event_name == 'merge_group'
+
+      - uses: step-security/paths-filter@5f3d1a83daa17363d18b529d60375e1e36566799 # v4.0.3
+        if: github.event_name == 'merge_group'
+        id: queue
+        continue-on-error: true
+        with:
+          filters: *path-filters
 
   release-linux-smoke:
     needs: changes
@@ -575,7 +594,7 @@ jobs:
 
   frontend:
     needs: changes
-    if: &web-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'web')) }}
     runs-on: *linux-runner
     timeout-minutes: 33
     steps:
@@ -687,7 +706,7 @@ jobs:
 
   web-e2e:
     needs: changes
-    if: *web-changed
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
     runs-on: *linux-runner
     timeout-minutes: 31
     steps:

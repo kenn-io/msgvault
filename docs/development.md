@@ -449,6 +449,14 @@ looks for breakage between separately green pull requests:
   and upgrade tests. The SQLite suite covers the same tests on SQLite, including
   `TestSchemaVersionContract`.
 
+Pull requests and merge groups skip jobs whose inputs did not change. The
+`changes` job in `.github/workflows/ci.yml` lists the paths each job group can
+skip; an unlisted path runs every job, and so does a failed detection. A merge
+group is compared with the commit it is queued on. `frontend` skips Go changes
+outside `internal/query` and `internal/identityindex`, which produce its archive
+fixture. If a frontend test starts to read another Go package's output, add that
+package to the `web` paths.
+
 Windows, arm64, pgvector, and the other PostgreSQL jobs skip merge groups. The
 PostgreSQL CLI and API shards, the follow-up checks for the PostgreSQL library
 without CGO, and the store concurrency repetitions skip them too. The skipped
