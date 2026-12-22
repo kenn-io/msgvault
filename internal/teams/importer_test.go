@@ -4731,7 +4731,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			switch scenario {
 			case "new and old threads", "limited":
 				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
-				deltaRoot = message("new", "", stamp(5))
+				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
 			case "ties":
 				runs = [][]thread{{a, b, c, d}, {{"d", stamp(1), stamp(4)}, {"b", stamp(3), stamp(4)}, a, c}}
 			case "one active thread", "page failure":
@@ -4857,6 +4857,9 @@ func TestChannelIncrementalReplies(t *testing.T) {
 				run(2, 2, 4)
 			case "new and old threads":
 				run(1, 3, 4)
+				var body string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), channelSourceMessageID("team1", "chanA", "new")).Scan(&body))
+				assert.Equal(t, "edited", body)
 				for _, id := range []string{"new", "d"} {
 					var parent string
 					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "r"+id)).Scan(&parent))

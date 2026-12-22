@@ -724,7 +724,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			} else if opts.Limit <= 0 {
 				since, _ := time.Parse(time.RFC3339Nano, state.ChannelReplyCursor(key))
 				err := imp.client.walkChannelThreads(ctx, team.ID, ch.ID, func(root ChatMessage) bool {
-					addMsg(root)
+					if _, exists := seen[root.ID]; !exists {
+						addMsg(root)
+					}
 					latest, ok := readReplies(root, true)
 					return ctx.Err() == nil && (!ok || !latest.Before(since))
 				})
