@@ -326,8 +326,8 @@ func largestTextPrefix(
 	runes := []rune(text)
 	low, high := 1, len(runes)
 	best := packet
-	// Complete text can cost less than a prefix with a truncation notice.
-	for middle := high; low <= high; middle = low + (high-low)/2 {
+	for low <= high {
+		middle := low + (high-low)/2
 		candidate := clonePacket(packet)
 		apply(&candidate, string(runes[:middle]))
 		admitted, ok, err := candidateWithinBudget(candidate, originals, options)
