@@ -180,9 +180,10 @@ format:
 msgvault sync-discord 123456789012345678 --after 2025-01-01
 ```
 
-A bounded sync defers the full-source automatic metadata repair pass, so rows
-older than the bound stay untouched. When historical metadata needs repair, run
-`msgvault repair-derived --source-type discord`.
+A bounded sync defers the full-source automatic repair of message text and
+metadata, so rows older than the bound stay untouched. The next sync without
+`--after` runs any repair still due. To repair historical rows without
+contacting Discord, run `msgvault repair-derived --source-type discord`.
 
 Pass `--full` to ignore normal completion cursors, re-fetch all available
 history, repair existing rows, and detect historical upstream deletions:
@@ -217,7 +218,8 @@ schedule.
 ## What gets archived
 
 - Text and announcement channels, active and archived threads, and forum posts.
-- Readable message text along with the complete Discord JSON payload.
+- Readable message text along with the complete Discord JSON payload. Channel
+  and thread mentions [appear by name](#channel-mentions).
 - Observed authors and mentions as participants; msgvault doesn't add the
   entire guild roster to every conversation.
 - User-authored and bot-authored messages. Webhooks keep a stable webhook
@@ -229,6 +231,27 @@ schedule.
   `--after`, or lives in another container, the referenced message and channel
   IDs stay in metadata, so the reply can appear as unavailable.
 - Attachment metadata and, within your configured cap, content-addressed bytes.
+
+### Channel mentions
+
+Discord usually sends a channel mention as an ID, such as
+`<#456789012345678901>`. msgvault archives it as the channel's name, such as
+`#ops-alerts`, in message text, previews, and search. Mentions of archived
+threads and forum posts use their titles. A mention stays as an ID when
+msgvault has no name for it or when it appears inside code. Role mentions also
+stay as IDs. The archived Discord JSON is unchanged.
+
+After you upgrade, the first sync without `--after` also updates mentions in
+messages you already archived. If Discord's channel list can't be fetched, the
+update waits for a later sync.
+
+When a channel is renamed, messages that a later sync fetches again take the new
+name. Older messages keep the previous name until you run
+`msgvault sync-discord <guild-id> --full`, or a sync without `--after` followed
+by `msgvault repair-derived --source-type discord`. If Discord sent the
+channel's name with the message, msgvault always uses that name.
+
+### Voice message metadata
 
 Discord message metadata stores the complete nonzero message flag integer in
 `messages.metadata.discord_message_flags`. When that value contains `8192`,
@@ -278,8 +301,11 @@ omitted the field, and missing or undecodable raw data can leave a historical
 row unresolved. Therefore, NULL alone doesn't prove that a historical message
 is non-voice. Before interpreting that value, run
 `msgvault repair-derived --source-type discord` or inspect the archived
-`discord_json`. Repair reads the archive and updates derived message and
-attachment metadata only; it doesn't download or rewrite media.
+`discord_json`. Repair reads the archive and updates message text, previews,
+search entries, and derived message and attachment metadata; it doesn't change
+the archived JSON or download or rewrite media.
+
+### Reactions
 
 Reaction metadata is stored as stable summaries such as `👍 12`, including
 custom emoji name, ID, animation state, and count. Version 1 doesn't fetch
