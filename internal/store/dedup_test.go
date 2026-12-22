@@ -1417,7 +1417,7 @@ func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
 
 func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
 	const raw = "Message-ID: <invoice@example.test>\r\n\r\nBody"
-	for name, stored := range map[string]string{"missing": "", "bracketed": "< invoice@example.test >"} {
+	for name, stored := range map[string]string{"missing": "", "conflicting": "unrelated@example.test"} {
 		t.Run(name, func(t *testing.T) {
 			f := storetest.New(t)
 			ctx := t.Context()
