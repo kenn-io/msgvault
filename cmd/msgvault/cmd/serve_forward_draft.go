@@ -77,6 +77,9 @@ func parseDraftForwardArgs(args []string) (draftForwardIntent, error) {
 	if err != nil {
 		return draftForwardIntent{}, err
 	}
+	if compose.OverrideReplyGates {
+		return invalid("--override-reply-gates requires a reply parent")
+	}
 	return draftForwardIntent{draftComposeIntent: compose, MessageID: messageID}, nil
 }
 

@@ -54,9 +54,11 @@ type draftReplyTarget struct {
 	lint             draftlint.Result
 	parent           *store.APIMessage
 	parentSource     *store.Source
+	incomingSenders  []string
 	source           *store.Source
 	mailbox          string
 	raw              []byte
+	envelope         store.DraftReplyEnvelope
 	forward          bool
 	attachmentWrites *[]store.AttachmentWrite
 	grant            *agentgrant.Grant
@@ -146,7 +148,7 @@ func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
 				return invalidDraftReplyArgs("--all accepts one flag without a value")
 			}
 			intent.ReplyAll, allSet = true, true
-		case "strict", "validate-only":
+		case "strict", "validate-only", overrideReplyGatesFlag:
 			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
 				return draftReplyIntent{}, err
 			}
@@ -353,6 +355,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		defer release()
 	}
 	var parentSource *store.Source
+	var incomingSenders []string
 	if parentID != nil {
 		var err error
 		parentSource, err = a.store.GetMessageSourceContext(ctx, *parentID)
@@ -367,6 +370,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			return draftReplyTarget{}, "", nil, err
 		}
 		if grant != nil {
+			incomingSenders = selected.IncomingSenderKeys
 			ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{parentSource.ID: selected.IncomingSenderKeys})
 			allowed, err := a.store.IncomingMessageAllowed(ctx, *parentID)
 			if err != nil || !allowed {
@@ -404,6 +408,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
+	var envelope store.DraftReplyEnvelope
 	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
@@ -412,6 +417,8 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			parentRecipients = append(parentRecipients, recipients...)
 		}
+	}
+	if isReply && parentID != nil {
 		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
 		if err != nil {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
@@ -426,6 +433,11 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 				continue
 			}
 			for _, address := range addresses {
+				if role == "To" {
+					envelope.To = append(envelope.To, address.Address)
+				} else {
+					envelope.Cc = append(envelope.Cc, address.Address)
+				}
 				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
 			}
 		}
@@ -469,7 +481,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", fmt.Errorf("source %d is a %q source", source.ID, source.SourceType))
 	}
 
-	target := draftReplyTarget{parentSource: parentSource, source: source, mailbox: mailbox, grant: grant}
+	target := draftReplyTarget{parentSource: parentSource, incomingSenders: incomingSenders, source: source, mailbox: mailbox, grant: grant}
 	if parentID != nil {
 		parent, err := a.store.GetMessageContext(ctx, *parentID)
 		if err != nil {
@@ -485,6 +497,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 		}
 		target.parent, target.raw = parent, raw
+		target.envelope = envelope
 	}
 	return target, from, selfAddresses, nil
 }
@@ -518,7 +531,13 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 	if err != nil {
 		return err
 	}
-	lint, done, err := a.gateDraftLint(emailDraftLintInput("reply", intent.Body, reply), intent.draftLintOptions, intent.JSON, emit)
+	in := emailDraftLintInput("reply", intent.Body, reply)
+	target.envelope.SelfAddresses = selfAddresses
+	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID, &target.envelope)
+	if err != nil {
+		return err
+	}
+	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
 	if done || err != nil {
 		return err
 	}

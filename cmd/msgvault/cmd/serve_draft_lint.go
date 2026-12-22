@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -8,13 +9,18 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-type draftLintOptions struct{ Strict, ValidateOnly bool }
+const overrideReplyGatesFlag = "override-reply-gates"
+
+type draftLintOptions struct{ Strict, ValidateOnly, OverrideReplyGates bool }
 
 func addDraftLintFlags(command *cobra.Command) {
 	command.Flags().Bool("strict", false, "refuse writes on draft lint errors")
@@ -29,6 +35,8 @@ func setDraftLintFlag(options *draftLintOptions, seen map[string]bool, name, val
 	seen[name] = true
 	enabled := !hasValue || value == boolTrue
 	switch name {
+	case overrideReplyGatesFlag:
+		options.OverrideReplyGates = enabled
 	case "strict":
 		options.Strict = enabled
 	case "validate-only":
@@ -101,6 +109,7 @@ func appendDraftLint(advisory *draftRecipientAdvisory, result draftlint.Result) 
 
 // gateDraftLint is shared by create and edit paths before new provider writes.
 func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOptions, asJSON bool, emit func(api.CLIRunEvent) error) (draftlint.Result, bool, error) {
+	in.Strict, in.Override = options.Strict, options.OverrideReplyGates
 	result := draftlint.Check(in)
 	if options.ValidateOnly {
 		return result, true, emitValidatedDraft(emit, result, in, asJSON)
@@ -112,4 +121,53 @@ func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOpt
 		return result, true, draftReplyError("draft_lint_failed", errors.New("draft lint contains error findings"))
 	}
 	return result, false, nil
+}
+
+// replyThreadLint runs only after authorization of the source and reply target.
+// A restricted grant always gets the same partial notice, even on a fully
+// visible thread. Never probe for messages outside its scope.
+func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant.Grant, incoming []string, sourceID, conversationID, targetID int64, envelope *store.DraftReplyEnvelope) (*draftlint.Thread, error) {
+	const newest = "the newest message in the thread"
+	thread := &draftlint.Thread{}
+	if grant != nil {
+		if !draftGrantCanRead(grant) {
+			thread.Partial = newest + " or who the message was addressed to"
+			return thread, nil
+		}
+		senders := map[int64][]string{sourceID: incoming}
+		if envelope != nil && len(grant.Sources) > 1 {
+			sources, err := a.store.ListSourcesContext(ctx, "")
+			if err != nil {
+				return nil, draftReplyError("local_store_failed", err)
+			}
+			for _, src := range sources {
+				if ref, ok := grant.MatchingSource(draftSourceRef(src)); ok && len(ref.IncomingSenderKeys) == 0 {
+					senders[src.ID] = nil
+				}
+			}
+		}
+		ctx = sourcescope.WithIncomingSenders(ctx, senders)
+		if len(incoming) > 0 {
+			thread.Partial = newest
+		}
+	}
+	facts, err := a.store.DraftThreadFactsContext(ctx, sourceID, conversationID, targetID, envelope)
+	if err != nil {
+		return nil, draftReplyError("local_store_failed", err)
+	}
+	thread.LatestMine = facts.LatestMine
+	thread.CcOnly = facts.OnCc && !facts.OnTo
+	thread.NotAddressed = facts.Group && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
+	if facts.MissingThread {
+		thread.Partial = "the thread this message belongs to"
+	} else if facts.MissingLatest {
+		thread.Partial = newest
+	}
+	if facts.MissingIdentity {
+		if thread.Partial != "" {
+			thread.Partial += " or "
+		}
+		thread.Partial += "your identity on this source"
+	}
+	return thread, nil
 }

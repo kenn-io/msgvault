@@ -38,5 +38,31 @@ func Check(in Input) Result {
 		}
 		r.Warnings = append(r.Warnings, Warning{Code: CodeUnresolvedPlaceholder, Severity: severity, Span: &Span{start, end}, Message: "The text contains a template placeholder."})
 	}
+	if in.Thread != nil {
+		checkThread(&r, in)
+	}
 	return r
+}
+
+func checkThread(r *Result, in Input) {
+	severity := "error"
+	if in.Override {
+		severity = "warn"
+	}
+	if in.Thread.LatestMine {
+		r.Warnings = append(r.Warnings, Warning{Code: CodeLatestMessageIsMine, Severity: severity, Message: "The newest visible message in this thread is yours."})
+	}
+	if in.Thread.CcOnly {
+		r.Warnings = append(r.Warnings, Warning{Code: CodeCcOnly, Severity: severity, Message: "You are on Cc but not To on the message you are replying to."})
+	}
+	if in.Thread.NotAddressed {
+		r.Warnings = append(r.Warnings, Warning{Code: CodeNotAddressed, Severity: severity, Message: "The visible chat history shows no mention of you or direct reply to you on this message."})
+	}
+	if in.Thread.Partial != "" {
+		severity = "warn"
+		if in.Strict {
+			severity = "error"
+		}
+		r.Warnings = append(r.Warnings, Warning{Code: CodeThreadCheckPartial, Severity: severity, Message: "The thread check was partial. Could not verify " + in.Thread.Partial + "."})
+	}
 }
