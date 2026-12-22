@@ -73,6 +73,8 @@ type RestorationPart struct {
 	State       RestorationState
 	ContentHash string
 	Err         error
+	// Short: the cached file is smaller than the size the email records.
+	Short bool
 }
 
 func restoreAttachments(raw []byte, messagePath string, maxBytes int64) ([]byte, int, []RestorationPart, error) {
@@ -210,6 +212,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		sum := sha256.Sum256(content)
 		parts = append(parts, RestorationPart{
 			Key: strconv.Itoa(partIndex), State: RestorationSupplied, ContentHash: hex.EncodeToString(sum[:]),
+			Short: encodedSize(int64(len(content)), 1) < recordedSize(header),
 		})
 		restored++
 	}
@@ -269,6 +272,21 @@ func hasPlaceholder(header []string) bool {
 		}
 	}
 	return false
+}
+
+// recordedSize is the size a placeholder header records for its attachment,
+// counted as base64 text with line breaks, or 0 when it has no readable value.
+func recordedSize(header []string) int64 {
+	for _, h := range header {
+		if v, ok := strings.CutPrefix(h, applePlaceholderHeader); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err != nil {
+				return 0
+			}
+			return n
+		}
+	}
+	return 0
 }
 
 // unfold joins folded header lines so regexps can match across continuations.

@@ -21,7 +21,8 @@ type MergeResult struct {
 // It never charges preserved bytes against a lower new-material budget. A part
 // in preserve that the occurrence has not acknowledged keeps its archived
 // bytes; the occurrence only records the content it holds, so a later change
-// to its cache can replace the part.
+// to its cache can replace the part. A cached file smaller than its recorded
+// size never replaces archived content at least as long, and is not recorded.
 func MergeAttachments(
 	original, restored, archived []byte, parts []RestorationPart, maxBytes int64,
 	acknowledged map[string]string, preserve map[string]bool,
@@ -71,6 +72,9 @@ func MergeAttachments(
 			}
 			if preserve[part.Key] && acknowledged[part.Key] == "" {
 				observed[part.Key] = true
+				continue
+			}
+			if part.Short && len(fresh[i]) <= len(old[i]) && PopulatedParts(result.Raw)[part.Key] {
 				continue
 			}
 			if !bytes.Equal(fresh[i], old[i]) {

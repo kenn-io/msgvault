@@ -71,6 +71,43 @@ func TestEmlxMergePartIdentityAndAmbiguousLayout(t *testing.T) {
 	a.Equal(broken, rejected.Raw)
 }
 
+func TestEmlxMergeShortCachedFile(t *testing.T) {
+	const prefix = "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: application/octet-stream\n"
+	populated := func(size int) []byte {
+		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), size))
+		return []byte(prefix + "Content-Transfer-Encoding: base64\n\n" + encoded + "\n--b--\n")
+	}
+	for _, tc := range []struct {
+		name             string
+		recorded         string
+		archived, cached int // attachment bytes; archived 0 is a placeholder
+		want             int
+	}{
+		{name: "fills a placeholder", recorded: "60", cached: 12, want: 12},
+		{name: "longer than archived replaces", recorded: "60", archived: 12, cached: 24, want: 24},
+		{name: "same encoded length keeps archived", recorded: "60", archived: 42, cached: 41, want: 42},
+		{name: "meeting the recorded size replaces", recorded: "17", archived: 42, cached: 12, want: 12},
+		{name: "unreadable recorded size replaces", recorded: "many", archived: 42, cached: 12, want: 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, a := require.New(t), assert.New(t)
+			original := []byte(prefix + "X-Apple-Content-Length: " + tc.recorded + "\n\n\n--b--\n")
+			archived := original
+			if tc.archived > 0 {
+				archived = populated(tc.archived)
+			}
+			path := writePartial(t, t.TempDir(), 7, string(original),
+				map[string][]byte{"1/a.bin": bytes.Repeat([]byte("a"), tc.cached)})
+			merged, err := MergeAttachmentsFromFile(t.Context(), original, archived, path, 4096, nil, nil)
+			r.NoError(err)
+			parsed, err := mime.Parse(merged.Raw)
+			r.NoError(err)
+			r.Len(parsed.Attachments, 1)
+			a.Len(parsed.Attachments[0].Content, tc.want)
+		})
+	}
+}
+
 // Splitting is byte preserving even when a parser-recoverable message reaches
 // EOF instead of a closing delimiter, or a delimiter has trailing MIME LWSP.
 func FuzzEmlxSplitPreservesRaw(f *testing.F) {
