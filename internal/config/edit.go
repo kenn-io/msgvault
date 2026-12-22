@@ -1935,12 +1935,12 @@ func multilineStringAssignmentSpan(lines []tomlLine, start, valueStart int) (int
 		}
 		body := lines[lineIndex].body
 		for position < len(body) {
-			if body[position] != delimiter || (delimiter == '"' && tomlQuoteEscaped(body, position)) {
+			if body[position] != delimiter {
 				position++
 				continue
 			}
 			run := quoteRunLength(body[position:], delimiter)
-			if run < 3 {
+			if run < 3 || (delimiter == '"' && tomlQuoteEscaped(body, position)) {
 				position += run
 				continue
 			}

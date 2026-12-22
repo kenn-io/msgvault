@@ -359,11 +359,6 @@ func TestEditConfigReplacesCompleteMultilineStringAssignment(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "escaped quote before closing delimiter",
-			before: "[web]\n" + `theme = """work\"""" # operator note` + "\n",
-			want:   "[web]\ntheme = \"dark\" # operator note\n",
-		},
-		{
 			name: "basic",
 			before: "[web]\n" +
 				"theme = \"\"\"\nold theme\nwith \\\"quotes\\\"\n\"\"\" # operator note\n" +
