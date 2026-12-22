@@ -106,6 +106,26 @@ func TestInitSchemaUnlessCurrentPostgreSQLFallsThroughToFullInitializer(t *testi
 	}
 }
 
+func TestDeliveryPolicyScopeUpgrade(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	for _, stmt := range []string{
+		"DROP TABLE delivery_source_policies",
+		"DROP TABLE delivery_domain_policies",
+		"UPDATE archive_metadata SET value='71' WHERE key='schema_version'",
+	} {
+		_, err := f.Store.DB().ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Store.InitSchemaUnlessCurrentContext(ctx))
+	for _, q := range []store.DeliveryPolicyQuery{{SourceID: f.Source.ID}, {Domain: "example.test"}} {
+		state, err := f.Store.GetDeliveryPolicyContext(ctx, q)
+		require.NoError(t, err)
+		assert.Equal(t, store.DeliveryDraftOnly, state.EffectivePolicy)
+		assert.Nil(t, state.StoredPolicy)
+	}
+}
+
 func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -485,6 +505,7 @@ var (
 		70: "106553e11ee971c278f86b252ae206fce2e9d7975035c22d085440e1e0f9909f",
 		71: "242e5d4e81c28817dc8c9f0c28c7ee0027e1e2c0570e0eac6f9001e5c4f882b7",
 		72: "9b397505ea26ce913d31453517483f503c889256d6e044577a6138cfb6a73818",
+		79: "35ee837674c16347b81140892cb41ff6cc315b678a0855ea5ec5244dbe08f369",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -554,6 +575,7 @@ var (
 		70: "d9275e421295fba8fb4f42b456ce211701676f9371e0fa3decd75d41a6d4b48b",
 		71: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
 		72: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
+		79: "3863ebff271df6b0317f83eaca60857682560457b847580864a88f61aba158e5",
 	}
 )
 

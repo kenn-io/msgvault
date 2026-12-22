@@ -3,6 +3,8 @@
  */
 
 export interface DeliveryPolicyQuery {
+  domain?: string;
   endpoint?: string;
-  person_uid: string;
+  person_uid?: string;
+  source_id?: number;
 }

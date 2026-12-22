@@ -12,14 +12,15 @@ import (
 )
 
 type deliveryPolicyMCPStub struct {
-	state   *store.DeliveryPolicyState
-	receipt *store.DeliveryPolicyReceipt
-	writes  int
-	method  string
-	last    store.DeliveryPolicyWrite
+	state         *store.DeliveryPolicyState
+	receipt       *store.DeliveryPolicyReceipt
+	reads, writes int
+	method        string
+	last          store.DeliveryPolicyWrite
 }
 
 func (b *deliveryPolicyMCPStub) GetDeliveryPolicy(_ context.Context, _ store.DeliveryPolicyQuery) (*store.DeliveryPolicyState, error) {
+	b.reads++
 	return b.state, nil
 }
 func (b *deliveryPolicyMCPStub) SetDeliveryPolicy(_ context.Context, w store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error) {
@@ -61,12 +62,45 @@ func TestDeliveryPolicyMCPSeparateOptInAndDelegation(t *testing.T) {
 	assert.NotContains(tools, ToolSetDeliveryPolicy)
 }
 
+func TestDeliveryPolicyMCPRejectsInvalidTargetsBeforeConfirmation(t *testing.T) {
+	backend := &deliveryPolicyMCPStub{}
+	opts := ServeOptions{Engine: &querytest.MockEngine{}, DeliveryPolicies: backend, AllowDeliveryPolicyWrites: true}
+	for _, tool := range []string{ToolGetDeliveryPolicy, ToolSetDeliveryPolicy, ToolClearDeliveryPolicy} {
+		for _, args := range []map[string]any{
+			{"source_id": 42, "domain": ""}, {"source_id": 0, "domain": "example.test"},
+			{"person_uid": "uid-1", "source_id": 0}, {"person_uid": "uid-1", "domain": ""},
+			{"person_uid": "uid-1", "source_id": 42},
+			{"source_id": -1}, {"domain": "example.test", "endpoint": "alice@example.test"},
+			{"source_id": 0}, {"domain": ""}, {"person_uid": ""}, {},
+		} {
+			if tool != ToolGetDeliveryPolicy {
+				args["expected_revision"], args["reason"] = 1, "fixture"
+			}
+			if tool == ToolSetDeliveryPolicy {
+				args["policy"] = "draft_only"
+			}
+			res := confirmedCallTool(t, opts, tool, args, true, func(string) { assert.Fail(t, "unexpected prompt") })
+			require.Equal(t, true, res["isError"], "%s %v", tool, args)
+			assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
+		}
+	}
+	assert.Zero(t, backend.reads)
+	assert.Zero(t, backend.writes)
+}
+
 func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {
 	for _, tc := range []struct {
-		name, tool, prefix string
-		args               map[string]any
-		wantClear          bool
+		name, tool, prefix, target string
+		args                       map[string]any
+		wantClear                  bool
 	}{
+		{
+			name: "set account", tool: ToolSetDeliveryPolicy, prefix: "Set delivery policy: ", target: `"source_id":42`,
+			args: map[string]any{"source_id": 42, "policy": "off", "expected_revision": 1, "reason": "pause"},
+		},
+		{name: "clear domain", tool: ToolClearDeliveryPolicy, prefix: "Clear delivery policy: ", target: `"domain":"example.test"`,
+			args: map[string]any{"domain": "example.test", "expected_revision": 3, "reason": "restore"}, wantClear: true,
+		},
 		{
 			name: "set address", tool: ToolSetDeliveryPolicy, prefix: "Set delivery policy: ",
 			args: map[string]any{
@@ -93,6 +127,9 @@ func TestDeliveryPolicyMCPWriteRequiresConfirmation(t *testing.T) {
 			res := confirmedCallTool(t, opts, tc.tool, tc.args, false, func(message string) { prompt = message })
 			require.Equal(true, res["isError"])
 			assert.Zero(backend.writes)
+			if tc.target != "" {
+				assert.Contains(prompt, tc.target)
+			}
 			assert.True(strings.HasPrefix(prompt, tc.prefix), "prompt: %s", prompt)
 			assert.True(strings.HasSuffix(prompt, ". No message will be sent."), "prompt: %s", prompt)
 

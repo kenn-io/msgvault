@@ -23758,7 +23758,7 @@ func (c *Client) CreateStandalonePersonWithResponse(ctx context.Context, options
 	}
 }
 
-// GetDeliveryPolicy Inspect an exact contact delivery policy
+// GetDeliveryPolicy Inspect a delivery policy
 func (c *Client) GetDeliveryPolicyWithResponse(ctx context.Context, options *GetDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetDeliveryPolicyResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
@@ -23900,7 +23900,7 @@ func (c *Client) GetDeliveryPolicyWithResponse(ctx context.Context, options *Get
 	}
 }
 
-// WriteDeliveryPolicy Set or clear a contact delivery policy
+// WriteDeliveryPolicy Set or clear a delivery policy
 func (c *Client) WriteDeliveryPolicyWithResponse(ctx context.Context, options *WriteDeliveryPolicyRequestOptions, reqEditors ...runtime.RequestEditorFn) (*WriteDeliveryPolicyResp, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

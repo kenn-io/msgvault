@@ -18,19 +18,37 @@ type deliveryPolicyStore interface {
 }
 
 func (s *Server) registerDeliveryPolicyRoutes(api huma.API) {
-	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect an exact contact delivery policy")
-	read.Description = "Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default."
+	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect a delivery policy")
+	read.Description = "Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude domain and account rules. Pass that revision as expected_revision on a write."
 	read.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyQuery](api)
 	read.Responses = jsonResponsesFor[store.DeliveryPolicyState](api)
 	addErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
 	registerRawHumaRoute(api, read, s.handleDeliveryPolicyRead)
 
-	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a contact delivery policy")
-	write.Description = "Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes."
+	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a delivery policy")
+	write.Description = "Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude domain and account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes."
 	write.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyWrite](api)
 	write.Responses = jsonResponsesFor[store.DeliveryPolicyReceipt](api)
 	addErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
 	registerRawHumaRoute(api, write, s.handleDeliveryPolicyWrite)
+}
+
+func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	fields, ok := decodeEntityRequestFields(w, r, target, "delivery policy")
+	if !ok {
+		return false
+	}
+	count := 0
+	for _, key := range []string{"person_uid", sourceSyncSettingsIDParam, "domain"} {
+		if _, present := fields[key]; present {
+			count++
+		}
+	}
+	if count != 1 {
+		writeError(w, http.StatusBadRequest, "invalid_policy", "Choose exactly one delivery policy target")
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +58,7 @@ func (s *Server) handleDeliveryPolicyRead(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var query store.DeliveryPolicyQuery
-	if !decodeEntityRequest(w, r, &query, "delivery policy") {
+	if !decodeDeliveryPolicyRequest(w, r, &query) {
 		return
 	}
 	state, err := policies.GetDeliveryPolicyContext(r.Context(), query)
@@ -58,7 +76,7 @@ func (s *Server) handleDeliveryPolicyWrite(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var request store.DeliveryPolicyWrite
-	if !decodeEntityRequest(w, r, &request, "delivery policy") {
+	if !decodeDeliveryPolicyRequest(w, r, &request) {
 		return
 	}
 	// Owner-authenticated route; caller cannot spoof the audit actor.
@@ -82,7 +100,7 @@ func (s *Server) writeDeliveryPolicyError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrDeliveryPolicyInvalid):
 		status = http.StatusBadRequest
-	case errors.Is(err, store.ErrDeliveryPersonUnknown):
+	case errors.Is(err, store.ErrDeliveryPersonUnknown), errors.Is(err, store.ErrSourceNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, store.ErrDeliveryPolicyRevisionConflict):
 		status = http.StatusConflict

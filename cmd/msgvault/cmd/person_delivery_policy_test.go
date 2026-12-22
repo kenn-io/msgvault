@@ -22,6 +22,24 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 		wantSubstr []string
 	}{
 		{
+			name: "read account", op: "read", args: []string{"--source-id", "42"},
+			wantPath:   "/api/v1/people/delivery-policy/read",
+			response:   store.DeliveryPolicyState{SourceID: 42, Revision: 2, StoredPolicy: new(store.DeliverySendAllowed), EffectivePolicy: store.DeliverySendAllowed, InheritanceSource: "source", Reason: "explicit_source_default"},
+			wantSubstr: []string{"SOURCE  REVISION", "42", "Account", "send_allowed"},
+		},
+		{
+			name: "set domain", op: "set", args: []string{"--domain", "example.test", "send_allowed", "--expected-revision", "1", "--reason", "allow"},
+			wantPath:   "/api/v1/people/delivery-policy/write",
+			response:   store.DeliveryPolicyReceipt{After: store.DeliveryPolicyState{Domain: "example.test", Revision: 2, StoredPolicy: new(store.DeliverySendAllowed), EffectivePolicy: store.DeliverySendAllowed, InheritanceSource: "domain", Reason: "explicit_domain_default"}},
+			wantSubstr: []string{"DOMAIN", "example.test", "Domain", "send_allowed"},
+		},
+		{
+			name: "clear account", op: "clear", args: []string{"--source-id", "42", "--expected-revision", "2", "--reason", "restore"},
+			wantPath:   "/api/v1/people/delivery-policy/write",
+			response:   store.DeliveryPolicyReceipt{After: store.DeliveryPolicyState{SourceID: 42, Revision: 3, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required"}},
+			wantSubstr: []string{"SOURCE  REVISION", "42", "Default"},
+		},
+		{
 			name: "read human with lapsed reason", op: "read",
 			args:     []string{"uid-1", "--endpoint", "alice@example.test"},
 			wantPath: "/api/v1/people/delivery-policy/read",
@@ -63,7 +81,9 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			var gotBody map[string]any
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotPath = r.URL.Path
-				assert.NoError(json.NewDecoder(r.Body).Decode(&gotBody))
+				decoder := json.NewDecoder(r.Body)
+				decoder.UseNumber()
+				assert.NoError(decoder.Decode(&gotBody))
 				w.Header().Set("Content-Type", "application/json")
 				assert.NoError(json.NewEncoder(w).Encode(tc.response))
 			}))
@@ -71,7 +91,8 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 
 			state := newInvocation()
 			state.cfg = config.NewDefaultConfig()
-			state.cfg.Data.DataDir = t.TempDir()
+			state.cfg.HomeDir = t.TempDir()
+			state.cfg.Data.DataDir = state.cfg.HomeDir
 			state.cfg.Remote.URL = srv.URL
 			state.cfg.Remote.APIKey = "test-key"
 			state.cfg.Remote.AllowInsecure = true
@@ -88,12 +109,39 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			for _, sub := range tc.wantSubstr {
 				assert.Contains(out.String(), sub)
 			}
-			if tc.op == "set" {
-				assert.Equal(store.DeliveryPersonAllRoutes, gotBody["scope_acknowledgement"])
+			switch tc.args[0] {
+			case "--source-id", "--domain":
+				assert.NotContains(gotBody, "person_uid")
+				assert.NotContains(gotBody, "scope_acknowledgement")
+				assert.NotContains(out.String(), "REASON")
+				if tc.args[0] == "--domain" {
+					assert.Equal("example.test", gotBody["domain"])
+					assert.Equal("send_allowed", gotBody["policy"])
+				} else {
+					assert.Equal(json.Number("42"), gotBody["source_id"])
+				}
+			default:
+				if tc.op == "set" {
+					assert.Equal(store.DeliveryPersonAllRoutes, gotBody["scope_acknowledgement"])
+				}
 			}
 			if tc.op == "clear" {
 				assert.Equal(true, gotBody["clear"])
 			}
 		})
+	}
+}
+
+func TestPersonDeliveryPolicyRejectsMixedTargets(t *testing.T) {
+	for _, args := range [][]string{
+		{}, {"--source-id", "0"}, {"--domain="}, {"uid", "--domain", "example.test"},
+		{"--domain", "example.test", "--source-id", "1"}, {"--source-id", "1", "--endpoint", "a@example.test"},
+		{"--domain", "example.test", "--person-all-routes"},
+		{"--domain", "example.test", "--domain", "sub.example.test"},
+		{"--source-id", "41", "--source-id", "42"}, {"--source-id", "41,42"},
+	} {
+		command := newPersonDeliveryPolicyCommand("set")
+		require.NoError(t, command.ParseFlags(append(args, "send_allowed")))
+		require.Error(t, command.ValidateArgs(command.Flags().Args()), args)
 	}
 }

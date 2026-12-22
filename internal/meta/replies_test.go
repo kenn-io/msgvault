@@ -1,6 +1,7 @@
 package meta
 
 import (
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -65,6 +66,24 @@ func TestReplyToComment(t *testing.T) {
 			require.NoError(err)
 			f, client := newReplyFixture(t, tt.posted, tt.read)
 
+			setPolicy := func(policy store.DeliveryPolicy, revision int64) {
+				t.Helper()
+				_, err := st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+					SourceID: src.ID, Policy: policy, ExpectedRevision: revision, Actor: "owner", Reason: "fixture",
+				})
+				require.NoError(err)
+			}
+			if tt.name == "facebook" {
+				setPolicy(store.DeliveryOff, 1)
+				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
+				require.ErrorContains(err, "account sending is off")
+				assert.Empty(f.requests)
+				_, err = st.LatestMetaCommentReplyContext(t.Context(), src.ID, target.CommentID, "Thanks for asking")
+				require.ErrorIs(err, sql.ErrNoRows)
+				setPolicy(store.DeliveryDraftOnly, 2)
+			} else {
+				setPolicy(store.DeliverySendAllowed, 1)
+			}
 			replyID, err := ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 			require.NoError(err)
 			assert.Equal(tt.replyID, replyID)
@@ -79,6 +98,13 @@ func TestReplyToComment(t *testing.T) {
 			_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 			require.ErrorIs(err, ErrReplySent)
 			assert.Len(f.requests, 2, "an identical reply is not sent twice")
+			if tt.name == "facebook" {
+				// The account veto takes precedence over duplicate detection.
+				setPolicy(store.DeliveryOff, 3)
+				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
+				require.ErrorContains(err, "account sending is off")
+				assert.Len(f.requests, 2)
+			}
 		})
 	}
 }

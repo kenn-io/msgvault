@@ -7,19 +7,21 @@ import (
 )
 
 // WithChatDeliveryAdmissionContext admits one send to an archived provider
-// chat, then invokes attempt once with no lock held. Chats have no
-// address-level policy, so the chat must be an archive-verified direct route
-// to exactly one person and that person's person-wide default must be
-// send_allowed (approved for person_all_routes). A missing chat, group chat,
-// unbound or self-only roster, stale route evidence, or draft_only person is
-// refused with draft_required; denial never calls attempt.
-func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID int64, chatID string, attempt func(context.Context) error) error {
-	return s.admitDelivery(ctx, attempt, func(tx *loggedTx) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
+// chat. Only an archive-verified direct route to one person may use
+// the person default or inherit the account rule.
+func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID int64, chatID string, attempt func(context.Context) error) ([]DeliveryPolicyState, error) {
+	return s.admitDelivery(ctx, sourceID, attempt, func(tx *loggedTx, cache *deliveryHolderCache) ([]DeliveryPolicyState, *DeliveryAdmissionError, error) {
 		uid, reason, err := s.chatDeliveryPersonTx(ctx, tx, sourceID, chatID)
-		if err != nil || reason != "" {
-			return nil, deliveryBlocked(ctx, reason, nil, nil), err
+		if err != nil {
+			return nil, nil, err
 		}
-		state, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: uid}, false, false, nil)
+		if reason != "" {
+			if cache.source.Reason == "source_off" {
+				return []DeliveryPolicyState{*cache.source}, deliveryBlocked(ctx, cache.source.Reason, nil, nil), nil
+			}
+			return nil, deliveryBlocked(ctx, reason, nil, nil), nil
+		}
+		state, _, err := s.deliveryStateTx(ctx, tx, DeliveryPolicyQuery{PersonUID: uid}, false, false, cache)
 		if err != nil {
 			return nil, nil, err
 		}

@@ -35,9 +35,10 @@ func TestDeliveryAdmissionRefusesInheritedSnapshot(t *testing.T) {
 
 	err = st.withReadSnapshotContext(ctx, func(_ *loggedTx) error {
 		snapCtx := context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: st.db.DB})
-		return st.WithDeliveryAdmissionContext(snapCtx, []DeliveryPolicyQuery{
+		_, err := st.WithDeliveryAdmissionContext(snapCtx, 1, []DeliveryPolicyQuery{
 			{PersonUID: p.VCardUID, Endpoint: "ok@example.test"},
 		}, func(context.Context) error { return nil })
+		return err
 	})
 	require.Error(err)
 	assert.Contains(err.Error(), "admission_snapshot_inherited")

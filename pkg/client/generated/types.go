@@ -3967,12 +3967,10 @@ func (d DeliveryPolicyAudit) Validate() error {
 }
 
 type DeliveryPolicyQuery struct {
+	Domain    *string `json:"domain,omitzero"`
 	Endpoint  *string `json:"endpoint,omitzero"`
-	PersonUID string  `json:"person_uid" validate:"required"`
-}
-
-func (d DeliveryPolicyQuery) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+	PersonUID *string `json:"person_uid,omitzero"`
+	SourceID  *int64  `json:"source_id,omitempty"`
 }
 
 type DeliveryPolicyReceipt struct {
@@ -4007,12 +4005,14 @@ func (d DeliveryPolicyReceipt) Validate() error {
 }
 
 type DeliveryPolicyState struct {
+	Domain            *string `json:"domain,omitzero"`
 	EffectivePolicy   string  `json:"effective_policy" validate:"required"`
 	Endpoint          *string `json:"endpoint,omitzero"`
 	InheritanceSource string  `json:"inheritance_source" validate:"required"`
-	PersonUID         string  `json:"person_uid" validate:"required"`
+	PersonUID         *string `json:"person_uid,omitzero"`
 	Reason            string  `json:"reason" validate:"required"`
 	Revision          int64   `json:"revision"`
+	SourceID          *int64  `json:"source_id,omitempty"`
 	StoredPolicy      *string `json:"stored_policy,omitzero"`
 }
 
@@ -4022,12 +4022,14 @@ func (d DeliveryPolicyState) Validate() error {
 
 type DeliveryPolicyWrite struct {
 	Clear                *bool   `json:"clear,omitempty"`
+	Domain               *string `json:"domain,omitzero"`
 	Endpoint             *string `json:"endpoint,omitzero"`
 	ExpectedRevision     int64   `json:"expected_revision"`
-	PersonUID            string  `json:"person_uid" validate:"required"`
+	PersonUID            *string `json:"person_uid,omitzero"`
 	Policy               *string `json:"policy,omitzero"`
 	Reason               string  `json:"reason" validate:"required"`
 	ScopeAcknowledgement *string `json:"scope_acknowledgement,omitzero"`
+	SourceID             *int64  `json:"source_id,omitempty"`
 }
 
 func (d DeliveryPolicyWrite) Validate() error {

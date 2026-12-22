@@ -29,11 +29,19 @@ func TestNormalizeDomain(t *testing.T) {
 		})
 	}
 
-	for _, raw := range []string{"", "localhost", "example.com/path", "https://", "user@", "exa mple.com", "http://[::1"} {
+	for _, raw := range []string{"", "localhost", "www.localhost", "example.com/path", "https://", "user@", "exa mple.com", "http://[::1"} {
 		t.Run("invalid "+raw, func(t *testing.T) {
 			got, err := NormalizeDomain(raw)
 			require.Error(t, err)
 			assert.Empty(t, got)
 		})
 	}
+}
+
+func TestNormalizeExactDomain(t *testing.T) {
+	got, err := NormalizeExactDomain("WWW.BÜCHER.example.")
+	require.NoError(t, err)
+	assert.Equal(t, "www.xn--bcher-kva.example", got)
+	_, err = NormalizeExactDomain("localhost")
+	require.Error(t, err)
 }

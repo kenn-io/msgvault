@@ -1692,6 +1692,8 @@ func TestCopySubsetExcludesPersonEnrichmentSuppressionAndOperations(t *testing.T
 		query string
 		args  []any
 	}{
+		{`INSERT INTO delivery_source_policies(source_id, policy) SELECT id, 'off' FROM sources`, nil},
+		{`INSERT INTO delivery_domain_policies(domain, policy) VALUES ('example.test', 'send_allowed')`, nil},
 		{`INSERT INTO person_enrichment_profiles
 			(fingerprint, provider_name, provider_kind, provider_namespace,
 			 endpoint, api_key_env, policy_json)
@@ -1788,6 +1790,8 @@ func TestCopySubsetExcludesPersonEnrichmentSuppressionAndOperations(t *testing.T
 		"person_enrichment_day_counters",
 		"person_enrichment_profile_accounting",
 		"delivery_policies",
+		"delivery_source_policies",
+		"delivery_domain_policies",
 		"delivery_policy_audit",
 	}
 	sourceDB, err := sql.Open(sqliteutil.DriverName(), srcDB)

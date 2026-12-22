@@ -356,15 +356,7 @@ func (a *storeAPIAdapter) ControlCalendar(ctx context.Context, request calcontro
 	}
 	service := calcontrol.Service{
 		Source: *source, Client: client, Persist: syncer.PersistEvent, AcquireWrite: acquireWrite,
-		ValidateWritableSources: func(ctx context.Context, calendarIDs []string) error {
-			if err := syncer.ValidateWritableCalendars(ctx, calendarIDs); err != nil {
-				if errors.Is(err, store.ErrSourceRetired) {
-					return fmt.Errorf("%w: calendar archive source is retired", calcontrol.ErrDenied)
-				}
-				return fmt.Errorf("%w: validate calendar archive source lifecycle", calcontrol.ErrInternal)
-			}
-			return nil
-		},
+		ValidateWritableSources: calendarWritableSourcesValidator(syncer, request.SendUpdates),
 	}
 	result, err := service.Execute(ctx, request, grant)
 	if grant != nil && errors.Is(err, calcontrol.ErrDenied) {
@@ -379,4 +371,24 @@ func (a *storeAPIAdapter) ControlCalendar(ctx context.Context, request calcontro
 		}
 	}
 	return result, err
+}
+
+// calendarWritableSourcesValidator checks archive lifecycle before provider
+// writes and, when the request notifies guests (send_updates other than none),
+// also refuses a calendar whose source has sending off. Callers see a generic
+// denial, never the source or policy detail.
+func calendarWritableSourcesValidator(syncer *calsync.Syncer, sendUpdates string) func(context.Context, []string) error {
+	notify := sendUpdates == "all" || sendUpdates == "externalOnly"
+	return func(ctx context.Context, calendarIDs []string) error {
+		err := syncer.ValidateWritableCalendars(ctx, calendarIDs, notify)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, store.ErrSourceRetired):
+			return fmt.Errorf("%w: calendar archive source is retired", calcontrol.ErrDenied)
+		case errors.Is(err, calsync.ErrSourceSendingOff):
+			return fmt.Errorf("%w: calendar account sending is off", calcontrol.ErrDenied)
+		}
+		return fmt.Errorf("%w: validate calendar archive source lifecycle", calcontrol.ErrInternal)
+	}
 }
