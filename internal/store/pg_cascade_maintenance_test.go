@@ -256,7 +256,7 @@ func TestAttachmentInvalidationDrainsBeforeMaintenance(t *testing.T) {
 	require.NoError(err)
 	done := make(chan error, 1)
 	go func() {
-		done <- st.UpdateAttachmentMediaMetadataContext(ctx, messageID, strings.Repeat("a", 64),
+		done <- st.UpdateAttachmentMediaMetadataContext(ctx, messageID,
 			"image", sql.NullInt64{Int64: 640, Valid: true}, sql.NullInt64{Int64: 480, Valid: true}, sql.NullInt64{})
 	}()
 	writerPID := waitForPostgresBlocker(t, st.DB(), blockerPID)

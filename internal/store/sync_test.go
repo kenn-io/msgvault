@@ -732,7 +732,7 @@ func TestScopedStoreRejectsEveryImporterMutationAfterSupersession(t *testing.T) 
 		}},
 		{name: "attachment metadata", write: func() error {
 			return stale.UpdateAttachmentMediaMetadataContext(
-				t.Context(), messageID, "hash", "image", sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{})
+				t.Context(), messageID, "image", sql.NullInt64{}, sql.NullInt64{}, sql.NullInt64{})
 		}},
 		{name: "reply link", write: func() error {
 			return stale.SetMessageReplyContext(t.Context(), messageID, messageID)

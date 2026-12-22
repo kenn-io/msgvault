@@ -427,30 +427,20 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							summary.Errors++
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
-					} else {
-						// No media stored — clear attachment flags set by mapMessage
-						// so Parquet/TUI queries don't show phantom attachments.
-						// Only clear if the message has no pre-existing attachment rows
-						// (a previous import with --media-dir may have created them).
-						var existingCount int
-						_ = imp.store.DB().QueryRowContext(
-							ctx,
-							imp.store.Rebind("SELECT COUNT(*) FROM attachments WHERE message_id = ?"),
-							messageID,
-						).Scan(&existingCount)
-						if existingCount == 0 {
-							_ = imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID)
-						}
 					}
 
-					// Store media metadata in the attachments table is done above.
-					// For extra metadata (width, height, duration, media_type),
-					// update via a direct SQL call for provider dimensions and duration.
 					if mediaType != "" || (media.Width.Valid && media.Width.Int64 > 0) {
-						if err := imp.updateAttachmentMetadata(ctx, messageID, contentHash, mediaType, media); err != nil {
+						if err := imp.updateAttachmentMetadata(ctx, messageID, mediaType, media); err != nil {
 							syncErr = err
 							return nil, fmt.Errorf("update attachment metadata: %w", err)
 						}
+					}
+				}
+
+				if msg.HasAttachments {
+					if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+						syncErr = err
+						return nil, fmt.Errorf("recompute attachment stats: %w", err)
 					}
 				}
 
@@ -655,7 +645,7 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 
 // updateAttachmentMetadata updates media-specific metadata on an attachment record.
 func (imp *Importer) updateAttachmentMetadata(
-	ctx context.Context, messageID int64, contentHash, mediaType string, media waMedia,
+	ctx context.Context, messageID int64, mediaType string, media waMedia,
 ) error {
 	var width, height, durationMS sql.NullInt64
 	if media.Width.Valid && media.Width.Int64 > 0 {
@@ -670,7 +660,7 @@ func (imp *Importer) updateAttachmentMetadata(
 	}
 
 	return imp.store.UpdateAttachmentMediaMetadataContext(
-		ctx, messageID, contentHash, mediaType, width, height, durationMS)
+		ctx, messageID, mediaType, width, height, durationMS)
 }
 
 // lookupMessageByKeyID looks up a previously imported message by its WhatsApp key_id.

@@ -100,7 +100,8 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		INSERT INTO message VALUES
 			(100, 10, 1, 'document-message', NULL, 1000, 9, 'Signed lease', 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
-			(102, 10, 1, 'location-message', NULL, 3000, 5, NULL, 0, 0);
+			(102, 10, 1, 'location-message', NULL, 3000, 5, NULL, 0, 0),
+			(103, 10, 1, 'missing-media', NULL, 4000, 9, 'Receipt', 0, 0);
 		INSERT INTO message_media VALUES
 			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL),
 			(101, 'image/webp', 999, 'sticker.webp', NULL, NULL, NULL);
@@ -162,4 +163,22 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		sourcePartKey: "whatsapp:media",
 		size:          int64(len("sticker bytes")),
 	}, got[1])
+
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT has_attachments, attachment_count FROM messages
+		WHERE source_message_id = 'missing-media'`).Scan(&hasAttachments, &count))
+	assert.False(hasAttachments)
+	assert.Zero(count)
+
+	// Older imports left stored stickers unlabelled.
+	_, err = st.DB().ExecContext(t.Context(), `
+		UPDATE attachments SET media_type = '' WHERE filename = 'sticker.webp'`)
+	require.NoError(err)
+	_, err = imp.Import(t.Context(), waDBPath, ImportOptions{Phone: "+15555550100"})
+	require.NoError(err)
+	var mediaType string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT media_type FROM attachments WHERE filename = 'sticker.webp'`).Scan(&mediaType))
+	assert.Equal("sticker", mediaType)
 }

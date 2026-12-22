@@ -233,14 +233,14 @@ func (s *Store) UpsertAttachmentRecordWithStats(
 func (s *Store) UpdateAttachmentMediaMetadataContext(
 	ctx context.Context,
 	messageID int64,
-	contentHash, mediaType string,
+	mediaType string,
 	width, height, durationMS sql.NullInt64,
 ) error {
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
 		_, err := q.Exec(`
 			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?
-			WHERE message_id = ? AND (content_hash = ? OR content_hash IS NULL)
-		`, mediaType, width, height, durationMS, messageID, contentHash)
+			WHERE message_id = ?
+		`, mediaType, width, height, durationMS, messageID)
 		return err
 	})
 }

@@ -109,7 +109,7 @@ func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 10: // missed call
+	case 10, 90: // missed call or call
 		return true
 	case 15: // deleted message
 		return true
