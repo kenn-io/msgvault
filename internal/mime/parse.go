@@ -172,7 +172,11 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	// explicit Content-Disposition: attachment
 	msg.Attachments = append(msg.Attachments, processParts(env.Attachments, false)...)
 	msg.Attachments = append(msg.Attachments, processParts(env.Inlines, true)...)
-	msg.Attachments = append(msg.Attachments, processOtherParts(env.OtherParts)...)
+	// enmime can also use named text parts as body content.
+	otherParts := root.BreadthMatchAll(func(part *enmime.Part) bool {
+		return part.Disposition == "" && !strings.HasPrefix(part.ContentType, "multipart/")
+	})
+	msg.Attachments = append(msg.Attachments, processOtherParts(otherParts)...)
 	// enmime can list one inline octet-stream part in both categories.
 	// Preserve physical occurrences so parsed evidence matches keyed storage.
 	msg.Attachments = DistinctAttachments(msg.Attachments)

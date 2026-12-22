@@ -915,13 +915,19 @@ func TestParseNamedPartWithoutDisposition(t *testing.T) {
 		"Content-Type: multipart/mixed; boundary=outer\r\n\r\n"+
 		"--outer\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
 		"--outer\r\nContent-Type: application/pdf; name=\"r.pdf\"\r\n\r\npdf\r\n"+
+		"--outer\r\nContent-Type: text/plain; name=notes.txt\r\n\r\nnotes\r\n"+
+		"--outer\r\nContent-Type: text/html; name=a.html\r\n\r\n<p>page</p>\r\n"+
 		"--outer--\r\n"))
 
-	require.Len(t, msg.Attachments, 1)
+	require.Len(t, msg.Attachments, 3)
 	file := msg.Attachments[0]
 	assert.Equal(t, "r.pdf", file.Filename)
 	assert.Equal(t, "application/pdf", file.ContentType)
 	assert.Equal(t, []byte("pdf"), file.Content)
 	assert.Empty(t, file.Disposition)
 	assert.False(t, file.IsInline)
+	assert.Equal(t, "notes.txt", msg.Attachments[1].Filename)
+	assert.Equal(t, []byte("notes"), msg.Attachments[1].Content)
+	assert.Equal(t, "a.html", msg.Attachments[2].Filename)
+	assert.Equal(t, []byte("<p>page</p>"), msg.Attachments[2].Content)
 }
