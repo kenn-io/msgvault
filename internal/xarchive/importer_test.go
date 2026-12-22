@@ -1,11 +1,8 @@
 package xarchive
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
-	"image"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,9 +191,12 @@ func TestImportMediaRepairAndPreserve(t *testing.T) {
 	// media lists are synthetic contract cases.
 	first := `[{"dmConversation":{"conversationId":"1-2","messages":[{"messageCreate":{"id":"7","text":"first","createdAt":"2020-01-02T03:04:05+03:00","mediaUrls":["https://ton.twitter.com/dm/42/x/image.jpg","https://video.twimg.com/dm_video/99/movie.mp4","https://ton.twitter.com/dm/42/x/asset%20image.png"]}}]}}]`
 	synthetic(t, root, "direct-messages.js", first)
+	// An empty image counts as missing, so a later complete export can fill it.
+	testutil.WriteFile(t, root, "direct_messages_media/7-image.jpg", nil)
 	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: dest}
 	s, err := Import(t.Context(), st, opts)
 	require.NoError(err)
+	assert.Zero(s.AttachmentsStored)
 	assert.Equal(3, s.AttachmentsMissing)
 	var id int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&id))
@@ -237,19 +237,31 @@ func TestImportMediaRepairAndPreserve(t *testing.T) {
 		}
 	}
 	require.NotEmpty(hash)
-	testutil.WriteFile(t, root, "direct_messages_media/7-image.jpg", []byte("changed"))
-	s, err = Import(t.Context(), st, opts)
-	require.NoError(err)
-	assert.Zero(s.AttachmentsStored)
-	refs, err = st.MessageMIMEAttachmentsContext(t.Context(), id)
-	require.NoError(err)
-	var replayHash string
-	for _, ref := range refs {
-		if ref.SourcePartKey == "media:0" {
-			replayHash = ref.ContentHash
+	// Neither a different nor an empty image can replace the stored one.
+	for _, later := range []string{"changed", ""} {
+		testutil.WriteFile(t, root, "direct_messages_media/7-image.jpg", []byte(later))
+		s, err = Import(t.Context(), st, opts)
+		require.NoError(err)
+		assert.Zero(s.MessagesAdded)
+		assert.Zero(s.AttachmentsStored)
+		refs, err = st.MessageMIMEAttachmentsContext(t.Context(), id)
+		require.NoError(err)
+		require.Len(refs, 3)
+		var replayHash, storagePath string
+		for _, ref := range refs {
+			if ref.SourcePartKey == "media:0" {
+				replayHash, storagePath = ref.ContentHash, ref.StoragePath
+			}
 		}
+		assert.Equal(hash, replayHash)
+		require.NotEmpty(storagePath)
+		stored, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(storagePath)))
+		require.NoError(err)
+		assert.Equal("original", string(stored))
 	}
-	assert.Equal(hash, replayHash)
+	var messages int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&messages))
+	assert.Equal(1, messages)
 	raw2, err := st.GetMessageRawContext(t.Context(), id)
 	require.NoError(err)
 	assert.Equal(raw, raw2)
@@ -331,64 +343,4 @@ func TestImportGroupMedia(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, summary.MessagesSkipped)
 	assert.Equal(1, summary.AttachmentsStored)
-}
-
-func TestImportEmptyMediaIsFilledByLaterImport(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	root := t.TempDir()
-	dest := t.TempDir()
-	const media = "direct_messages_media/7-trail.png"
-	synthetic(t, root, "direct-messages.js", `[{"dmConversation":{"conversationId":"1-2","messages":[{"messageCreate":{"id":"7","text":"trail map","mediaUrls":["https://ton.twitter.com/dm/42/x/trail.png"]}}]}}]`)
-	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: dest}
-
-	testutil.WriteFile(t, root, media, nil)
-	s, err := Import(t.Context(), st, opts)
-	require.NoError(err)
-	assert.EqualValues(1, s.MessagesAdded)
-	assert.Zero(s.AttachmentsStored)
-	assert.Equal(1, s.AttachmentsMissing)
-	var id int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&id))
-	refs, err := st.MessageMIMEAttachmentsContext(t.Context(), id)
-	require.NoError(err)
-	require.Len(refs, 1)
-	assert.Equal("7-trail.png", refs[0].Filename)
-	assert.Empty(refs[0].ContentHash)
-
-	var photo bytes.Buffer
-	require.NoError(png.Encode(&photo, image.NewGray(image.Rect(0, 0, 2, 2))))
-	// The last two exports cannot replace the photo once it is stored.
-	for _, step := range []struct {
-		name   string
-		file   []byte
-		stored int
-	}{
-		{name: "complete export", file: photo.Bytes(), stored: 1},
-		{name: "same export again", file: photo.Bytes()},
-		{name: "different photo", file: []byte("different synthetic bytes")},
-		{name: "empty again", file: nil},
-	} {
-		testutil.WriteFile(t, root, media, step.file)
-		s, err = Import(t.Context(), st, opts)
-		require.NoError(err, step.name)
-		assert.Zero(s.MessagesAdded, step.name)
-		assert.EqualValues(1, s.MessagesSkipped, step.name)
-		assert.Equal(step.stored, s.AttachmentsStored, step.name)
-		assert.Zero(s.AttachmentsMissing, step.name)
-
-		var messages int
-		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&messages))
-		assert.Equal(1, messages, step.name)
-		refs, err = st.MessageMIMEAttachmentsContext(t.Context(), id)
-		require.NoError(err, step.name)
-		require.Len(refs, 1, step.name)
-		assert.Equal("media:0", refs[0].SourcePartKey, step.name)
-		assert.Equal(photo.Len(), refs[0].Size, step.name)
-		require.NotEmpty(refs[0].StoragePath, step.name)
-		stored, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(refs[0].StoragePath)))
-		require.NoError(err, step.name)
-		assert.Equal(photo.Bytes(), stored, step.name)
-	}
 }
