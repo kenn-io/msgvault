@@ -60,7 +60,7 @@ requires separate interactive confirmation even with --yes.`,
 					return fmt.Errorf("write repair output: %w", err)
 				}
 				if batch != "" {
-					if _, err = fmt.Fprintf(out, "Undo with: msgvault sync-beeper repair-merged --undo %s\n", batch); err != nil {
+					if _, err = fmt.Fprintf(out, "Undo with: msgvault source beeper sync repair-merged --undo %s\n", batch); err != nil {
 						return fmt.Errorf("write repair output: %w", err)
 					}
 				}

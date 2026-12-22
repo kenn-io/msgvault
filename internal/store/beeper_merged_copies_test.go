@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -277,4 +278,89 @@ func TestBeeperMergedCopiesPaging(t *testing.T) {
 	var retained int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='upstream-deleted' AND reply_to_message_id IS NOT NULL`).Scan(&retained))
 	assert.Equal(t, 1, retained)
+}
+
+func TestBeeperMergedCopiesPolicyPersonAndTranscriptGuards(t *testing.T) {
+	f := storetest.New(t)
+	db := f.Store.DB()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(t.Context(), f.Store.Rebind(q), args...)
+		require.NoError(t, err)
+	}
+	exec(`UPDATE sources SET source_type='beeper', identifier='owner' WHERE id=?`, f.Source.ID)
+	exec(`UPDATE conversations SET source_conversation_id='container' WHERE id=?`, f.ConvID)
+	ownerID := f.CreateMessage("message")
+	ownerSender := f.EnsureParticipant("owner-peer@example.test", "Peer", "example.test")
+	copySender := f.EnsureParticipant("other-peer@example.test", "Peer", "example.test")
+	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) VALUES (?,'beeper',?)`, ownerSender, beeperidentity.Fallback("owner", "@peer:example.test"))
+	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) VALUES (?,'beeper',?)`, copySender, beeperidentity.Fallback("other", "@peer:example.test"))
+	exec(`UPDATE messages SET sender_id=? WHERE id=?`, ownerSender, ownerID)
+	exec(`INSERT INTO sources (source_type,identifier) VALUES ('beeper','other')`)
+	exec(`INSERT INTO conversations (source_id,source_conversation_id,conversation_type) SELECT id,'container','direct_chat' FROM sources WHERE identifier='other'`)
+	var copyConv int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT c.id FROM conversations c JOIN sources s ON s.id=c.source_id WHERE s.identifier='other'`).Scan(&copyConv))
+	exec(`INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,sent_at,sender_id) SELECT s.id,?,'message','beeper',m.sent_at,? FROM sources s CROSS JOIN messages m WHERE s.identifier='other' AND m.id=?`, copyConv, copySender, ownerID)
+	exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) SELECT id,?,'beeper_json','none' FROM messages WHERE source_message_id='message'`, []byte(`{"id":"message","accountID":"owner","chatID":"member","senderID":"@peer:example.test"}`))
+	var copyID int64
+	require.NoError(t, db.QueryRowContext(t.Context(), f.Store.Rebind(`SELECT id FROM messages WHERE conversation_id=?`), copyConv).Scan(&copyID))
+
+	expectKeep := func(reason string) {
+		t.Helper()
+		report, err := f.Store.PreviewBeeperMergedCopies(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, report.Hide)
+		require.Len(t, report.Keep, 1)
+		assert.Equal(t, copyID, report.Keep[0].MessageID)
+		assert.Equal(t, reason, report.Keep[0].Reason)
+		_, n, err := f.Store.ApplyBeeperMergedCopies(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, n)
+	}
+	expectHide := func() {
+		t.Helper()
+		report, err := f.Store.PreviewBeeperMergedCopies(t.Context())
+		require.NoError(t, err)
+		require.Len(t, report.Hide, 1)
+		assert.Equal(t, copyID, report.Hide[0].MessageID)
+		assert.Empty(t, report.Keep)
+	}
+
+	// Distinct scoped sender participants with no person binding remain hideable.
+	expectHide()
+
+	// Conversation policy: hiding a copy must not downgrade visibility.
+	exec(`INSERT INTO conversation_policy (conversation_id,effective_tier) VALUES (?,'full')`, copyConv)
+	expectKeep("policy_tier_mismatch")
+	exec(`INSERT INTO conversation_policy (conversation_id,effective_tier) VALUES (?,'cold')`, f.ConvID)
+	expectKeep("policy_tier_mismatch")
+	exec(`UPDATE conversation_policy SET effective_tier='stub' WHERE conversation_id=?`, f.ConvID)
+	exec(`UPDATE conversation_policy SET effective_tier='cold' WHERE conversation_id=?`, copyConv)
+	expectKeep("policy_tier_mismatch")
+	exec(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`, f.ConvID)
+	expectHide()
+	exec(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`, copyConv)
+	expectHide()
+
+	// Person bindings: hiding a copy must not drop messages from a curated person.
+	exec(`INSERT INTO persons (vcard_uid,display_name) VALUES ('uid-person-a','Person A'),('uid-person-b','Person B')`)
+	var personA, personB int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM persons WHERE vcard_uid='uid-person-a'`).Scan(&personA))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM persons WHERE vcard_uid='uid-person-b'`).Scan(&personB))
+	exec(`INSERT INTO person_participants (person_id,participant_id) VALUES (?,?)`, personA, copySender)
+	expectKeep("sender_person_mismatch")
+	exec(`INSERT INTO person_participants (person_id,participant_id) VALUES (?,?)`, personB, ownerSender)
+	expectKeep("sender_person_mismatch")
+	exec(`UPDATE person_participants SET person_id=? WHERE participant_id=?`, personA, ownerSender)
+	expectHide()
+	exec(`DELETE FROM person_participants WHERE participant_id=?`, copySender)
+	expectHide()
+
+	// Voice transcripts: hiding a copy must not drop saved speech text.
+	exec(`INSERT INTO voice_transcripts (message_id,attachment_id,vault_uid,source_id,source_version_id,content_version_id,transcript_text) VALUES (?,1,'v1','s1','sv1','cv1','dinner Thursday')`, copyID)
+	expectKeep("transcripts_mismatch")
+	exec(`INSERT INTO voice_transcripts (message_id,attachment_id,vault_uid,source_id,source_version_id,content_version_id,transcript_text) VALUES (?,2,'v1','s2','sv1','cv1','dinner Thursday')`, ownerID)
+	expectHide()
+	exec(`INSERT INTO voice_transcripts (message_id,attachment_id,vault_uid,source_id,source_version_id,content_version_id,transcript_text) VALUES (?,3,'v1','s1','sv2','cv2','dinner Thursday')`, copyID)
+	expectKeep("transcripts_mismatch")
 }

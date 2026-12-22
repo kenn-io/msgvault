@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ type mergedRow struct {
 	BeeperMergedCopy
 
 	room, message string
+	policyTier    string
 	sent          sql.NullTime
 	fromMe        bool
 	sender        sql.NullInt64
@@ -43,6 +45,17 @@ type mergedRow struct {
 	text, html    sql.NullString
 	media         map[mergedMedia]int
 	reason        string
+}
+
+func mergedPolicyVisibility(tier string) int {
+	switch tier {
+	case "full":
+		return 2
+	case "cold":
+		return 1
+	default:
+		return 0
+	}
 }
 
 type mergedMedia struct {
@@ -71,10 +84,26 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 	batch := "beeper-merged-" + time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(token[:])
 	var count int
 	err := s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
-		// Fence all proof inputs before the transaction takes its snapshot. A
-		// concurrent writer must not invalidate the owner or add a live reply.
+		if reset := s.dialect.MaintenanceTimeoutResetSQL(); reset != "" {
+			if _, err := tx.ExecContext(ctx, reset); err != nil {
+				return fmt.Errorf("disable repair statement timeout: %w", err)
+			}
+		}
+		// Fence all proof inputs before the transaction takes its snapshot,
+		// following the global PostgreSQL lock order: conversation policy,
+		// identity revision, sync_runs maintenance gate, then tables with
+		// sources/conversations/attachments preceding messages.
 		if s.IsPostgreSQL() {
-			_, err := tx.ExecContext(ctx, `LOCK TABLE messages, sources, conversations, source_settings, source_merge_archive_only_messages, message_raw, message_bodies, attachments, participant_identifiers, labels, message_labels, reactions, message_recipients, loop_decisions IN SHARE ROW EXCLUSIVE MODE`)
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+				return err
+			}
+			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+				return err
+			}
+			if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `LOCK TABLE sources, conversations, conversation_policy, attachments, messages, message_recipients, message_labels, message_bodies, message_raw, voice_transcripts, labels, participant_identifiers, reactions, person_participants, source_settings, source_merge_archive_only_messages, loop_decisions IN SHARE ROW EXCLUSIVE MODE`)
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE messages SET id=id WHERE 1=0`)
@@ -105,7 +134,12 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 			}
 			count += int(n)
 		}
+		convIDs := make([]int64, 0, len(conversations))
 		for id := range conversations {
+			convIDs = append(convIDs, id)
+		}
+		slices.Sort(convIDs)
+		for _, id := range convIDs {
 			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
 				return err
 			}
@@ -127,7 +161,19 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 		return 0, errors.New("invalid Beeper merged repair batch")
 	}
 	var count int
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		if reset := s.dialect.MaintenanceTimeoutResetSQL(); reset != "" {
+			if _, err := tx.ExecContext(ctx, reset); err != nil {
+				return fmt.Errorf("disable repair undo statement timeout: %w", err)
+			}
+		}
+		if s.IsPostgreSQL() {
+			// Lock conversations before messages so concurrent apply or
+			// exclusive maintenance transactions see the same table order.
+			if _, err := tx.ExecContext(ctx, `LOCK TABLE conversations, messages IN ROW EXCLUSIVE MODE`); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.QueryContext(ctx, `UPDATE messages SET deleted_at = NULL, delete_batch_id = NULL WHERE deleted_at IS NOT NULL AND delete_batch_id = ? RETURNING conversation_id`, batch)
 		if err != nil {
 			return err
@@ -152,7 +198,12 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 		if count == 0 {
 			return fmt.Errorf("no hidden messages found for batch %q", batch)
 		}
+		convIDs := make([]int64, 0, len(conversations))
 		for id := range conversations {
+			convIDs = append(convIDs, id)
+		}
+		slices.Sort(convIDs)
+		for _, id := range convIDs {
 			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
 				return err
 			}
@@ -170,7 +221,8 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize in
 	groups := map[[2]string][]mergedRow{}
 	var last int64
 	for {
-		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id,m.is_from_me
+		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id,m.is_from_me,
+   COALESCE((SELECT cp.effective_tier FROM conversation_policy cp WHERE cp.conversation_id=m.conversation_id),'')
    FROM messages m JOIN sources s ON s.id=m.source_id JOIN conversations c ON c.id=m.conversation_id
    WHERE m.id > ? AND s.source_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
    AND c.source_conversation_id IS NOT NULL AND c.source_conversation_id <> '' AND m.source_message_id IS NOT NULL AND m.source_message_id <> ''
@@ -188,7 +240,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize in
 		var page []mergedRow
 		for rows.Next() {
 			var r mergedRow
-			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe); err != nil {
+			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe, &r.policyTier); err != nil {
 				_ = rows.Close()
 				return report, err
 			}
@@ -235,6 +287,8 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize in
 					reason = "owner_missing"
 				case owner.reason != "":
 					reason = owner.reason
+				case mergedPolicyVisibility(owner.policyTier) < mergedPolicyVisibility(r.policyTier):
+					reason = "policy_tier_mismatch"
 				case !reflect.DeepEqual(owner.raw, r.raw):
 					reason = "payload_mismatch"
 				case !sameMergedTime(owner.sent, r.sent) || owner.fromMe != r.fromMe || owner.text != r.text || owner.html != r.html:
@@ -242,7 +296,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize in
 				case !reflect.DeepEqual(owner.media, r.media):
 					reason = "attachments_mismatch"
 				default:
-					reason, err = compareMergedDependents(ctx, q, owner.MessageID, r.MessageID)
+					reason, err = compareMergedDependents(ctx, q, owner, r)
 					if err != nil {
 						return report, err
 					}
@@ -260,6 +314,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize in
 	if err := guardMergedReplies(ctx, q, &report); err != nil {
 		return report, err
 	}
+	sort.Slice(report.Hide, func(i, j int) bool { return report.Hide[i].MessageID < report.Hide[j].MessageID })
 	sort.Slice(report.Keep, func(i, j int) bool { return report.Keep[i].MessageID < report.Keep[j].MessageID })
 	return report, nil
 }
@@ -425,22 +480,36 @@ type mergedJSONNumber string
 // Compare stored dependent evidence as well as raw payloads: individual importer
 // writes can fail independently. Participant IDs are intentionally conservative;
 // different scoped IDs are kept unless their equality is established elsewhere.
-func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyID int64) (string, error) {
+func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyRow *mergedRow) (string, error) {
 	// A different or unresolved parent may be the only recorded reply link.
 	// Defer even equivalent-looking cross-account parents unless they are the
 	// same resolved row; raw payloads alone cannot prove the relationship.
 	var ownerParent, copyParent sql.NullInt64
-	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, owner).Scan(&ownerParent); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, owner.MessageID).Scan(&ownerParent); err != nil {
 		return "", err
 	}
-	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, copyID).Scan(&copyParent); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, copyRow.MessageID).Scan(&copyParent); err != nil {
 		return "", err
 	}
 	if ownerParent != copyParent {
 		return "reply_mismatch", nil
 	}
+	if owner.sender != copyRow.sender {
+		var copyPerson, ownerPerson sql.NullInt64
+		if err := q.QueryRowContext(ctx, `SELECT person_id FROM person_participants WHERE participant_id=?`, copyRow.sender.Int64).Scan(&copyPerson); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if copyPerson.Valid {
+			if err := q.QueryRowContext(ctx, `SELECT person_id FROM person_participants WHERE participant_id=?`, owner.sender.Int64).Scan(&ownerPerson); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if !ownerPerson.Valid || ownerPerson.Int64 != copyPerson.Int64 {
+				return "sender_person_mismatch", nil
+			}
+		}
+	}
 	var hasDecision bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM loop_decisions WHERE message_id=?)`, copyID).Scan(&hasDecision); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM loop_decisions WHERE message_id=?)`, copyRow.MessageID).Scan(&hasDecision); err != nil {
 		return "", err
 	}
 	if hasDecision {
@@ -450,9 +519,10 @@ func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyID int
 		{"labels_differ", `SELECT EXISTS (SELECT 1 FROM message_labels cm JOIN labels cl ON cl.id=cm.label_id WHERE cm.message_id=? AND NOT EXISTS (SELECT 1 FROM message_labels om JOIN labels ol ON ol.id=om.label_id WHERE om.message_id=? AND ol.name=cl.name))`},
 		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
 		{"mentions_mismatch", `SELECT EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id)`},
+		{"transcripts_mismatch", `SELECT EXISTS (SELECT transcript_text,COUNT(*) FROM voice_transcripts WHERE message_id=? GROUP BY transcript_text EXCEPT SELECT transcript_text,COUNT(*) FROM voice_transcripts WHERE message_id=? GROUP BY transcript_text)`},
 	}
 	for _, check := range checks {
-		args := []any{copyID, owner}
+		args := []any{copyRow.MessageID, owner.MessageID}
 		var differs bool
 		if err := q.QueryRowContext(ctx, check.query, args...).Scan(&differs); err != nil {
 			return "", err

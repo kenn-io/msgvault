@@ -50,7 +50,7 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	out, err = run("--yes")
 	require.NoError(t, err)
 	assert.Contains(t, out, "Hidden 1")
-	assert.Contains(t, out, "--undo ")
+	assert.Contains(t, out, "Undo with: msgvault source beeper sync repair-merged --undo ")
 	fields := bytes.Fields([]byte(out))
 	var batch string
 	for i, field := range fields {

@@ -163,7 +163,7 @@ failures, pass the same global options, such as `--local`.
   Beeper chat, and messages from accounts skipped by `accounts` or
   `exclude_accounts` are not archived through other member accounts. Duplicate
   copies imported by earlier versions can be previewed and hidden with
-  [`sync-beeper repair-merged`](../cli-reference.md#sync-beeper-repair-merged).
+  [`source beeper sync repair-merged`](../cli-reference.md#source-beeper-sync-repair-merged).
   Copies without sufficient matching evidence remain visible.
 
 ### Media downloads and retries
