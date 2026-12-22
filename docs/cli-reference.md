@@ -3108,6 +3108,8 @@ An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
 skips ingestion when the archived message already holds every cached attachment.
+If a cached file is at least 3 bytes smaller than the size the email records for
+it, it doesn't replace an archived copy that is the same length or longer.
 If both `N.emlx` and `N.partial.emlx` exist, the complete `N.emlx` copy wins.
 The summary prints how many partial files were read and how many attachments the
 run added.
