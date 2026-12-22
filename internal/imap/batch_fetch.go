@@ -429,8 +429,9 @@ func folderFetchFailure(code imap.ResponseCode) bool {
 	return false
 }
 
-// fetchMailboxChunks retries refused chunks one UID at a time. Other
-// non-fatal failures stop this mailbox, and fatal errors stop the batch.
+// fetchMailboxChunks retries refused chunks one UID at a time, until a chunk
+// has every UID refused; later refused chunks then fail whole. Other non-fatal
+// failures stop this mailbox, and fatal errors stop the batch.
 func fetchMailboxChunks(
 	ctx context.Context,
 	items []batchFetchItem,
@@ -438,18 +439,16 @@ func fetchMailboxChunks(
 	markError func([]batchFetchItem, error),
 	apply func([]batchFetchItem, []*imapclient.FetchMessageBuffer) error,
 ) error {
-	singleUntil := 0
+	singleUntil, split, answered := 0, true, false
 	for chunkStart := 0; chunkStart < len(items); {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-
 		end := min(chunkStart+fetchChunkSize, len(items))
 		if chunkStart < singleUntil {
 			end = chunkStart + 1
 		}
 		chunk := items[chunkStart:end]
-
 		var uidSet imap.UIDSet
 		for _, item := range chunk {
 			uidSet.AddNum(item.uid)
@@ -459,25 +458,25 @@ func fetchMailboxChunks(
 		if fatal {
 			return err
 		}
-		if err != nil && fetchRefused(err) {
-			if len(chunk) > 1 {
-				singleUntil = end
-				continue
-			}
-			markError(chunk, err)
-			chunkStart = end
+		refused := fetchRefused(err)
+		if refused && split && len(chunk) > 1 {
+			singleUntil, answered = end, false
 			continue
 		}
 		if err != nil {
 			markError(chunk, err)
-			markError(items[end:], errIMAPSkippedAfterChunkFailed)
-			return nil
+			if !refused {
+				markError(items[end:], errIMAPSkippedAfterChunkFailed)
+				return nil
+			}
+		} else if applyErr := apply(chunk, msgs); applyErr != nil {
+			return applyErr
+		}
+		answered = answered || err == nil
+		if end == singleUntil {
+			split = answered
 		}
 		chunkStart = end
-
-		if err := apply(chunk, msgs); err != nil {
-			return err
-		}
 	}
 	return nil
 }
