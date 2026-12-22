@@ -1204,10 +1204,10 @@ owner-only.
 
 On unreleased `main`, call `list_changes` with `{"start":"now"}` to skip the
 initial archive walk. Save the empty page's `next_cursor`. On the next call,
-send it as `cursor`, omit `start`, and repeat your filters. The default is
-`beginning`. `now` needs a daemon with API schema 5.119.0 or later. An older
-daemon answers with archive history, and the tool then returns
-`operation_not_supported` instead of that page.
+send it as `cursor`, omit `start`, and repeat your filters. Omitting `start`
+defaults to `beginning` (the oldest change). `now` requires daemon API schema
+5.119.0 or newer. Older daemons ignore `start` and return archive history;
+`list_changes` detects that response and returns `operation_not_supported`.
 
 If the daemon has no safe starting position yet, `list_changes` returns
 `feature_unavailable` without a cursor. MCP omits the HTTP `Retry-After`

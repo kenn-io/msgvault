@@ -1660,9 +1660,10 @@ Poll it, re-read the rows it returns, and store the cursor it hands back. Unlike
 when it was sent, so ten-year-old mail imported today shows up in the very next
 page.
 
-To follow new changes without walking the archive, make your first request
-with `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check
-that `GET /api/v1/health` reports `api_schema_version` 5.119.0 or a later 5.x version.
+To follow new changes without walking the archive, start with
+`GET /api/v1/messages/changes?start=now` (unreleased `main`). First check that
+authenticated `GET /api/v1/health` reports `api_schema_version` 5.119.0 or a
+later 5.x version.
 Older daemons ignore `start` and return archive history. MCP `list_changes`
 detects that response and returns `operation_not_supported`.
 
@@ -1672,7 +1673,8 @@ the same filters. The cursor skips changes strictly before `complete_through`,
 a safe commit bound. It never skips a change that commits after the server
 takes this position. An open or just-finished writer can hold the bound behind
 the clock, so your first poll can include changes from before your request.
-Changes stamped exactly at the bound remain eligible once it advances.
+Changes stamped at `complete_through` arrive once the feed's commit bound moves
+past that instant.
 The usual grant, filter, and [restore rules](#delivery-contract) apply.
 
 Pass `person_id` to select messages sent by a person's currently linked
@@ -1813,8 +1815,8 @@ change without the message reappearing. Refresh those on your own schedule.
 
 **The cursor is opaque.** Store the `next_cursor` returned by a response and
 send it back unchanged; do not parse, construct, compare, or order cursors. What
-it encodes belongs to the server and may change without notice. Omitting both
-`cursor` and `start` starts from the beginning of the archive.
+it encodes belongs to the server and may change without notice. Omit both
+`cursor` and `start` to read from the beginning of the archive.
 
 The token is not authenticated. The server holds no secret and does not sign it,
 so it cannot distinguish a cursor it issued from a well-formed one you built
@@ -1898,9 +1900,8 @@ has been established yet. That happens when a writer beats every attempt to read
 the bound, and it resolves on the first quiet moment. Ordinary polls return no
 rows and leave your position unchanged. With `start=now`, the server returns
 `503 feature_unavailable` without a cursor. Wait for the interval in
-`Retry-After` and repeat the same `start=now` request. In Go, use
-`ListChangedMessagesWithResponse` to read the header from `HTTPResponse`
-when the call returns a 503 error.
+`Retry-After` and repeat the same `start=now` request. In Go, use `ListChangedMessagesWithResponse` to read `Retry-After` from
+`HTTPResponse` on a 503 error.
 
 An empty page normally echoes your cursor. Filtered and grant-scoped polls
 can advance it to the commit bound. Another exception is a cursor standing
@@ -2114,7 +2115,7 @@ and some changes are outside what it can observe:
   as a server that started while a hidden writer was already inside its
   transaction, ordinary polls return `500`. A `start=now` request returns
   `503 feature_unavailable` with `Retry-After`. The server log names the grant.
-  Both requests can succeed once the hidden transaction ends.
+  Both succeed once the hidden transaction ends.
 * **PostgreSQL only:** A *prepared* transaction (two-phase commit) holds its
   locks without an owning session, so the feed cannot see when it began. One
   that wrote to the message table and then committed could publish its change
@@ -2241,12 +2242,12 @@ this feed invalidates them.
 | Status | `error` | Meaning |
 |---|---|---|
 | 400 | `invalid_query` | The query string is malformed. Check percent escapes and separate parameters with `&` |
-| 400 | `invalid_start` | Supply `start` once with `beginning` or `now`. Omit `start=now` when resuming a cursor |
+| 400 | `invalid_start` | Pass `start` at most once with `beginning` or `now`. Omit `start=now` when passing a cursor |
 | 400 | `invalid_cursor`, `invalid_limit` | A parameter is present but could not be used. A cursor this API cannot use — damaged in transit, left over from an incompatible server version, or issued against a different archive — is rejected rather than read as the beginning of the archive; the message says which of those it was, and in each case the only repair is to restart the sync from the beginning. A hand-built cursor is *not* rejected on those grounds alone: the token is unauthenticated, so a well-formed one naming this archive is honoured (see [the cursor is opaque](#get-apiv1messageschanges)). An *empty* value (`?cursor=`) is read as absent, exactly like omitting the parameter, so `?cursor=&limit=10` starts from the beginning of the archive |
 | 401 | `unauthorized` | No API key, or one this server rejects. Every request to this endpoint is authenticated the same way the rest of the API is (see [Authentication](#authentication)) |
 | 429 | `rate_limit_exceeded` | The caller has outrun the [rate limit](#rate-limiting); `Retry-After` says how long to wait. Worth handling here more than anywhere else, because polling is what this endpoint is for. Polling faster does not make the feed advance sooner — `complete_through` moves with the database, not with your poll rate — and on SQLite it costs the importer write throughput |
 | 500 | `internal_error` | The watermark query failed. On PostgreSQL, ordinary polls also return this error when a hidden writer prevents the first safe reading. The server log names the `pg_read_all_stats` grant |
-| 503 | `feature_unavailable` | With `start=now`, a missing safe bound returns no cursor. Wait for `Retry-After` and repeat the same request. This code also covers stores that cannot answer the watermark query or identify their archive |
+| 503 | `feature_unavailable` | With `start=now`, the server has no safe bound yet and returns no cursor; wait for `Retry-After` and repeat the same request. Also returned when the store cannot answer the watermark query or identify its archive |
 | 503 | `query_timeout`, `query_canceled` | The query exceeded the server's time limit or the caller canceled it. Retry with the same cursor or starting position |
 | 503 | `analytical_cache_unavailable` | The committed analytics cache is unavailable, for example while `remove-account` or a repair command rebuilds it under `engine = "duckdb"`. Retry the request. |
 
