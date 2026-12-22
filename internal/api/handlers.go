@@ -3329,11 +3329,11 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(sourceIDs)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		opts.WithAttachmentsOnly = true
+	if opts.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return opts, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		opts.HideDeletedFromSource = true
+	if opts.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
@@ -3421,11 +3421,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	} else if ok {
 		filter.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		filter.WithAttachmentsOnly = true
+	if filter.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return filter, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		filter.HideDeletedFromSource = true
+	if filter.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return filter, err
 	}
 
 	if after, ok, err := queryDate(r, "after"); err != nil {
