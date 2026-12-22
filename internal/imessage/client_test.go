@@ -1012,6 +1012,9 @@ func TestImportRevisionText(t *testing.T) {
 		want             string
 		unreadable       int
 	}{
+		{name: "attachment only", text: "\uFFFC"},
+		{name: "multiple attachments", attributed: makeAttributedBodyBlob("\uFFFC\n\uFFFC")},
+		{name: "caption", text: "see \uFFFC here", want: "see \uFFFC here"},
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},

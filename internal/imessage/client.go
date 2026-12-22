@@ -620,6 +620,10 @@ func (c *Client) importMessage(
 	}
 	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
 	bodyText := textutil.ReplaceNUL(body)
+	// Keep inline attachment positions only when there is text to read.
+	if strings.ContainsRune(bodyText, '\uFFFC') && strings.TrimSpace(strings.ReplaceAll(bodyText, "\uFFFC", "")) == "" {
+		bodyText = ""
+	}
 	message := &store.Message{
 		SourceID:        sourceID,
 		SourceMessageID: sourceMessageID,
