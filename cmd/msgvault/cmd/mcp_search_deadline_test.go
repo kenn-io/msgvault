@@ -40,15 +40,6 @@ func (e staticQueryEmbedder) EmbedQuery(_ context.Context, _ string) ([]float32,
 	return e.vec, nil
 }
 
-func mcpToolResultText(t *testing.T, res *sdkmcp.CallToolResult) string {
-	t.Helper()
-	require.NotNil(t, res)
-	require.NotEmpty(t, res.Content)
-	tc, ok := res.Content[0].(*sdkmcp.TextContent)
-	require.True(t, ok, "expected text content, got %T", res.Content[0])
-	return tc.Text
-}
-
 // TestDaemonVsMCPChatSourceWith30sCallerDeadline compares direct daemon/CLI
 // requests against daemon-forwarded MCP calls using the production
 // daemonMCPServeOptions adapters (daemonMCPHybridSearcher and
