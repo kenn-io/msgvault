@@ -183,7 +183,7 @@ func TestMessageJSONTypeAndPrecision(t *testing.T) {
 		Results: []daemonclient.CLIHybridSearchResult{{SentAt: sent, Message: msg}},
 	}, false))
 	var semantic struct {
-		Results []map[string]any
+		Results []map[string]any `json:"results"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(done()), &semantic))
 	require.Len(t, semantic.Results, 1)
