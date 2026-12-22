@@ -442,8 +442,7 @@ across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
 Deleting a published card in the address book does the same: the next sync
 unpublishes the person, keeps their profile, and does not recreate the card.
-To restore the card, publish the person again. If the profile also changed in
-msgvault, sync records a [conflict](#resolve-competing-edits) instead.
+To restore the card, publish the person again.
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the

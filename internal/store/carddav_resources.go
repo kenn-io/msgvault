@@ -2117,7 +2117,7 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 		return false, fmt.Errorf("delete CardDAV identity candidates: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM vcard_resource_envelopes
-		WHERE source_ref = ? AND source_resource_uid = ?`, fmt.Sprintf("carddav:%d", resource.AddressBookID), resource.Href); err != nil {
+		WHERE source_ref = ? AND source_resource_uid = ?`, fmt.Sprintf("carddav:%d", bookID), href); err != nil {
 		return false, fmt.Errorf("delete CardDAV resource envelope: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_resources WHERE id = ?`, resource.ID); err != nil {
