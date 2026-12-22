@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // VisualPolicyCleanupCursor follows the existing publication primary key.
@@ -25,22 +26,45 @@ func visualPolicyOwnerCurrentSQL(alias string) string {
 	return fmt.Sprintf(`g.state<>'retired' AND EXISTS(SELECT 1 FROM messages m WHERE m.id=%[1]s.message_id AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+` AND EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id AND a.attachment_role='standalone' AND a.role_source IN ('mime_disposition','provider_explicit','importer_semantics','raw_mime_repair') AND (LOWER(COALESCE(a.content_hash,''))=%[1]s.blob_hash OR (COALESCE(a.content_hash,'')='' AND LOWER(a.storage_path)=SUBSTR(%[1]s.blob_hash,1,2)||'/'||%[1]s.blob_hash))))`, alias)
 }
 
-// VisualPolicyTokenCurrent uses current publication/claim authority under W.
-func (s *Store) VisualPolicyTokenCurrent(ctx context.Context, tx *sql.Tx, token string) (bool, error) {
+// VisualPolicyTokensCurrent returns which tokens current publication/claim
+// authority still supports under W. Each token is random and belongs to one
+// publication, so revoking one never changes the answer for another.
+func (s *Store) VisualPolicyTokensCurrent(ctx context.Context, tx *sql.Tx, tokens []VisualPolicyToken) (map[string]bool, error) {
+	current := make(map[string]bool, len(tokens))
+	if len(tokens) == 0 {
+		return current, nil
+	}
 	var q ConversationPolicyTx = s.DB()
 	if tx != nil {
 		q = tx
 	}
-	var valid bool
-	err := q.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS(SELECT 1 FROM visual_publications vp JOIN visual_generations g ON g.id=vp.generation_id
- WHERE `+visualPolicyOwnerCurrentSQL("vp")+` AND (
- (vp.current_vector_token=? AND vp.state='current') OR
- (vp.pending_vector_token=? AND EXISTS(SELECT 1 FROM visual_work_claims wc JOIN messages m ON m.id=wc.message_id
+	args := make([]any, 0, 2*len(tokens))
+	for _, token := range tokens {
+		args = append(args, token.Token)
+	}
+	args = append(args, args...)
+	in := strings.TrimSuffix(strings.Repeat("?,", len(tokens)), ",")
+	rows, err := q.QueryContext(ctx, s.Rebind(`SELECT vp.current_vector_token FROM visual_publications vp JOIN visual_generations g ON g.id=vp.generation_id
+ WHERE vp.current_vector_token IN (`+in+`) AND vp.state='current' AND `+visualPolicyOwnerCurrentSQL("vp")+`
+ UNION ALL
+ SELECT vp.pending_vector_token FROM visual_publications vp JOIN visual_generations g ON g.id=vp.generation_id
+ WHERE vp.pending_vector_token IN (`+in+`) AND `+visualPolicyOwnerCurrentSQL("vp")+` AND EXISTS(SELECT 1 FROM visual_work_claims wc JOIN messages m ON m.id=wc.message_id
  WHERE wc.generation_id=vp.generation_id AND wc.message_id=vp.message_id AND wc.blob_hash=vp.blob_hash AND wc.media_input_key=vp.media_input_key
  AND wc.proposed_revision=vp.prepared_revision AND wc.source_fence=vp.source_fence
  AND COALESCE(CAST(m.content_changed_at AS TEXT),'')=wc.claimed_content_stamp
- AND NOT EXISTS(SELECT 1 FROM attachment_change_log change WHERE change.sequence>wc.source_fence AND (change.old_message_id=m.id OR change.new_message_id=m.id))))))`), token, token).Scan(&valid)
-	return valid, err
+ AND NOT EXISTS(SELECT 1 FROM attachment_change_log change WHERE change.sequence>wc.source_fence AND (change.old_message_id=m.id OR change.new_message_id=m.id)))`), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, err
+		}
+		current[token] = true
+	}
+	return current, rows.Err()
 }
 
 // RevokeIneligibleVisualTokens scans 250 owners (at most 500 native tokens).
@@ -97,17 +121,24 @@ func (s *Store) revokeVisualPolicyTokens(ctx context.Context, tx *sql.Tx, after 
 		return VisualPolicyCleanupPage{}, closeErr
 	}
 	page := VisualPolicyCleanupPage{After: after, More: len(selected) == 250}
+	var current map[string]bool
+	if !missing {
+		var tokens []VisualPolicyToken
+		for _, row := range selected {
+			for _, token := range []string{row.current, row.pending} {
+				if token != "" {
+					tokens = append(tokens, VisualPolicyToken{GenerationID: row.cursor.GenerationID, Token: token})
+				}
+			}
+		}
+		if current, err = s.VisualPolicyTokensCurrent(ctx, tx, tokens); err != nil {
+			return page, err
+		}
+	}
 	for _, row := range selected {
 		page.After = row.cursor
 		for _, token := range []string{row.current, row.pending} {
-			if token == "" {
-				continue
-			}
-			valid, err := s.VisualPolicyTokenCurrent(ctx, tx, token)
-			if err != nil {
-				return page, err
-			}
-			if valid && !missing {
+			if token == "" || current[token] {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, s.Rebind(`INSERT INTO visual_obsolete_tokens(generation_id,vector_token) VALUES(?,?) ON CONFLICT(generation_id,vector_token) DO NOTHING`), row.cursor.GenerationID, token); err != nil {
@@ -175,8 +206,8 @@ func (s *Store) FinalizeVisualPolicyTokens(ctx context.Context, tx *sql.Tx, toke
 // VisualPolicyTokenPublished protects restored current publications, while
 // allowing rollback of an unpublished pending token. Caller owns W.
 func (s *Store) VisualPolicyTokenPublished(ctx context.Context, tx *sql.Tx, token string) (bool, error) {
-	current, err := s.VisualPolicyTokenCurrent(ctx, tx, token)
-	if err != nil || !current {
+	current, err := s.VisualPolicyTokensCurrent(ctx, tx, []VisualPolicyToken{{Token: token}})
+	if err != nil || !current[token] {
 		return false, err
 	}
 	var q ConversationPolicyTx = s.DB()
