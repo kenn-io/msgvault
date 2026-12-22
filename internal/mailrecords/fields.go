@@ -40,9 +40,9 @@ var fields = map[string][]fieldSpec{
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},
 		{"merchant", "broker.name|provider.name", fieldText},
-		{"amount", "totalPaymentDue.value|price", "decimal"},
-		{"currency", "totalPaymentDue.currency|priceCurrency", "currency"},
-		{"payment_due_date", "paymentDueDate", fieldDate},
+		{"amount", "totalPaymentDue.value|totalPaymentDue.price|price", "decimal"},
+		{"currency", "totalPaymentDue.currency|totalPaymentDue.priceCurrency|priceCurrency", "currency"},
+		{"payment_due_date", "paymentDueDate|paymentDue", fieldDate},
 		{fieldStatus, "paymentStatus", fieldStatus},
 	},
 	"FlightReservation": {
@@ -59,8 +59,8 @@ var fields = map[string][]fieldSpec{
 		{"confirmation_code", "reservationNumber", fieldText},
 		{fieldStatus, "reservationStatus", fieldStatus},
 		{"merchant", "reservationFor.name", fieldText},
-		{"starts_at", "checkinTime", fieldDate},
-		{"ends_at", "checkoutTime", fieldDate},
+		{"starts_at", "checkinTime|checkinDate", fieldDate},
+		{"ends_at", "checkoutTime|checkoutDate", fieldDate},
 	},
 	"EventReservation": {
 		{"confirmation_code", "reservationNumber", fieldText},
