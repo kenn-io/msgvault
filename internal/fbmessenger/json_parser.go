@@ -57,7 +57,7 @@ type rawJSONMessage struct {
 	Sticker      *rawJSONSticker   `json:"sticker"`
 	Share        *rawJSONShare     `json:"share"`
 	CallDuration *int64            `json:"call_duration"`
-	Missed       bool              `json:"missed"`
+	Missed       *bool             `json:"missed"`
 	Reactions    []rawJSONReaction `json:"reactions"`
 }
 
@@ -198,14 +198,7 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 			msg.SentAt = time.UnixMilli(m.TimestampMs).UTC()
 		}
 		msg.Body = renderJSONBody(m)
-		msg.IdentityBody = msg.Body
-		if m.Type == "" && m.Share != nil {
-			// Key untyped shares by their pre-share-rendering body so
-			// reimports update earlier archived rows in place.
-			legacy := m
-			legacy.Share = nil
-			msg.IdentityBody = renderJSONBody(legacy)
-		}
+		msg.IdentityBody = renderIdentityBody(m)
 		msg.Attachments = resolveAttachments(absRoot, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{
@@ -219,6 +212,22 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 		thread.Messages = append(thread.Messages, msg)
 	}
 	return &thread, nil
+}
+
+// renderIdentityBody returns the body that keys one DYI message. Untyped
+// shares and calls without a duration keep the body they were first archived
+// with, so reimports update those rows in place.
+func renderIdentityBody(m rawJSONMessage) string {
+	switch strings.ToLower(m.Type) {
+	case "":
+		m.Share = nil
+	case "call":
+		if m.CallDuration == nil || *m.CallDuration == 0 {
+			missed := true
+			m.Missed = &missed
+		}
+	}
+	return renderJSONBody(m)
 }
 
 // renderJSONBody computes the body string for one DYI message, following
@@ -266,13 +275,18 @@ func renderJSONBody(m rawJSONMessage) string {
 }
 
 func renderCallBody(m rawJSONMessage) string {
-	dur := int64(0)
-	if m.CallDuration != nil {
-		dur = *m.CallDuration
+	// Without a missed flag, a reported zero duration means nobody answered.
+	missed := m.CallDuration != nil && *m.CallDuration == 0
+	if m.Missed != nil {
+		missed = *m.Missed
 	}
-	if m.Missed || dur == 0 {
+	if missed {
 		return "[call: missed, 0s]"
 	}
+	if m.CallDuration == nil {
+		return "[call]"
+	}
+	dur := *m.CallDuration
 	minutes := dur / 60
 	seconds := dur % 60
 	if minutes > 0 {

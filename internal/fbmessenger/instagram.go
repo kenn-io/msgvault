@@ -93,7 +93,7 @@ type rawInstagramMessage struct {
 	Sticker      *rawJSONSticker    `json:"sticker"`
 	Share        *rawInstagramShare `json:"share"`
 	CallDuration *int64             `json:"call_duration"`
-	Missed       bool               `json:"missed"`
+	Missed       *bool              `json:"missed"`
 	Reactions    []rawJSONReaction  `json:"reactions"`
 }
 
@@ -392,7 +392,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, threadName string,
 				summary.MediaRejected += rejected
 				summary.Incomplete = true
 			}
-			if msg.Body == "" && len(msg.Attachments) == 0 {
+			if msg.Body == "" && len(msg.Attachments) == 0 && len(msg.Reactions) == 0 {
 				summary.MessagesSkipped++
 				summary.RecordsUnsupported++
 				summary.Incomplete = true
@@ -444,13 +444,15 @@ func buildInstagramMessage(item rawInstagramMessage) (Message, int) {
 		if owner := DecodeMojibake(item.Share.OriginalContentOwner); owner != "" {
 			msg.Body += "\n" + owner
 		}
+		msg.IdentityBody = msg.Body
 	} else {
 		msg.Body = renderJSONBody(base)
+		msg.IdentityBody = renderIdentityBody(base)
 		if msg.Body == "" && len(item.Media) > 0 {
 			msg.Body = "[file]"
+			msg.IdentityBody = msg.Body
 		}
 	}
-	msg.IdentityBody = msg.Body
 
 	rejected := 0
 	addMedia := func(kind string, items []rawJSONPhoto) {
@@ -480,9 +482,6 @@ func buildInstagramMessage(item rawInstagramMessage) (Message, int) {
 	}
 	for _, r := range base.Reactions {
 		msg.Reactions = append(msg.Reactions, Reaction{Actor: DecodeMojibake(r.Actor), Reaction: DecodeMojibake(r.Reaction)})
-	}
-	if len(msg.Reactions) > 0 {
-		msg.Body = appendReactionSummary(msg.Body, msg.Reactions)
 	}
 	return msg, rejected
 }
@@ -701,7 +700,7 @@ func writeInstagramThread(
 			}
 		}
 		mergedReactions, newReactions := mergeInstagramReactions(archivedReactions, m.Reactions)
-		body := m.IdentityBody
+		body := m.Body
 		if len(mergedReactions) > 0 {
 			body = appendReactionSummary(body, mergedReactions)
 		}
