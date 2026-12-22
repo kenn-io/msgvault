@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -440,6 +440,10 @@ choose **More actions → Publish to address book**, and turn on
 **Publish person to CardDAV**. A contact UID tracks that published person
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
+Deleting a published card in the address book does the same: the next sync
+unpublishes the person, keeps their profile, and does not recreate the card.
+To restore the card, publish the person again. If the profile also changed in
+msgvault, sync records a [conflict](#resolve-competing-edits) instead.
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the
@@ -455,11 +459,10 @@ Removing that field later does not restore the entry. A remote edit, even a
 change to phone number formatting, can turn the entry into a saved contact
 field on sync.
 
-Sync does not add linked identities to existing cards or look them up again
-when recreating a remotely deleted card. Unlinking a participant or excluding
-a conversation does not retract an address already sent. Remove it from the
-remote card to retract it. Unpublishing deletes the remote card. Publishing
-again uses the identities linked at that time.
+Sync does not add linked identities to existing cards. Unlinking a participant
+or excluding a conversation does not retract an address already sent. Remove it
+from the remote card to retract it. Unpublishing deletes the remote card.
+Publishing again uses the identities linked at that time.
 
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
@@ -621,7 +624,9 @@ imported from other books.
 If both msgvault and the address book changed the same card, or if a remote
 edit would overwrite another owner's value, msgvault records a conflict for
 review. It also records edit/delete conflicts instead of silently choosing a
-side.
+side. Deleting a card in the address book is a conflict only if msgvault also
+changed the person's profile since the last sync, or if the card already has an
+unresolved conflict.
 
 ```bash
 msgvault carddav conflicts list
