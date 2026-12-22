@@ -4,7 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createAPIClient } from '../api/client';
 import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
 import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
-import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
+import { END_BULK_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
 
 function exploreResponse(overrides: Record<string, unknown> = {}) {
@@ -189,7 +189,37 @@ describe('ExploreLoader', () => {
     state.destroy();
   });
 
-  it('caps loadThroughEnd at LOAD_THROUGH_END_MAX_PAGES and reports a paging notice', async () => {
+  it.each(['End', 'Back', 'End during a scroll request'])('loads row 10,500 in two bulk requests for %s', async (action) => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const limits: number[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input as Request;
+      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
+      const { cursor, limit } = await request.clone().json();
+      limits.push(limit);
+      const offset = Number(cursor ?? 0);
+      return Response.json(exploreResponse({
+        rows: Array.from({ length: limit }, (_, index) => entry(offset + index + 1)),
+        total_count: 40_000, next_cursor: String(offset + limit)
+      }));
+    });
+    const state = new ExploreState(window);
+    if (action === 'Back') state.replaceTransient({ activeRow: 'message:10500' });
+    const { loader, cleanup } = setup(fetchFn, state);
+    if (action === 'Back') {
+      await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined(), { timeout: 5000 });
+    } else {
+      await vi.waitFor(() => expect(loader.rows).toHaveLength(500));
+      if (action !== 'End') void loader.loadMore();
+      await loader.loadThroughEnd();
+    }
+    expect(limits).toEqual(action.startsWith('End during') ? [500, 500, 5000, 4500] : [500, 5000, 5000]);
+    expect(loader.rows.at(-1)?.key).toBe('message:10500');
+    cleanup();
+    state.destroy();
+  });
+
+  it('caps loadThroughEnd at END_BULK_PAGES and reports a paging notice', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -208,7 +238,7 @@ describe('ExploreLoader', () => {
 
     await loader.loadThroughEnd();
 
-    expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES);
+    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
     expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
 
     cleanup();
@@ -218,7 +248,7 @@ describe('ExploreLoader', () => {
   it('clears the paging notice once a later loadThroughEnd reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
-    const totalPages = 1 + LOAD_THROUGH_END_MAX_PAGES + 2;
+    const totalPages = 1 + END_BULK_PAGES + 2;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path !== '/api/v1/explore') return Response.json(exploreResponse());

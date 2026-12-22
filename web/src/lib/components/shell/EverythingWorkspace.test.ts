@@ -11,7 +11,7 @@ import { createCaptureClient } from '../../telemetry/capture.test-support';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
 import { searchModePreference } from '../../search/modes';
-import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
+import { END_BULK_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
 import AppShell from './AppShell.svelte';
@@ -2388,7 +2388,7 @@ describe('EverythingWorkspace', () => {
   });
 
 
-  it('caps End at LOAD_THROUGH_END_MAX_PAGES pages per press', async () => {
+  it('caps End at END_BULK_PAGES pages per press', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -2409,10 +2409,10 @@ describe('EverythingWorkspace', () => {
     grid.focus();
     await fireEvent.keyDown(grid, { key: 'End' });
 
-    await waitFor(() => expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES));
+    await waitFor(() => expect(explorePostCount).toBe(1 + END_BULK_PAGES));
     expect(await screen.findByText(/press End again to continue/)).toBeDefined();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES);
+    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
     rendered.unmount();
     state.destroy();
   });
@@ -2421,7 +2421,7 @@ describe('EverythingWorkspace', () => {
   it('clears the End pause notice once a later press reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;
-    const totalPages = 1 + LOAD_THROUGH_END_MAX_PAGES + 2;
+    const totalPages = 1 + END_BULK_PAGES + 2;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       const path = new URL(request.url).pathname;
@@ -2440,7 +2440,7 @@ describe('EverythingWorkspace', () => {
 
     grid.focus();
     await fireEvent.keyDown(grid, { key: 'End' });
-    await waitFor(() => expect(explorePostCount).toBe(1 + LOAD_THROUGH_END_MAX_PAGES));
+    await waitFor(() => expect(explorePostCount).toBe(1 + END_BULK_PAGES));
     expect(await screen.findByText(/press End again to continue/)).toBeDefined();
 
     await fireEvent.keyDown(grid, { key: 'End' });
