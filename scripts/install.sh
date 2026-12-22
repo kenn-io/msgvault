@@ -212,7 +212,7 @@ install_from_release() {
     fi
 
     info "Extracting..."
-    tar -xzf "$tmpdir/release.tar.gz" -C "$tmpdir"
+    tar -xzf "$tmpdir/release.tar.gz" -C "$tmpdir" || error "Could not unpack $filename"
 
     local dest="$install_dir/$BINARY_NAME"
     [ -f "$tmpdir/$BINARY_NAME" ] || error "Binary not found in archive"
