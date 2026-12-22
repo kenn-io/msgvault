@@ -5344,7 +5344,9 @@ candidates first.
 
 Human-readable output prints `ID`, `DISPLAY NAME`, `LIST`, `LAST CONTACT`,
 `DUE`, and `STATUS` in daemon order. The `LIST` column shows a preset letter or
-a custom day interval. Timestamps print in UTC RFC3339 at whole-second
+a custom day interval. `STATUS` shows `no_list` for people without a contact
+list and `unknown` for people with a list but no due date.
+Timestamps print in UTC RFC3339 at whole-second
 precision, while JSON keeps fractional seconds. Missing display names and
 timestamps print as `-`. When more results exist, the output prints
 `Next cursor`; pass that value unchanged to `--cursor` with the same query,
