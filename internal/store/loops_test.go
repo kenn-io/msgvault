@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -393,6 +394,22 @@ func TestLoopIgnoresAddressesLinkedToTheOwner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoopDirectChatWalksPastFirstPage(t *testing.T) {
+	f := storetest.New(t)
+	ids := persistLoopDirectChat(t, f, "long-chat", make([]loopChatMessage, 9))
+	var got []int64
+	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: conversationOf(t, f, ids[0])}) {
+		require.NoError(t, err)
+		assert.Len(t, conv.Messages, 4)
+		for m, err := range conv.Walk() {
+			require.NoError(t, err)
+			got = append(got, m.ID)
+		}
+	}
+	slices.Reverse(ids)
+	assert.Equal(t, ids, got)
 }
 
 func TestLoopDirectChatStopsAtSubstantiveBoundaryAcrossPages(t *testing.T) {
