@@ -874,7 +874,7 @@ store a `sequence` of 0, a `null` sequence usually means 0.
 the message to the account owner or a confirmed alias.
 
 For a reply, `get_message` returns `reply_to_message_id`. Pass it to
-`get_message` as `id` to read the message being answered, such as the question
+`get_message` as `id` to read the parent message, such as the question
 behind a "Yes please". The field is left out when no parent is linked or the
 parent is not visible to you; see
 [message details](../api-server.md#get-apiv1messagesid).

@@ -2270,16 +2270,18 @@ the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
 
 For a reply, message details and `GET /api/v1/cli/message` include
-`reply_to_message_id`, the archive ID of the message it answers. The field is
-left out when:
+`reply_to_message_id`, the archive ID of its parent message. Some sources,
+including Slack, record the thread's first message as the parent rather than
+the message answered. The field is left out when:
 
 - The archive has no parent linked to the message.
-- The parent was deleted from its source or hidden as a duplicate.
-- The parent belongs to a different source.
+- The parent is hidden as a duplicate.
 - The caller's access does not cover the parent.
 
 An omitted field therefore does not prove that a message is not a reply.
-Conversation windows, lists, and search results never include it.
+A parent that was deleted from its source, or that belongs to another source the
+caller can read, is still included. Conversation windows, lists, and search
+results never include the field.
 
 ---
 
