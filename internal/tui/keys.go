@@ -1782,6 +1782,10 @@ func (m Model) reloadSortedMessageList() (tea.Model, tea.Cmd) {
 	if m.searchQuery != "" && m.preSearchMessages != nil {
 		m.invalidatePreSearchSnapshot()
 	}
+	// If the load fails, old rows left behind would take pages in the new order.
+	if m.searchQuery != "" {
+		m.prepareSearchReplacement()
+	}
 	return m.reloadCurrentView()
 }
 

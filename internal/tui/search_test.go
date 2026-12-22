@@ -2238,7 +2238,7 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 				assert.True(model.loading)
 				assert.False(model.searchLoadingMore)
 				assert.Greater(model.searchRequestID, staleRequestID)
-				assert.Len(model.messages, 2, "matches stay on screen while the sort loads")
+				assert.Empty(model.messages, "old-order matches are dropped while the sort loads")
 				updated, _ := model.Update(cmd())
 				model = asModel(t, updated)
 
@@ -2295,6 +2295,61 @@ func TestSortedSearchNextPageKeepsSort(t *testing.T) {
 			assert.Equal(query.MessageSorting{
 				Field: query.MessageSortBySubject, Direction: query.SortAsc,
 			}, gotSorting)
+		})
+	}
+}
+
+func TestFailedSortedSearchAppendsNoPage(t *testing.T) {
+	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			var offsets []int
+			respond := func(offset int) (*query.SearchFastResult, error) {
+				offsets = append(offsets, offset)
+				if offset == 0 {
+					return nil, errors.New("daemon unavailable")
+				}
+				return &query.SearchFastResult{Messages: makeMessages(1)}, nil
+			}
+			engine := newMockEngine(MockConfig{})
+			engine.SearchFastWithStatsFunc = func(
+				_ context.Context, _ *search.Query, _ string, _ query.MessageFilter,
+				_ query.ViewType, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(offset)
+			}
+			engine.SearchDeepWithStatsFunc = func(
+				_ context.Context, _ *search.Query, _ query.MessageFilter, _, offset int,
+			) (*query.SearchFastResult, error) {
+				return respond(offset)
+			}
+			model := New(engine, Options{DataDir: t.TempDir()})
+			model.level = levelMessageList
+			model.messages = makeMessages(searchPageSize)
+			model.searchQuery = "invoice"
+			model.searchMode = mode
+			model.searchOffset = searchPageSize
+			model.searchTotalCount = searchPageSize + 25
+			model.cursor = searchPageSize - 1
+			model.loading = false
+
+			model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
+			require.NotNil(cmd)
+			updated, _ := model.Update(cmd())
+			model = asModel(t, updated)
+			require.Equal(modalError, model.modal)
+			updated, _ = model.Update(keyEsc())
+			model = asModel(t, updated)
+			require.Equal(modalNone, model.modal)
+
+			model, cmd = applyMessageListKeyWithCmd(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+			if cmd != nil {
+				runBatchCommand(t, cmd)
+			}
+
+			assert.Equal([]int{0}, offsets, "no next page is requested")
+			assert.Empty(model.messages)
 		})
 	}
 }
