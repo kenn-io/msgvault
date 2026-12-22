@@ -2669,3 +2669,21 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 		participantID).Scan(&name))
 	assert.Empty(t, name, "cancelled name backfill must roll back")
 }
+
+func TestGetMessageIDsByRFC822ID(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	const header = "scan@example.test"
+	var want []int64
+	for _, key := range []string{"INBOX|2", "INBOX|1"} {
+		id, err := f.Store.UpsertMessage(&store.Message{
+			SourceID: f.Source.ID, SourceMessageID: key, ConversationID: f.ConvID,
+			MessageType: store.MessageTypeEmail, RFC822MessageID: sql.NullString{String: header, Valid: true},
+		})
+		require.NoError(t, err)
+		want = append(want, id)
+	}
+	ids, err := f.Store.GetMessageIDsByRFC822ID(t.Context(), f.Source.ID, header)
+	require.NoError(t, err)
+	assert.Equal(t, want, ids)
+}

@@ -293,7 +293,7 @@ func TestLabelOnlyRescanDefersAllMailDedupUntilValidated(t *testing.T) {
 
 	require.NoError(client.SeedValidatedMessageDedup(
 		"All Mail|1",
-		labelResults[0].RFC822MessageID,
+		labelResults[0].RFC822MessageID, false,
 	))
 	assert.Contains(client.seenRFC822IDs, messageID)
 
@@ -395,7 +395,7 @@ func TestSeedValidatedMessageDedupEligibility(t *testing.T) {
 
 			err := c.SeedValidatedMessageDedup(
 				tt.messageID,
-				tt.rfc822MessageID,
+				tt.rfc822MessageID, false,
 			)
 
 			if tt.wantErr {
@@ -1148,9 +1148,9 @@ func TestEmptyHeaderFieldsSectionFallsBackToFullHeader(t *testing.T) {
 			t.Context(), "INBOX", []imapapi.UID{1, 2})
 
 		require.NoError(err)
-		assert.Equal(map[string]bool{
-			"uid-1@example.com": true,
-			"uid-2@example.com": true,
+		assert.Equal(map[string]int{
+			"uid-1@example.com": 1,
+			"uid-2@example.com": 1,
 		}, labels)
 		assert.Empty(unidentified)
 		assert.Empty(missing)
@@ -1227,4 +1227,21 @@ func TestFullHeaderFallbackReselectFailureEndsTheBatch(t *testing.T) {
 
 	require.ErrorContains(t, err, "mailbox no longer exists")
 	assert.Empty(t, unselectedFetches, "the batch must stop before fetching another chunk")
+}
+
+func TestLegacySeedSkipsRepeatedBatch(t *testing.T) {
+	const id = "legacy@example.test"
+	c := Client{seenRFC822IDs: make(map[string]bool), labelMapComplete: true}
+	require.NoError(t, c.SeedValidatedMessageDedup("Archive|1", id, true))
+	results := newRawBatchResults([]string{"Archive|10", "Archive|11"})
+	raw := []byte("Message-ID: <legacy@example.test>\r\n\r\nbody")
+	msgs := []*imapclient.FetchMessageBuffer{fetchMessageBuffer(id, raw), fetchMessageBuffer(id, raw)}
+	msgs[1].UID = 11
+	c.applyFetchResults(results, map[imapapi.UID]int{10: 0, 11: 1}, "Archive",
+		[]batchFetchItem{{idx: 0, uid: 10}, {idx: 1, uid: 11}}, msgs, false)
+	for _, result := range results {
+		require.NoError(t, result.Err)
+		require.NotNil(t, result.Message)
+		assert.Nil(t, result.Message.Raw)
+	}
 }

@@ -822,6 +822,15 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 // original location vanishes: the surviving location holds received mail, not
 // provider-authored placement.
 func TestIMAPRelocationForgedMembershipPreservesSnapshot(t *testing.T) {
+	testForgedMembership(t, true)
+}
+
+func TestIMAPReusedMessageIDPreservesOriginal(t *testing.T) {
+	testForgedMembership(t, false)
+}
+
+func testForgedMembership(t *testing.T, legacy bool) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 	victim := newScriptedRFC7162Message(1, "forged-membership@example.test", imapapi.FlagSeen)
@@ -846,13 +855,27 @@ func TestIMAPRelocationForgedMembershipPreservesSnapshot(t *testing.T) {
 	overlap.Mailboxes[0].UIDNext = 3
 	overlap.Mailboxes[0].ChangedUIDs = []imapapi.UID{2}
 	overlap.Mailboxes[0].Messages = []scriptedRFC7162Message{victim, forger}
-	server.setSnapshot(overlap)
-	second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
-	require.NoError(err, "the overlapping forged copy must not disturb the archive")
-	require.NoError(second.Close())
-	memberships := queryScriptedRFC7162Memberships(t, st, source.ID)
-	assert.ElementsMatch([]string{"INBOX|1|[\"\\\\Seen\"]", "INBOX|2|[\"\\\\Seen\"]"}, memberships,
-		"the overlap sync binds the forged copy's membership to the archived row")
+	if !legacy {
+		server.setSnapshot(overlap)
+		second, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
+		require.NoError(err)
+		require.NoError(second.Close())
+		ids, err := st.GetMessageIDsByRFC822ID(t.Context(), source.ID, "<"+victim.MessageID+">")
+		require.NoError(err)
+		require.Len(ids, 2)
+		assert.Equal(id, ids[0])
+		for i, msg := range []scriptedRFC7162Message{victim, forger} {
+			raw, err := st.GetMessageRaw(ids[i])
+			require.NoError(err)
+			assert.Equal(scriptedRFC7162RawMessage(msg), string(raw))
+		}
+		return
+	}
+	// Older archives bound both UIDs to the original row by Message-ID.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO imap_message_memberships (source_id,mailbox,uidvalidity,uid,message_id,flags)
+ SELECT source_id,mailbox,uidvalidity,2,message_id,flags FROM imap_message_memberships WHERE message_id = ? AND uid = 1`), id)
+	require.NoError(err)
+	require.Len(queryScriptedRFC7162Memberships(t, st, source.ID), 2)
 
 	vanished := overlap.clone()
 	vanished.Mailboxes[0].HighestModSeq = 3

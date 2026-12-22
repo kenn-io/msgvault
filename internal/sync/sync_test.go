@@ -5769,7 +5769,7 @@ func (*labelMetadataSnapshotAPI) FetchedSourceMessageMatches(
 }
 
 func (a *labelMetadataSnapshotAPI) SeedValidatedMessageDedup(
-	messageID, rfc822MessageID string,
+	messageID, rfc822MessageID string, _ bool,
 ) error {
 	a.seedCalls = append(
 		a.seedCalls,
@@ -6537,6 +6537,86 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, "2000", fresh.SyncCursor.String)
 			}
+		})
+	}
+}
+
+func scanMessage(day string) []byte {
+	return testemail.MakeRaw(testemail.Options{Body: day, Headers: map[string]string{"Message-ID": "<scan@example.test>"}})
+}
+
+func assertScan(t *testing.T, db *store.Store, key, day string) {
+	t.Helper()
+	var id int64
+	require.NoError(t, db.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE source_message_id = ?", key).Scan(&id))
+	raw, err := db.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, scanMessage(day), raw)
+}
+
+func TestIMAPReusedMessageID(t *testing.T) {
+	t.Parallel()
+	for folder, attrs := range map[string][]imapv2.MailboxAttr{"INBOX": nil, "Sent": {imapv2.MailboxAttrSent}, "Drafts": {imapv2.MailboxAttrDrafts}, "All Mail": {imapv2.MailboxAttrAll}} {
+		t.Run(folder, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			opts := DefaultOptions()
+			opts.SourceType = sourceTypeIMAP
+			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: attrs})
+			for _, day := range []string{"Monday", "Tuesday"} {
+				testutil.AppendIMAPRawMessage(t, user, folder, scanMessage(day))
+			}
+			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
+			assertScan(t, env.Store, folder+"|1", "Monday")
+			assertScan(t, env.Store, folder+"|2", "Tuesday")
+			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
+			env.Syncer = New(newSyncTestIMAPClient(t, addr, imapclient.WithForceFullEnumeration()), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(0))})
+		})
+	}
+}
+
+func TestIMAPReusedMessageIDAcrossSyncs(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	addr, user := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	for _, day := range []string{"Monday", "Tuesday", "Wednesday"} {
+		if day == "Wednesday" {
+			testutil.ExpungeIMAPMessage(t, addr, "INBOX", 1)
+		}
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", scanMessage(day))
+		client := newSyncTestIMAPClient(t, addr)
+		env.Syncer = New(client, env.Store, opts)
+		assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+		require.NoError(t, client.Close())
+	}
+	assertScan(t, env.Store, "INBOX|1", "Monday")
+	assertScan(t, env.Store, "INBOX|2", "Tuesday")
+	assertScan(t, env.Store, "INBOX|3", "Wednesday")
+}
+
+func TestIMAPReusedMessageIDWithInbox(t *testing.T) {
+	t.Parallel()
+	for folder, attr := range map[string]imapv2.MailboxAttr{"Sent": imapv2.MailboxAttrSent, "Drafts": imapv2.MailboxAttrDrafts} {
+		t.Run(folder, func(t *testing.T) {
+			t.Parallel()
+			env := newTestEnv(t)
+			opts := DefaultOptions()
+			opts.SourceType = sourceTypeIMAP
+			addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 0, folder: 0}, map[string][]imapv2.MailboxAttr{folder: {attr}})
+			testutil.AppendIMAPRawMessage(t, user, "INBOX", scanMessage("Monday"))
+			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(1))})
+			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Tuesday"))
+			testutil.AppendIMAPRawMessage(t, user, folder, scanMessage("Wednesday"))
+			env.Syncer = New(newSyncTestIMAPClient(t, addr), env.Store, opts)
+			assertSummary(t, runFullSync(t, env), WantSummary{Added: new(int64(2))})
+			assertScan(t, env.Store, "INBOX|1", "Monday")
+			assertScan(t, env.Store, folder+"|1", "Tuesday")
+			assertScan(t, env.Store, folder+"|2", "Wednesday")
 		})
 	}
 }

@@ -143,6 +143,24 @@ func (c *Client) applyFetchResults(
 		}
 		c.loadSourceMessageAliases(mailbox, uids)
 	})
+	// Inspect the whole batch before stubbing its first copy: a different
+	// folder may already have seeded this ID.
+	ids := make(map[imap.UID]string, len(msgs))
+	first := make(map[string]imap.UID, len(msgs))
+	for _, msg := range msgs {
+		if _, requested := uidToIdx[msg.UID]; !requested || len(msg.BodySection) == 0 {
+			continue
+		}
+		id := rawMIMEMessageID(msg.BodySection[0].Bytes)
+		if id == "" {
+			continue
+		}
+		ids[msg.UID] = id
+		if uid, ok := first[id]; ok && uid != msg.UID {
+			c.recordRepeatedIDLocked(mailbox, id)
+		}
+		first[id] = msg.UID
+	}
 	for _, msgBuf := range msgs {
 		idx, ok := uidToIdx[msgBuf.UID]
 		if !ok {
@@ -164,7 +182,7 @@ func (c *Client) applyFetchResults(
 		// Return a non-nil stub with empty Raw so the caller treats this as a
 		// skip, not a fetch error.
 		msgID := compositeID(mailbox, msgBuf.UID)
-		rfc822MessageID := rawMIMEMessageID(rawMIME)
+		rfc822MessageID := ids[msgBuf.UID]
 		target, forced := c.relocationTargets[msgID]
 		if state, observed := c.observedFolderStates[mailbox]; forced &&
 			(!observed || c.selectedUIDValidity != state.UIDValidity) {
@@ -216,7 +234,7 @@ func (c *Client) applyFetchResults(
 			continue
 		}
 		if !forced && c.seenRFC822IDs != nil && rfc822MessageID != "" {
-			if forceFullRaw {
+			if forceFullRaw || mailbox == c.allMailFolder || len(c.repeatedIDs[rfc822MessageID]) > 0 {
 				// This copy must reach sync for raw-byte identity proof. Record
 				// its Message-ID first so ordinary copies in the following batch
 				// can still become dedup stubs.
@@ -908,10 +926,29 @@ func (c *Client) sourceMessageIDEpochMatches(
 	return prior.UIDValidity == observed.UIDValidity, true, nil
 }
 
-// SeedValidatedMessageDedup records a fetched RFC822 identity only after sync
-// has validated the exact source ID and reconciled its labels.
+func (c *Client) recordRepeatedIDLocked(mailbox, id string) {
+	if c.repeatedIDs == nil {
+		c.repeatedIDs = make(map[string]map[string]bool)
+	}
+	if folders, known := c.repeatedIDs[id]; known && folders == nil {
+		return // An archived legacy spelling already matched this ID.
+	} else if !known {
+		c.repeatedIDs[id] = make(map[string]bool)
+	}
+	c.repeatedIDs[id][mailbox] = true
+}
+
+// MailboxRepeatsMessageID reports whether multiple UIDs share this header.
+func (c *Client) MailboxRepeatsMessageID(mailbox, id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.repeatedIDs[mime.NormalizeMessageID(id)][mailbox]
+}
+
+// SeedValidatedMessageDedup records a fetched RFC822 identity after sync
+// validates the exact source ID.
 func (c *Client) SeedValidatedMessageDedup(
-	messageID, rfc822MessageID string,
+	messageID, rfc822MessageID string, legacy bool,
 ) error {
 	mailbox, _, err := parseCompositeID(messageID)
 	if err != nil {
@@ -920,6 +957,12 @@ func (c *Client) SeedValidatedMessageDedup(
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if legacy {
+		if c.repeatedIDs == nil {
+			c.repeatedIDs = make(map[string]map[string]bool)
+		}
+		c.repeatedIDs[rfc822MessageID] = nil
+	}
 	seedDedup := mailbox == c.allMailFolder ||
 		(c.allMailFolder == "" && c.labelMapComplete)
 	if seedDedup &&

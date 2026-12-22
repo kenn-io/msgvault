@@ -149,6 +149,8 @@ type Client struct {
 	since                       time.Time            // IMAP SINCE date filter (zero = no filter)
 	before                      time.Time            // IMAP BEFORE date filter (zero = no filter)
 
+	repeatedIDs map[string]map[string]bool // Message-ID to folders containing multiple UIDs
+
 	mailboxAttrs map[string][]imap.MailboxAttr // LIST attributes by selectable mailbox
 
 	relocationCandidateLoader func(context.Context, []string) ([]RelocationCandidate, error)
@@ -1091,13 +1093,9 @@ func (c *Client) enumerateMailbox(
 	return uids, nil
 }
 
-// fetchMailboxMessageIDs fetches RFC822 Message-ID headers for all
-// UIDs in the given mailbox. Returns the valid Message-IDs and the UIDs whose
-// header had no usable Message-ID, so callers can fetch those copies raw.
+// fetchMailboxMessageIDs counts each Message-ID in the mailbox and returns
+// the UIDs whose header was empty and those the server never returned.
 // Caller must hold mu.
-// fetchMailboxMessageIDs reads the Message-ID header of every supplied UID and
-// returns the membership map for the mailbox, the UIDs whose header was empty,
-// and the UIDs the server never returned at all.
 //
 // The last of those three is not the same as the second. A UID with an empty
 // header is a live message this run could not identify. A UID left out of the
@@ -1105,7 +1103,7 @@ func (c *Client) enumerateMailbox(
 // silence as absence removes the message from the published topology.
 func (c *Client) fetchMailboxMessageIDs(
 	ctx context.Context, mailbox string, uids []imap.UID,
-) (map[string]bool, []imap.UID, []imap.UID, error) {
+) (map[string]int, []imap.UID, []imap.UID, error) {
 	if len(uids) == 0 {
 		return nil, nil, nil, nil
 	}
@@ -1126,7 +1124,7 @@ func (c *Client) fetchMailboxMessageIDs(
 		}
 	}
 
-	result := make(map[string]bool, len(uids))
+	result := make(map[string]int, len(uids))
 	var unidentified []imap.UID
 	var missing []imap.UID
 
@@ -1195,7 +1193,7 @@ func (c *Client) fetchMailboxMessageIDs(
 // returned and reports which UIDs those were.
 func (c *Client) recordMessageIDResults(
 	mailbox string,
-	result map[string]bool,
+	result map[string]int,
 	unidentified *[]imap.UID,
 	msgs []*imapclient.FetchMessageBuffer,
 ) map[imap.UID]bool {
@@ -1211,7 +1209,7 @@ func (c *Client) recordMessageIDResults(
 		if rfc822MessageID == "" {
 			*unidentified = append(*unidentified, msg.UID)
 		} else {
-			result[rfc822MessageID] = true
+			result[rfc822MessageID]++
 		}
 	}
 	return seen
@@ -1297,7 +1295,10 @@ func (c *Client) buildLabelMap(
 			})
 		}
 
-		for msgID := range msgIDs {
+		for msgID, count := range msgIDs {
+			if count > 1 {
+				c.recordRepeatedIDLocked(mailbox, msgID)
+			}
 			c.msgIDToLabels[msgID] = append(
 				c.msgIDToLabels[msgID], mailbox)
 		}
@@ -1321,6 +1322,7 @@ func (c *Client) buildMessageListCache(ctx context.Context) error {
 	// this listing additive rather than authoritative.
 	c.labelMapComplete = false
 	c.seenRFC822IDs = nil
+	c.repeatedIDs = nil
 	c.seenTrustedRFC822IDs = nil
 	c.relocationTargets = nil
 	c.preferredRawSourceIDs = nil

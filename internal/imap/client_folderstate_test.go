@@ -1282,7 +1282,7 @@ func TestLabelMapSelectReconnectsAfterDroppedConnection(t *testing.T) {
 
 	require.NoError(err,
 		"a dropped connection must not fail the label map, which discards the run")
-	assert.Equal(map[string]bool{messageID: true}, labels)
+	assert.Equal(map[string]int{messageID: 1}, labels)
 	assert.Empty(unidentified)
 	assert.Empty(missing)
 }
