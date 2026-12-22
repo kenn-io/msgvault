@@ -891,7 +891,7 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 				// Slack's clock can put archived messages beyond our inclusive history pin.
 				covered := func(id string) bool {
 					ts, ok := strings.CutPrefix(id, cc.channelID+":")
-					return ok && !tsLess(ts, oldest) && !tsLess(prevBackfillLatest, ts)
+					return ok && !tsLess(prevBackfillLatest, ts)
 				}
 				_, err := imp.store.ReconcileConversationMessageWindow(ctx, cc.sourceID, cc.convID, cc.present, covered)
 				if err != nil {
