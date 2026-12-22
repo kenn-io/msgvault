@@ -11,10 +11,8 @@ it('inherits colors through elements that set none', () => {
 });
 
 it('reads an unset custom property below many nested elements', () => {
+  // Without the patch the work doubles with each level, so this never finishes.
   let element = document.body;
-  for (let depth = 0; depth < 24; depth++) element = element.appendChild(document.createElement('div'));
-  // Without the patch the work doubles with each level and takes many seconds.
-  const start = performance.now();
+  for (let depth = 0; depth < 40; depth++) element = element.appendChild(document.createElement('div'));
   expect(getComputedStyle(element).getPropertyValue('--not-set')).toBe('');
-  expect(performance.now() - start).toBeLessThan(2_000);
 });
