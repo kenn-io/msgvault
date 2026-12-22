@@ -220,7 +220,7 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdenti
 	// A third account may still have a visible copy. Use the same Message-ID
 	// normalization and visibility rules as duplicate discovery.
 	canonical := s.dialect.RFC822CanonicalIDExpr
-	query := `SELECT h.delete_batch_id FROM messages h
+	query := `SELECT DISTINCT h.delete_batch_id FROM messages h
 		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
 		  AND ` + canonical("h.rfc822_message_id") + ` != ''
 		  AND EXISTS (
@@ -230,20 +230,46 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdenti
 		  AND NOT EXISTS (
 		    SELECT 1 FROM messages m WHERE m.source_id <> ? AND ` + LiveMessagesWhere("m", true) + `
 		      AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `
-		  )
-		LIMIT 1`
-	var batch string
-	err := q.QueryRowContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID).Scan(&batch)
-	if errors.Is(err, sql.ErrNoRows) {
-		batch, err = s.hiddenContentBatch(ctx, q, sourceID)
-	}
+		  )`
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID)
 	if err != nil {
 		return fmt.Errorf("check hidden duplicates: %w", err)
 	}
-	if batch == "" {
+	defer func() { _ = rows.Close() }()
+	var batches []string
+	for rows.Next() {
+		var batch string
+		if err := rows.Scan(&batch); err != nil {
+			return fmt.Errorf("scan hidden duplicate batch: %w", err)
+		}
+		batches = append(batches, batch)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	// Free the pinned connection before the content check queries it.
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close hidden duplicates: %w", err)
+	}
+	contentBatches, err := s.hiddenContentBatches(ctx, q, sourceID)
+	if err != nil {
+		return fmt.Errorf("check hidden duplicates by content: %w", err)
+	}
+	batches = append(batches, contentBatches...)
+	if len(batches) == 0 {
 		return nil
 	}
-	return fmt.Errorf("removing this account would leave only hidden copies of some messages in other accounts; first run: msgvault deduplicate --undo %s", batch)
+	// Name every batch so one undo clears the way for the removal.
+	slices.Sort(batches)
+	batches = slices.Compact(batches)
+	return fmt.Errorf(
+		"removing this account would delete the only visible copy of some messages, "+
+			"because deduplicate hid the copies in your other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo %s\n"+
+			"Then remove this account again",
+		strings.Join(batches, " --undo "),
+	)
 }
 
 // AcquireSourceRemovalLockContext fences source merges while the caller checks

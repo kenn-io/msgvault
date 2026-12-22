@@ -1341,3 +1341,43 @@ func TestRemoveSourceHiddenCopiesByContent(t *testing.T) {
 	require.NoError(t, f.Store.UpsertMessageRaw(visible, []byte("Subject: Invoice\n\nBody")))
 	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
 }
+
+func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	hide := func(kept int64, messageID, raw, batch string) {
+		t.Helper()
+		msg := storetest.NewMessage(other.ID, conv).Build()
+		msg.RFC822MessageID = sql.NullString{String: messageID, Valid: messageID != ""}
+		hidden, err := f.Store.UpsertMessage(msg)
+		require.NoError(t, err)
+		if raw != "" {
+			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw)))
+		}
+		_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, batch)
+		require.NoError(t, err)
+	}
+	hide(newRFC822Message(t, f, "one", "<one@example.test>"), "one@example.test", "", "batch-c")
+	hide(newRFC822Message(t, f, "two", "<two@example.test>"), "two@example.test", "", "batch-a")
+	const raw = "Subject: Invoice\n\nBody"
+	kept := newRFC822Message(t, f, "three", "")
+	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+	hide(kept, "", raw, "batch-b")
+	hide(kept, "", raw, "batch-d")
+
+	require.EqualError(t, f.Store.CheckSourceRemovalAllowedContext(ctx, f.Source.ID),
+		"removing this account would delete the only visible copy of some messages, "+
+			"because deduplicate hid the copies in your other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo batch-a --undo batch-b --undo batch-c --undo batch-d\n"+
+			"Then remove this account again")
+	for _, batch := range []string{"batch-a", "batch-b", "batch-c", "batch-d"} {
+		_, err := f.Store.UndoDedup(ctx, batch)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}

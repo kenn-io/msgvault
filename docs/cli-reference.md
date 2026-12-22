@@ -6990,6 +6990,12 @@ The account argument accepts an identifier or a unique display name.
 live destination, before asking for confirmation. The source records preserve
 merge provenance and prevent later imports from recreating a retired account.
 
+It also refuses when removal would delete the only visible copy of a message
+because `deduplicate` hid the copies in your other accounts. The error gives one
+`msgvault deduplicate --undo` command covering every dedup run involved. Run it,
+then remove the account again. See
+[Remove an account after deduplication](/docs/usage/deduplication/#remove-an-account-after-deduplication).
+
 Attachment files are removed only when no other account references the same
 content hash. A Discord bot token stays stored while another registered guild
 uses it and is deleted once its last source is removed. The daemon rebuilds the

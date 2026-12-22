@@ -1307,15 +1307,17 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	return normalizedID, normalizedID != ""
 }
 
+// hiddenContentBatches returns every dedup batch that hid another account's
+// copy whose only visible content match is in sourceID.
 // Content-hash merges don't persist their hash. Only rehash the archive
 // when a hidden copy has no visible match by Message-ID.
-func (s *Store) hiddenContentBatch(ctx context.Context, q contextRowsQuerier, sourceID int64) (string, error) {
+func (s *Store) hiddenContentBatches(ctx context.Context, q contextRowsQuerier, sourceID int64) ([]string, error) {
 	canonical := s.dialect.RFC822CanonicalIDExpr
 	hidden := `h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
 		AND NOT EXISTS (SELECT 1 FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 			AND ` + canonical("m.rfc822_message_id") + ` != ''
 			AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `)`
-	batches := make(map[string]string)
+	batches := make(map[string][]string)
 	removed := make(map[string]bool)
 	for pass, filter := range []string{hidden, LiveMessagesWhere("h", true)} {
 		query := `SELECT h.source_id, h.delete_batch_id, r.raw_data, r.compression
@@ -1327,7 +1329,7 @@ func (s *Store) hiddenContentBatch(ctx context.Context, q contextRowsQuerier, so
 		}
 		rows, err := q.QueryContext(ctx, s.Rebind(query), args...)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for rows.Next() {
 			var source int64
@@ -1335,7 +1337,7 @@ func (s *Store) hiddenContentBatch(ctx context.Context, q contextRowsQuerier, so
 			var raw []byte
 			if err := rows.Scan(&source, &batch, &raw, &compression); err != nil {
 				_ = rows.Close()
-				return "", err
+				return nil, err
 			}
 			hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
 			if err != nil {
@@ -1343,25 +1345,26 @@ func (s *Store) hiddenContentBatch(ctx context.Context, q contextRowsQuerier, so
 			}
 			switch {
 			case pass == 0:
-				batches[hash] = batch.String
+				batches[hash] = append(batches[hash], batch.String)
 			case source != sourceID:
 				delete(batches, hash)
-			case batches[hash] != "":
+			case len(batches[hash]) > 0:
 				removed[hash] = true
 			}
 		}
 		_ = rows.Close()
 		if err := rows.Err(); err != nil {
-			return "", err
+			return nil, err
 		}
 		if len(batches) == 0 {
-			return "", nil
+			return nil, nil
 		}
 	}
-	for hash, batch := range batches {
+	var affected []string
+	for hash, ids := range batches {
 		if removed[hash] {
-			return batch, nil
+			affected = append(affected, ids...)
 		}
 	}
-	return "", nil
+	return affected, nil
 }

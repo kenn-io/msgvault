@@ -55,6 +55,12 @@ from the local database. This is irreversible.
 If the same identifier exists for multiple source types (e.g., gmail
 and mbox), use --type to specify which one to remove.
 
+If deduplicate kept this account's copy of a message and hid the copies in
+your other accounts, removal is refused when it would leave no visible copy.
+The error gives the "msgvault deduplicate --undo" command that makes the hidden
+copies visible again. Run it, then remove the account again. Use --dry-run to
+check without removing anything.
+
 The Parquet analytics cache is rebuilt automatically because it is shared
 across accounts.
 
