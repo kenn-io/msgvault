@@ -475,7 +475,7 @@ func TestDaemonCLIArgsFromCobraForwardsLoggingButSkipsOtherRootPersistentFlags(t
 
 func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, "")
-	server, requests := newDaemonCLIRunnerTestServer(t, nil, `{"type":"complete"}`)
+	server, requests := newDaemonCLIRunnerTestServer(t, nil)
 	ctx := configureRemoteDaemonForTest(t, server.URL)
 	sms := newImportSynctechSMSCmd()
 	require.NoError(t, sms.Flags().Set("owner-phone", "+12025550123"))
