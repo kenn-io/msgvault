@@ -1,5 +1,10 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { globSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'vitest/config';
+
+const unitTests = globSync('src/**/*.test.ts').map((file) => file.replaceAll('\\', '/'));
+// A module mock cannot replace a module that an earlier file already loaded.
+const moduleMockTests = unitTests.filter((file) => /\bvi\.(mock|doMock)\(/.test(readFileSync(file, 'utf8')));
 
 export default defineConfig({
   plugins: [svelte()],
@@ -25,6 +30,11 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Loading jsdom and the components again for each file took most of the run.
+    projects: [
+      { extends: true, test: { name: 'shared', isolate: false, include: unitTests.filter((file) => !moduleMockTests.includes(file)) } },
+      { extends: true, test: { name: 'module-mocks', include: moduleMockTests } }
+    ],
     setupFiles: ['./src/test/setup.ts'],
     exclude: ['tests/**', 'node_modules/**', 'dist/**'],
     // In GitHub Actions, retry a failed test twice and record every result in
