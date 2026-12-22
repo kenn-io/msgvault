@@ -51,6 +51,45 @@ case "$1:$2" in
     *) exit 1 ;;
 esac
 `), 0o700))
+	for _, failure := range []string{"tar", "mv", "chmod", "directory", "not executable"} {
+		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			dest := filepath.Join(home, "bin", "msgvault")
+			const previous = "#!/bin/sh\nexit 0\n"
+			if failure == "tar" || failure == "mv" {
+				require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o700))
+				require.NoError(t, os.WriteFile(dest, []byte(previous), 0o700))
+			}
+			switch failure {
+			case "directory":
+				require.NoError(t, os.MkdirAll(dest, 0o700))
+			case "tar":
+				require.NoError(t, os.WriteFile(filepath.Join(home, "tar"), []byte(`#!/bin/sh
+printf partial > "$4/msgvault"
+exit 1
+`), 0o700))
+			case "not executable":
+				require.NoError(t, os.WriteFile(filepath.Join(home, "chmod"), []byte("#!/bin/sh\n\""+tools+"/chmod\" -x \"$2\"\n"), 0o700))
+			default:
+				require.NoError(t, os.WriteFile(filepath.Join(home, failure), []byte("#!/bin/sh\nexit 1\n"), 0o700))
+			}
+			cmd := exec.CommandContext(t.Context(), bash, script)
+			cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "FIXTURE=" + fixture,
+				"PATH=" + home + ":" + transport + ":" + tools, "MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest)}
+			out, err := cmd.CombinedOutput()
+			require.Error(t, err, string(out))
+			assert.NotContains(t, string(out), "Installed from GitHub release")
+			if failure == "tar" {
+				data, err := os.ReadFile(dest)
+				require.NoError(t, err)
+				assert.Equal(t, previous, string(data))
+			}
+			if failure == "directory" {
+				assert.NoFileExists(t, filepath.Join(dest, "msgvault"))
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name, shell, optOut, pathEntry        string
 		relative, loginProfile, exportZdotdir bool
