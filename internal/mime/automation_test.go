@@ -112,6 +112,32 @@ func TestAutoSubmittedKeywordSyntax(t *testing.T) {
 	}
 }
 
+func TestXAutoreplyCountsOnlyAffirmativeValues(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  bool
+	}{
+		{"yes", true},
+		{"YES", true},
+		{"true", true},
+		{"1", true},
+		{" yes ", true},
+		{"no", false},
+		{"No", false},
+		{"false", false},
+		{"0", false},
+		{"", false},
+		{"   ", false},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			raw := "From: alex@example.test\nX-Autoreply: " + tt.value + "\n\nI am out of the office until Monday."
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			assert.Equal(t, AutomationSignals{AutoSubmitted: tt.want}, msg.AutomationSignals())
+		})
+	}
+}
+
 func TestIsNoReplyAddress(t *testing.T) {
 	for _, tt := range []struct {
 		address string

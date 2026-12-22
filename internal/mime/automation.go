@@ -8,7 +8,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 5
+const AutomationEvidenceVersion = 6
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -52,6 +52,11 @@ func (m *Message) AutomationSignals() AutomationSignals {
 		ListUnsubscribe: m.ListUnsubscribe,
 		CalendarPart:    m.HasCalendarPart,
 		ReactionPart:    m.HasReactionPart,
+	}
+	// X-Autoreply has no standard, so only an explicit affirmative counts.
+	switch strings.ToLower(strings.TrimSpace(m.XAutoreply)) {
+	case "yes", "true", "1":
+		result.AutoSubmitted = true
 	}
 	switch strings.ToLower(strings.TrimSpace(m.Precedence)) {
 	case "auto_reply":

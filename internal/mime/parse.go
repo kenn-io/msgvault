@@ -56,6 +56,7 @@ type Message struct {
 	ListID          string
 	AutoSubmitted   string
 	AutoRespond     string
+	XAutoreply      string
 	Precedence      string
 	ListUnsubscribe bool
 	// AuthenticationResults is the topmost header of that name. The receiving
@@ -133,6 +134,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
 		AutoRespond:     env.GetHeader("X-Autorespond"),
+		XAutoreply:      env.GetHeader("X-Autoreply"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
@@ -227,6 +229,7 @@ func salvageHeaders(raw []byte) *Message {
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
 		AutoRespond:     firstHeader(headers, "x-autorespond"),
+		XAutoreply:      firstHeader(headers, "x-autoreply"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 

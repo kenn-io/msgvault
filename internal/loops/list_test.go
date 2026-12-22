@@ -219,6 +219,51 @@ func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
 	assert.Equal(t, id, result.Loops[0].Anchor.ID)
 }
 
+func TestListVacationNoticeKeepsRequestOpen(t *testing.T) {
+	const notice = "I am out of the office until Monday."
+	for _, tc := range []struct {
+		name, header, body string
+		oldEvidence        bool
+		settles            bool
+	}{
+		{name: "X-Autoreply", header: "X-Autoreply: yes\r\n", body: notice},
+		{name: "X-Autoreply cached as a reply", header: "X-Autoreply: yes\r\n", body: notice, oldEvidence: true},
+		{name: "X-Autoreply denied", header: "X-Autoreply: no\r\n", body: "I will send it on Monday.", settles: true},
+		{name: "human reply", body: "I will send it on Monday.", settles: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			request := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: me, To: []string{alex}, Subject: "Proposal", Body: "Can you send the revised proposal?", SentAt: ago(5 * day)})
+			before := list(t, f, loops.Options{})
+			require.Len(before.Loops, 1)
+			require.Equal(request, before.Loops[0].Anchor.ID)
+
+			reply := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: alex, To: []string{me}, Subject: "Re: Proposal", Body: tc.body, SentAt: ago(4 * day),
+				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + tc.body + "\r\n"})
+
+			// MIME evidence version 2 ignored X-Autoreply. A list must replace
+			// those retained facts instead of reusing them.
+			if tc.oldEvidence {
+				const previousVersion = 4<<20 | preprocess.LoopEvidenceTextVersion<<10 | 2
+				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+				require.NoError(err)
+				require.False(hit)
+				require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			}
+
+			after := list(t, f, loops.Options{})
+			if tc.settles {
+				require.Empty(after.Loops)
+				return
+			}
+			require.Len(after.Loops, 1)
+			assert.Equal(t, request, after.Loops[0].Anchor.ID)
+			assert.Equal(t, loops.AwaitingReply, after.Loops[0].Kind)
+		})
+	}
+}
+
 func TestListUsesStoredMIMEForAttachmentOnlyRepliesWithoutAttachmentRows(t *testing.T) {
 	const pdfOriginal = "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=proof\r\n\r\n" +
