@@ -2204,24 +2204,24 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 					assert.Fail("sorting a search must not list every message")
 					return nil, nil
 				}
-				respond := func(q *search.Query, filter query.MessageFilter) (*query.SearchFastResult, error) {
+				respond := func(q *search.Query, filter query.MessageFilter) *query.SearchFastResult {
 					gotTerms, gotFilter = q.TextTerms, filter
 					return &query.SearchFastResult{
 						Messages: []query.MessageSummary{{ID: 2}, {ID: 1}}, TotalCount: 2,
-					}, nil
+					}
 				}
 				engine.SearchFastWithStatsFunc = func(
 					_ context.Context, q *search.Query, _ string, filter query.MessageFilter,
 					_ query.ViewType, _, _ int,
 				) (*query.SearchFastResult, error) {
 					assert.Equal(searchModeFast, mode.mode)
-					return respond(q, filter)
+					return respond(q, filter), nil
 				}
 				engine.SearchDeepWithStatsFunc = func(
 					_ context.Context, q *search.Query, filter query.MessageFilter, _, _ int,
 				) (*query.SearchFastResult, error) {
 					assert.Equal(searchModeDeep, mode.mode)
-					return respond(q, filter)
+					return respond(q, filter), nil
 				}
 				model := New(engine, Options{DataDir: t.TempDir()})
 				model.level = levelMessageList
@@ -2260,20 +2260,20 @@ func TestSortedSearchNextPageKeepsSort(t *testing.T) {
 			var gotSorting query.MessageSorting
 			var gotOffset int
 			engine := newMockEngine(MockConfig{})
-			respond := func(filter query.MessageFilter, offset int) (*query.SearchFastResult, error) {
+			respond := func(filter query.MessageFilter, offset int) *query.SearchFastResult {
 				gotSorting, gotOffset = filter.Sorting, offset
-				return &query.SearchFastResult{}, nil
+				return &query.SearchFastResult{}
 			}
 			engine.SearchFastWithStatsFunc = func(
 				_ context.Context, _ *search.Query, _ string, filter query.MessageFilter,
 				_ query.ViewType, _, offset int,
 			) (*query.SearchFastResult, error) {
-				return respond(filter, offset)
+				return respond(filter, offset), nil
 			}
 			engine.SearchDeepWithStatsFunc = func(
 				_ context.Context, _ *search.Query, filter query.MessageFilter, _, offset int,
 			) (*query.SearchFastResult, error) {
-				return respond(filter, offset)
+				return respond(filter, offset), nil
 			}
 			model := New(engine, Options{DataDir: t.TempDir()})
 			model.level = levelMessageList
