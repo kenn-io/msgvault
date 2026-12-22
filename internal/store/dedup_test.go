@@ -1294,3 +1294,29 @@ func TestDedupCandidatesUseRelayedFrom(t *testing.T) {
 	requirements.Len(candidates, 1)
 	assertions.Equal("relay@relay.test", candidates[0].FromEmail)
 }
+
+func TestRemoveSourceHiddenCopies(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	kept := newRFC822Message(t, f, "kept", "<invoice@example.test>")
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	msg := storetest.NewMessage(other.ID, conv).Build()
+	msg.RFC822MessageID = sql.NullString{String: "invoice@example.test", Valid: true}
+	hidden, err := f.Store.UpsertMessage(msg)
+	require.NoError(t, err)
+	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-test")
+	require.NoError(t, err)
+
+	const undo = "msgvault deduplicate --undo batch-test"
+	require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), undo)
+	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
+	require.ErrorContains(t, err, undo)
+
+	restored, err := f.Store.UndoDedup(ctx, "batch-test")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, restored)
+	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}

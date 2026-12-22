@@ -216,7 +216,31 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 	if merged {
 		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
 	}
-	return nil
+
+	// A third account may still have a visible copy. Use the same Message-ID
+	// normalization and visibility rules as duplicate discovery.
+	canonical := s.dialect.RFC822CanonicalIDExpr
+	query := `SELECT h.delete_batch_id FROM messages h
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
+		  AND ` + canonical("h.rfc822_message_id") + ` != ''
+		  AND EXISTS (
+		    SELECT 1 FROM messages m WHERE m.source_id = ? AND ` + LiveMessagesWhere("m", true) + `
+		      AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `
+		  )
+		  AND NOT EXISTS (
+		    SELECT 1 FROM messages m WHERE m.source_id <> ? AND ` + LiveMessagesWhere("m", true) + `
+		      AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `
+		  )
+		LIMIT 1`
+	var batch string
+	err := q.QueryRowContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID).Scan(&batch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	return fmt.Errorf("removing this account would leave only hidden copies of some messages in other accounts; first run: msgvault deduplicate --undo %s", batch)
 }
 
 // AcquireSourceRemovalLockContext fences source merges while the caller checks
