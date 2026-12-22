@@ -76,19 +76,23 @@ func parseAttachmentParams(value string) (string, map[string]string, []string, e
 		}
 		m := extendedName.FindStringSubmatchIndex(match)
 		label := match[m[4]:m[5]]
-		if strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
-			return match
-		}
+		key := strings.ToLower(match[m[2]:m[3]])
 		if encodings == nil {
 			encodings = make(map[string]string)
 		}
-		encodings[strings.ToLower(match[m[2]:m[3]])] = label
+		if _, seen := encodings[key]; seen {
+			return match
+		}
+		encodings[key] = label
+		if strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
+			return match
+		}
 		return match[:m[4]] + "utf-8''"
 	})
 	kind, params, invalid, err := mediatype.Parse(value)
 	for key, label := range encodings {
 		raw, ok := params[key]
-		if !ok {
+		if !ok || strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
 			continue
 		}
 		part, readErr := attachmentNameParser.ReadParts(strings.NewReader("Content-Type: text/plain; charset=" + label + "\r\n\r\n" + raw))
