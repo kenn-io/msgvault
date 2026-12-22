@@ -28,7 +28,13 @@ func ownText(body string) string {
 
 // asks reports whether the sender's own text asks a question or makes a request.
 func asks(text string) bool {
-	return request.MatchString(stripURLTokens(text))
+	return request.MatchString(stripURLTokens(collapseWhitespace(text)))
+}
+
+// collapseWhitespace turns each run of Unicode whitespace into one space,
+// because \s and \S in Go regular expressions recognize only ASCII whitespace.
+func collapseWhitespace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // stripURLTokens drops a URL's own characters but keeps trailing punctuation,
@@ -41,8 +47,7 @@ func stripURLTokens(text string) string {
 }
 
 func isAcknowledgementOnly(text string) bool {
-	text = strings.Join(strings.Fields(text), " ")
-	text = strings.ReplaceAll(text, "\ufe0f", "")
+	text = strings.ReplaceAll(collapseWhitespace(text), "\ufe0f", "")
 	return utf8.RuneCountInString(text) <= 60 && acknowledgement.MatchString(text)
 }
 
