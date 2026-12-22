@@ -521,7 +521,18 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 			return nil, err
 		}
 	}
-	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), conversationTitle(c, imp.res.displayName))
+	title := conversationTitle(c, imp.res.displayName)
+	// A shared email can give the participant a different name from the DM.
+	if c.IsIM && imp.res.users[c.User].ID == "" {
+		titles, err := imp.store.ConversationTitlesBatchContext(ctx, sourceID, []string{c.ID})
+		if err != nil {
+			return nil, err
+		}
+		if previous := titles[c.ID]; previous != "" && previous != c.User {
+			title = previous
+		}
+	}
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), title)
 	if err != nil {
 		return nil, err
 	}
@@ -542,7 +553,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		channelID: c.ID, title: title,
 		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
