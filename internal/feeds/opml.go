@@ -1,7 +1,6 @@
 package feeds
 
 import (
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +28,7 @@ type opmlOutline struct {
 // with everything nested under them.
 func ParseOPML(r io.Reader) ([]string, error) {
 	var doc opmlDocument
-	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
+	if err := newFeedDecoder(r).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("read OPML: %w", err)
 	}
 	var urls []string

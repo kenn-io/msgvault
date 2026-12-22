@@ -749,6 +749,15 @@ func TestParseOPML(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoFeedsInOPML)
 }
 
+func TestParseOPMLLatin1(t *testing.T) {
+	t.Parallel()
+	doc := `<?xml version="1.0" encoding="ISO-8859-1"?>
+<opml><body><outline xmlUrl="https://example.com/caf` + "\xe9" + `"/></body></opml>`
+	urls, err := ParseOPML(strings.NewReader(doc))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://example.com/café"}, urls)
+}
+
 func TestParseOPMLSkipsCommentedOutlines(t *testing.T) {
 	t.Parallel()
 	urls, err := ParseOPML(strings.NewReader(`<?xml version="1.0"?>

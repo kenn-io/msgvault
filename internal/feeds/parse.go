@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 
@@ -44,8 +45,8 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 // strictly, so common mistakes still tokenize, and converting a declared
 // non-UTF-8 charset. A pass of ours over the document then reads what
 // gofeed read.
-func newFeedDecoder(body []byte) *xml.Decoder {
-	d := xml.NewDecoder(bytes.NewReader(body))
+func newFeedDecoder(r io.Reader) *xml.Decoder {
+	d := xml.NewDecoder(r)
 	d.Strict = false
 	d.CharsetReader = charset.NewReaderLabel
 	return d
@@ -76,7 +77,7 @@ var baseResolvedAttributes = map[string]bool{
 // an element's text starts at most one HTML tag, which resolves at most one
 // URL per attribute name.
 func checkBaseExpansion(body []byte) error {
-	d := newFeedDecoder(body)
+	d := newFeedDecoder(bytes.NewReader(body))
 	bases := []int{0} // per open element, the length bound of its xml:base
 	total := int64(0)
 	// The pass ends where the decoder stops. gofeed reads with the same
@@ -136,7 +137,7 @@ type atomSummaryTypes struct {
 // leaves summaries as HTML.
 func markAtomTextSummaries(body []byte, feed *gofeed.Feed) {
 	var doc atomSummaryTypes
-	if err := newFeedDecoder(body).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {
+	if err := newFeedDecoder(bytes.NewReader(body)).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {
 		return
 	}
 	for i, entry := range doc.Entries {
