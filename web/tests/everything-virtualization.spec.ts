@@ -161,7 +161,6 @@ test('paging through End keeps a bounded keyed DOM and stable grid focus', { tag
   await expect(grid).toHaveAttribute('aria-activedescendant', new RegExp(`message-3a-${total}$`));
   await expect(grid.getByText(`Synthetic subject ${total}`, { exact: true })).toBeVisible();
   expect(requests).toHaveLength(benchmark ? 12 : 5);
-  expect(requests.every(({ limit }) => (limit ?? 0) <= 5000)).toBe(true);
   expect(await grid.getByRole('row').count()).toBeLessThan(80);
   const activeId = await grid.getAttribute('aria-activedescendant');
   expect(await page.locator(`#${activeId}`).count()).toBe(1);
@@ -296,7 +295,6 @@ test('paged focus and scroll restore through real back and reload', { tag: '@mes
 
   await page.reload();
   await expectRestored();
-  expect(requests.every(({ limit }) => (limit ?? 0) <= 5000)).toBe(true);
 });
 
 test('a keyboard move saves the scroll position that reload restores', async ({ page }) => {

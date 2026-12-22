@@ -189,7 +189,13 @@ describe('ExploreLoader', () => {
     state.destroy();
   });
 
-  it.each(['End', 'Back', 'End during a scroll request'])('loads row 10,500 in two bulk requests for %s', async (action) => {
+  it.each([
+    { action: 'End', savedRow: null, anchored: false, limits: [500, 5000, 5000] },
+    { action: 'Back', savedRow: 10500, anchored: true, limits: [500, 5000, 5000] },
+    { action: 'End during a scroll request', savedRow: null, anchored: false, limits: [500, 500, 5000, 4500] },
+    { action: 'Back', savedRow: 600, anchored: true, limits: [500, 500] },
+    { action: 'Back', savedRow: 600, anchored: false, limits: [500, 500] }
+  ])('requests $limits for $action (saved row $savedRow, anchored: $anchored)', async ({ action, savedRow, anchored, limits: expected }) => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const limits: number[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -204,8 +210,9 @@ describe('ExploreLoader', () => {
       }));
     });
     const state = new ExploreState(window);
-    if (action === 'Back') {
-      state.replaceTransient({ activeRow: 'message:10500', scrollAnchor: { key: 'message:10500', offset: 0, row: 10_499 } });
+    if (savedRow !== null) {
+      const activeRow = `message:${savedRow}` as const;
+      state.replaceTransient({ activeRow, scrollAnchor: anchored ? { key: activeRow, offset: 0, row: savedRow - 1 } : null });
     }
     const { loader, cleanup } = setup(fetchFn, state);
     if (action === 'Back') {
@@ -215,60 +222,8 @@ describe('ExploreLoader', () => {
       if (action !== 'End') void loader.loadMore();
       await loader.loadThroughEnd();
     }
-    expect(limits).toEqual(action.startsWith('End during') ? [500, 500, 5000, 4500] : [500, 5000, 5000]);
-    expect(loader.rows.at(-1)?.key).toBe('message:10500');
-    cleanup();
-    state.destroy();
-  });
-
-  it.each([
-    ['its saved position', { key: 'message:600', offset: 0, row: 599 }],
-    ['no saved position', null]
-  ])('loads no more rows than paging to row 600 for Back with %s', async (_, scrollAnchor) => {
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    const limits: number[] = [];
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input as Request;
-      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
-      const { cursor, limit } = await request.clone().json();
-      limits.push(limit);
-      const offset = Number(cursor ?? 0);
-      return Response.json(exploreResponse({
-        rows: Array.from({ length: limit }, (_, index) => entry(offset + index + 1)),
-        total_count: 40_000, next_cursor: String(offset + limit)
-      }));
-    });
-    const state = new ExploreState(window);
-    state.replaceTransient({ activeRow: 'message:600', scrollAnchor });
-    const { cleanup } = setup(fetchFn, state);
-    await vi.waitFor(() => expect(state.peekRestorationEpoch()).toBeUndefined());
-    expect(limits).toEqual([500, 500]);
-    cleanup();
-    state.destroy();
-  });
-
-  it('caps loadThroughEnd at END_BULK_PAGES and reports a paging notice', async () => {
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let explorePostCount = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-      if (path !== '/api/v1/explore') return Response.json(exploreResponse());
-      explorePostCount += 1;
-      const page = explorePostCount;
-      return Response.json(exploreResponse({
-        rows: [entry(page)], total_count: 10_000, next_cursor: `cursor-${page}`
-      }));
-    });
-    const state = new ExploreState(window);
-    const notices: (string | null)[] = [];
-    const { loader, cleanup } = setup(fetchFn, state, { onPagingNotice: (message) => notices.push(message) });
-    await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
-
-    await loader.loadThroughEnd();
-
-    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
-    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
-
+    expect(limits).toEqual(expected);
+    expect(loader.rows.at(-1)?.key).toBe(`message:${expected.reduce((sum, limit) => sum + limit, 0)}`);
     cleanup();
     state.destroy();
   });
@@ -293,7 +248,8 @@ describe('ExploreLoader', () => {
     await vi.waitFor(() => expect(loader.rows).toHaveLength(1));
 
     await loader.loadThroughEnd();
-    expect(notices.at(-1)).toMatch(/press End again to continue/);
+    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
+    expect(notices).toEqual([expect.stringContaining('press End again to continue')]);
 
     await loader.loadThroughEnd();
     expect(explorePostCount).toBe(totalPages);

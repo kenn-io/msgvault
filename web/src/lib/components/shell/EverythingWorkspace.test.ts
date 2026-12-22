@@ -2388,36 +2388,6 @@ describe('EverythingWorkspace', () => {
   });
 
 
-  it('caps End at END_BULK_PAGES pages per press', async () => {
-    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    let explorePostCount = 0;
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input instanceof Request ? input : new Request(input);
-      const path = new URL(request.url).pathname;
-      if (path !== '/api/v1/explore') return Response.json(exploreResponse());
-      explorePostCount += 1;
-      const page = explorePostCount;
-      return Response.json(exploreResponse({
-        rows: [entry(page)], total_count: 10_000, next_cursor: `cursor-${page}`
-      }));
-    });
-    const state = new ExploreState(window);
-    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
-    const grid = await screen.findByRole('grid', { name: 'Messages results' });
-    await screen.findByText('Synthetic subject 1');
-
-    grid.focus();
-    await fireEvent.keyDown(grid, { key: 'End' });
-
-    await waitFor(() => expect(explorePostCount).toBe(1 + END_BULK_PAGES));
-    expect(await screen.findByText(/press End again to continue/)).toBeDefined();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(explorePostCount).toBe(1 + END_BULK_PAGES);
-    rendered.unmount();
-    state.destroy();
-  });
-
-
   it('clears the End pause notice once a later press reaches the true end', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let explorePostCount = 0;

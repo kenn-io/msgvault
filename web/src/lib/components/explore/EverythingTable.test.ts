@@ -272,7 +272,7 @@ describe('EverythingTable', () => {
 
   it('requests another cursor page when navigation or scrolling reaches the loaded boundary', async () => {
     const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
+    const view = render(EverythingTable, {
       rows: [row(1), row(2)],
       selection: new ExploreSelectionState(),
       hasMore: true,
@@ -281,9 +281,12 @@ describe('EverythingTable', () => {
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     grid.focus();
 
+    onLoadMore.mockImplementationOnce(() => view.rerender({ pageError: 'Could not load more' }));
     await fireEvent.keyDown(grid, { key: 'j' });
+    await waitFor(() => expect(onLoadMore).toHaveBeenCalledOnce());
+    onLoadMore.mockClear();
     await fireEvent.keyDown(grid, { key: 'j' });
-    expect(onLoadMore).toHaveBeenCalled();
+    expect(onLoadMore).toHaveBeenCalledOnce();
 
     onLoadMore.mockClear();
     Object.defineProperty(scrollBoxOf(grid), 'scrollTop', { configurable: true, value: 36, writable: true });
@@ -293,7 +296,7 @@ describe('EverythingTable', () => {
 
   it('loads the next page while 200 rows still lie ahead, and not on End', async () => {
     const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
+    const view = render(EverythingTable, {
       rows: Array.from({ length: 500 }, (_, index) => row(index)),
       hasMore: true,
       onLoadMore
@@ -312,48 +315,29 @@ describe('EverythingTable', () => {
     onLoadMore.mockClear();
     await fireEvent.keyDown(grid, { key: 'End' });
     expect(onLoadMore).not.toHaveBeenCalled();
+
+    await view.rerender({ pageError: 'Could not load more' });
+    box.scrollTop = 295 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).not.toHaveBeenCalled();
+
+    box.scrollTop = 490 * 36;
+    await fireEvent.scroll(box);
+    expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
-  it.each(['j', 'PageDown'])('loads ahead after a %s move within 200 rows of the end', async (key) => {
-    const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
-      rows: Array.from({ length: 500 }, (_, index) => row(index)),
-      focusedKey: 'message:320',
-      hasMore: true,
-      onLoadMore
-    });
-    const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
-    grid.focus();
-    await fireEvent.keyDown(grid, { key });
-    await waitFor(() => expect(onLoadMore).toHaveBeenCalled());
-  });
-
-  it.each(['j', 'PageDown'])('requests a failed page once for a %s move past the last row', async (key) => {
-    const props = { rows: Array.from({ length: 500 }, (_, index) => row(index)), focusedKey: 'message:499', hasMore: true };
+  it.each([
+    { key: 'j', start: 320 },
+    { key: 'PageDown', start: 320 },
+    { key: 'j', start: 499 }
+  ])('requests one page on $key from row $start even if loading fails', async ({ key, start }) => {
+    const props = { rows: Array.from({ length: 500 }, (_, index) => row(index)), focusedKey: `message:${start}` as const, hasMore: true };
     const onLoadMore = vi.fn(async () => { await view.rerender({ pageError: 'Could not load more' }); });
     const view = render(EverythingTable, { ...props, onLoadMore });
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     grid.focus();
     await fireEvent.keyDown(grid, { key });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(onLoadMore).toHaveBeenCalledOnce();
-  });
-
-  it('retries a failed page on scroll only at the end of the list', async () => {
-    const onLoadMore = vi.fn().mockResolvedValue(undefined);
-    render(EverythingTable, {
-      rows: Array.from({ length: 500 }, (_, index) => row(index)),
-      hasMore: true,
-      pageError: 'Could not load more',
-      onLoadMore
-    });
-    const box = scrollBoxOf(screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement);
-    Object.defineProperty(box, 'scrollTop', { configurable: true, value: 295 * 36, writable: true });
-    await fireEvent.scroll(box);
-    expect(onLoadMore).not.toHaveBeenCalled();
-
-    box.scrollTop = 490 * 36;
-    await fireEvent.scroll(box);
     expect(onLoadMore).toHaveBeenCalledOnce();
   });
 
