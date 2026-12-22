@@ -6721,6 +6721,17 @@ func (s *Store) setParticipantIdentifierTx(ctx context.Context, tx *loggedTx, pa
 		return fmt.Errorf("check identifier owner evidence: %w", err)
 	}
 	if !ownerEvidence {
+		// Slack source owners also resolve through this mapping without an account identity.
+		if identifierType == sourceTypeSlack {
+			var sourceOwner bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE source_type IN ('slack','slackdump') AND identifier=?)`, identifierValue).Scan(&sourceOwner); err != nil {
+				return fmt.Errorf("check Slack source owner: %w", err)
+			}
+			if sourceOwner {
+				_, err := s.bumpIdentityRevisionContext(ctx, tx)
+				return err
+			}
+		}
 		return nil
 	}
 	if err := refreshParticipantMessageAttributionContext(
