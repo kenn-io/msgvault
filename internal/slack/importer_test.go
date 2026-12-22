@@ -4170,3 +4170,113 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, state.Conversations, 3)
 }
+
+func TestFullSyncMarksMessagesMissingFromSlack(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	c := f.conv("C01")
+	c.Msgs[2].Replies = []fakeMsg{{TS: ts(102), ThreadTS: ts(2), User: "UME", Text: "only reply"}}
+	imp, opts := testImporter(t, f)
+	sync := func() {
+		t.Helper()
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+	}
+	sync()
+	f.mu.Lock()
+	c.Msgs[2].Replies = nil
+	c.Msgs[5].Replies = c.Msgs[5].Replies[1:]
+	removed := c.Msgs[0]
+	c.Msgs = c.Msgs[1:]
+	f.mu.Unlock()
+	opts.Full = true
+	sync()
+
+	check := func(offset int, wantBody string, deleted bool) {
+		t.Helper()
+		var body string
+		var marked sql.NullTime
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`
+ SELECT mb.body_text, m.deleted_from_source_at FROM messages m
+ JOIN message_bodies mb ON mb.message_id = m.id
+ WHERE m.source_message_id = ?`), "C01:"+ts(offset)).Scan(&body, &marked))
+		assert.Equal(t, wantBody, body)
+		assert.Equal(t, deleted, marked.Valid, "message %d", offset)
+	}
+	check(0, "hello 0", true)
+	check(100, "reply one", true)
+	check(102, "only reply", true)
+	check(101, "reply two", false)
+	check(2, "hello 2", false)
+	check(5, "hello 5", false)
+	check(7, "hello 7", false)
+	f.mu.Lock()
+	c.Msgs = append([]fakeMsg{removed}, c.Msgs...)
+	f.mu.Unlock()
+	sync()
+	check(0, "hello 0", false)
+}
+
+func TestIncompleteFullSyncDoesNotMarkMissingMessages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		wantErr bool
+	}{
+		{"history failure", true},
+		{"reply failure", true},
+		{"unreadable", false},
+		{"limit", false},
+		{"no threads", false},
+		{"limited history", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testWorkspace(t)
+			f.convs = f.convs[:1]
+			imp, opts := testImporter(t, f)
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			opts.Full = true
+			f.mu.Lock()
+			c := f.conv("C01")
+			c.Msgs = c.Msgs[1:]
+			switch tc.name {
+			case "history failure":
+				f.failHistoryContinuations = true
+			case "reply failure":
+				f.failReplies[ts(5)] = true
+			case "unreadable":
+				f.handleGhost(c)
+			case "limit":
+				opts.Limit = 2
+			case "no threads":
+				opts.NoThreads = true
+			case "limited history":
+				f.historyLimited = true
+			}
+			f.mu.Unlock()
+			checkActive := func() {
+				t.Helper()
+				var n int
+				require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`).Scan(&n))
+				assert.Zero(t, n)
+			}
+			_, err = imp.Import(t.Context(), opts)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			checkActive()
+			if tc.name == "history failure" {
+				f.mu.Lock()
+				f.failHistoryContinuations = false
+				f.mu.Unlock()
+				_, err = imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				checkActive()
+			}
+		})
+	}
+}

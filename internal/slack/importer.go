@@ -33,6 +33,7 @@ const (
 
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
+	present         map[string]struct{} // nil unless this walk can cover the entire channel
 	channelID       string
 	title           string
 	convID          int64
@@ -743,6 +744,10 @@ func (imp *Importer) replayRoster(ctx context.Context, convID int64) error {
 func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncState, sum *ImportSummary) error {
 	cs := cc.cs
 	initial := !cs.Done
+	// A resumed walk lacks the IDs returned before its saved cursor.
+	if initial && cs.BackfillCursor == "" && !cc.opts.NoThreads {
+		cc.present = make(map[string]struct{})
+	}
 	if cs.BackfillLatest == "" {
 		cs.BackfillLatest = tsFormat(imp.now())
 	}
@@ -796,6 +801,9 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
+		}
+		if page.IsLimited {
+			cc.present = nil // Slack hid older history behind the plan limit.
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
@@ -879,6 +887,10 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 		}
 		if page.NextCursor == "" {
+			if cc.present != nil && len(cs.PendingThreads) == 0 {
+				_, err := imp.store.ReconcileConversationMessageSnapshot(ctx, cc.sourceID, cc.convID, cc.present)
+				return err
+			}
 			return nil
 		}
 		if len(cs.PendingThreads) > 0 {
@@ -1340,7 +1352,11 @@ func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, mes
 	for i := range messages {
 		m := &messages[i]
 		if m.Type == "message" && m.TS != "" {
-			ids = append(ids, sourceMessageID(cc.channelID, m.TS))
+			id := sourceMessageID(cc.channelID, m.TS)
+			ids = append(ids, id)
+			if cc.present != nil {
+				cc.present[id] = struct{}{}
+			}
 		}
 	}
 	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
