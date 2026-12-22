@@ -59,7 +59,7 @@ func TestDiscoverSkipsCSVFileSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(external, "messages.csv"), filepath.Join(root, "messages.csv")); err != nil {
 		t.Skip("symlinks unavailable")
 	}
-	_, _, err := discover(root)
+	_, _, err := discover(root, &Summary{})
 	require.ErrorContains(err, "no supported CSV")
 }
 
