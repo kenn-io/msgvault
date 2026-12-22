@@ -160,7 +160,7 @@ func Import(ctx context.Context, st *store.Store, root string, opts Options) (su
 			return imp.message(ctx, file.kind, r)
 		})
 		if err != nil {
-			return imp.sum, fmt.Errorf("%s: %w", file.kind, err)
+			return imp.sum, fmt.Errorf("%s: %w", strings.ToValidUTF8(file.name, "\uFFFD"), err)
 		}
 	}
 	return imp.sum, nil

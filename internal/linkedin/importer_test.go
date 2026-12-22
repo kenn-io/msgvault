@@ -393,6 +393,14 @@ func TestImportMalformedCommentsPreservesEarlierStandardRows(t *testing.T) {
 	assert.Equal(value, body)
 }
 
+func TestImportNamesInvalidNumberedCSV(t *testing.T) {
+	dir := t.TempDir()
+	writeCSV(t, dir, "Shares.csv", "Date,ShareCommentary\n2026-10-02 12:00:00 UTC,Good post\n")
+	writeCSV(t, dir, "Shares_3.csv", "Date,ShareCommentary\ninvalid,Bad date\n")
+	_, err := Import(t.Context(), testutil.NewTestStore(t), dir, Options{Identifier: "example", Me: ownerURL})
+	require.ErrorContains(t, err, "Shares_3.csv: record 2:")
+}
+
 func TestImportNumberedCSVs(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"Shares", "Comments", "Connections", "messages/messages"} {
