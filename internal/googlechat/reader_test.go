@@ -82,6 +82,7 @@ func TestGoogleChatDates(t *testing.T) {
 		{"Monday, January 18, 2021 at 1:27:33\u202fPM UTC", "2021-01-18T13:27:33Z"},
 		{"Monday, January 18, 2021 at 01:27:33\u00a0AM UTC", "2021-01-18T01:27:33Z"},
 		{"Monday, January 18, 2021 at 1:27:33 PM PST", ""},
+		{"Tuesday, 4 March 2025 at 15:01:45 UTC", "2025-03-04T15:01:45Z"},
 		{"not a date UTC", ""},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
