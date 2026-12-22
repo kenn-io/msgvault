@@ -170,11 +170,9 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 			return summary, writer.Finish(ctx)
 		case err != nil && ctx.Err() != nil:
 			return summary, err
-		case IsSessionRevoked(err):
+		case IsSessionRevoked(err), errors.Is(err, errStoreMedia):
+			// The other chats would fail in the same way.
 			return summary, errors.Join(err, writer.Finish(ctx))
-		case errors.Is(err, errStoreMedia):
-			// The other chats would fail to store their media too.
-			return summary, err
 		case isNoAccess(err):
 			summary.NoAccess = append(summary.NoAccess, dialog.Key)
 			progress("no access, skipped")

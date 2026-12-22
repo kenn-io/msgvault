@@ -269,6 +269,9 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 		name string
 		stop func(server *fakeMediaServer, blocker string, cancel context.CancelFunc)
 		want func(t *testing.T, summary *SyncSummary, err error)
+		// counted is the conversation's message count after the stopped run.
+		// Only a canceled run leaves it to the next one.
+		counted int
 	}{
 		{
 			name: "flood wait",
@@ -281,6 +284,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 				require.NotNil(t, summary.Paused)
 				assert.Equal(t, time.Hour, summary.Paused.Wait)
 			},
+			counted: 2,
 		},
 		{
 			name: "canceled",
@@ -306,6 +310,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 				t.Helper()
 				require.ErrorIs(t, err, errStoreMedia)
 			},
+			counted: 2,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -325,6 +330,9 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			assert.Equal(t, int64(2), summary.MessagesAdded)
 			assert.Equal(t, attachmentpolicy.StateStored, slotOfMessage(t, st, sourceID, "user11:2").State)
 			assert.Empty(t, slotOfMessage(t, st, sourceID, "user11:1").ContentHash)
+			var counted int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&counted))
+			assert.Equal(t, tt.counted, counted)
 
 			server.fileErr, server.onFile, server.getFiles = map[int64]error{}, nil, 0
 			if err := os.Remove(blocker); !errors.Is(err, fs.ErrNotExist) {
