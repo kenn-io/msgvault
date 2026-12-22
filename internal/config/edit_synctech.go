@@ -18,7 +18,7 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 		var current Config
 		meta, err := toml.Decode(string(content), &current)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode config: %w", err)
 		}
 		lines := splitTOMLLines(string(content))
 		eol := []byte(preferredEOL(lines))
@@ -38,7 +38,7 @@ func AddSynctechSMSSource(path string, source SynctechSMSSource) error {
 		var entry bytes.Buffer
 		entry.WriteString("[[synctech_sms.sources]]\n")
 		if err := toml.NewEncoder(&entry).Encode(source); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("encode synctech_sms source: %w", err)
 		}
 		if len(content) > 0 {
 			if !bytes.HasSuffix(content, []byte("\n")) {
