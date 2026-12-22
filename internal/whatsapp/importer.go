@@ -627,16 +627,19 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	// Android stores paths relative to the parent of Media, but --media-dir
 	// can point directly at Media. Prefer the original path when both exist.
 	if errors.Is(err, os.ErrNotExist) && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
-		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok && filepath.IsLocal(subpath) {
+		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok {
 			fullPath = filepath.Join(mediaDir, subpath)
 			info, err = os.Stat(fullPath)
 		}
 	}
 	if err != nil {
 		// Try just the filename as fallback.
-		fullPath = filepath.Join(mediaDir, filepath.Base(relPath))
+		fallback := filepath.Join(mediaDir, filepath.Base(relPath))
 		missing := errors.Is(err, os.ErrNotExist)
-		info, err = os.Stat(fullPath)
+		if fallback != fullPath {
+			fullPath = fallback
+			info, err = os.Stat(fullPath)
+		}
 		if err != nil {
 			if missing && errors.Is(err, os.ErrNotExist) {
 				summary.MediaMissing++
