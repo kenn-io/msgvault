@@ -379,10 +379,34 @@ func TestReplyContextCandidateLimits(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, out.History, 1)
 		assert.Equal(t, "usable", out.History[0].Message.Snippet.Text)
+		assert.Empty(t, out.Reply.HistoryReason)
 		f.PersistEmail(storetest.EmailSpec{Thread: "old", From: peer, To: []string{owner}, Body: "> quoted", SentAt: at.Add(10 * time.Minute)})
 		out, err = timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
 		require.NoError(t, err)
 		assert.Empty(t, out.History)
+		assert.Equal(t, "candidate_limit", out.Reply.HistoryReason)
+	})
+	t.Run("long thread with usable message", func(t *testing.T) {
+		f := storetest.New(t)
+		at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at})
+		for i := range 12 {
+			f.PersistEmail(storetest.EmailSpec{Thread: "active", From: peer, To: []string{owner}, Body: fmt.Sprintf("turn %d", i), SentAt: at.Add(time.Duration(i) * time.Minute)})
+		}
+		out, err := timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
+		require.NoError(t, err)
+		require.Len(t, out.History, 1)
+		assert.Equal(t, "turn 11", out.History[0].Message.Snippet.Text)
+		assert.Empty(t, out.Reply.HistoryReason)
+
+		f.PersistEmail(storetest.EmailSpec{Thread: "buried", From: peer, To: []string{owner}, Body: "buried usable", SentAt: at})
+		for i := range 10 {
+			f.PersistEmail(storetest.EmailSpec{Thread: "buried", From: peer, To: []string{owner}, Body: "> quoted", SentAt: at.Add(time.Duration(i+1) * time.Minute)})
+		}
+		out, err = timeline.Build(t.Context(), projectReplies(t, f), replyRequest(f.ConvID))
+		require.NoError(t, err)
+		require.Len(t, out.History, 1)
+		assert.Equal(t, "turn 11", out.History[0].Message.Snippet.Text)
 		assert.Equal(t, "candidate_limit", out.Reply.HistoryReason)
 	})
 	t.Run("history conversations and examples", func(t *testing.T) {

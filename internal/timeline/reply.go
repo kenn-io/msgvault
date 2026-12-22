@@ -91,7 +91,14 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 	if messages.Key == "group" && len(out.History) == 0 && len(reply.Examples) == 0 {
 		reply.HistoryReason, reply.ExamplesReason = "no_group_history", "no_group_history"
 	}
-	if len(out.History) < 10 && messages.HistoryLimited {
+	historyLimited := messages.HistoryLimited
+	for convID := range messages.HistoryConversationLimited {
+		if !seen[convID] {
+			historyLimited = true
+			break
+		}
+	}
+	if len(out.History) < 10 && historyLimited {
 		reply.HistoryReason = "candidate_limit"
 	}
 	if len(reply.Examples) < 3 && messages.ExamplesLimited {

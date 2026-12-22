@@ -11,6 +11,7 @@ type ReplyMessages struct {
 	Channel                         ActivityChannel
 	Pending                         bool
 	HistoryLimited, ExamplesLimited bool
+	HistoryConversationLimited      map[int64]bool
 	Key                             string
 	History, Examples               []TimelineMessage
 }
@@ -153,12 +154,17 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		counts := make(map[int64]int)
 		for _, row := range rows {
 			counts[row.ConversationID]++
-			if counts[row.ConversationID] >= 10 {
-				result.HistoryLimited = true
+		}
+		result.HistoryLimited = len(counts) >= 50
+		result.History = current.matching(rows)
+		for _, msg := range result.History {
+			if counts[msg.ConversationID] >= 10 {
+				if result.HistoryConversationLimited == nil {
+					result.HistoryConversationLimited = make(map[int64]bool)
+				}
+				result.HistoryConversationLimited[msg.ConversationID] = true
 			}
 		}
-		result.HistoryLimited = result.HistoryLimited || len(counts) >= 50
-		result.History = current.matching(rows)
 
 		// Prefer an explicit parent. Without a link, require the previous
 		// turn in this exchange to be inbound, never a standalone sent item.
