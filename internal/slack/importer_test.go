@@ -4200,33 +4200,10 @@ func TestFullSyncRetriesMissingMessages(t *testing.T) {
 	assert.True(t, marked.Valid)
 }
 
-func TestFullSyncMarksOnlyThroughHistoryPin(t *testing.T) {
-	t.Parallel()
-	f := testWorkspace(t)
-	f.convs = f.convs[:1]
-	c := f.conv("C01")
-	imp, opts := testImporter(t, f)
-	_, err := imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-
-	f.mu.Lock()
-	c.Msgs = append(c.Msgs[:6], c.Msgs[7:]...)
-	f.mu.Unlock()
-	imp.now = func() time.Time { return tsTime(ts(6)) }
-	opts.Full = true
-	_, err = imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	for offset, deleted := range map[int]bool{6: true, 7: false} {
-		var marked sql.NullTime
-		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(
-			"SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?"), "C01:"+ts(offset)).Scan(&marked))
-		assert.Equal(t, deleted, marked.Valid, "message %d", offset)
-	}
-}
-
 func TestFullSyncMarksMessagesMissingFromSlack(t *testing.T) {
 	t.Parallel()
 	f := testWorkspace(t)
+	f.convs = f.convs[:1]
 	c := f.conv("C01")
 	c.Msgs[2].Replies = []fakeMsg{{TS: ts(102), ThreadTS: ts(2), User: "UME", Text: "only reply"}}
 	imp, opts := testImporter(t, f)
@@ -4268,6 +4245,14 @@ func TestFullSyncMarksMessagesMissingFromSlack(t *testing.T) {
 	f.mu.Unlock()
 	sync()
 	check(0, "hello 0", false)
+
+	f.mu.Lock()
+	c.Msgs = append(c.Msgs[:6], c.Msgs[7:]...)
+	f.mu.Unlock()
+	imp.now = func() time.Time { return tsTime(ts(6)) }
+	sync()
+	check(6, "hello 6", true)
+	check(7, "hello 7", false)
 }
 
 func TestIncompleteFullSyncDoesNotMarkMissingMessages(t *testing.T) {
@@ -4298,6 +4283,7 @@ func TestIncompleteFullSyncDoesNotMarkMissingMessages(t *testing.T) {
 			case "history failure":
 				f.failHistoryContinuations = true
 			case "reply failure":
+				f.pageSize = len(c.Msgs)
 				f.failReplies[ts(5)] = true
 			case "unreadable":
 				f.handleGhost(c)
