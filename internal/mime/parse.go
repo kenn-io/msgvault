@@ -778,6 +778,12 @@ func parseDate(s string) time.Time {
 	// A zone can be followed by multiple comments, e.g. "+0000 (UTC) (sender)".
 	s, _, _ = strings.Cut(s, "(")
 	s = strings.TrimSpace(s)
+	// Email zone names are case-insensitive, but Go's layouts expect uppercase.
+	if i := strings.LastIndexByte(s, ' '); i >= 0 {
+		if zone := strings.ToUpper(s[i+1:]); zone != s[i+1:] {
+			s = s[:i+1] + zone
+		}
+	}
 
 	// Use ParseInLocation with time.UTC so that named timezone abbreviations
 	// (EST, PST, etc.) are treated as offset 0 rather than resolved against
@@ -785,6 +791,10 @@ func parseDate(s string) time.Time {
 	// like -0700 are absolute and unaffected by the reference location.
 	for _, format := range dateFormats {
 		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
+			// RFC 5322 starts the previous century at 50; Go starts it at 69.
+			if t.Year() >= 2050 && t.Year() <= 2068 && strings.Contains(format, "Jan 06 ") {
+				t = t.AddDate(-100, 0, 0)
+			}
 			return toUTC(t, hasNumericOffset(s))
 		}
 	}
