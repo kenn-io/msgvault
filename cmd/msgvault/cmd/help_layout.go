@@ -28,6 +28,7 @@ const (
 )
 
 var topLevelCommandGroups = map[string]string{
+	"triage-feedback":          helpGroupPeople,
 	"archive":                  helpGroupWrite,
 	"unarchive":                helpGroupWrite,
 	"cli":                      helpGroupOperations,

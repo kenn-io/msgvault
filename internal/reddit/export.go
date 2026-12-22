@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -33,26 +34,8 @@ type exportReader struct {
 	ownerDisplay string
 }
 
-func displayHandle(s string) string {
-	s = strings.TrimSpace(s)
-	switch {
-	case len(s) >= 3 && strings.EqualFold(s[:3], "/u/"):
-		s = s[3:]
-	case len(s) >= 2 && strings.EqualFold(s[:2], "u/"):
-		s = s[2:]
-	}
-	// Check original characters before case folding so Unicode cannot become ASCII.
-	// Empty/bracketed markers and subreddit endpoints never identify a person.
-	for _, c := range s {
-		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' {
-			return ""
-		}
-	}
-	return s
-}
-
 func openExport(ctx context.Context, dir, me string, summary *ImportSummary) (*exportReader, error) {
-	ownerDisplay := displayHandle(me)
+	ownerDisplay := textimport.RedditHandle(me)
 	owner := strings.ToLower(ownerDisplay)
 	if me != "" && owner == "" {
 		return nil, errors.New("reddit: invalid --me handle")
@@ -94,7 +77,7 @@ func openExport(ctx context.Context, dir, me string, summary *ImportSummary) (*e
 				value := row.Columns["value"]
 				switch row.Columns["statistic"] {
 				case "account name":
-					display := displayHandle(value)
+					display := textimport.RedditHandle(value)
 					owner := strings.ToLower(display)
 					if value != "" && owner == "" {
 						return errors.New("invalid statistics account name")

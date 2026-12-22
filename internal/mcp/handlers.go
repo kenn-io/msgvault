@@ -177,6 +177,7 @@ type handlers struct {
 	contactRoutesBackend ContactRoutesBackend
 	chatDiscoveryBackend ChatDiscoveryBackend
 	emailFamilyBackend   EmailFamilyBackend
+	triageFeedback       TriageFeedbackBackend
 	deliveryPolicies     DeliveryPolicyBackend
 	// deletionSelections is set only when the daemon supports selection staging.
 	deletionSelections OperationBackend

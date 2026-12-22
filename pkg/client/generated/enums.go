@@ -3606,6 +3606,24 @@ func (t TelemetryEventResponseStatus) Validate() error {
 	}
 }
 
+type TriageFeedbackInputSource string
+
+const (
+	Agent TriageFeedbackInputSource = "agent"
+	Human TriageFeedbackInputSource = "human"
+	Rule  TriageFeedbackInputSource = "rule"
+)
+
+// Validate checks if the TriageFeedbackInputSource value is valid
+func (t TriageFeedbackInputSource) Validate() error {
+	switch t {
+	case Agent, Human, Rule:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid TriageFeedbackInputSource value, got: %v", t))
+	}
+}
+
 type ImportHexRecordingQueryTrack string
 
 const (

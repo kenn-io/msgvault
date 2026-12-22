@@ -19399,6 +19399,75 @@ func (t TranscriptSegment) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(t))
 }
 
+type TriageExclusions struct {
+	Exclusions []TriageFeedback `json:"exclusions" validate:"required"`
+}
+
+func (t TriageExclusions) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(t.Exclusions, "required"); err != nil {
+		errors = errors.Append("Exclusions", err)
+	}
+	for i, item := range t.Exclusions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Exclusions[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type TriageFeedback struct {
+	Batch          bool       `json:"batch"`
+	Category       string     `json:"category" validate:"required"`
+	ConversationID *int64     `json:"conversation_id,omitempty"`
+	CreatedAt      time.Time  `json:"created_at" validate:"required"`
+	ID             int64      `json:"id"`
+	Identifier     string     `json:"identifier" validate:"required"`
+	IdentifierType string     `json:"identifier_type" validate:"required"`
+	Instructed     bool       `json:"instructed"`
+	Outcome        string     `json:"outcome" validate:"required"`
+	PersonUID      *string    `json:"person_uid,omitzero"`
+	ReconfirmsID   *int64     `json:"reconfirms_id,omitempty"`
+	RolledBackAt   *time.Time `json:"rolled_back_at,omitempty"`
+	RolledBackBy   *int64     `json:"rolled_back_by,omitempty"`
+	RolledBackIds  []int64    `json:"rolled_back_ids,omitempty"`
+	Source         string     `json:"source" validate:"required"`
+	State          *string    `json:"state,omitzero"`
+}
+
+func (t TriageFeedback) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(t))
+}
+
+type TriageFeedbackInput struct {
+	Batch          *bool                     `json:"batch,omitempty"`
+	Category       *string                   `json:"category,omitzero"`
+	ConversationID *int64                    `json:"conversation_id,omitempty"`
+	Identifier     *string                   `json:"identifier,omitzero"`
+	IdentifierType *string                   `json:"identifier_type,omitzero"`
+	Instructed     *bool                     `json:"instructed,omitempty"`
+	ReconfirmID    *int64                    `json:"reconfirm_id,omitempty"`
+	Source         TriageFeedbackInputSource `json:"source" validate:"required"`
+}
+
+func (t TriageFeedbackInput) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(t.Source).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Source", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type TriggerSyncResponse struct {
 	Disposition *string `json:"disposition,omitzero"`
 	Message     string  `json:"message" validate:"required"`

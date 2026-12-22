@@ -152,6 +152,10 @@ func SafeMCPError(err error) error {
 	}
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		switch apiErr.Code {
+		case "invalid_triage_feedback":
+			return errors.New("invalid_triage_feedback: provide an exact identifier type and value, a shared category of 1–256 bytes and an existing or omitted conversation_id, or only a non-batch rolled-back reconfirm_id with user_instructed")
+		case "exclusion_not_found":
+			return errors.New("exclusion_not_found: choose an active ID from list_triage_exclusions")
 		case "microsoft_contact_too_large":
 			return fmt.Errorf("daemon request failed (%d, %s): %s", apiErr.Status, apiErr.Code, operations.FixedPublicError(operations.PublicErrorMicrosoftContactTooLarge).Message)
 		case "person_merge_revision_conflict", "person_merge_idempotency_conflict",

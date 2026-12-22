@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -90,19 +89,7 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 	t.Cleanup(httpServer.Close)
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(server.Shutdown(context.WithoutCancel(t.Context()))) })
-	home := filepath.Join(root, "cli-home")
-	require.NoError(os.MkdirAll(home, 0700))
-	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[remote]\nurl = "+strconv.Quote(httpServer.URL)+"\nallow_insecure = true\n"), 0600))
-	run := func(args ...string) string {
-		t.Helper()
-		command := exec.CommandContext(t.Context(), binary, append([]string{"--home", home}, args...)...) //nolint:gosec // G702: the opt-in test operator supplies the built CLI; argv is passed without a shell.
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + root, "NO_COLOR=1"}
-		var out, stderr bytes.Buffer
-		command.Stdout = &out
-		command.Stderr = &stderr
-		require.NoError(command.Run(), "CLI %v: %s", args, stderr.String())
-		return out.String()
-	}
+	newCommand, run := remoteCLIForTest(t, binary, httpServer.URL)
 	decode := func(raw string, value any) {
 		decoder := json.NewDecoder(strings.NewReader(raw))
 		decoder.UseNumber()
@@ -124,8 +111,7 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 		assert.NotEqual(ids[2], row.ID)
 	}
 
-	command := exec.CommandContext(t.Context(), binary, "--home", home, "search", "from:@a.example OR from:@b.example", "--json") //nolint:gosec // The binary path is supplied by the test operator.
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + root, "NO_COLOR=1"}
+	command := newCommand("search", "from:@a.example OR from:@b.example", "--json")
 	var jsonOut, warningOut bytes.Buffer
 	command.Stdout, command.Stderr = &jsonOut, &warningOut
 	require.NoError(command.Run())
@@ -193,8 +179,7 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 		{"search", "overflowboundary"},
 		{"list-senders"},
 	} {
-		command := exec.CommandContext(t.Context(), binary, append([]string{"--home", home}, args...)...) //nolint:gosec // The opt-in test operator supplies the built CLI.
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + root, "NO_COLOR=1"}
+		command := newCommand(args...)
 		combined, err := command.CombinedOutput()
 		require.NoError(err, string(combined))
 		footer := bytes.Index(combined, []byte("Showing 50 results"))
@@ -228,12 +213,11 @@ func TestSearchDiscoverabilityBuiltCLI(t *testing.T) {
 		vectorCfg.Search.MaxPageSizeHybrid = new(step.cap)
 		server.SetVectorFeatures(hybrid.NewEngine(backend, st.DB(), stubEmbedder{}, hybrid.Config{ExpectedFingerprint: fingerprint, RRFK: 60, KPerSignal: step.k, SubjectBoost: 1}), nil, backend, vectorCfg)
 		for _, asJSON := range []bool{false, true} {
-			args := []string{"--home", home, "--log-level=error", "search", "invoice", "--mode", "hybrid", "--limit", strconv.Itoa(step.limit)}
+			args := []string{"--log-level=error", "search", "invoice", "--mode", "hybrid", "--limit", strconv.Itoa(step.limit)}
 			if asJSON {
 				args = append(args, "--json")
 			}
-			command := exec.CommandContext(t.Context(), binary, args...) //nolint:gosec // The opt-in test operator supplies the built CLI.
-			command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + root, "NO_COLOR=1"}
+			command := newCommand(args...)
 			var stdout, stderr bytes.Buffer
 			command.Stdout, command.Stderr = &stdout, &stderr
 			require.NoError(command.Run(), "%s: %s", step.name, stderr.String())

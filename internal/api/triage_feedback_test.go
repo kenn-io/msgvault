@@ -1,0 +1,93 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestTriageFeedbackRequiresOwner(t *testing.T) {
+	srv, reg := newTestServerWithAgentGrants(t)
+	_, secret, _, err := reg.Issue("triage-agent", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionDraftCreate}, []agentgrant.SourceRef{{ID: 1, Type: "imap", Identifier: "owner@example.test"}}, time.Time{})
+	require.NoError(t, err)
+	for method, path := range map[string]string{
+		http.MethodPost: "/api/v1/triage-feedback", http.MethodGet: "/api/v1/triage-exclusions", http.MethodDelete: "/api/v1/triage-exclusions/1",
+	} {
+		for _, tc := range []struct {
+			header, value string
+			want          int
+		}{
+			{"", "", http.StatusUnauthorized}, {apiprotocol.AgentTokenHeader, secret, http.StatusUnauthorized}, {"Authorization", "Bearer owner-key", http.StatusServiceUnavailable},
+		} {
+			req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+			req.RemoteAddr = "192.0.2.2:4242"
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			rec := httptest.NewRecorder()
+			srv.Router().ServeHTTP(rec, req)
+			assert.Equal(t, tc.want, rec.Code, path+" "+rec.Body.String())
+		}
+	}
+}
+
+func TestTriageFeedbackInvalidRequests(t *testing.T) {
+	srv := newOrganizationTestServer(t)
+	for _, tc := range []struct {
+		method, path, body string
+	}{
+		{"POST", "triage-feedback", `{"source":"human","identifier_type":"email","identifier":"ann@example.com","category":"work","batch":null}`},
+		{"GET", "triage-exclusions?category=work;urgent", ""},
+		{"GET", "triage-exclusions?category=%ZZ", ""},
+		{"GET", "triage-exclusions?category=", ""},
+		{"GET", "triage-exclusions?unknown=ann", ""},
+		{"GET", "triage-exclusions?category=one&category=two", ""},
+		{"DELETE", "triage-exclusions/0", ""},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), tc.method, "/api/v1/"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, tc.path+" "+rec.Body.String())
+	}
+}
+
+func TestTriageFeedbackSafeDaemonErrors(t *testing.T) {
+	srv := httptest.NewServer(newOrganizationTestServer(t).Router())
+	t.Cleanup(srv.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true, HTTPClient: srv.Client()})
+	require.NoError(t, err)
+	ctx := t.Context()
+	in := store.TriageFeedbackInput{Source: "agent", Instructed: true, IdentifierType: "email", Identifier: "ann@example.com"}
+	check := func(err error, code, advice string) {
+		t.Helper()
+		require.Error(t, err)
+		safe := daemonclient.SafeMCPError(err).Error()
+		assert.Contains(t, safe, code)
+		assert.Contains(t, safe, advice)
+		assert.NotContains(t, safe, "ann@example.com")
+	}
+	_, err = client.RecordTriageFeedback(ctx, in)
+	check(err, "invalid_triage_feedback", "shared category")
+	in.Category, in.ConversationID = "news", new(int64(999999))
+	_, err = client.RecordTriageFeedback(ctx, in)
+	check(err, "invalid_triage_feedback", "conversation_id")
+	_, err = client.RecordTriageFeedback(ctx, store.TriageFeedbackInput{Source: "agent", Instructed: true, ReconfirmID: new(int64(1))})
+	check(err, "invalid_triage_feedback", "non-batch")
+	_, err = client.ListTriageExclusions(ctx, store.TriageFilter{IdentifierType: "emial", Identifier: in.Identifier})
+	check(err, "invalid_triage_feedback", "identifier type")
+	err = client.RemoveTriageExclusion(ctx, 1)
+	check(err, "exclusion_not_found", "active ID")
+	var apiErr *daemonclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusNotFound, apiErr.Status)
+}

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 // ErrValidation wraps every field error. The text after its prefix names the
@@ -100,34 +102,11 @@ func NormalizeEmail(field, value string) (string, error) {
 // country code could attach an item to someone else. Errors name the field,
 // never the number.
 func NormalizePhone(field, value string) (string, error) {
-	// "+44 (0)20 …" marks a trunk zero that is dialed only nationally.
-	value = strings.ReplaceAll(strings.TrimSpace(value), "(0)", "")
-	var digits strings.Builder
-	for i, r := range value {
-		switch {
-		case r >= '0' && r <= '9':
-			digits.WriteRune(r)
-		case r == '+' && i == 0:
-		case r == ' ' || r == '-' || r == '.' || r == '(' || r == ')':
-		default:
-			return "", ValidationError("%s must contain only digits and phone formatting", field)
-		}
+	number, err := textimport.NormalizeInternationalPhone(value)
+	if err != nil {
+		return "", ValidationError("%s %s", field, err)
 	}
-	number := digits.String()
-	switch {
-	case strings.HasPrefix(value, "+"):
-	case strings.HasPrefix(number, "00"):
-		number = number[2:]
-	default:
-		return "", ValidationError("%s must be an international number starting with + or 00", field)
-	}
-	if strings.HasPrefix(number, "0") {
-		return "", ValidationError("%s must start with a country code", field)
-	}
-	if len(number) < 7 || len(number) > 15 {
-		return "", ValidationError("%s must have 7 to 15 digits", field)
-	}
-	return "+" + number, nil
+	return number, nil
 }
 
 // ParseTimestamp parses a required RFC 3339 timestamp and returns it in UTC.

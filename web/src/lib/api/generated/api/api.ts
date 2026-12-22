@@ -305,6 +305,7 @@ import type {
   ListTextConversationMessagesParams,
   ListTextConversationMessagesPathParameters,
   ListTextConversationsParams,
+  ListTriageExclusionsParams,
   LocalEmbeddingsStatus,
   LoopDecisionResponse,
   LoopListResponse,
@@ -447,6 +448,7 @@ import type {
   RelationshipType,
   RelationshipTypesResponse,
   RemoteImageRequest,
+  RemoveTriageExclusionPathParameters,
   ReopenLoopPathParameters,
   RepairAccountAttributionPathParameters,
   ResolveCardDAVConflictPathParameters,
@@ -515,6 +517,9 @@ import type {
   ThreadPage,
   TokenUploadRequest,
   TotalStatsResponse,
+  TriageExclusions,
+  TriageFeedback,
+  TriageFeedbackInput,
   TriggerSyncParams,
   TriggerSyncPathParameters,
   TriggerSyncResponse,
@@ -5039,6 +5044,51 @@ export const getTextStats = (
 ) => {
   return orvalFetch<TotalStatsResponse>(
     { url: `/api/v1/text/stats`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary List active and rolled-back triage exclusions
+ */
+export const listTriageExclusions = (
+  params?: ListTriageExclusionsParams,
+  options?: SecondParameter<typeof orvalFetch<TriageExclusions>>,
+) => {
+  return orvalFetch<TriageExclusions>(
+    { url: `/api/v1/triage-exclusions`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Remove an active triage exclusion and retain its feedback
+ */
+export const removeTriageExclusion = (
+  { id }: RemoveTriageExclusionPathParameters,
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    {
+      url: `/api/v1/triage-exclusions/${encodeURIComponent(String(id))}`,
+      method: "DELETE",
+    },
+    options,
+  );
+};
+/**
+ * Owner only. Supply identifier_type, identifier and category, or reconfirm_id for a rolled-back exclusion. Only human or instructed agent removals count. Ten in the same category within 15 minutes undo exclusions learned in that window. Batch entries count but never create exclusions.
+ * @summary Record an explicit correction for a shared triage category
+ */
+export const recordTriageFeedback = (
+  triageFeedbackInput: TriageFeedbackInput,
+  options?: SecondParameter<typeof orvalFetch<TriageFeedback>>,
+) => {
+  return orvalFetch<TriageFeedback>(
+    {
+      url: `/api/v1/triage-feedback`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: triageFeedbackInput,
+    },
     options,
   );
 };
