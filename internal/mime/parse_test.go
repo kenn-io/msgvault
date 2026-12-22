@@ -525,6 +525,10 @@ func TestParseDate(t *testing.T) {
 		want  time.Time // Zero value means we expect parse failure
 	}{
 		// Valid RFC date formats with numeric offsets
+		{"minute precision", "Fri, 02 Jan 2026 23:59 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"minute precision without weekday", "2 Jan 2026 23:59 -0700 (MST)",
+			time.Date(2026, 1, 3, 6, 59, 0, 0, time.UTC)},
 		{"RFC1123Z", "Mon, 02 Jan 2006 15:04:05 -0700",
 			time.Date(2006, 1, 2, 22, 4, 5, 0, time.UTC)},
 		{"no weekday", "02 Jan 2006 15:04:05 -0700",

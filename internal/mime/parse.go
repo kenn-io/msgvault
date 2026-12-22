@@ -809,6 +809,10 @@ func parseDate(s string) time.Time {
 		}
 	}
 
+	// RFC 5322 allows forms the fixed layouts miss, including omitted seconds.
+	if t, err := mail.ParseDate(s); err == nil {
+		return toUTC(t, numericOffset)
+	}
 	return time.Time{}
 }
 
