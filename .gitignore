@@ -84,3 +84,5 @@ docs/screenshots/web-capture.*/
 
 # rapid property-test failure files
 **/testdata/rapid/
+
+/.roborev/
