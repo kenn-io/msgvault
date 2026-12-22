@@ -489,7 +489,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
 								if chat.Server == "lid" {
 									phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
-								} else {
+								} else if chat.Server == "s.whatsapp.net" {
 									phone = NormalizePhone(chat.User, chat.Server)
 								}
 							}
