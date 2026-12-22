@@ -10058,3 +10058,10 @@ func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
 		"Messages/c200000000000000001/messages.json · record 2: empty record",
 	}, got.Unresolved.Groups[0].Examples)
 }
+
+func TestQueryMessageSentAt(t *testing.T) {
+	sentAt := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	const want = "2026-01-01T12:00:00.123456789Z"
+	assert.Equal(t, want, messageDetailFromQuery(&query.MessageDetail{SentAt: sentAt}).SentAt)
+	assert.Equal(t, want, toMessageSummaryFromQuery(query.MessageSummary{SentAt: sentAt}).SentAt)
+}
