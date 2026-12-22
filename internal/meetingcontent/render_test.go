@@ -455,3 +455,34 @@ func TestRenderAdmitsEarlierTranscriptAsAWhole(t *testing.T) {
 	small := allocations(8)
 	assert.Less(t, allocations(256), 4*small)
 }
+
+func TestRenderRecoversTranscriptTailWhenTimingReplacesNotice(t *testing.T) {
+	speech := strings.Repeat("inventory ", 240) + "Set the deposit to $500"
+	timed := func(text string) Content {
+		return Content{
+			Summary: Section{State: StateEmpty}, Notes: Section{State: StateEmpty},
+			Transcript: Transcript{State: StateAvailable, Text: text, Segments: []Segment{{Text: text, OffsetSeconds: new(1.0)}}},
+			Actions:    []Action{}, ActionCoverage: CoverageAvailable,
+		}
+	}
+	first := renderEntry(1, "Confirmation", timed("OK"))
+	second := renderEntry(2, "Deposit", timed(speech))
+	originals := map[int64]Entry{1: first, 2: second}
+	plain := Packet{SchemaVersion: packetSchemaVersion, ArchiveUID: "archive", RequestedMessageIDs: []int64{1, 2}, Meetings: []Entry{first, second}}
+	plain.Meetings[0].Content.Transcript.Segments = nil
+	plain.Meetings[1].Content.Transcript.Segments = nil
+	options := PacketOptions{Format: FormatMarkdown, IncludeTranscript: true}
+	_, markdown, err := preparePacket(plain, originals, options)
+	require.NoError(t, err)
+	options.MaxBytes = len(markdown) - 1
+
+	// Repeating "OK" with timing costs less than its truncation notice.
+	plain.Meetings[0] = first
+	_, fitting, err := preparePacket(plain, originals, options)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(fitting), options.MaxBytes)
+
+	result, err := Render("archive", []Entry{first, second}, options)
+	require.NoError(t, err)
+	assert.Contains(t, result.Content, "Set the deposit to $500")
+}
