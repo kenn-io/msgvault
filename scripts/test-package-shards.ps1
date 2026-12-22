@@ -231,6 +231,9 @@ try {
                 )) {
                     $startInfo.ArgumentList.Add($argument)
                 }
+                if ($env:TEST_SHUFFLE) {
+                    $startInfo.ArgumentList.Add("-test.shuffle=$env:TEST_SHUFFLE")
+                }
                 $startInfo.ArgumentList.Add("-test.run=$($batches[$i][$run.Batch])")
                 $startInfo.ArgumentList.Add("-test.timeout=$batchTimeout")
 

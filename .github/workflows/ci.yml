@@ -9,6 +9,7 @@ env:
   GOTRACEBACK: all
   # Compile without absolute source paths, like the Makefile does.
   GOFLAGS: -trimpath
+  WEEKLY_SHUFFLE_FLAG: ${{ github.event_name == 'schedule' && format('-shuffle={0}', github.run_id) || '' }}
   PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/rederive ./internal/chatwoot
   API_CONTRACT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
   API_CONTRACT_MERGE_MAIN: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' }}
@@ -782,6 +783,9 @@ jobs:
   # Merge groups skip Windows, pgvector, and most PostgreSQL jobs. Every PR runs
   # them before it can be queued; see docs/development.md#ci-and-the-merge-queue.
   test-windows:
+    # Use the run ID so the log shows the seed even when gotestsum hides package output.
+    env: &weekly-test-order
+      TEST_SHUFFLE: &weekly-seed ${{ github.event_name == 'schedule' && github.run_id || '' }}
     needs: changes
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
     runs-on: windows-2025
@@ -910,7 +914,7 @@ jobs:
             Where-Object { $_ -notin $separatePackages }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-reruns.txt `
-            --packages "$packages" -- -timeout 20m -tags "fts5 sqlite_vec"
+            --packages "$packages" -- ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: always()
@@ -989,6 +993,7 @@ jobs:
         run: '& "$env:RUNNER_TEMP/custom-gcl.exe" run -v ./...'
 
   test-windows-slow-packages:
+    env: *weekly-test-order
     needs: changes
     if: *go-changed-outside-queue
     runs-on: windows-2025
@@ -1026,7 +1031,7 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-slow-reruns.txt
-          --packages "./internal/api ./internal/importer ./scripts" -- -timeout 9m -tags "fts5 sqlite_vec"
+          --packages "./internal/api ./internal/importer ./scripts" -- ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 9m -tags "fts5 sqlite_vec"
 
       - name: Check for test reruns
         if: always()
@@ -1050,6 +1055,7 @@ jobs:
           if-no-files-found: ignore
 
   test-windows-sharded:
+    env: *weekly-test-order
     needs: changes
     if: *go-changed-outside-queue
     name: test-windows-sharded (${{ matrix.name }})
@@ -1125,7 +1131,7 @@ jobs:
         env: *windows-test-env
         run: |
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-additional-reruns.txt `
-            --packages "${{ matrix.extra_packages }}" -- -timeout 20m -tags "fts5 sqlite_vec"
+            --packages "${{ matrix.extra_packages }}" -- ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1 || matrix.extra_packages
@@ -1191,6 +1197,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 109
     env:
+      TEST_SHUFFLE: *weekly-seed
       # renovate: datasource=docker
       PG_IMAGE: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
       PG_PASSWORD: testpw
@@ -1258,7 +1265,7 @@ jobs:
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/pgvector.json --rerun-fails=0 --rerun-fails-report gotestsum/pgvector-reruns.txt
           --packages "./internal/vector/... ./internal/scheduler/... ./pkg/archive/..." --
-          -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
+          ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 82m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1
 
       - name: Check for test reruns
         if: always()
@@ -1292,7 +1299,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test store cold-policy vector cleanup (pgvector-tagged)
-        run: go test -timeout 60m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1 ./internal/store -run '^(TestVisualColdPolicyCleanupAllGenerations|TestVisualColdPolicyDeletionPreservesCurrentAndAllowsAbort|TestVisualColdPolicyNativeTokensWithOneConnection|TestPostgresColdPolicyNativeLanesSerializePublicationAndTransition)$'
+        run: go test ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 60m -p 4 -tags "fts5 sqlite_vec pgvector" -count=1 ./internal/store -run '^(TestVisualColdPolicyCleanupAllGenerations|TestVisualColdPolicyDeletionPreservesCurrentAndAllowsAbort|TestVisualColdPolicyNativeTokensWithOneConnection|TestPostgresColdPolicyNativeLanesSerializePublicationAndTransition)$'
 
       - name: Show PostgreSQL logs on failure
         if: failure()
@@ -1306,6 +1313,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 55
     env:
+      TEST_SHUFFLE: *weekly-seed
       # renovate: datasource=docker
       PG_IMAGE: postgres:18
       PG_PASSWORD: msgvault_test
@@ -1397,6 +1405,7 @@ jobs:
     runs-on: *linux-runner
     timeout-minutes: ${{ matrix.name == 'store' && 84 || matrix.name == 'api' && 30 || 36 }}
     env:
+      TEST_SHUFFLE: *weekly-seed
       # renovate: datasource=docker
       PG_IMAGE: postgres:18
       PG_PASSWORD: msgvault_test
@@ -1504,7 +1513,7 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'api' && steps.postgres-shards.outcome != 'skipped' }}
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/store-concurrency.json --rerun-fails=2 --rerun-fails-report gotestsum/store-concurrency-reruns.txt
-          --packages ./internal/store -- -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
+          --packages ./internal/store -- ${{ env.WEEKLY_SHUFFLE_FLAG }} -timeout 7m -tags fts5 -count=5 -run 'Concurrent'
 
       - name: Check for test reruns
         if: always()

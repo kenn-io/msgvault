@@ -424,11 +424,11 @@ Tests run in source order by default, including in PR and main CI, because Go
 does not cache the results of shuffled tests. Shards and steps that pass
 `-count=1` never use cached results.
 
-The nightly Race detector workflow sets `TEST_SHUFFLE=on`, which runs tests in
-random order to catch those that depend on others running first. The Make
-targets and `scripts/test-package-shards.sh` read the same variable;
-`scripts/test-package-shards.ps1` does not. To repeat a failing order, pass the
-seed from the `-test.shuffle <seed>` output to `go test -shuffle=<seed>`. A
+The nightly Race detector workflow shuffles tests with `TEST_SHUFFLE=on`.
+Weekly CI shuffles Windows and PostgreSQL tests using the workflow run ID
+as the seed. The Make targets and both package shard scripts accept
+`TEST_SHUFFLE=on` or a numeric seed. To repeat a failing order, pass the
+seed from `TEST_SHUFFLE` or the `-test.shuffle <seed>` output to `go test -shuffle=<seed>`. A
 failed shard also prints its `-test.run=<pattern>`; replay it with
 `go test -tags "fts5 sqlite_vec" -run '<pattern>' -shuffle=<seed> <package>`.
 
