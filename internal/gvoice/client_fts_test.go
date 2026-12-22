@@ -169,7 +169,7 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		st := testutil.NewTestStore(t)
 		earlier := seedEarlier(t, st, first)
 
-		voice := writeTexts(t, first, exact)
+		voice := writeTexts(t, exact)
 		importVoice(t, st, voice, "")
 		imported := stored(t, st)
 		assert.ElementsMatch([]string{first, exact}, bodiesOf(imported))
