@@ -116,7 +116,7 @@ func TestNemotronSetupSharedServer(t *testing.T) {
 		dimensions  int
 		wantErr     string
 	}{
-		{"already active", embedlocal.Nemotron35Embed8BModel, 4096, ""},
+		{"removed shared choice", embedlocal.Nemotron35Embed8BModel, 4096, ""},
 		{"requires persisted provider", "shared-model", 768, "persist the active shared provider in [vector.embeddings]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -126,13 +126,30 @@ func TestNemotronSetupSharedServer(t *testing.T) {
 			f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
 			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 			setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
-			output, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(named.URL)...)
+			if tc.wantErr == "" {
+				f.handle.CloseFeatures(f.state.logger)
+				f.cfg = setup.load(t)
+				f.state.cfg = f.cfg
+				f.controller.choice = func() (bool, error) { return false, nil }
+				f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil }
+				f.start(t)
+				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+				require.Nil(t, f.handle.vf)
+			}
+			deps := setup.deps(t)
+			steps := &serverSetupSteps{}
+			steps.install(&deps)
+			output, err := runServerSetup(t, deps, nil, nemotronArgs(named.URL)...)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			assert.Contains(t, output, "Nemotron message search is already active")
+			assert.NotContains(t, output, "Nemotron message search is already active")
+			saved := setup.load(t).Vector
+			assert.True(t, saved.Enabled)
+			assert.Equal(t, kitServerBase(named.URL), saved.Embeddings.Endpoint)
+			assert.Equal(t, []string{"restart", "text"}, steps.calls)
 		})
 	}
 }
