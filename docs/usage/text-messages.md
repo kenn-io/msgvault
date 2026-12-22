@@ -949,6 +949,11 @@ stay in conversation metadata, though it does not establish the final roster.
 The importer skips service and membership events as messages and counts them in
 the summary, with invalid records and unknown events counted separately.
 
+Named group chats use the most recent name recorded in the archive as their
+title. If you imported a group before msgvault read these names, run `import-x`
+again on the same archive to add its title. Importing an older archive later
+can bring back an earlier name.
+
 Local media comes from `direct_messages_media` or
 `direct_messages_group_media`. The archive viewer names each file
 `<messageCreate.id>-<URL filename>` in the corresponding directory, including
