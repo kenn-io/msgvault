@@ -20,6 +20,7 @@ type AutomationSignals struct {
 	ListUnsubscribe bool
 	CalendarPart    bool
 	ReactionPart    bool
+	ReadReceipt     bool
 	ReplyToNoReply  bool
 }
 
@@ -52,6 +53,7 @@ func (m *Message) AutomationSignals() AutomationSignals {
 		ListUnsubscribe: m.ListUnsubscribe,
 		CalendarPart:    m.HasCalendarPart,
 		ReactionPart:    m.HasReactionPart,
+		ReadReceipt:     m.IsReadReceipt,
 	}
 	// X-Autoreply has no standard, so only an explicit affirmative counts.
 	switch strings.ToLower(strings.TrimSpace(m.XAutoreply)) {
@@ -71,6 +73,25 @@ func (m *Message) AutomationSignals() AutomationSignals {
 		}
 	}
 	return result
+}
+
+// isReadReceipt recognizes the RFC 8098 message disposition notification
+// format. Only the root part counts, so a person's reply that forwards or
+// attaches a receipt stays a reply. A receipt the reader chose to send still
+// reports only what happened to the message, not an answer.
+func isReadReceipt(root *enmime.Part) bool {
+	// enmime keeps only the parameters it uses, so read report-type from the header.
+	mediaType, params, _, err := parseMediaTypeLenient(root.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "multipart/report") ||
+		!strings.EqualFold(params["report-type"], "disposition-notification") {
+		return false
+	}
+	for part := root.FirstChild; part != nil; part = part.NextSibling {
+		if strings.EqualFold(part.ContentType, "message/disposition-notification") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasCalendarPart(root *enmime.Part) bool {

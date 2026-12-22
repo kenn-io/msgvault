@@ -219,16 +219,31 @@ func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
 	assert.Equal(t, id, result.Loops[0].Anchor.ID)
 }
 
-func TestListVacationNoticeKeepsRequestOpen(t *testing.T) {
-	const notice = "I am out of the office until Monday."
+func TestListAutomaticReplyKeepsRequestOpen(t *testing.T) {
+	const (
+		notice       = "I am out of the office until Monday."
+		displayed    = "Your message was displayed."
+		reportHeader = "MIME-Version: 1.0\r\nContent-Type: multipart/report; report-type=disposition-notification; boundary=part\r\n"
+		mixedHeader  = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=part\r\n"
+		receiptPart  = "--part\r\nContent-Type: message/disposition-notification\r\n\r\n" +
+			"Final-Recipient: rfc822; " + alex + "\r\n" +
+			"Disposition: manual-action/MDN-sent-manually; displayed\r\n--part--"
+	)
+	withReceipt := func(text string) string {
+		return "--part\r\nContent-Type: text/plain\r\n\r\n" + text + "\r\n" + receiptPart
+	}
 	for _, tc := range []struct {
 		name, header, body string
+		content            string // MIME content, when it differs from body
 		oldEvidence        bool
 		settles            bool
 	}{
 		{name: "X-Autoreply", header: "X-Autoreply: yes\r\n", body: notice},
 		{name: "X-Autoreply cached as a reply", header: "X-Autoreply: yes\r\n", body: notice, oldEvidence: true},
 		{name: "X-Autoreply denied", header: "X-Autoreply: no\r\n", body: "I will send it on Monday.", settles: true},
+		{name: "read receipt", header: reportHeader, body: displayed, content: withReceipt(displayed)},
+		{name: "read receipt cached as a reply", header: reportHeader, body: displayed, content: withReceipt(displayed), oldEvidence: true},
+		{name: "human reply with a receipt attached", header: mixedHeader, body: "I will send it on Monday.", content: withReceipt("I will send it on Monday."), settles: true},
 		{name: "human reply", body: "I will send it on Monday.", settles: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -239,11 +254,15 @@ func TestListVacationNoticeKeepsRequestOpen(t *testing.T) {
 			require.Len(before.Loops, 1)
 			require.Equal(request, before.Loops[0].Anchor.ID)
 
+			content := tc.content
+			if content == "" {
+				content = tc.body
+			}
 			reply := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: alex, To: []string{me}, Subject: "Re: Proposal", Body: tc.body, SentAt: ago(4 * day),
-				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + tc.body + "\r\n"})
+				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + content + "\r\n"})
 
-			// MIME evidence version 2 ignored X-Autoreply. A list must replace
-			// those retained facts instead of reusing them.
+			// MIME evidence version 2 ignored X-Autoreply and read receipts. A
+			// list must replace those retained facts instead of reusing them.
 			if tc.oldEvidence {
 				const previousVersion = 4<<20 | preprocess.LoopEvidenceTextVersion<<10 | 2
 				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)

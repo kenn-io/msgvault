@@ -64,6 +64,7 @@ type Message struct {
 	AuthenticationResults string
 	HasCalendarPart       bool
 	HasReactionPart       bool
+	IsReadReceipt         bool
 	References            []string
 	BodyText              string
 	BodyHTML              string
@@ -139,6 +140,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
 		HasReactionPart: hasReactionPart(root),
+		IsReadReceipt:   isReadReceipt(root),
 	}
 
 	if msg.BodyText == "" && msg.BodyHTML != "" {
