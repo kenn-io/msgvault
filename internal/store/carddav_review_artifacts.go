@@ -69,7 +69,7 @@ func (s *Store) validatePendingCreateTx(ctx context.Context, tx *loggedTx, pendi
 // ValidateCardDAVPendingCreateRetryContext checks immutable authorization after
 // canonical absence has been observed. The service holds the person operation guard.
 func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pending CardDAVPublication) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "validate CardDAV pending create retry", nil, func(tx *loggedTx) error {
 		current, err := s.validatePendingCreateTx(ctx, tx, pending)
 		if err != nil {
 			return err

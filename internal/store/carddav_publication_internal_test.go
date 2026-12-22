@@ -94,3 +94,35 @@ func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestCardDAVSyncRunRetriesWriterLock(t *testing.T) {
+	st, writer, _, account, _ := cardDAVPublicationStores(t)
+	st.DB().SetMaxOpenConns(1)
+	_, err := st.DB().ExecContext(t.Context(), "PRAGMA busy_timeout = 0")
+	require.NoError(t, err)
+	blocker, err := writer.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = blocker.Rollback() }()
+	_, err = blocker.ExecContext(t.Context(), "UPDATE carddav_accounts SET username = username")
+	require.NoError(t, err)
+
+	// Hold the writer lock through the first insert, then let the retry proceed.
+	rebind := st.db.rebind
+	defer func() { st.db.rebind = rebind }()
+	attempts := 0
+	st.db.rebind = func(query string) string {
+		if strings.HasPrefix(query, "INSERT INTO carddav_sync_runs") {
+			attempts++
+			if attempts == 2 {
+				require.NoError(t, blocker.Rollback())
+			}
+		}
+		return rebind(query)
+	}
+	run, err := st.StartCardDAVSyncRunContext(t.Context(), CardDAVSyncRunStart{
+		AccountID: account.ID, Trigger: CardDAVSyncTriggerScheduled,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, account.ID, run.AccountID)
+}

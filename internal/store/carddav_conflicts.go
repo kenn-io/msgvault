@@ -460,7 +460,7 @@ func (s *Store) RefreshCardDAVConflictMutationFenceContext(
 	ctx context.Context, conflictID int64, expectedReviewRevision *int64,
 ) (*CardDAVPublication, error) {
 	var refreshed *CardDAVPublication
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "refresh CardDAV conflict mutation fence", nil, func(tx *loggedTx) error {
 		conflict, err := getCardDAVConflictFrom(ctx, tx, conflictID, s.dialect.SelectForUpdate())
 		if err != nil {
 			return err
@@ -513,7 +513,7 @@ func (s *Store) CommitCardDAVConflictLocalTombstoneContext(
 	if err != nil {
 		return err
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "commit CardDAV local tombstone", nil, func(tx *loggedTx) error {
 		var generation int64
 		if err := tx.QueryRowContext(ctx, `SELECT connection_generation FROM carddav_accounts
 			WHERE id = (SELECT account_id FROM carddav_address_books WHERE id = ?)`+s.dialect.SelectForUpdate(), identity.AddressBookID).Scan(&generation); err != nil {
@@ -567,7 +567,7 @@ func (s *Store) ResetCardDAVConflictLocalTombstoneContext(
 		return nil, ErrCardDAVConflictTooLarge
 	}
 	var reset *CardDAVConflict
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "reset CardDAV local tombstone", nil, func(tx *loggedTx) error {
 		conflict, err := getCardDAVConflictFrom(ctx, tx, conflictID, s.dialect.SelectForUpdate())
 		if err != nil {
 			return err
@@ -615,7 +615,7 @@ func (s *Store) RollbackCardDAVConflictMutationContext(
 		pending.PendingOperation != CardDAVMutationDelete {
 		return ErrCardDAVInvalidPlan
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "roll back CardDAV conflict mutation", nil, func(tx *loggedTx) error {
 		conflict, err := getCardDAVConflictFrom(ctx, tx, pending.ResolutionConflictID,
 			s.dialect.SelectForUpdate())
 		if err != nil {
@@ -800,7 +800,7 @@ func (s *Store) recordCardDAVPublicationConflictContext(
 		return nil, err
 	}
 	var conflict *CardDAVConflict
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "record CardDAV publication conflict", nil, func(tx *loggedTx) error {
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, pending.PersonID, pending.AddressBookID)
 		if err != nil {
 			return err
@@ -842,7 +842,7 @@ func (s *Store) recordCardDAVPublicationConflictContext(
 func (s *Store) rollbackOversizedCardDAVPublicationConflictContext(
 	ctx context.Context, pending CardDAVPublication, retainIntent bool,
 ) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "roll back CardDAV oversized publication conflict", nil, func(tx *loggedTx) error {
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, pending.PersonID, pending.AddressBookID)
 		if err != nil {
 			return err
@@ -1518,7 +1518,12 @@ func (s *Store) SweepResolvedCardDAVConflictsContext(
 			WHERE status = 'resolved' AND datetime(resolved_at) < datetime(?)`
 		parameter = cutoff.Format(time.RFC3339Nano)
 	}
-	result, err := s.db.ExecContext(ctx, query, parameter)
+	var result sql.Result
+	err := retryBusyWriteErr(ctx, s, "sweep resolved CardDAV conflicts", func() error {
+		var err error
+		result, err = s.db.ExecContext(ctx, query, parameter)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("sweep resolved CardDAV conflicts: %w", err)
 	}

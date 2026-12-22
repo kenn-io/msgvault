@@ -932,7 +932,9 @@ func (s *Store) CheckCardDAVRetryAfterContext(ctx context.Context, accountID int
 }
 
 func (s *Store) SetCardDAVRetryAfterContext(ctx context.Context, retryAfter time.Time, accountID int64) error {
-	err := s.setCardDAVRetryAfterFrom(ctx, s.db, retryAfter, accountID)
+	err := retryBusyWriteErr(ctx, s, "set CardDAV retry gate", func() error {
+		return s.setCardDAVRetryAfterFrom(ctx, s.db, retryAfter, accountID)
+	})
 	if err != nil {
 		return fmt.Errorf("set CardDAV retry gate: %w", err)
 	}

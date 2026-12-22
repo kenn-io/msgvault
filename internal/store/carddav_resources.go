@@ -600,7 +600,7 @@ func (s *Store) cardDAVResourceNeedsConflictTx(
 // CardDAVRemoteUpdateNeedsConflictContext shares the pull decision with transaction revalidation.
 func (s *Store) CardDAVRemoteUpdateNeedsConflictContext(ctx context.Context, bookID int64, href string, input CardDAVRemoteResource) (bool, error) {
 	var needed bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "check CardDAV remote update conflict", nil, func(tx *loggedTx) error {
 		// Match participant reconciliation's identity-first order before this
 		// preflight locks a CardDAV resource or its person.
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
