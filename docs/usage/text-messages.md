@@ -307,8 +307,9 @@ Tapbacks whose target is missing from the source or archive are reported as
 dropped tapbacks. A resumed import does not retry them after advancing its
 cursor; a later full read can retry them if the source target is available.
 
-Inline replies link to the message they answer when it is in the archive. A full
-read also links replies archived earlier.
+Inline replies link to the first message of their thread if it is archived and
+still in `chat.db` at that import. Links already set stay if Messages later
+deletes that message. A full read also links replies archived earlier.
 
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.
