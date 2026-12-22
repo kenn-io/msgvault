@@ -233,5 +233,6 @@ func extractKeyedArchiverText(data []byte) (string, bool) {
 
 // snippet returns the first n characters of s, suitable for message preview.
 func snippet(s string, maxLen int) string {
+	s = strings.ReplaceAll(s, "\uFFFC", "")
 	return textutil.PrefixRunes(strings.Join(strings.Fields(s), " "), maxLen)
 }

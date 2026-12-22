@@ -414,6 +414,10 @@ func TestImportPreservesArchivedBodyWhenAttributedBodyCannotBeDecoded(t *testing
 	assert.Contains(logs.String(), `level=WARN msg="failed to decode attributed body" rowid=1 archived_text_kept=true`)
 }
 
+func TestArchivedMessageBodyKeepsAttachmentMarkers(t *testing.T) {
+	assert.Equal(t, "\uFFFC", archivedMessageBody([]byte(`{"body":"\uFFFC"}`), ""))
+}
+
 func TestArchivedMessageBodyKeepsStoredTextOnMismatch(t *testing.T) {
 	const stored = "A\ufffdB"
 	assert.Equal(t, stored, archivedMessageBody([]byte(`{"body":"A\u0000C"}`), stored))
@@ -1009,12 +1013,13 @@ func TestImportRevisionText(t *testing.T) {
 		attributed, blob []byte
 		dateEdited       int64
 		archived, edited bool
+		wantSnippet      string
 		want             string
 		unreadable       int
 	}{
 		{name: "attachment only", text: "\uFFFC"},
 		{name: "multiple attachments", attributed: makeAttributedBodyBlob("\uFFFC\n\uFFFC")},
-		{name: "caption", text: "see \uFFFC here", want: "see \uFFFC here"},
+		{name: "caption", wantSnippet: "see here", text: "see \uFFFC here", want: "see \uFFFC here"},
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
@@ -1051,7 +1056,11 @@ func TestImportRevisionText(t *testing.T) {
 			var snippet sql.NullString
 			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, is_edited, snippet FROM messages`).Scan(&id, &edited, &snippet))
 			assert.Equal(t, tc.edited, edited)
-			assert.Equal(t, tc.want, snippet.String)
+			if tc.wantSnippet != "" {
+				assert.Equal(t, tc.wantSnippet, snippet.String)
+			} else {
+				assert.Equal(t, tc.want, snippet.String)
+			}
 			body, err := st.GetMessageBodyText(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, body)
