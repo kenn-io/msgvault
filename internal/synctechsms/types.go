@@ -112,6 +112,8 @@ type SMS struct {
 	SubID         sql.NullString
 	ContactName   sql.NullString
 	RawAttrs      map[string]string
+	// oldBody is Body as older imports read it, when that differs.
+	oldBody string
 }
 
 type MMS struct {
@@ -137,6 +139,8 @@ type MMSPart struct {
 	Text        sql.NullString
 	Data        []byte
 	RawAttrs    map[string]string
+	// oldText is Text as older imports read it, when that differs.
+	oldText string
 }
 
 type MMSAddress struct {

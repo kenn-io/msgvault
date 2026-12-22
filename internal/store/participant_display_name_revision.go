@@ -148,3 +148,26 @@ func (s *Store) RepairParticipantDisplayNames(
 			ctx, tx, changedParticipantIDs...)
 	})
 }
+
+// ReplaceParticipantDisplayNameContext changes a participant's display name
+// from current to replacement, and does nothing when it holds any other name.
+func (s *Store) ReplaceParticipantDisplayNameContext(
+	ctx context.Context, participantID int64, current, replacement string,
+) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx,
+			`UPDATE participants SET display_name = ? WHERE id = ? AND display_name = ?`,
+			replacement, participantID, current)
+		if err != nil {
+			return fmt.Errorf("replace participant display name %d: %w", participantID, err)
+		}
+		changed, err := s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
+		if err != nil || !changed {
+			return err
+		}
+		return s.invalidateParticipantPersonEnrichmentTx(ctx, tx, participantID)
+	})
+}

@@ -243,31 +243,10 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
-		// The sender keeps identical replies from different people apart.
-		// Earlier imports left it out of the key, so a row archived under
-		// that key keeps it for its own sender.
-		senderKey := strconv.FormatInt(senderID, 10)
-		ids := func(text string) []string {
-			parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
-			return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
-		}
-		keys := ids(srcIDPart)
-		if legacy := legacySurrogateText(srcIDPart); legacy != srcIDPart {
-			keys = append(keys, ids(legacy)...)
-		}
-		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID)
 		if err != nil {
 			return 0, 0, false, err
 		}
-		msgID = keys[1]
-		for _, key := range keys {
-			if rows[key].SenderID.Int64 == senderID {
-				msgID = key
-				break
-			}
-		}
-		row := rows[msgID]
-		preloaded = &row
 	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
@@ -292,6 +271,36 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 	}
 	imported, err := i.importMMSAttachments(ctx, sourceID, msgID, mms)
 	return id, imported, isNew, err
+}
+
+// resolveMMSKey picks the source ID and archived row of an MMS without m_id.
+// The sender keeps identical replies from different people apart. Earlier
+// imports left it out of the key, so a row archived under that key keeps it for
+// its own sender.
+func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, participantIDs []int64, senderID int64) (string, *store.StoredMessage, error) {
+	senderKey := strconv.FormatInt(senderID, 10)
+	ids := func(text string) []string {
+		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
+		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
+	}
+	keys := ids(text)
+	oldText := oldPartsText(mms)
+	if oldText != text {
+		keys = append(keys, ids(oldText)...)
+	}
+	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	if err != nil {
+		return "", nil, err
+	}
+	msgID := keys[1]
+	for _, key := range keys {
+		if rows[key].SenderID.Int64 == senderID && holdsText(rows[key].Raw, text, oldText) {
+			msgID = key
+			break
+		}
+	}
+	row := rows[msgID]
+	return msgID, &row, nil
 }
 
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call) (int64, bool, error) {
@@ -536,6 +545,23 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 }
 
 func (i *Importer) participantID(ctx context.Context, address, displayName string) (int64, error) {
+	id, err := i.ensureParticipant(ctx, address, displayName)
+	if err != nil {
+		return 0, err
+	}
+	return id, i.repairDisplayName(ctx, id, displayName)
+}
+
+// repairDisplayName replaces the broken form of a name an older import stored.
+func (i *Importer) repairDisplayName(ctx context.Context, participantID int64, name string) error {
+	broken := legacySurrogateText(name)
+	if broken == name {
+		return nil
+	}
+	return i.store.ReplaceParticipantDisplayNameContext(ctx, participantID, broken, name)
+}
+
+func (i *Importer) ensureParticipant(ctx context.Context, address, displayName string) (int64, error) {
 	n := textimport.NormalizeAddress(address)
 	if n.Kind == textimport.AddressPhone {
 		return i.store.EnsureParticipantByPhone(ctx, n.Value, displayName, ParticipantIdentifierType)

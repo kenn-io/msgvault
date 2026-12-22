@@ -13,7 +13,7 @@ import (
 )
 
 func Parse(r io.Reader) (*Document, error) {
-	dec := xml.NewDecoder(newSurrogateReader(r))
+	dec := newBackupDecoder(newSurrogateReader(r))
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -42,7 +42,7 @@ func ParseEach(r io.Reader, handle func(Record) error) error {
 }
 
 func parseEach(r *surrogateReader, handle func(Record) error) error {
-	dec := xml.NewDecoder(r)
+	dec := newBackupDecoder(r)
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -66,7 +66,7 @@ func parseEach(r *surrogateReader, handle func(Record) error) error {
 	}
 }
 
-func parseEachMessage(dec *xml.Decoder, root xml.StartElement, handle func(Record) error) error {
+func parseEachMessage(dec *backupDecoder, root xml.StartElement, handle func(Record) error) error {
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -100,7 +100,7 @@ func parseEachMessage(dec *xml.Decoder, root xml.StartElement, handle func(Recor
 	}
 }
 
-func parseEachCall(dec *xml.Decoder, root xml.StartElement, handle func(Record) error) error {
+func parseEachCall(dec *backupDecoder, root xml.StartElement, handle func(Record) error) error {
 	for {
 		tok, err := dec.Token()
 		if errors.Is(err, io.EOF) {
@@ -125,7 +125,7 @@ func parseEachCall(dec *xml.Decoder, root xml.StartElement, handle func(Record) 
 	}
 }
 
-func parseMessages(dec *xml.Decoder, root xml.StartElement) (*Document, error) {
+func parseMessages(dec *backupDecoder, root xml.StartElement) (*Document, error) {
 	doc := &Document{Kind: KindMessages, Count: atoi(attr(root, "count")), BackupSet: attr(root, "backup_set")}
 	doc.BackupDate = unixMillis(attr(root, "backup_date"))
 	for {
@@ -170,10 +170,10 @@ func parseSMS(start xml.StartElement) SMS {
 		SubID:         nullString(attr(start, "sub_id")),
 		ContactName:   nullString(attr(start, "contact_name")),
 		RawAttrs:      attrs(start),
-	}
+	}.withOld(start)
 }
 
-func parseMMS(dec *xml.Decoder, start xml.StartElement) (MMS, error) {
+func parseMMS(dec *backupDecoder, start xml.StartElement) (MMS, error) {
 	m := MMS{
 		Timestamp:   unixMillis(attr(start, "date")),
 		MessageBox:  MMSBox(atoi(attr(start, "msg_box"))),
@@ -223,7 +223,7 @@ func parseMMSPart(start xml.StartElement) (MMSPart, error) {
 		Charset:     nullString(attr(start, "chset")),
 		Text:        nullString(attr(start, "text")),
 		RawAttrs:    attrs(start),
-	}
+	}.withOld(start)
 	if encoded := attr(start, "data"); encoded != "" && encoded != "null" {
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil {
@@ -234,7 +234,7 @@ func parseMMSPart(start xml.StartElement) (MMSPart, error) {
 	return p, nil
 }
 
-func parseCalls(dec *xml.Decoder, root xml.StartElement) (*Document, error) {
+func parseCalls(dec *backupDecoder, root xml.StartElement) (*Document, error) {
 	doc := &Document{Kind: KindCalls, Count: atoi(attr(root, "count")), BackupSet: attr(root, "backup_set")}
 	doc.BackupDate = unixMillis(attr(root, "backup_date"))
 	for {
@@ -282,7 +282,7 @@ func attr(start xml.StartElement, name string) string {
 
 func attrs(start xml.StartElement) map[string]string {
 	out := make(map[string]string, len(start.Attr))
-	for _, a := range start.Attr {
+	for _, a := range sourceAttrs(start) {
 		out[a.Name.Local] = a.Value
 	}
 	return out

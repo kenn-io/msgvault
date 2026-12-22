@@ -3,7 +3,11 @@ package synctechsms
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"encoding/json/v2"
+	"encoding/xml"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -14,8 +18,12 @@ import (
 // adjacent UTF-16 references before it replaces each half with U+FFFD.
 type surrogateReader struct {
 	*bufio.Reader
+
 	pending  string
 	unpaired int
+	// joined has one entry per character above U+FFFF read for the current
+	// token: true when it came from a pair of references.
+	joined []bool
 }
 
 func newSurrogateReader(r io.Reader) *surrogateReader {
@@ -29,69 +37,148 @@ func (r *surrogateReader) ReadByte() (byte, error) {
 		return b, nil
 	}
 	b, err := r.Reader.ReadByte()
+	if err == nil && b >= 0xf0 { // first byte of a literal character above U+FFFF
+		r.joined = append(r.joined, false)
+	}
 	if err != nil || b != '&' {
-		return b, err
+		return b, err //nolint:wrapcheck // the XML decoder compares io.EOF directly
 	}
-	first, n := r.reference(0)
+	if joined := r.joinPair(); joined != "" {
+		r.pending = joined[1:]
+		return joined[0], nil
+	}
+	return b, nil // Leave a lone reference for encoding/xml to replace.
+}
+
+// joinPair looks at the reference after an "&". For a pair of UTF-16
+// references it consumes both and returns the character they encode.
+func (r *surrogateReader) joinPair() string {
+	data, _ := r.Peek(len("#x10FFFF;&#x10FFFF;"))
+	first, n := reference(data)
+	if first > 0xffff {
+		r.joined = append(r.joined, false)
+	}
 	if !utf16.IsSurrogate(first) {
-		return b, nil
+		return ""
 	}
-	if first < 0xdc00 {
-		second, m := r.reference(n)
+	if first < 0xdc00 && bytes.HasPrefix(data[n:], []byte("&")) {
+		second, m := reference(data[n+1:])
 		if joined := utf16.DecodeRune(first, second); joined != utf8.RuneError {
-			_, _ = r.Discard(n + m)
-			encoded := string(joined)
-			r.pending = encoded[1:]
-			return encoded[0], nil
+			_, _ = r.Discard(n + 1 + m)
+			r.joined = append(r.joined, true)
+			return string(joined)
 		}
 	}
 	r.unpaired++
-	return b, nil // Leave the lone reference for encoding/xml to replace.
+	return ""
 }
 
-func (r *surrogateReader) reference(offset int) (rune, int) {
-	prefix := "#"
-	if offset > 0 {
-		prefix = "&#"
-	}
-	start := offset + len(prefix)
-	if start > r.Size() {
-		r.Reader = bufio.NewReaderSize(r.Reader, 2*r.Size())
-	}
-	data, _ := r.Peek(start)
-	if !bytes.HasPrefix(data[offset:], []byte(prefix)) {
+// reference parses the numeric character reference that follows an "&" and
+// returns its value and length, or zeros when data does not start with one.
+func reference(data []byte) (rune, int) {
+	end := bytes.IndexByte(data, ';')
+	if end < 1 || data[0] != '#' {
 		return 0, 0
 	}
-	base := 10
-	for end := start; ; end++ {
-		if end == r.Size() {
-			r.Reader = bufio.NewReaderSize(r.Reader, 2*r.Size())
-		}
-		data, err := r.Peek(end + 1)
-		if err != nil {
-			return 0, 0
-		}
-		b := data[end]
-		if end == start && b == 'x' && base == 10 {
-			base = 16
-			start++
-			continue
-		}
-		if b == ';' {
-			digits := data[start:end]
-			value, err := strconv.ParseUint(string(digits), base, 16)
-			if err != nil {
-				return 0, 0
-			}
-			return rune(value), end + 1 - offset
-		}
-		if !(b >= '0' && b <= '9' || base == 16 && (b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F')) {
-			return 0, 0
-		}
+	digits, base := data[1:end], 10
+	if hex, ok := bytes.CutPrefix(digits, []byte("x")); ok {
+		digits, base = hex, 16
 	}
+	value, err := strconv.ParseUint(string(digits), base, 32)
+	if err != nil || value > utf8.MaxRune {
+		return 0, 0
+	}
+	return rune(value), end + 1
 }
 
-// Older imports hashed one replacement character per UTF-16 code unit.
+// oldName prefixes an attribute holding a value as older imports read it. XML
+// names cannot contain NUL, so no backup attribute collides.
+const oldName = "\x00"
+
+// backupDecoder appends to each element the attributes older imports read
+// differently.
+type backupDecoder struct {
+	*xml.Decoder
+
+	src *surrogateReader
+}
+
+func newBackupDecoder(src *surrogateReader) *backupDecoder {
+	return &backupDecoder{Decoder: xml.NewDecoder(src), src: src}
+}
+
+func (d *backupDecoder) Token() (xml.Token, error) {
+	token, err := d.Decoder.Token()
+	if start, ok := token.(xml.StartElement); ok {
+		start.Attr = append(start.Attr, oldAttrs(start.Attr, d.src.joined)...)
+		token = start
+	}
+	d.src.joined = d.src.joined[:0]
+	return token, err //nolint:wrapcheck // callers compare io.EOF and add context
+}
+
+// oldAttrs writes each character joined from a pair of references as the two
+// replacement characters older imports stored.
+func oldAttrs(attrs []xml.Attr, joined []bool) []xml.Attr {
+	var old []xml.Attr
+	for _, a := range attrs {
+		var out strings.Builder
+		for _, ch := range a.Value {
+			wasJoined := false
+			if ch > 0xffff && len(joined) > 0 {
+				wasJoined, joined = joined[0], joined[1:]
+			}
+			if wasJoined {
+				out.WriteString("\ufffd\ufffd")
+			} else {
+				out.WriteRune(ch)
+			}
+		}
+		if out.String() != a.Value {
+			old = append(old, xml.Attr{Name: xml.Name{Local: oldName + a.Name.Local}, Value: out.String()})
+		}
+	}
+	return old
+}
+
+// sourceAttrs leaves out the attributes backupDecoder appended.
+func sourceAttrs(start xml.StartElement) []xml.Attr {
+	for i, a := range start.Attr {
+		if strings.HasPrefix(a.Name.Local, oldName) {
+			return start.Attr[:i]
+		}
+	}
+	return start.Attr
+}
+
+func (s SMS) withOld(start xml.StartElement) SMS {
+	s.oldBody = attr(start, oldName+"body")
+	return s
+}
+
+func (p MMSPart) withOld(start xml.StartElement) MMSPart {
+	p.oldText = attr(start, oldName+"text")
+	return p
+}
+
+// oldPartsText is the MMS source ID text as older imports read it.
+func oldPartsText(m MMS) string {
+	m.Parts = slices.Clone(m.Parts)
+	for i, p := range m.Parts {
+		m.Parts[i].Text.String = cmp.Or(p.oldText, p.Text.String)
+	}
+	return mmsPartsText(m, true)
+}
+
+// holdsText reports whether an archived MMS may be claimed: its parts hold one
+// of texts, or its raw record cannot be read.
+func holdsText(raw []byte, texts ...string) bool {
+	var stored MMS
+	return json.Unmarshal(raw, &stored) != nil || slices.Contains(texts, mmsPartsText(stored, true))
+}
+
+// Display names keep no record of their source references, so every character
+// above U+FFFF counts as one an older import broke into two.
 func legacySurrogateText(text string) string {
 	var out strings.Builder
 	start := 0
