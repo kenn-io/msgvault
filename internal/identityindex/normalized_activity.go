@@ -251,5 +251,5 @@ func RelayAbsentExpr(messageID, recipients string) string {
 
 // ParticipantIdentifierExpr selects a service ID for display when no name is known.
 func ParticipantIdentifierExpr(alias, prefix string) string {
-	return "(SELECT pi.identifier_value FROM " + prefix + "participant_identifiers pi WHERE pi.participant_id = " + alias + ".id AND pi.identifier_type IN ('x_user', 'line', 'google_voice') ORDER BY CASE WHEN pi.identifier_type = 'x_user' THEN 0 ELSE 1 END, pi.identifier_value LIMIT 1)"
+	return "(SELECT pi.identifier_value FROM " + prefix + "participant_identifiers pi WHERE pi.participant_id = " + alias + ".id AND (pi.identifier_type IN ('x_user', 'line', 'google_voice') OR (pi.identifier_type = 'synctech_sms' AND SUBSTR(pi.identifier_value, 1, 13) <> 'unknown-call:')) ORDER BY CASE pi.identifier_type WHEN 'x_user' THEN 0 WHEN 'synctech_sms' THEN 2 ELSE 1 END, pi.identifier_value LIMIT 1)"
 }
