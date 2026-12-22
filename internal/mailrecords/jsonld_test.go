@@ -59,17 +59,19 @@ func TestGmailReservationAndInvoice(t *testing.T) {
 	assert.Equal(t, "2026-12-10", invoice.Records[0].Fields["payment_due_date"].Value)
 }
 
-func TestInvoicePrefersTopLevelPriceAndCurrency(t *testing.T) {
-	got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":{"price":"12","priceCurrency":"EUR"}}`)})
-	require.Len(t, got.Records, 1)
-	assert.Equal(t, jsontext.Value("10"), got.Records[0].Fields["amount"].Value)
-	assert.Equal(t, "USD", got.Records[0].Fields["currency"].Value)
+func TestInvoicePrefersTotalPaymentDue(t *testing.T) {
+	for _, price := range []string{`"price":"10"`, `"price":"10","priceCurrency":"USD"`} {
+		got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice",` + price + `,"totalPaymentDue":{"price":"12","priceCurrency":"EUR"}}`)})
+		require.Len(t, got.Records, 1)
+		assert.Equal(t, jsontext.Value("12"), got.Records[0].Fields["amount"].Value)
+		assert.Equal(t, "EUR", got.Records[0].Fields["currency"].Value)
+	}
 }
 
 func TestInvoicePriceFallbacks(t *testing.T) {
 	for _, tc := range []struct{ fields, want string }{
 		{`"price":"10","totalPaymentDue":{"value":"11","price":"12"}`, "11"},
-		{`"price":"10","totalPaymentDue":{"price":"12"}`, "10"},
+		{`"price":"10"`, "10"},
 		{`"totalPaymentDue":{"price":"$12.50"}`, "12.50"},
 	} {
 		got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice",` + tc.fields + `}`)})
