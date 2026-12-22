@@ -33,7 +33,12 @@ func (m *Message) MentionedUserIDs() []string {
 	sources := []string{m.Text}
 	noName := func(string) string { return "" }
 	if m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName))) {
-		sources = append(sources, payloadSources(m, true)...)
+		for _, src := range payloadSources(m) {
+			// Slack shows <@U123> in plain_text literally, so it mentions no one.
+			if src.Type == "mrkdwn" {
+				sources = append(sources, src.Text)
+			}
+		}
 	}
 	var ids []string
 	seen := map[string]bool{}
@@ -91,6 +96,11 @@ func renderText(raw string, lookupName func(userID string) string) string {
 			return body
 		}
 	})
+	return unescapeEntities(text)
+}
+
+// unescapeEntities decodes the three HTML entities Slack uses in message text.
+func unescapeEntities(text string) string {
 	text = strings.ReplaceAll(text, "&lt;", "<")
 	text = strings.ReplaceAll(text, "&gt;", ">")
 	text = strings.ReplaceAll(text, "&amp;", "&")
@@ -113,70 +123,94 @@ func placeholderBody(m *Message) string {
 // while the message text stays empty.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
-	for _, src := range payloadSources(m, false) {
-		if s := strings.TrimSpace(renderText(src, lookupName)); s != "" {
+	for _, src := range payloadSources(m) {
+		var s string
+		if src.Type == "plain_text" {
+			s = unescapeEntities(src.Text) // <…> is literal here, not a token
+		} else {
+			s = renderText(src.Text, lookupName)
+		}
+		if s = strings.TrimSpace(s); s != "" {
 			parts = append(parts, s)
 		}
 	}
 	return strings.Join(parts, "\n")
 }
 
-// payloadSources returns the raw strings of a message's legacy attachments
-// and Block Kit blocks, in body order. Per attachment, the mandatory fallback
-// summary wins; otherwise the individual parts are composed. rich_text blocks
-// are skipped (they duplicate the message text field). With mrkdwnOnly, block
-// text objects other than mrkdwn are skipped: Slack shows <@U123> in
-// plain_text literally, so it mentions no one.
-func payloadSources(m *Message, mrkdwnOnly bool) []string {
-	keep := func(textType string) bool { return !mrkdwnOnly || textType == "mrkdwn" }
-	var src []string
+// payloadSources returns the raw texts of a message's legacy attachments and
+// Block Kit blocks, in body order, each with its Slack text type. Per
+// attachment, the mandatory fallback summary replaces the individual parts,
+// except fields it does not already state. rich_text blocks are skipped (they
+// duplicate the message text field).
+func payloadSources(m *Message) []BlockText {
+	var src []BlockText
+	mrkdwn := func(text string) { src = append(src, BlockText{Type: "mrkdwn", Text: text}) }
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
 		if a.Fallback != "" {
-			src = append(src, a.Fallback)
-			continue
+			mrkdwn(a.Fallback)
+		} else {
+			mrkdwn(a.Pretext)
+			mrkdwn(a.Title)
+			mrkdwn(a.Text)
 		}
-		src = append(src, a.Pretext, a.Title, a.Text)
 		for _, f := range a.Fields {
-			src = append(src, f.Title+": "+f.Value)
+			field := f.Value
+			if f.Title != "" {
+				field = f.Title + ": " + f.Value
+			}
+			if !containsWords(a.Fallback, field) {
+				mrkdwn(field)
+			}
 		}
-		src = append(src, a.Footer)
+		if a.Fallback == "" {
+			mrkdwn(a.Footer)
+		}
 	}
 	for i := range m.Blocks {
 		b := &m.Blocks[i]
 		switch b.Type {
 		case "section", "header":
-			if b.Text != nil && keep(b.Text.Type) {
-				src = append(src, b.Text.Text)
+			if b.Text != nil {
+				src = append(src, *b.Text)
 			}
-			for _, f := range b.Fields {
-				if keep(f.Type) {
-					src = append(src, f.Text)
-				}
-			}
+			src = append(src, b.Fields...)
 		case "context":
 			for _, e := range b.Elements {
-				if keep(e.Type) {
-					src = append(src, e.Text)
-				}
+				src = append(src, BlockText(e))
 			}
 		}
 	}
 	return src
 }
 
+// containsWords reports whether text contains phrase as a run of whole words,
+// ignoring spacing and the punctuation around each word, so "Severity: 1" is
+// not found in "Severity: 10".
+func containsWords(text, phrase string) bool {
+	normalize := func(s string) string {
+		words := strings.Fields(s)
+		for i, w := range words {
+			words[i] = strings.TrimRight(strings.TrimLeft(w, "(["), ".,;)]")
+		}
+		return " " + strings.Join(words, " ") + " "
+	}
+	return strings.Contains(normalize(text), normalize(phrase))
+}
+
 // mapMessage converts a Slack Message into a store.Message plus its rendered
 // plain-text body. isFromMe is decided by the caller (archiving user's ID).
 //
 // Legacy-attachment/block text is appended for bot-authored messages and
-// used as the body for text-less ones. User messages WITH text keep only
+// used as the body for text-less ones. Message text that the payload already
+// contains as whole lines is not repeated. User messages WITH text keep only
 // that text: their attachments are link unfurls, and indexing page previews
 // would pollute FTS with content the person never wrote.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
 	if m.rendersPayload(text) {
 		if extra := payloadText(m, lookupName); extra != "" {
-			if text == "" {
+			if text == "" || strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
 				text = extra
 			} else {
 				text += "\n" + extra
