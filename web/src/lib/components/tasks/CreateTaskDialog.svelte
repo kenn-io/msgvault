@@ -22,7 +22,6 @@
     subject,
     from,
     sentAt,
-    allDayDate,
     oncreated = () => undefined,
     onclose = () => undefined,
   }: {
@@ -40,7 +39,6 @@
     subject: string;
     from: string;
     sentAt: string;
-    allDayDate?: string;
     oncreated?: () => void;
     onclose?: () => void;
   } = $props();
@@ -55,7 +53,7 @@
   let addedAt = $state(new Date().toISOString());
   let lastAttemptFingerprint = $state<string>();
   const messageURL = $derived(`${location.origin}/messages/${messageId}`);
-  const contextParts = $derived([subject.trim(), from.trim(), sentAt.trim() ? formatShortDate(sentAt, allDayDate) : ''].filter(Boolean));
+  const contextParts = $derived([subject.trim(), from.trim(), sentAt.trim() ? formatShortDate(sentAt) : ''].filter(Boolean));
   const fullContext = $derived(contextParts.join(' · ') || defaultTitle);
   const priorityOptions = [
     { value: '', label: 'No priority' },

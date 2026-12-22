@@ -301,9 +301,6 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 	item.meta.ICalUID = c.UID
 	item.meta.TimeZone = e.EventTimeZone
 	item.meta.Start, item.meta.End = e.StartDate, e.EndDate
-	if e.Status == SyncStatusCancelled && e.Original != nil && e.Original.AllDay {
-		item.meta.Start = e.Original.Date
-	}
 	if !e.AllDay {
 		if e.Start != nil {
 			item.meta.Start = e.Start.Format(time.RFC3339)

@@ -10,8 +10,8 @@
   import KataEvidenceDialog from '../kata/KataEvidenceDialog.svelte';
   import TaskLinks from './TaskLinks.svelte';
 
-  let { client, messageId, allDayDate, title, email, onclose, onsettings }: {
-    client: APIClient; messageId: number; allDayDate?: string; title: string; email: boolean; onclose: () => void; onsettings?: () => void;
+  let { client, messageId, title, email, onclose, onsettings }: {
+    client: APIClient; messageId: number; title: string; email: boolean; onclose: () => void; onsettings?: () => void;
   } = $props();
   const kata = kataReadiness();
   let provider = $state(untrack(() => email ? 'tasks' : 'kata'));
@@ -49,7 +49,7 @@
       </div>
     {/if}
     {#if email}<div class="task-surface" hidden={provider !== 'tasks'}>
-      <TaskLinks {client} {messageId} {allDayDate} {title} {onsettings} mode="add" bind:action={taskAction} bind:actionReady={taskReady} bind:integrationState={taskState} bind:busy oncancel={onclose} oncomplete={onclose} />
+      <TaskLinks {client} {messageId} {title} {onsettings} mode="add" bind:action={taskAction} bind:actionReady={taskReady} bind:integrationState={taskState} bind:busy oncancel={onclose} oncomplete={onclose} />
     </div>{/if}
     {#if kataInitialized && (email || kata?.ready)}<div hidden={provider !== 'kata'}>
       <KataEvidenceDialog {client} selector={{ kind: 'message', message_id: messageId, start_rune: 0, max_chars: EVIDENCE_WINDOW }} defaultTitle={title} defaultBrief={messageLink(messageId)} modeLabel={email} bind:busy={kataBusy} bind:receipt={kataReceipt} {onclose} />

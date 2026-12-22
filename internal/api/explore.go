@@ -498,7 +498,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) hydrateExploreAllDayDates(ctx context.Context, rows []query.EntryRow) error {
 	reader, ok := s.store.(interface {
-		AllDayDates(context.Context, []int64) (map[int64]string, error)
+		AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error)
 	})
 	if !ok {
 		return nil

@@ -267,7 +267,7 @@ func (s *Store) GetConversationWindowContext(
 			m.is_from_me,
 			m.deleted_from_source_at,
 			COALESCE(LENGTH(mb.body_text), 0) + COALESCE(LENGTH(mb.body_html), 0),
-			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript', 'calendar_event') THEN m.metadata ELSE NULL END
+			CASE WHEN m.message_type IN ('chatwoot', 'meeting_transcript', 'calendar_event') THEN m.metadata ELSE NULL END, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
 		FROM selected
 		JOIN messages m ON m.id = selected.id
 		LEFT JOIN message_recipients mr ON mr.id = (
@@ -297,7 +297,7 @@ func (s *Store) GetConversationWindowContext(
 		var message APIMessage
 		var sentAt, deletedAt nullableTimestamp
 		var isFromMe sql.NullBool
-		var metadata sql.NullString
+		var metadata, originalDate sql.NullString
 		var bodySize int64
 		var hasIdentityLink bool
 		if err := rows.Scan(
@@ -322,7 +322,7 @@ func (s *Store) GetConversationWindowContext(
 			&isFromMe,
 			&deletedAt,
 			&bodySize,
-			&metadata,
+			&metadata, &originalDate,
 		); err != nil {
 			return nil, fmt.Errorf("scan conversation message: %w", err)
 		}
@@ -331,7 +331,7 @@ func (s *Store) GetConversationWindowContext(
 		}
 		message.RelatedMessageID = RelatedMessageCandidate(message.ID, message.MessageType, metadata.String)
 		if message.MessageType == messageTypeCalendarEvent {
-			message.Calendar = ParseCalendarProjection(metadata.String)
+			message.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
 		}
 		message.IsFromMe = isFromMe.Bool
 		if sentAt.Valid {
