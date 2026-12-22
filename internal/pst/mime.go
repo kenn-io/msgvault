@@ -300,7 +300,16 @@ func formatAddr(name, email string) string {
 	// Take only the quoted or encoded name from mail.Address. Its String method
 	// would also rewrite the address, which breaks Exchange aliases without "@"
 	// and local parts that are already quoted.
-	phrase := strings.TrimSuffix((&mail.Address{Name: sanitizeHeaderValue(name)}).String(), "<@>")
+	name = sanitizeHeaderValue(name)
+	phrase := strings.TrimSuffix((&mail.Address{Name: name}).String(), "<@>")
+	// mail.Address leaves a backslash bare in Q-encoded names, and parsers then
+	// drop the name. Base64 hides it. Encode returns ASCII names unchanged, and
+	// those are already quoted correctly.
+	if strings.Contains(name, `\`) {
+		if encoded := mime.BEncoding.Encode("utf-8", name); encoded != name {
+			phrase = encoded + " "
+		}
+	}
 	return phrase + "<" + email + ">"
 }
 

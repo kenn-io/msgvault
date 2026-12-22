@@ -176,6 +176,7 @@ func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
 		{"plain", "Casey Park", "casey@example.com", "Casey Park", "casey@example.com"},
 		{"comma", "Park, Casey", "casey@example.com", "Park, Casey", "casey@example.com"},
 		{"non-ASCII with comma", "García, Casey", "casey@example.com", "García, Casey", "casey@example.com"},
+		{"non-ASCII with backslash", `EXAMPLE\García`, "casey@example.com", `EXAMPLE\García`, "casey@example.com"},
 		{"colon", "Finance: Payments", "casey@example.com", "Finance: Payments", "casey@example.com"},
 		{"double quotes", `Casey "CJ" Park`, "casey@example.com", `Casey "CJ" Park`, "casey@example.com"},
 		{"angle-bracket address in name", "Casey <other@example.org>", "casey@example.com", "Casey <other@example.org>", "casey@example.com"},
