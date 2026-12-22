@@ -425,7 +425,7 @@ you restart the daemon. Recovery uses the same policy after checking the
 delegated action grant. None of these commands sends mail.
 
 Editing supports plain-text drafts, supported matching text and HTML alternatives
-with attachments, and forwarded drafts created with `draft-forward` (where
+with attachments, and forwarded drafts created with `draft forward` (where
 `--body` replaces only your note and keeps the quoted message and attachments).
 See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
 for supported MIME structures. Unsupported structures and edits that cannot be

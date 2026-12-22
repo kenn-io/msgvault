@@ -435,6 +435,9 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 	if err != nil {
 		return ReplyDraft{}, fmt.Errorf("parse draft MIME: %w", err)
 	}
+	if parsedCurrent.Incomplete {
+		return ReplyDraft{}, errors.New("draft MIME has severe parse errors")
+	}
 	if richType == "" && (len(parsedCurrent.Attachments) != 0 || parsedCurrent.BodyHTML != "") {
 		return ReplyDraft{}, errors.New("draft replacement does not support multipart or attachments")
 	}
@@ -491,7 +494,7 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 		InReplyTo: inReplyTo, References: references,
 	}
 	if richType != "" {
-		return renderRichDraft(envelope, body, now, currentRaw, message.Body, richType, richParams, parsedCurrent)
+		return renderRichDraft(envelope, body, now, currentRaw, message.Body, richType, richParams)
 	}
 	return renderPlainTextDraft(envelope, body, now)
 }

@@ -235,6 +235,78 @@ func draftDecorationOnly(gap string) bool {
 	return strings.TrimSpace(draftPlainDecorations.ReplaceAllString(gap, "")) == ""
 }
 
+func isDocumentShellTag(tag string) bool {
+	switch tag {
+	case "!doctype", "html", "head", "body":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockOrStructuralTag(tag string) bool {
+	if isDocumentShellTag(tag) {
+		return true
+	}
+	switch tag {
+	case "p", "div", "blockquote", "pre", "hr", "br",
+		"ul", "ol", "li", "dl", "dt", "dd",
+		"table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+		"h1", "h2", "h3", "h4", "h5", "h6",
+		"section", "article", "header", "footer", "nav", "main", "aside", "figure", "figcaption":
+		return true
+	default:
+		return false
+	}
+}
+
+func nextTagName(s string) string {
+	tok := xhtml.NewTokenizer(strings.NewReader(s))
+	for {
+		switch tok.Next() {
+		case xhtml.ErrorToken:
+			return ""
+		case xhtml.CommentToken:
+			continue
+		case xhtml.DoctypeToken:
+			return "!doctype"
+		case xhtml.TextToken:
+			if strings.TrimSpace(string(tok.Text())) == "" {
+				continue
+			}
+			return ""
+		case xhtml.StartTagToken, xhtml.SelfClosingTagToken, xhtml.EndTagToken:
+			name, _ := tok.TagName()
+			return string(name)
+		}
+	}
+}
+
+func isDisplayedLinkAddress(href, text string) bool {
+	href = strings.TrimSpace(href)
+	text = strings.TrimSpace(text)
+	if href == "" || text == "" {
+		return false
+	}
+	if strings.EqualFold(text, href) {
+		return true
+	}
+	if len(href) > len("mailto:") && strings.EqualFold(href[:len("mailto:")], "mailto:") && strings.EqualFold(text, href[len("mailto:"):]) {
+		return true
+	}
+	trimmedHref := strings.TrimSuffix(href, "/")
+	trimmedText := strings.TrimSuffix(text, "/")
+	if strings.EqualFold(trimmedText, trimmedHref) {
+		return true
+	}
+	for _, prefix := range []string{"https://", "http://"} {
+		if len(trimmedHref) > len(prefix) && strings.EqualFold(trimmedHref[:len(prefix)], prefix) && strings.EqualFold(trimmedText, trimmedHref[len(prefix):]) {
+			return true
+		}
+	}
+	return false
+}
+
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
@@ -246,7 +318,18 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	matcher := newDraftTextMatcher(plain)
 	hidden := ""
 	emptyAt := -1
-	block := ""
+	prevTag := ""
+	afterBodyClose := false
+	type blockFrame struct {
+		name, raw string
+	}
+	var blockStack []blockFrame
+	currentBlock := func() string {
+		if len(blockStack) == 0 {
+			return ""
+		}
+		return blockStack[len(blockStack)-1].raw
+	}
 	var link *struct {
 		href  string
 		first int
@@ -263,11 +346,18 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		start := htmlAt
 		htmlAt += len(tok.Raw())
 		switch kind {
-		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
+		case xhtml.ErrorToken, xhtml.CommentToken:
+			continue
+		case xhtml.DoctypeToken:
+			prevTag = "!doctype"
 			continue
 		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
 			name, hasAttr := tok.TagName()
 			tag := string(name)
+			prevTag = tag
+			if tag == "body" {
+				afterBodyClose = false
+			}
 			if hidden == "" && tag == "a" && kind == xhtml.StartTagToken {
 				if link != nil {
 					return "", errors.New("nested draft links are ambiguous")
@@ -285,8 +375,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					hasAttr = more
 				}
 			}
-			if hidden == "" && (tag == "p" || tag == "div") {
-				block = original[start:htmlAt]
+			if hidden == "" && kind == xhtml.StartTagToken && (tag == "p" || tag == "div") {
+				blockStack = append(blockStack, blockFrame{name: tag, raw: original[start:htmlAt]})
 			}
 			if hidden == "" && emptyAt < 0 && tag == "br" {
 				emptyAt = start
@@ -296,21 +386,33 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 		case xhtml.EndTagToken:
 			name, _ := tok.TagName()
+			tag := string(name)
+			prevTag = tag
+			if tag == "body" {
+				afterBodyClose = true
+			}
 			if hidden == "" && emptyAt < 0 {
-				switch string(name) {
+				switch tag {
 				case "span", "b", "strong", "i", "em", "div", "p", "body":
 					emptyAt = start
 				}
 			}
-			if string(name) == "a" && link != nil {
-				if link.href != "" && strings.TrimSpace(link.text.String()) == link.href {
+			if hidden == "" && (tag == "p" || tag == "div") {
+				if len(blockStack) > 0 && blockStack[len(blockStack)-1].name == tag {
+					blockStack = blockStack[:len(blockStack)-1]
+				} else {
+					blockStack = nil
+				}
+			}
+			if tag == "a" && link != nil {
+				if isDisplayedLinkAddress(link.href, link.text.String()) {
 					for i := link.first; i < len(spans); i++ {
 						spans[i].linkAddress = true
 					}
 				}
 				link = nil
 			}
-			if string(name) == hidden {
+			if tag == hidden {
 				hidden = ""
 			}
 		case xhtml.TextToken:
@@ -325,12 +427,14 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if value == "" {
 				continue
 			}
-			// Newline indentation around block elements is layout, not a
-			// visible space between inline elements.
-			if strings.TrimSpace(value) == "" && strings.ContainsAny(value, "\r\n") {
-				before := strings.TrimSpace(original[:start])
-				after := strings.TrimSpace(original[htmlAt:])
-				if strings.HasSuffix(before, "</p>") || strings.HasSuffix(before, "</div>") || strings.HasPrefix(after, "<p>") || strings.HasPrefix(after, "<p ") || strings.HasPrefix(after, "<div>") || strings.HasPrefix(after, "<div ") {
+			// Document-shell and block-boundary indentation is HTML layout, not
+			// a visible space between inline elements.
+			if strings.TrimSpace(value) == "" {
+				nextTag := nextTagName(original[htmlAt:])
+				if afterBodyClose || (isDocumentShellTag(prevTag) && isDocumentShellTag(nextTag)) {
+					continue
+				}
+				if strings.ContainsAny(value, "\r\n") && (prevTag == "" || isBlockOrStructuralTag(prevTag) || isBlockOrStructuralTag(nextTag)) {
 					continue
 				}
 			}
@@ -345,6 +449,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if !draftDecorationOnly(plain[plainAt:at]) {
 				return "", errors.New("draft text and HTML alternatives differ")
 			}
+			block := currentBlock()
 			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
 				prev := spans[len(spans)-1]
 				base := prev.htmlEnd
@@ -404,6 +509,17 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		// even when the preceding span is outside the link.
 		if edit.Start == edit.End && i < len(spans) && spans[i].start == edit.Start && spans[i].linkAddress {
 			return "", errors.New("edit changes a link address")
+		}
+		// A replacement attaching non-whitespace directly to a displayed address
+		// changes the visible URL or email without updating its href.
+		if edit.Start < edit.End && len(edit.New) > 0 {
+			if i > 0 && spans[i-1].end == edit.Start && spans[i-1].linkAddress && !draftTextSpace(edit.New[0]) {
+				return "", errors.New("edit changes a link address")
+			}
+			after := sort.Search(len(spans), func(k int) bool { return spans[k].start >= edit.End })
+			if after < len(spans) && spans[after].start == edit.End && spans[after].linkAddress && !draftTextSpace(edit.New[len(edit.New)-1]) {
+				return "", errors.New("edit changes a link address")
+			}
 		}
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
