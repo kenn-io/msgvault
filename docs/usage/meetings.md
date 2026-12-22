@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-30"
+last_edited: "2026-12-22"
 title: Meeting Transcripts
 description: Archive call recordings, AI meeting notes, and transcripts from Chatwoot, Omi, Twilio, Bland, Granola, Plaud, Pocket, Circleback, Notion, Hex, Muesli, and Twenty into your searchable local archive.
 ---
@@ -1000,10 +1000,12 @@ and meetings written earlier in that failed run stay safe and idempotent.
 
 Each meeting-note block becomes one `meeting_transcript` message in a
 `meeting` conversation, identified on later syncs by its block ID. The body
-includes title, time, attendees, summary, notes, and transcript sections. The
-raw archive (`notion_meeting_json`) keeps the source meeting object, note
-blocks, Markdown, attendee labels, resolved user details, and warnings for
-later inspection.
+includes title, time, attendees, summary, notes, and transcript sections.
+To-dos read `- [ ] Issue refund` or, when checked, `- [x] Issue refund`, and
+each table row stays on one line with its empty cells, such as
+`| Venue |  | USD 250 |`. The raw archive (`notion_meeting_json`) keeps the
+source meeting object, note blocks, Markdown, attendee labels, resolved user
+details, and warnings for later inspection.
 
 Notion's `created_by` user is stored as creator metadata and is never assumed
 to be the organizer. Only attendees with provider-verified email addresses
