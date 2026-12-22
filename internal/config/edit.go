@@ -1543,10 +1543,7 @@ func editExactTOMLTableValue(
 	}
 
 	eol := preferredEOL(lines)
-	insertAt := end
-	for insertAt > header+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-		insertAt--
-	}
+	insertAt := tomlSettingInsertionIndex(lines, structural, header, end)
 	if insertAt > 0 && lines[insertAt-1].eol == "" {
 		lines[insertAt-1].eol = eol
 	}
@@ -1706,10 +1703,7 @@ func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) 
 			return nil, fmt.Errorf("%w: %s.%s", ErrAmbiguousConfigTarget, section, key)
 		}
 		candidate := candidates[best]
-		insertAt := candidate.end
-		for insertAt > candidate.start+1 && strings.TrimSpace(lines[insertAt-1].body) == "" {
-			insertAt--
-		}
+		insertAt := tomlSettingInsertionIndex(lines, structural, candidate.start, candidate.end)
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
@@ -1772,6 +1766,18 @@ const (
 	tomlBasicMultiline
 	tomlLiteralMultiline
 )
+
+func tomlSettingInsertionIndex(lines []tomlLine, structural []bool, header, end int) int {
+	// A multiline string's closing line can itself start with '#'.
+	for end > header+1 && structural[end-1] {
+		body := strings.TrimSpace(lines[end-1].body)
+		if body != "" && !strings.HasPrefix(body, "#") {
+			break
+		}
+		end--
+	}
+	return end
+}
 
 // tomlStructuralLines marks physical lines whose leading TOML syntax belongs
 // to the document rather than to a multiline string value. The opening
