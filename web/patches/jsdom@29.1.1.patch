@@ -1,18 +1,15 @@
 diff --git a/lib/jsdom/living/css/helpers/computed-style.js b/lib/jsdom/living/css/helpers/computed-style.js
-index a8da57febe..a0fba4bbb2 100644
+index a8da57febe..18231161ce 100644
 --- a/lib/jsdom/living/css/helpers/computed-style.js
 +++ b/lib/jsdom/living/css/helpers/computed-style.js
-@@ -243,10 +243,10 @@ function getInheritedPropertyValue(property, elementImpl, { inherit, initial, is
+@@ -243,7 +243,9 @@ function getInheritedPropertyValue(property, elementImpl, { inherit, initial, is
          return replaceGlobalKeywords(property, value, parent, { inherit, initial, isColor });
        }
        return value;
 -    } else if (!parent.parentElement || !inherit) {
--      break;
++    } else if (!parent.parentElement || !inherit || !isColor) {
++      // Except for colors, the parent's own lookup already followed its
++      // ancestors. Walking on repeats that at every level, which doubles.
+       break;
      }
--    parent = parent.parentElement;
-+    // The parent's own lookup already followed its ancestors. Walking on
-+    // repeats that work at every level, which doubles with each one.
-+    break;
-   }
- 
-   return initial;
+     parent = parent.parentElement;

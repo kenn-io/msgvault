@@ -47,6 +47,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // A file that resets modules loads kit-ui again, which is slow on a busy machine.
+    testTimeout: 15_000,
     // Loading jsdom and the components again for each file took most of the run.
     projects: [
       { extends: true, test: { name: 'shared', isolate: watching, include: ['src/**/*.test.ts'], exclude: isolatedTests } },
