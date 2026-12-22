@@ -2923,9 +2923,9 @@ has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
 or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests ignore saved and environment API keys. Local and self-hosted
-endpoints keep text on your machine or network, whereas hosted endpoints
-receive the text being embedded.
+provider takes precedence. Local requests ignore saved and environment API
+keys. Local and self-hosted endpoints keep text on your machine or network,
+whereas hosted endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|
