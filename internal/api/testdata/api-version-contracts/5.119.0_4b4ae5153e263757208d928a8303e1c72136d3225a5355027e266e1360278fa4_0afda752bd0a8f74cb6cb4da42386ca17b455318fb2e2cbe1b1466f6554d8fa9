@@ -1,0 +1,1 @@
+Add open promises to GET /api/v1/loops and an owner-only route to mark a message's promises done, snoozed, or open

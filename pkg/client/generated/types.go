@@ -3227,6 +3227,45 @@ func (c CodexModel) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
+type CommitmentDecisionRequest struct {
+	// State open, done, or snoozed
+	State string `json:"state" validate:"required"`
+
+	// Until Required when state is snoozed, and must be in the future
+	Until *time.Time `json:"until,omitempty"`
+}
+
+func (c CommitmentDecisionRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CommitmentDecisionResponse struct {
+	ID           string     `json:"id" validate:"required"`
+	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
+
+	// State open, done, or snoozed
+	State string `json:"state" validate:"required"`
+}
+
+func (c CommitmentDecisionResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type CommitmentPromise struct {
+	// DueOn Set only when the quote states the date
+	DueOn *string `json:"due_on,omitzero"`
+	End   int64   `json:"end"`
+	Quote string  `json:"quote" validate:"required"`
+
+	// Start Rune offset of the quote in the message text
+	Start   int64  `json:"start"`
+	Summary string `json:"summary" validate:"required"`
+}
+
+func (c CommitmentPromise) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CommunicationService struct {
 	Aliases              []string  `json:"aliases" validate:"required"`
 	CreatedAt            time.Time `json:"created_at" validate:"required"`
@@ -7956,6 +7995,54 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopCommitment struct {
+	Counterparty LoopCounterparty `json:"counterparty"`
+
+	// Direction owed_by is a promise you made; owed_to is one made to you
+	Direction LoopCommitmentDirection `json:"direction" validate:"required"`
+
+	// ID The ID to pass to the decision route, for example c12. A decision covers every promise in the message.
+	ID         string              `json:"id" validate:"required"`
+	MessageID  int64               `json:"message_id"`
+	Overdue    bool                `json:"overdue"`
+	PromisedAt time.Time           `json:"promised_at" validate:"required"`
+	Promises   []CommitmentPromise `json:"promises" validate:"required"`
+}
+
+func (l LoopCommitment) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(l.Counterparty).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Counterparty", err)
+		}
+	}
+	if v, ok := any(l.Direction).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Direction", err)
+		}
+	}
+	if err := typesValidator.Var(l.ID, "required"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if err := typesValidator.Var(l.PromisedAt, "required"); err != nil {
+		errors = errors.Append("PromisedAt", err)
+	}
+	if err := typesValidator.Var(l.Promises, "required"); err != nil {
+		errors = errors.Append("Promises", err)
+	}
+	for i, item := range l.Promises {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Promises[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -8039,6 +8126,11 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
+	Commitments []LoopCommitment `json:"commitments,omitempty"`
+
+	// CommitmentsTruncated True when more messages with open promises remain than the limit returned
+	CommitmentsTruncated *bool `json:"commitments_truncated,omitempty"`
+
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
@@ -8046,12 +8138,19 @@ type LoopListResponse struct {
 	// SkippedUnparseable Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop
 	SkippedUnparseable int64 `json:"skipped_unparseable"`
 
-	// Truncated True when more loops are open than limit returned
+	// Truncated True when more reply loops remain than the limit returned
 	Truncated bool `json:"truncated"`
 }
 
 func (l LoopListResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range l.Commitments {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Commitments[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(l.Items, "required"); err != nil {
 		errors = errors.Append("Items", err)
 	}

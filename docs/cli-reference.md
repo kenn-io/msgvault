@@ -71,20 +71,25 @@ msgvault loops list
 msgvault loops list --limit 10 --json
 msgvault loops list --person 42
 msgvault loops done 4521
+msgvault loops done c12
 msgvault loops done 4521 --questions 4521,4530
 msgvault loops snooze 4521 --until 48h
+msgvault loops snooze c12 --until 48h
 msgvault loops reopen 4521
+msgvault loops reopen c12
 ```
 
 | Command | What it does |
 |---|---|
-| `list` | Lists loops. `--limit` from 1 to 200 (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
-| `done <message-id>` | Marks the loop done. `--questions <ids>` marks only those questions: the item's `question_message_ids` from `list --json`. |
-| `snooze <message-id> --until <when>` | Hides the loop until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. Takes `--questions` like `done`. |
-| `reopen <message-id>` | Clears the done or snooze decision on one question. |
+| `list` | Lists reply loops and promises. `--limit` from 1 to 200 for each (default 50), `--person <id>` for one saved person, `--json` for machine-readable output. |
+| `done <message-id\|commitment-id>` | Marks a reply loop (a message ID) or a message's promises (an ID such as `c12`) done. `--questions <ids>` marks only those reply-loop questions: the item's `question_message_ids` from `list --json`. |
+| `snooze <message-id\|commitment-id> --until <when>` | Hides a reply loop or a message's promises until a duration such as `48h`, a date (`YYYY-MM-DD`, the start of the local date), or an RFC3339 time. Dates that never occurred in the local time zone are rejected. `--questions` applies to reply loops only. |
+| `reopen <message-id\|commitment-id>` | Clears the done or snooze decision on one question or one message's promises. |
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
-showing the age, person, subject, and message ID for each loop. It adds a note
+showing the age, person, subject, and message ID for each loop. When you
+[turn on promises](usage/open-loops.md#promises), it also prints **Promises you
+made** and **Promises to you**, overdue first. It adds a note
 when `--limit` cuts the list, when it cannot read stored messages, or when more
 history remains. The daemon keeps checking in the background and reuses
 completed work on later requests, while JSON output sets `coverage_incomplete`.

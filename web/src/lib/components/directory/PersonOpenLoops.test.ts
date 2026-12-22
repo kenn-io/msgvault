@@ -204,4 +204,47 @@ describe("PersonOpenLoops", () => {
     await tick();
     expect(screen.queryByText("Review the draft?")).toBeNull();
   });
+
+  it("lists each promise under who made it, linked to its message", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        items: [],
+        commitments: [
+          {
+            id: "c88",
+            message_id: 88,
+            direction: "owed_by",
+            counterparty: { participant_id: 3, person_id: 7, display_name: "Alex", address: "" },
+            promised_at: new Date(Date.now() - 2 * 86400_000).toISOString(),
+            overdue: false,
+            promises: [
+              { summary: "Send deck", quote: "I'll send the deck by 2026-10-23.", start: 0, end: 33, due_on: "2026-10-23" },
+              { summary: "Book room", quote: "I'll book a room.", start: 40, end: 57 },
+            ],
+          },
+          {
+            id: "c89",
+            message_id: 89,
+            direction: "owed_to",
+            counterparty: { participant_id: 3, person_id: 7, display_name: "Alex", address: "" },
+            promised_at: new Date(Date.now() - 5 * 86400_000).toISOString(),
+            overdue: false,
+            promises: [{ summary: "Share notes", quote: "I'll share notes.", start: 0, end: 17 }],
+          },
+        ],
+        truncated: false,
+        skipped_unparseable: 0,
+        coverage_incomplete: false,
+      }),
+    );
+    render(PersonOpenLoops, { client: createAPIClient(fetcher), personID: 7 });
+    const rows = (heading: string) =>
+      [...screen.getByText(heading).parentElement!.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    await screen.findByText("3 open");
+    expect(rows("Promises you made")).toEqual([
+      ["I'll send the deck by 2026-10-23.", "/messages/88"],
+      ["I'll book a room.", "/messages/88"],
+    ]);
+    expect(rows("Promises to you")).toEqual([["I'll share notes.", "/messages/89"]]);
+  });
 });

@@ -126,8 +126,9 @@ const loopMessageFilterSQL = `%[1]s.sent_at IS NOT NULL AND %[1]s.deleted_at IS 
 	AND COALESCE(%[1]s.is_sent, TRUE)
 	AND NOT ((%[1]s.draft_authored OR %[2]s) AND NOT %[3]s)`
 
-func (s *Store) loopLiveMessageSQL(m, src string) string {
-	return fmt.Sprintf(loopMessageFilterSQL, m, draftEvidenceSQL(m, src), sentConfirmedSQL(s.dialect, "", m, src))
+// loopLiveMessageSQL applies the filter to messages m joined to sources src.
+func (s *Store) loopLiveMessageSQL() string {
+	return fmt.Sprintf(loopMessageFilterSQL, "m", draftEvidenceSQL("m", "src"), sentConfirmedSQL(s.dialect, "", "m", "src"))
 }
 
 // loopTimeKey orders instants chronologically on SQLite, whose timestamp
@@ -198,7 +199,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
 		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
-			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
+			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL()
 	var args []any
 	if q.ConversationID > 0 {
 		query += ` AND m.conversation_id = ?`
@@ -231,7 +232,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			SELECT m.id, m.conversation_id,
 				ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
 			FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
+			WHERE m.conversation_id IN (%s) AND `+strings.ReplaceAll(s.loopLiveMessageSQL(), "%", "%%")+`
 		) w WHERE rn <= `+strconv.Itoa(loopFirstMessages),
 		func(rows *loggedRows) error {
 			var r windowRow
@@ -266,15 +267,38 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	for _, m := range messages {
 		byConversation[m.ConversationID] = append(byConversation[m.ConversationID], m)
 	}
-	// Importer membership snapshots avoid hydrating message history for groups.
 	var directIDs []int64
 	for _, c := range chunk {
 		if c.ConversationType == "direct_chat" {
 			directIDs = append(directIDs, c.ConversationID)
 		}
 	}
+	groups, err := s.loopGroupChats(ctx, directIDs, owners)
+	if err != nil {
+		return nil, err
+	}
+	for i := range chunk {
+		chunk[i].GroupChat = groups[chunk[i].ConversationID]
+	}
+	out := chunk[:0:0]
+	for _, c := range chunk {
+		if count[c.ConversationID] == 0 {
+			continue
+		}
+		c.Messages = byConversation[c.ConversationID]
+		if count[c.ConversationID] == loopFirstMessages {
+			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// loopGroupChats reports which direct chats have more than one other person.
+// Importer membership snapshots avoid hydrating message history for groups.
+func (s *Store) loopGroupChats(ctx context.Context, directIDs []int64, owners loopOwners) (map[int64]bool, error) {
 	members := map[int64]map[string]bool{}
-	err = queryInChunksContext(ctx, s.db, directIDs, nil,
+	err := queryInChunksContext(ctx, s.db, directIDs, nil,
 		`SELECT cp.conversation_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
    WHERE cp.conversation_id IN (%s)`, func(rows *loggedRows) error {
@@ -299,9 +323,10 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	if err != nil {
 		return nil, fmt.Errorf("load loop chat membership: %w", err)
 	}
-	for i := range chunk {
+	groups := map[int64]bool{}
+	for conversationID, chat := range members {
 		external, ownerKnown := 0, false
-		for _, owner := range members[chunk[i].ConversationID] {
+		for _, owner := range chat {
 			if owner {
 				ownerKnown = true
 			} else {
@@ -312,20 +337,9 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		if ownerKnown {
 			limit = 1
 		}
-		chunk[i].GroupChat = external > limit
+		groups[conversationID] = external > limit
 	}
-	out := chunk[:0:0]
-	for _, c := range chunk {
-		if count[c.ConversationID] == 0 {
-			continue
-		}
-		c.Messages = byConversation[c.ConversationID]
-		if count[c.ConversationID] == loopFirstMessages {
-			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)
-		}
-		out = append(out, c)
-	}
-	return out, nil
+	return groups, nil
 }
 
 // loopEarlier yields a conversation's live messages older than the one with
@@ -382,7 +396,7 @@ func (s *Store) loopMessagePageQuery(conversationID, after int64, limit int) (st
 	timestamp := s.loopTimeKey("m.sent_at")
 	cursor := s.loopTimeKey("(SELECT sent_at FROM messages WHERE id = ?)")
 	query := `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL("m", "src") + `
+		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL() + `
 			AND (` + timestamp + ` < ` + cursor + `
 				OR (` + timestamp + ` = ` + cursor + ` AND m.id < ?))
 		ORDER BY ` + timestamp + ` DESC, m.id DESC LIMIT ?`
@@ -722,19 +736,24 @@ func (s *Store) putLoopDecision(ctx context.Context, d LoopDecision, questions [
 	return d, nil
 }
 
-// copyLoopDecisionTx copies a decision to a confirmed duplicate survivor.
-// Hidden messages retain their own decisions so undo can restore them.
+// copyLoopDecisionTx copies reply-loop and promise decisions to a confirmed
+// duplicate survivor. Hidden messages retain their own decisions so undo can
+// restore them.
 func (s *Store) copyLoopDecisionTx(ctx context.Context, tx *loggedTx, from, into int64) error {
 	if from == into {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO loop_decisions(message_id,state,snoozed_until)
-  SELECT ?,state,snoozed_until FROM loop_decisions WHERE message_id = ?
+	for _, t := range []string{"loop_decisions", "commitment_decisions"} {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO `+t+`(message_id,state,snoozed_until)
+  SELECT ?,state,snoozed_until FROM `+t+` WHERE message_id = ?
   ON CONFLICT (message_id) DO UPDATE SET
-   state = CASE WHEN loop_decisions.state = 'done' OR excluded.state = 'done' THEN 'done' ELSE 'snoozed' END,
-   snoozed_until = CASE WHEN loop_decisions.state = 'done' OR excluded.state = 'done' THEN NULL
-    WHEN loop_decisions.snoozed_until > excluded.snoozed_until THEN loop_decisions.snoozed_until ELSE excluded.snoozed_until END`, into, from)
-	return err
+   state = CASE WHEN `+t+`.state = 'done' OR excluded.state = 'done' THEN 'done' ELSE 'snoozed' END,
+   snoozed_until = CASE WHEN `+t+`.state = 'done' OR excluded.state = 'done' THEN NULL
+    WHEN `+t+`.snoozed_until > excluded.snoozed_until THEN `+t+`.snoozed_until ELSE excluded.snoozed_until END`, into, from); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LoopMessageEvidence retains classification facts, never message text.

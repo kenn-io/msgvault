@@ -4436,6 +4436,30 @@ AFTER DELETE ON message_bodies FOR EACH ROW BEGIN
  DELETE FROM loop_message_evidence WHERE message_id = OLD.message_id;
 END;
 
+-- Promises a people sweep read from one message. An empty list means it was
+-- read and held none. Changed text removes the row, so the next sweep reads it.
+CREATE TABLE IF NOT EXISTS message_commitments (
+ message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ promises TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_message_commitments_bodies_update
+AFTER UPDATE ON message_bodies FOR EACH ROW
+WHEN OLD.message_id IS NOT NEW.message_id OR OLD.body_text IS NOT NEW.body_text BEGIN
+ DELETE FROM message_commitments WHERE message_id IN (OLD.message_id, NEW.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_message_commitments_bodies_delete
+AFTER DELETE ON message_bodies FOR EACH ROW BEGIN
+ DELETE FROM message_commitments WHERE message_id = OLD.message_id;
+END;
+
+-- Done and snoozed choices outlive message_commitments, so a message read
+-- again keeps its choice.
+CREATE TABLE IF NOT EXISTS commitment_decisions (
+ message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+ state TEXT NOT NULL,
+ snoozed_until DATETIME
+);
+
 -- Every write that can change an archived iMessage GUID or its ROWID bumps one
 -- counter, so a scheduled import can tell the archive is unchanged since a
 -- passed identity check without reading it. Upserts need no seed row.

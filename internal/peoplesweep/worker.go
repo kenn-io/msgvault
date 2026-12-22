@@ -402,11 +402,13 @@ type Worker struct {
 	Catalog CatalogSource
 	// Brief and Archive carry the person brief step. Both nil turns the step
 	// off entirely, which is what a caller that predates the brief gets.
-	Brief    BriefStore
-	Archive  BriefArchive
-	Clock    func() time.Time
-	NewID    func() string
-	WorkerID string
+	Brief   BriefStore
+	Archive BriefArchive
+	// Commitments reads promises after the people in a run. Nil turns it off.
+	Commitments CommitmentStore
+	Clock       func() time.Time
+	NewID       func() string
+	WorkerID    string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {
@@ -542,6 +544,15 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 		if err != nil {
 			firstErr = err
 			break
+		}
+	}
+	// A request for one person's brief asks for nothing else. Losing a lease or
+	// one person's failure says nothing about messages still to be read.
+	if ctx.Err() == nil && !w.forcedSinglePersonBrief(request) {
+		usage, err := w.readCommitments(ctx, runID, request.PersonID, profile, now)
+		firstErr = errors.Join(firstErr, err)
+		if result.Usage, err = addUsage(result.Usage, usage); err != nil {
+			firstErr = errors.Join(firstErr, err)
 		}
 	}
 	status := RunSucceeded
