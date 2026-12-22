@@ -141,11 +141,12 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 				summary.InvalidRecords++
 				return nil
 			}
-			if previous, ok := latestName[convID]; ok && !at.After(previous) {
-				return nil
+			if previous, ok := latestName[convID]; !ok || at.After(previous) {
+				if err := st.SetConversationTitle(ctx, source.ID, convID, *update.Name); err != nil {
+					return err
+				}
+				latestName[convID] = at
 			}
-			latestName[convID] = at
-			return st.SetConversationTitle(ctx, source.ID, convID, *update.Name)
 		}
 		prov := provenance{Filename: rec.Filename, Conversation: rec.Peer, Owner: owner}
 		if e.Join != nil && rec.Group {

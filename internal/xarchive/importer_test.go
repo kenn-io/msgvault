@@ -328,6 +328,7 @@ func TestImportGroupNameOnReplay(t *testing.T) {
 	summary, err := Import(t.Context(), st, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.MessagesSkipped)
+	assert.EqualValues(t, 2, summary.EventsSkipped)
 	titles, err := st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
 	require.NoError(t, err)
 	assert.Equal(t, "Book Club", titles["group:9"])
