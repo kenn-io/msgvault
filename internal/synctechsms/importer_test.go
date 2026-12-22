@@ -976,8 +976,11 @@ func TestUnknownNamedLater(t *testing.T) {
 		<addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /><addr address="+15551234568" type="151" /></addrs></mms></smses>`)
 	assert.Equal(t, []string{"+15551234567", "+15551234567, +15551234568"}, titles())
 
-	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Ann Lee" /></calls>`)
-	assert.Equal(t, []string{"Ann Lee", "Ann Lee, +15551234568"}, titles())
+	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Lee, Ann" /></calls>`)
+	assert.Equal(t, []string{"Lee, Ann", "Lee, Ann, +15551234568"}, titles())
+
+	importXML(`<calls><call number="+15551234568" duration="42" date="1717218001000" type="1" presentation="1" contact_name="Sam" /></calls>`)
+	assert.Equal(t, []string{"Lee, Ann", "Lee, Ann, Sam"}, titles())
 }
 
 func TestUnknownPaddedName(t *testing.T) {

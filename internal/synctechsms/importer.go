@@ -623,8 +623,7 @@ func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64
 	return nil
 }
 
-// fallbackTitles names each chat whose title is empty, a placeholder, or just
-// its members' numbers. A member without a recorded name keeps the number.
+// fallbackTitles refreshes empty, placeholder, and member-based titles.
 func fallbackTitles(members []store.SynctechMember, owner string) map[int64]string {
 	current := make(map[int64]string)
 	numbers, labels := make(map[int64][]string), make(map[int64][]string)
@@ -638,11 +637,28 @@ func fallbackTitles(members []store.SynctechMember, owner string) map[int64]stri
 	}
 	titles := make(map[int64]string)
 	for id, title := range current {
-		if title == "" || title == "(Unknown)" || title == strings.Join(numbers[id], ", ") {
+		if title == "" || title == "(Unknown)" || matchesMemberTitle(title, numbers[id], labels[id]) {
 			titles[id] = strings.Join(labels[id], ", ")
 		}
 	}
 	return titles
+}
+
+func matchesMemberTitle(title string, numbers, labels []string) bool {
+	for i, number := range numbers {
+		if i == len(numbers)-1 {
+			return title == number || title == labels[i]
+		}
+		rest, ok := strings.CutPrefix(title, labels[i]+", ")
+		if !ok {
+			rest, ok = strings.CutPrefix(title, number+", ")
+			if !ok {
+				return false
+			}
+		}
+		title = rest
+	}
+	return false
 }
 
 func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {

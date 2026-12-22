@@ -102,7 +102,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		}
 		if key == original {
 			if parsed && smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
-				effective = previous
+				effective, effective.Body = previous, sms.Body
 			}
 			return original, effective, &stored, nil
 		}
@@ -114,7 +114,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 	}
 	if matches == 1 {
 		if selectedParsed && smsOutgoingStage(selectedPrevious.Type) > smsOutgoingStage(sms.Type) {
-			effective = selectedPrevious
+			effective, effective.Body = selectedPrevious, sms.Body
 		}
 		return selectedKey, effective, &selected, nil
 	}

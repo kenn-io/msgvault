@@ -13,6 +13,29 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+func TestOlderSMSRepairsSentEmoji(t *testing.T) {
+	for _, initial := range []string{"2", "6"} {
+		t.Run(initial, func(t *testing.T) {
+			st := storetest.New(t).Store
+			imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+			dir := t.TempDir()
+			run := func(state, body string) {
+				writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214401000" type="`+state+`" body="`+body+`"/></smses>`)
+				_, err := imp.ImportPath(t.Context(), dir)
+				require.NoError(t, err)
+			}
+			if initial == "6" {
+				run(initial, "hi ��")
+			}
+			run("2", "hi ��")
+			run("6", "hi &#55357;&#56832;")
+			var body string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE is_sent)`).Scan(&body))
+			assert.Equal(t, "hi 😀", body)
+		})
+	}
+}
+
 func TestImportSMSOutgoingState(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
