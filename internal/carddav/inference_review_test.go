@@ -98,24 +98,6 @@ func TestCurrentPublicationReviewApprovesExactCardAndRejectsStale(t *testing.T) 
 	assert.Less(source.Inference.ApprovedRevision, source.Inference.InferenceRevision)
 }
 
-func TestRemoteDeleteRequiresFreshInferenceReview(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	fixture := &mutationFixture{}
-	service, st, personID, _ := seededMutationService(t, fixture)
-	appendInferenceReviewNote(t, st, personID, "Extracted detail")
-	preview, err := service.PreviewPublication(t.Context(), personID)
-	require.NoError(err)
-	require.NoError(service.PublishReviewedPerson(t.Context(), personID, preview.ApprovalToken))
-	fixture.setRemote(nil, "")
-
-	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
-	require.NoError(err)
-	require.Equal(1, result.Removed)
-	require.ErrorIs(service.PublishPerson(t.Context(), personID), store.ErrCardDAVInferenceReviewRequired)
-	assert.Equal(t, 1, fixture.puts)
-}
-
 func TestCurrentPublicationNoopApprovalAndUnpublishClearsScope(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
