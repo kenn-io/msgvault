@@ -936,7 +936,7 @@ func (r *run) writeMessage(
 				}
 				if err == nil && len(full) > 0 && !strings.HasPrefix(m.Body.String, string(full)) {
 					text := applyMentions(string(full), mentions, r.displayName)
-					if !sameRevision || len(text) >= len(archivedText) {
+					if !sameRevision || strings.HasPrefix(text, archivedText) {
 						body = text
 						continue
 					}

@@ -107,7 +107,7 @@ func TestLongTextHandling(t *testing.T) {
 			presentSearch: "searchablesuffix",
 		},
 		{
-			name: "contact rename with truncated file", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Hi \uFFFC, look search", full: "Hi \uFFFC, look searchablesuffix", want: "Hi @Alice Example, look searchablesuffix\n\nBeach",
+			name: "contact rename with truncated file", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Hi \uFFFC, look searchablesuffi", full: "Hi \uFFFC, look searchablesuffix", want: "Hi @Alice Example, look searchablesuffix\n\nBeach",
 			messageID:     "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup),
 			initial:       []string{`UPDATE attachment SET message_id = 200 WHERE _id = 503`},
 			revision:      []string{`UPDATE recipient SET system_joined_name = 'Renamed Example' WHERE _id = 2`},
