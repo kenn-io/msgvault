@@ -155,15 +155,6 @@ type Stats struct {
 	Deferred int64
 }
 
-// lineKey is what makes two chat lines of a buffer the same: the logged
-// timestamp and the first six bytes of the digest of nick and text, the part of
-// the digest a message ID carries. It stands for that part of the ID in 16
-// bytes, since ReadLog keeps one for every message of a log.
-type lineKey struct {
-	micros int64
-	digest [6]byte
-}
-
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
 // A line without a timestamp continues the message before it. growing says
 // WeeChat may still be writing the log: its last message can gain lines, and
@@ -172,7 +163,7 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 	var stats Stats
 	var stamp, prefix, text string
 	open := false
-	seen := map[lineKey]int32{}
+	seen := map[[16]byte]int32{}
 	emit := func() error {
 		if !open {
 			return nil
@@ -183,14 +174,12 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			stats.Events++
 			return nil
 		}
-		var sent, wall time.Time
+		var sent time.Time
 		var err error
 		if len(stamp) == len(utcLayout) {
 			sent, err = time.Parse(utcLayout, stamp)
-			wall = sent
 		} else {
 			sent, err = localTime(stamp, loc)
-			wall, _ = time.Parse(timeLayout, stamp)
 		}
 		if err != nil {
 			stats.Malformed++
@@ -198,8 +187,8 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 		}
 		sum := sha1.Sum([]byte(nick + "\x00" + body)) //nolint:gosec // See the import.
 		key := strings.Replace(stamp, " ", "T", 1) + "/" + hex.EncodeToString(sum[:])[:12]
-		counted := lineKey{micros: wall.UnixMicro()}
-		copy(counted.digest[:], sum[:])
+		digest := sha1.Sum([]byte(key)) //nolint:gosec // See the import.
+		counted := [16]byte(digest[:16])
 		n := seen[counted]
 		seen[counted] = n + 1
 		return yield(Line{

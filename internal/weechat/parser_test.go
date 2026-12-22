@@ -79,6 +79,16 @@ func readAll(t *testing.T, log, zone string) ([]Line, Stats) {
 	return lines, stats
 }
 
+func TestReadLogCountsLocalAndUTCTimestampsSeparately(t *testing.T) {
+	const local = "2025-12-06 10:00:01\talex\thi\n"
+	const utc = "2025-12-06 10:00:01.000000Z\talex\thi\n"
+	mixed, _ := readAll(t, local+utc, "UTC")
+	alone, _ := readAll(t, utc, "UTC")
+	require.Len(t, mixed, 2)
+	require.Len(t, alone, 1)
+	assert.Equal(t, alone[0].ID, mixed[1].ID)
+}
+
 func TestReadLogMixedTimestamps(t *testing.T) {
 	log := "2025-12-06 05:00:00\talex\thello\n" +
 		"2025-12-06 10:00:01.123456Z\tblake\thi\n" +
