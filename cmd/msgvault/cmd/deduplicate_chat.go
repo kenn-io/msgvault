@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -52,6 +54,38 @@ func validateChatDeduplicateFlags() error {
 	}
 	return nil
 }
+func resolveChatDeduplicateSourceID(ctx context.Context, st *store.Store, input string) (int64, error) {
+	sources, err := st.GetSourcesByIdentifierOrDisplayNameContext(ctx, input)
+	if err != nil {
+		return 0, opserr.Internal(fmt.Errorf("look up source for %q: %w", input, err))
+	}
+	beeperSources := filterSources(append([]*store.Source(nil), sources...), func(src *store.Source) bool {
+		return src != nil && src.SourceType == sourceTypeBeeper
+	})
+	if len(beeperSources) == 1 {
+		return beeperSources[0].ID, nil
+	}
+	if len(beeperSources) > 1 {
+		names := make([]string, 0, len(beeperSources))
+		for _, s := range beeperSources {
+			names = append(names, fmt.Sprintf("%s (%s, id=%d)", s.Identifier, s.SourceType, s.ID))
+		}
+		return 0, opserr.Invalid(fmt.Errorf("ambiguous account %q matches multiple Beeper sources: %v", input, names))
+	}
+	if len(sources) > 0 {
+		return 0, opserr.Invalid(errors.New("--across-conversations requires a Beeper source"))
+	}
+	_, cerr := st.GetCollectionByNameContext(ctx, input)
+	switch {
+	case cerr == nil:
+		return 0, opserr.Invalid(fmt.Errorf("%q is a collection, not an account", input))
+	case errors.Is(cerr, store.ErrCollectionNotFound):
+	default:
+		return 0, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, cerr))
+	}
+	return 0, opserr.NotFound(fmt.Errorf("no account found for %q (try 'msgvault list-accounts')", input))
+}
+
 func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
 	source, err := st.GetSourceByIDContext(cmd.Context(), sourceID)
 	if err != nil {

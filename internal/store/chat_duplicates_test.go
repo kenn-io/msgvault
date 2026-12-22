@@ -127,9 +127,20 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	var hidden int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "test-batch").Scan(&hidden))
 	assert.Zero(t, hidden)
+	var beforeHideSeq int64
+	if !st.IsPostgreSQL() {
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&beforeHideSeq))
+	}
 	n, err := st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+	var beforeUndoSeq int64
+	if !st.IsPostgreSQL() {
+		invalidated, err := st.CachedMessageFactsInvalidated(t.Context(), beforeHideSeq)
+		require.NoError(t, err)
+		assert.True(t, invalidated, "hiding chat duplicates must invalidate fast-search message facts")
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(MAX(seq), 0) FROM cache_related_change_journal`).Scan(&beforeUndoSeq))
+	}
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT message_count FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&count))
 	assert.Equal(t, 1, count)
@@ -147,6 +158,11 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	n64, err := st.UndoDedup(t.Context(), "test-batch")
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, n64)
+	if !st.IsPostgreSQL() {
+		invalidated, err := st.CachedMessageFactsInvalidated(t.Context(), beforeUndoSeq)
+		require.NoError(t, err)
+		assert.True(t, invalidated, "undoing chat duplicates must invalidate fast-search message facts")
+	}
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT message_count FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&count))
 	assert.Equal(t, 2, count)
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT last_message_preview FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&preview))

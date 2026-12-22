@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
@@ -92,6 +94,37 @@ func commentWriteCLICommand(args []string) bool {
 		}
 	}
 	return true
+}
+
+// deduplicateWriteCLICommand reports a deduplicate command that can hide or
+// restore messages. Dry runs never write, even when combined with --yes.
+func deduplicateWriteCLICommand(args []string) bool {
+	if len(args) == 0 || (args[0] != deduplicateCommandName && args[0] != "dedup" && args[0] != "dedupe") {
+		return false
+	}
+	var yes, undo, dryRun bool
+	for _, arg := range args[1:] {
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--yes" || arg == "-y":
+			yes = true
+		case strings.HasPrefix(arg, "--yes="):
+			if enabled, err := strconv.ParseBool(strings.TrimPrefix(arg, "--yes=")); err == nil {
+				yes = enabled
+			}
+		case arg == "--undo" || strings.HasPrefix(arg, "--undo="):
+			undo = true
+		case arg == "--dry-run":
+			dryRun = true
+		case strings.HasPrefix(arg, "--dry-run="):
+			if enabled, err := strconv.ParseBool(strings.TrimPrefix(arg, "--dry-run=")); err == nil {
+				dryRun = enabled
+			}
+		}
+	}
+	return (yes || undo) && !dryRun
 }
 
 func manualSyncCacheFlagValues(args []string) (force, skip bool) {

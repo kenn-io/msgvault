@@ -104,7 +104,7 @@ This boundary protects sent-message provenance. If Alice's Sent copy and Bob's I
 ## Duplicate Beeper chats after an account merge
 
 A later Beeper backfill can create new conversations containing messages already
-moved by `merge-account`. This mode supports Beeper sources only. Preview one
+moved by `account merge`. This mode supports Beeper sources only. Preview one
 account first:
 
 ```bash
@@ -144,7 +144,7 @@ or other archive writes finish.
 
 The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
 which restores visibility. No loop decisions are copied. This command deletes
-nothing; `delete-deduped` is a separate permanent purge and prevents undo of
+nothing; `deletion purge-deduped` is a separate permanent purge and prevents undo of
 purged rows. The usual backup and PostgreSQL `--no-backup` rules below apply.
 
 ## The safety ladder

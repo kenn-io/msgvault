@@ -5599,7 +5599,7 @@ evidence; changes to either fail the batch atomically. Renames and new unmatched
 messages do not invalidate a token. Possible overlaps needing review are not
 necessarily duplicates. Ambiguous copies and unique historical evidence remain
 visible. Undo restores visibility;
-`delete-deduped` permanently purges selected hidden rows. See
+`deletion purge-deduped` permanently purges selected hidden rows. See
 [Deduplication](usage/deduplication.md) for details.
 
 ---

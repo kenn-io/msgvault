@@ -1,16 +1,21 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -167,4 +172,109 @@ func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
 	backups, err := filepath.Glob(cfg.DatabaseDSN() + ".dedup-backup-*")
 	require.NoError(t, err)
 	assert.Empty(t, backups)
+}
+
+func TestDeduplicateChatResolvesBeeperAccountOverlappingNonBeeper(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	markDaemonCLISubprocessForTest(t)
+	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live"})
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	// Add a non-Beeper source sharing the exact same identifier and display name.
+	other, err := st.GetOrCreateSource("slack", src.Identifier)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET display_name = ? WHERE id IN (?, ?)`), "Shared Name", src.ID, other.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
+	for _, accountArg := range []string{src.Identifier, "Shared Name"} {
+		t.Run("resolves beeper by "+accountArg, func(t *testing.T) {
+			resetDeduplicateRoutingGlobals(t)
+			cmd := newDeduplicateRoutingTestCommand()
+			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+			cmd.SetArgs([]string{"--account", accountArg, "--across-conversations", "--dry-run"})
+			done := captureStdout(t)
+			err := cmd.Execute()
+			output := done()
+			require.NoError(t, err)
+			assert.Contains(t, output, "; --pair ")
+		})
+	}
+
+	// Two Beeper sources sharing a display name must still fail as ambiguous.
+	st, err = store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	secondBeeper, err := st.GetOrCreateSource("beeper", "second-beeper")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET display_name = ? WHERE id = ?`), "Shared Name", secondBeeper.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
+	resetDeduplicateRoutingGlobals(t)
+	cmd := newDeduplicateRoutingTestCommand()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--account", "Shared Name", "--across-conversations", "--dry-run"})
+	require.ErrorContains(t, cmd.Execute(), "multiple Beeper sources")
+}
+
+func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
+	token := "1:2:" + strings.Repeat("a", 64)
+	cases := []struct {
+		name      string
+		args      []string
+		wantQueue int32
+	}{
+		{"dry run preview", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run"}, 0},
+		{"dry run overrides yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run", "--yes", "--pair=" + token}, 0},
+		{"yes false", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes=false", "--pair=" + token}, 0},
+		{"apply chat pairs", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes", "--pair=" + token}, 1},
+		{"dry run false with yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run=false", "--yes", "--pair=" + token}, 1},
+		{"undo batch", []string{"deduplicate", "--undo=dedup-20260101-000000-chat-abcd1234"}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.False(t, manualSyncCLICommand(tc.args), "deduplicate must not emit manual-sync telemetry")
+			dir := t.TempDir()
+			cfg := config.NewDefaultConfig()
+			cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
+			cfg.Analytics.AutoBuildCache = true
+
+			synctest.Test(t, func(t *testing.T) {
+				var cacheRuns, activityRuns atomic.Int32
+				jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+					cacheRuns.Add(1)
+					return nil
+				})
+				sched := scheduler.New(nil)
+				t.Cleanup(func() {
+					jobs.waitContext(context.WithoutCancel(t.Context()))
+					<-sched.Stop().Done()
+				})
+				require.NoError(t, sched.AddJob(scheduler.Job{
+					Name: activityProjectionJob,
+					Run: func(context.Context) error {
+						activityRuns.Add(1)
+						return nil
+					},
+				}))
+				adapter := &storeAPIAdapter{
+					config:              cfg,
+					logger:              testDiscardLogger(),
+					cacheJobs:           jobs,
+					embeddingsScheduler: sched,
+				}
+				require.NoError(t, adapter.runCLICommandWithRunner(
+					t.Context(),
+					api.CLIRunRequest{Args: tc.args},
+					nil,
+					func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+						return nil
+					},
+				))
+				synctest.Wait()
+				assert.Equal(t, tc.wantQueue, cacheRuns.Load(), "analytics cache refresh count")
+				assert.Equal(t, tc.wantQueue, activityRuns.Load(), "activity projection count")
+			})
+		})
+	}
 }

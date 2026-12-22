@@ -596,7 +596,7 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
 			return err
 		}
-		return nil
+		return s.journalDedupChange(ctx, tx, int64(count))
 	})
 	if err != nil {
 		return 0, err

@@ -767,6 +767,9 @@ func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
 		if err != nil {
 			return err
 		}
+		if count == 0 {
+			return nil
+		}
 		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
 			return err
 		}

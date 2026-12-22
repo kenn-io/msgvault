@@ -177,6 +177,14 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		return errors.Join(undoErrs...)
 	}
 
+	if dedupAcrossConversations {
+		sourceID, err := resolveChatDeduplicateSourceID(cmd.Context(), st, dedupAccount)
+		if err != nil {
+			return err
+		}
+		return runDeduplicateChat(cmd, st, dbPath, sourceID)
+	}
+
 	var preferenceWarnings io.Writer = os.Stderr
 	if dedupPlanConfirmed {
 		preferenceWarnings = nil
@@ -189,13 +197,6 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	})
 	if err != nil {
 		return err
-	}
-
-	if dedupAcrossConversations {
-		if len(scope.SourceIDs) != 1 {
-			return errors.New("--account must resolve to exactly one source")
-		}
-		return runDeduplicateChat(cmd, st, dbPath, scope.SourceIDs[0])
 	}
 
 	config := dedup.Config{
