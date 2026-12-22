@@ -1,7 +1,7 @@
 import { cleanup } from '@testing-library/svelte';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach } from 'vitest';
+import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 
 const densityCSS = readFileSync(join(process.cwd(), 'src/styles/density.css'), 'utf8');
 
@@ -153,4 +153,41 @@ afterEach(() => {
   document.documentElement.style.removeProperty('--table-short-row-height');
   localStorage.clear();
   sessionStorage.clear();
+  // Saved settings that live as long as their module reload on this event.
+  // Test files share modules, so a kept value would reach the next file.
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: null, storageArea: localStorage }));
+});
+
+// Files in a worker share these objects. Record them before each file and undo
+// whatever the file replaced, including plain assignments that Vitest cannot
+// restore.
+const sharedObjects: object[] = [
+  URL,
+  navigator,
+  document,
+  Date.prototype,
+  Element.prototype,
+  HTMLElement.prototype,
+  HTMLAnchorElement.prototype,
+];
+const original = sharedObjects.map((object) => Object.getOwnPropertyDescriptors(object) as PropertyDescriptorMap);
+const { innerWidth, innerHeight } = window;
+
+afterAll(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  sharedObjects.forEach((object, index) => {
+    const before = original[index]!;
+    for (const key of Object.keys(Object.getOwnPropertyDescriptors(object))) {
+      const now = Object.getOwnPropertyDescriptor(object, key);
+      if (!now?.configurable) continue;
+      const was = before[key];
+      if (!was) Reflect.deleteProperty(object, key);
+      else if (was.value !== now.value || was.get !== now.get || was.set !== now.set) Object.defineProperty(object, key, was);
+    }
+  });
+  window.innerWidth = innerWidth;
+  window.innerHeight = innerHeight;
 });
