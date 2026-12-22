@@ -60,6 +60,11 @@ func TestMentionedUserIDs(t *testing.T) {
 	section := func(text string) []Block {
 		return []Block{{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: text}}}
 	}
+	decode := func(blob string) Message {
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		return m
+	}
 	tests := []struct {
 		name string
 		msg  Message
@@ -78,6 +83,26 @@ func TestMentionedUserIDs(t *testing.T) {
 		{
 			name: "section mention repeated in fallback text",
 			msg:  Message{BotID: "B1", Text: "Review <@U123>", Blocks: section("Review <@U123>")},
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment field values mention only when mrkdwn_in lists fields",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Outage reported","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]},
+				{"fallback":"Outage reported","fields":[{"title":"Owner","value":"<@U998>"}]},
+				{"fallback":"Outage reported","mrkdwn_in":["text"],"fields":[{"title":"Owner","value":"<@U999>"}]}]}`),
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment fallbacks and field titles mention no one",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Ask <@U998>","mrkdwn_in":["fields"],"fields":[{"title":"<@U999>","value":"<@U123>"}]}]}`),
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment field whose text the fallback already shows",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Owner: @Bob","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]}]}`),
 			want: []string{"U123"},
 		},
 		{
@@ -165,6 +190,61 @@ func TestPayloadTextExtraction(t *testing.T) {
 			payloadText(&m, lookup))
 	})
 
+	t.Run("fields the fallback does not state are kept", func(t *testing.T) {
+		bob := func(id string) string { return map[string]string{"U123": "Bob"}[id] }
+		tests := []struct {
+			name, attachment, want string
+		}{
+			{"distinct field", `{"fallback":"Outage reported","fields":[{"title":"Service","value":"Oakbridge"}]}`,
+				"Outage reported\nService: Oakbridge"},
+			{"field already in fallback",
+				`{"fallback":"Outage reported (Service: Oakbridge)","fields":[{"title":"Service","value":"Oakbridge"},{"title":"Region","value":"west"}]}`,
+				"Outage reported (Service: Oakbridge)\nRegion: west"},
+			{"value that only starts a longer one", `{"fallback":"Severity: 10","fields":[{"title":"Severity","value":"1"}]}`,
+				"Severity: 10\nSeverity: 1"},
+			{"untitled and empty fields", `{"fallback":"Outage reported","fields":[{"value":"Oakbridge"},{}]}`,
+				"Outage reported\nOakbridge"},
+			{"value differing only in punctuation", `{"fallback":"Range: [1, 5)","fields":[{"title":"Range","value":"[1, 5]"}]}`,
+				"Range: [1, 5)\nRange: [1, 5]"},
+			{"punctuated value inside a sentence", `{"fallback":"Outage (Range: [1, 5)).","fields":[{"title":"Range","value":"[1, 5)"}]}`,
+				"Outage (Range: [1, 5))."},
+			{"value stated after a longer one", `{"fallback":"Severity: 10, Severity: 1","fields":[{"title":"Severity","value":"1"}]}`,
+				"Severity: 10, Severity: 1"},
+			{"mention the fallback shows by name",
+				`{"fallback":"Owner: @Bob","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]}`,
+				"Owner: @Bob"},
+			{"values are literal without mrkdwn_in",
+				`{"fallback":"Alert","fields":[{"title":"Limits","value":"< 16 C or > 26 C"},{"title":"Owner","value":"<@U123> &amp; co"}]}`,
+				"Alert\nLimits: < 16 C or > 26 C\nOwner: <@U123> & co"},
+			{"values are rendered with mrkdwn_in",
+				`{"fallback":"Alert","mrkdwn_in":["fields"],"fields":[{"title":"Limits","value":"&lt; 16 C or &gt; 26 C"},{"title":"Owner","value":"<@U123>"}]}`,
+				"Alert\nLimits: < 16 C or > 26 C\nOwner: @Bob"},
+			{"titles and fallback are always literal",
+				`{"fallback":"Notify if < 16 C or > 26 C","mrkdwn_in":["fields"],"fields":[{"title":"If < 16 C or > 26 C","value":"ask <@U123>"}]}`,
+				"Notify if < 16 C or > 26 C\nIf < 16 C or > 26 C: ask @Bob"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var m Message
+				require.NoError(t, json.Unmarshal([]byte(`{"bot_id":"B1","attachments":[`+tt.attachment+`]}`), &m))
+				assert.Equal(t, tt.want, payloadText(&m, bob))
+			})
+		}
+	})
+
+	t.Run("plain_text is literal and mrkdwn is rendered", func(t *testing.T) {
+		const limits = "Notify if temperature < 16 C or > 26 C"
+		m := Message{Blocks: []Block{
+			{Type: "header", Text: &BlockText{Type: "plain_text", Text: limits}},
+			{Type: "section", Text: &BlockText{Type: "plain_text", Text: "Ask <@U123> &amp; wait"},
+				Fields: []BlockText{{Type: "plain_text", Text: limits}, {Type: "mrkdwn", Text: "Ask <@U123>"}}},
+			{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: "Notify if temperature &lt; 16 C or &gt; 26 C"}},
+			{Type: "context", Elements: []BlockElement{{Type: "plain_text", Text: limits}}},
+		}}
+		assert.Equal(t, limits+"\nAsk <@U123> & wait\n"+limits+"\nAsk @U123\n"+limits+"\n"+limits,
+			payloadText(&m, lookup))
+	})
+
 	t.Run("shape-shifting block elements decode (live regression)", func(t *testing.T) {
 		// Observed live: actions-block buttons carry text as an OBJECT while
 		// context elements carry it as a string; both must decode, and image
@@ -214,6 +294,36 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		m := Message{TS: "1.000001", User: "U1", Text: "check https://example.com", Attachments: unfurl}
 		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
 		assert.Equal(t, "check https://example.com", text)
+	})
+
+	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
+		section := func(textType, text string) Block {
+			return Block{Type: "section", Text: &BlockText{Type: textType, Text: text}}
+		}
+		tests := []struct {
+			name   string
+			text   string
+			blocks []Block
+			want   string
+		}{
+			{"only section", "Build approved", []Block{section("mrkdwn", "Build approved")}, "Build approved"},
+			{"one of several sections", "Build approved",
+				[]Block{section("mrkdwn", "Build approved"), section("mrkdwn", "Ready to ship")},
+				"Build approved\nReady to ship"},
+			{"escaped text matches literal section", "Load &gt; 90%",
+				[]Block{section("plain_text", "Load > 90%")}, "Load > 90%"},
+			{"distinct introduction", "Deployment", []Block{section("mrkdwn", "Build approved")}, "Deployment\nBuild approved"},
+			{"introduction starting the section line", "Build", []Block{section("mrkdwn", "Build approved")}, "Build\nBuild approved"},
+			{"repetition within a section", "Retrying", []Block{section("mrkdwn", "Retrying\nRetrying")}, "Retrying\nRetrying"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				m := Message{TS: "1.000001", BotID: "B1", Text: tt.text, Blocks: tt.blocks}
+				msg, text := mapMessage(&m, "C1", 1, 1, false, lookup)
+				assert.Equal(t, tt.want, text)
+				assert.Equal(t, tt.want, msg.Snippet.String)
+			})
+		}
 	})
 
 	t.Run("files placeholder still applies when no payload", func(t *testing.T) {

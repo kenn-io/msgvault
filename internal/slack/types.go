@@ -140,6 +140,8 @@ type LegacyAttachment struct {
 		Value string `json:"value"`
 	} `json:"fields"`
 	Footer string `json:"footer"`
+	// MrkdwnIn names the parts Slack formats as mrkdwn, such as "fields".
+	MrkdwnIn []string `json:"mrkdwn_in"`
 }
 
 // Block is a Block Kit layout block, modelled only deeply enough to extract
