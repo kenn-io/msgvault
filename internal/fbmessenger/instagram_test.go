@@ -38,6 +38,33 @@ func instagramTestRecord(content string, ts int64) map[string]any {
 	return map[string]any{"sender_name": "Mira Example", "timestamp_ms": ts, "content": content}
 }
 
+func TestImportInstagramOverlappingRequests(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	common := instagramTestRecord("Hello", 1700000000000)
+	instagramTestShardAt(t, opts.RootDir, "message_requests/mira_1", common, instagramTestRecord("Earlier", 1699999999000))
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", common, instagramTestRecord("Later", 1700000001000))
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, summary.MessagesAdded)
+	assert.False(t, summary.Incomplete)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestImportInstagramUnreadableRequests(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", instagramTestRecord("Hello", 1700000000000))
+	require.NoError(t, os.WriteFile(filepath.Join(opts.RootDir, instagramMessagesRel, "message_requests"), nil, 0600))
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesAdded)
+	assert.EqualValues(t, 1, summary.FilesSkipped)
+	assert.True(t, summary.Incomplete)
+}
+
 func TestImportInstagramMessageRequests(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example", AttachmentsDir: t.TempDir()}
@@ -63,9 +90,9 @@ func TestImportInstagramMessageRequests(t *testing.T) {
 	instagramTestShardAt(t, opts.RootDir, "message_requests/sky_2", instagramTestRecord("Hi", 1700000001000))
 	next, err := ImportInstagram(t.Context(), st, opts)
 	require.NoError(t, err)
-	assert.Equal(t, 2, next.ThreadsProcessed)
+	assert.Equal(t, 3, next.ThreadsProcessed)
 	assert.EqualValues(t, 1, next.MessagesAdded)
-	assert.EqualValues(t, 2, next.MessagesSkipped)
+	assert.EqualValues(t, 4, next.MessagesSkipped)
 	assert.Zero(t, next.AttachmentsStored)
 	assert.False(t, next.Incomplete)
 	var count int

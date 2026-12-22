@@ -146,20 +146,17 @@ func ImportInstagram(ctx context.Context, st *store.Store, opts InstagramImportO
 	defer func() { _ = root.Close() }()
 
 	var threads []string
-	seenFolders := make(map[string]bool)
-	for _, folder := range []string{"inbox", "message_requests"} {
+	// Read both copies of accepted requests, applying inbox metadata last.
+	for _, folder := range []string{"message_requests", "inbox"} {
 		found, skipped, err := discoverInstagramThreads(root, folder)
 		if err != nil {
-			return summary, err
-		}
-		// Prefer the inbox copy when an older export still contains the request.
-		for _, dir := range found {
-			name := path.Base(dir)
-			if !seenFolders[name] {
-				threads = append(threads, dir)
-				seenFolders[name] = true
+			if folder == "inbox" {
+				return summary, err
 			}
+			summary.FilesSkipped++
+			continue
 		}
+		threads = append(threads, found...)
 		summary.FilesSkipped += skipped
 	}
 	summary.Incomplete = summary.FilesSkipped > 0
@@ -395,7 +392,7 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 		if parsed.key != "" && parsed.key != key {
 			return nil, errors.New("conversation paths conflict between message files")
 		}
-		if prev, ok := seenKeys[key]; ok && prev != relDir {
+		if prev, ok := seenKeys[key]; ok && prev != path.Base(relDir) {
 			return nil, errors.New("conflicting thread_path across directories")
 		}
 		parsed.key = key
@@ -430,10 +427,10 @@ func parseInstagramThread(ctx context.Context, root *os.Root, relDir string, sum
 		parsed.key = fallbackKey
 	}
 	if headerRead {
-		if prev, ok := seenKeys[parsed.key]; ok && prev != relDir {
+		if prev, ok := seenKeys[parsed.key]; ok && prev != path.Base(relDir) {
 			return nil, errors.New("conflicting thread_path across directories")
 		}
-		seenKeys[parsed.key] = relDir
+		seenKeys[parsed.key] = path.Base(relDir)
 	}
 	sort.SliceStable(parsed.messages, func(i, j int) bool {
 		return parsed.messages[i].SentAt.Before(parsed.messages[j].SentAt)

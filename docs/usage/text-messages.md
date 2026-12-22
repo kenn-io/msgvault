@@ -548,9 +548,10 @@ msgvault import instagram --account orbit.example --self-name "Nova Example" ./e
 
 Only `<thread>/message_<N>.json` files in `inbox` and `message_requests` under
 `your_instagram_activity/messages` are supported. HTML, ZIP files, and other
-layouts are not imported. The summary reports sent records, skipped records, unsupported files, failed message files
-(with their export-relative paths and reasons), and missing or rejected media.
-Deleted, unsent, encrypted, and unexported history cannot be recovered.
+layouts are not imported. The summary reports sent records, skipped records,
+unsupported files, failed message files (with their export-relative paths and
+reasons), and missing or rejected media. Deleted, unsent, encrypted, and
+unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
