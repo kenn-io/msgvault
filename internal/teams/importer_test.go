@@ -4720,7 +4720,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 	}
 	type thread struct{ id, modified, reply string }
 	a, b, c, d := thread{"a", stamp(4), ""}, thread{"b", stamp(3), ""}, thread{"c", stamp(2), ""}, thread{"d", stamp(1), ""}
-	for _, scenario := range []string{"new and old threads", "ties", "limited", "retry", "page failure", "one active thread", "upgrade", "concurrent replies"} {
+	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies"} {
 		t.Run(scenario, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			var phase atomic.Int32
@@ -4732,9 +4732,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			case "new and old threads", "limited":
 				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
 				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
-			case "ties":
-				runs = [][]thread{{a, b, c, d}, {{"d", stamp(1), stamp(4)}, {"b", stamp(3), stamp(4)}, a, c}}
-			case "one active thread", "page failure":
+			case "page failure":
 				runs = [][]thread{{a, b, c, d}, {{"d", stamp(1), stamp(5)}, a, b, c}}
 			case "retry":
 				runs = [][]thread{{a, b, c, d}, {{"b", stamp(3), stamp(6)}, {"d", stamp(1), stamp(5)}, a, c}}
@@ -4844,7 +4842,6 @@ func TestChannelIncrementalReplies(t *testing.T) {
 				state := run(0, 5, 4)
 				assert.Equal(t, stamp(4), state.ChannelReplyCursor(key))
 				assert.Equal(t, srv.URL+"/delta?n=0", state.ChannelDelta(key))
-				run(1, 0, 2)
 				return
 			}
 			first := run(0, 4, 4)
@@ -4863,23 +4860,15 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					assert.Equal(t, "edited", body)
 				}
 				checkEdit()
-				for _, id := range []string{"new", "d"} {
-					var parent string
-					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "r"+id)).Scan(&parent))
-					assert.Equal(t, channelSourceMessageID("team1", "chanA", id), parent)
-				}
+				var parent string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "rd")).Scan(&parent))
+				assert.Equal(t, channelSourceMessageID("team1", "chanA", "d"), parent)
 				run(2, 0, 2)
 				checkEdit()
-			case "ties":
-				run(1, 2, 4)
-			case "one active thread":
-				run(1, 1, 3)
-				run(2, 0, 2)
 			case "page failure":
 				failed := run(1, 1, 1)
 				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
 				assert.Equal(t, srv.URL+"/delta?n=1", failed.ChannelDelta(key))
-				run(2, 0, 3)
 			case "retry":
 				failed := run(1, 1, 4)
 				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))

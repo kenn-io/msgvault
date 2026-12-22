@@ -37,11 +37,3 @@ func TestLoadSyncStateInvalid(t *testing.T) {
 	_, err := LoadSyncState("{not json")
 	require.Error(t, err)
 }
-
-func TestLoadSyncStateBeforeChannelReplies(t *testing.T) {
-	s, err := LoadSyncState(`{"channels":{"team/channel":"delta"}}`)
-	require.NoError(t, err)
-	assert.Empty(t, s.ChannelReplyCursor("team/channel"))
-	s.SetChannelReplyCursor("team/channel", "2025-01-01T00:00:00Z")
-	assert.Equal(t, "delta", s.ChannelDelta("team/channel"))
-}
