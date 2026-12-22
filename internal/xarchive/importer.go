@@ -35,6 +35,10 @@ type event struct {
 	Join    *struct {
 		Participants []string `json:"participantsSnapshot"`
 	} `json:"joinConversation"`
+	NameUpdate *struct {
+		Name      *string `json:"name"`
+		CreatedAt string  `json:"createdAt"`
+	} `json:"conversationNameUpdate"`
 }
 
 type provenance struct {
@@ -103,6 +107,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		return summary, err
 	}
 	var convID int64
+	// A group can span archive parts, and events can arrive newest first.
+	latestName := make(map[int64]time.Time)
 	retErr = a.events(ctx, func(rec record) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -128,6 +134,18 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		if json.Unmarshal(rec.Raw, &e) != nil {
 			summary.InvalidRecords++
 			return nil //nolint:nilerr // Count malformed records and continue importing later messages.
+		}
+		if update := e.NameUpdate; rec.Group && update != nil {
+			at, err := time.Parse(time.RFC3339Nano, update.CreatedAt)
+			if err != nil || update.Name == nil {
+				summary.InvalidRecords++
+				return nil
+			}
+			if previous, ok := latestName[convID]; ok && !at.After(previous) {
+				return nil
+			}
+			latestName[convID] = at
+			return st.SetConversationTitle(ctx, source.ID, convID, *update.Name)
 		}
 		prov := provenance{Filename: rec.Filename, Conversation: rec.Peer, Owner: owner}
 		if e.Join != nil && rec.Group {

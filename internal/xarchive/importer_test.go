@@ -312,6 +312,27 @@ func TestImportRedactedMediaReferenceWithSyntheticBytes(t *testing.T) {
 	assert.Equal(1, summary.AttachmentsStored)
 }
 
+func TestImportGroupNameOnReplay(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{RootDir: root, Me: "1", AttachmentsDir: t.TempDir()}
+	const start = `[{"dmConversation":{"conversationId":"9","messages":[{"messageCreate":{"id":"3","senderId":"2","text":"Hello"}}`
+	const end = `]}}]`
+	synthetic(t, root, "direct-messages-group.js", start+end)
+	_, err := Import(t.Context(), st, opts)
+	require.NoError(t, err)
+
+	synthetic(t, root, "direct-messages-group.js", start+`,
+		{"conversationNameUpdate":{"initiatingUserId":"2","name":"Book Club","createdAt":"2020-01-02T03:04:05.000Z"}},
+		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Books","createdAt":"2020-01-01T03:04:05.000Z"}}`+end)
+	summary, err := Import(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MessagesSkipped)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
+	require.NoError(t, err)
+	assert.Equal(t, "Book Club", titles["group:9"])
+}
+
 func TestImportGroupMedia(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
