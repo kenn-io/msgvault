@@ -360,9 +360,8 @@ func TestPersonSweepWorkerRetriesEventAlignmentFailure(t *testing.T) {
 	}
 }
 
-func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
+func runStatusOnlyBrief(t *testing.T, authority ProviderAuthority, mode BriefMode) (*workerProductionSink, error) {
+	t.Helper()
 	items := briefWorkerArchiveItems()
 	config, catalog := workerTestConfig(t)
 	mutateTestProvider(&config, func(provider *ProviderConfig) { provider.AllowSensitive = true })
@@ -378,7 +377,8 @@ func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
 	sink := &workerProductionSink{}
 	worker := Worker{Config: config, Store: store, Source: source,
 		Context: NewContextRetriever(source), Sink: sink,
-		Runner:  newWorkerRepairRunner(t, config, driver),
+		Runner: newWorkerRepairRunnerWithDependencies(t, config, driver, authority,
+			NewCredentialResolver(nil, func(string) (string, bool) { return "test-key", true })),
 		Brief:   &briefFakeStore{enrolled: true, highWater: 12, changedAfter: 12},
 		Archive: &briefFakeArchive{items: items},
 		Catalog: workerFailureCatalog{catalog: catalog}, Clock: func() time.Time { return now },
@@ -386,7 +386,36 @@ func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
 
 	_, err := worker.RunPersonBrief(t.Context(), "run-status-only", Lease{PersonID: 7,
 		WorkerID: "worker-fixture", Fence: 1, ExpiresAt: now.Add(time.Hour)},
-		RunIncremental, BriefModeAuto)
+		RunIncremental, mode)
+	return sink, err
+}
+
+type revokedBriefAuthority struct{ workerRepairAuthority }
+
+func (revokedBriefAuthority) HasActivePersonInferenceConsent(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func TestPersonSweepWorkerRejectsBriefOnlyRunWithoutConsent(t *testing.T) {
+	sink, err := runStatusOnlyBrief(t, revokedBriefAuthority{}, BriefModeForce)
+	require.ErrorIs(t, err, ErrPersonSweepConsentRevoked)
+	assert.Empty(t, sink.requests)
+}
+
+func TestPersonSweepWorkerRetriesAutomaticBriefWithoutConsent(t *testing.T) {
+	sink, err := runStatusOnlyBrief(t, revokedBriefAuthority{}, BriefModeAuto)
+	require.NoError(t, err)
+	require.Len(t, sink.requests, 1)
+	applied := sink.requests[0]
+	assert.NotEmpty(t, applied.CursorAdvances)
+	assert.Equal(t, FailurePolicy, applied.BriefFailureClass)
+	assert.False(t, applied.BriefRetryAt.IsZero())
+}
+
+func TestPersonSweepWorkerRunsBriefOnStatusOnlyExtraction(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	sink, err := runStatusOnlyBrief(t, workerRepairAuthority{}, BriefModeAuto)
 	require.NoError(err)
 	require.Len(sink.requests, 1)
 	applied := sink.requests[0]
