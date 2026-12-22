@@ -166,6 +166,18 @@ func TestInspectCacheMarkerReadinessSkipsDatasetFingerprint(t *testing.T) {
 	assertions.Equal(CacheInterrupted, readiness)
 }
 
+func TestCacheBeforeGmailFieldNamesNeedsRebuild(t *testing.T) {
+	t.Parallel()
+	dir := completeReadinessCache(t)
+	state, err := ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	state.SchemaVersion = 46
+	writeReadinessState(t, dir, state)
+	readiness, err := InspectCacheReadiness(dir)
+	require.NoError(t, err)
+	assert.Equal(t, CacheStaleSchema, readiness)
+}
+
 func TestInspectCacheReadinessNamesStaleSchemaAndDrift(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

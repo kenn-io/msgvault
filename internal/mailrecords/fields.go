@@ -40,7 +40,7 @@ var fields = map[string][]fieldSpec{
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},
 		{"merchant", "broker.name|provider.name", fieldText},
-		{"amount", "totalPaymentDue.value|totalPaymentDue.price|price", "decimal"},
+		{"amount", "totalPaymentDue.value|price|totalPaymentDue.price", "decimal"},
 		{"currency", "totalPaymentDue.currency|totalPaymentDue.priceCurrency|priceCurrency", "currency"},
 		{"payment_due_date", "paymentDueDate|paymentDue", fieldDate},
 		{fieldStatus, "paymentStatus", fieldStatus},
@@ -144,6 +144,7 @@ func typedValue(raw any, kind string) (any, string, bool) {
 	}
 	switch kind {
 	case "decimal":
+		value = strings.TrimPrefix(value, "$")
 		if !decimal.MatchString(value) {
 			return nil, trust, false
 		}
