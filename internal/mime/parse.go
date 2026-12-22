@@ -27,7 +27,7 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 1
+const DecoderVersion = 2
 
 var envelopeParser = enmime.NewParser(
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
@@ -172,7 +172,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	// explicit Content-Disposition: attachment
 	msg.Attachments = append(msg.Attachments, processParts(env.Attachments, false)...)
 	msg.Attachments = append(msg.Attachments, processParts(env.Inlines, true)...)
-	msg.Attachments = append(msg.Attachments, processMalformedOtherParts(env.OtherParts)...)
+	msg.Attachments = append(msg.Attachments, processOtherParts(env.OtherParts)...)
 	// enmime can list one inline octet-stream part in both categories.
 	// Preserve physical occurrences so parsed evidence matches keyed storage.
 	msg.Attachments = DistinctAttachments(msg.Attachments)
@@ -432,17 +432,12 @@ func normalizeMalformedContentTypes(root *enmime.Part) {
 	}
 }
 
-// processMalformedOtherParts recovers malformed binary parts that enmime did
-// not classify from Content-Disposition. A filename identifies an attachment,
-// while a Content-ID identifies an inline resource. Neither changes the
-// sender's original disposition metadata.
-func processMalformedOtherParts(parts []*enmime.Part) []Attachment {
+// Recover named parts that enmime left unclassified. For malformed content types,
+// a Content-ID alone also identifies an inline resource.
+func processOtherParts(parts []*enmime.Part) []Attachment {
 	var result []Attachment
 	for _, part := range parts {
-		if part.ContentType != malformedContentType {
-			continue
-		}
-		if part.FileName == "" && part.ContentID == "" {
+		if part.FileName == "" && (part.ContentType != malformedContentType || part.ContentID == "") {
 			continue
 		}
 		result = append(result, makeAttachment(part, part.ContentID != ""))

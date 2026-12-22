@@ -909,3 +909,19 @@ func TestReferencesAdjacentBracketedIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNamedPartWithoutDisposition(t *testing.T) {
+	msg := mustParse(t, []byte("MIME-Version: 1.0\r\n"+
+		"Content-Type: multipart/mixed; boundary=outer\r\n\r\n"+
+		"--outer\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--outer\r\nContent-Type: application/pdf; name=\"r.pdf\"\r\n\r\npdf\r\n"+
+		"--outer--\r\n"))
+
+	require.Len(t, msg.Attachments, 1)
+	file := msg.Attachments[0]
+	assert.Equal(t, "r.pdf", file.Filename)
+	assert.Equal(t, "application/pdf", file.ContentType)
+	assert.Equal(t, []byte("pdf"), file.Content)
+	assert.Empty(t, file.Disposition)
+	assert.False(t, file.IsInline)
+}
