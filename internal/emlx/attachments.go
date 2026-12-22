@@ -256,33 +256,6 @@ func delimiterLine(line string) string {
 	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t")
 }
 
-// HasPaddedOpeningDelimiter reports whether a top-level opening delimiter of
-// raw carries transport padding. Older imports miscounted the parts of such a
-// message.
-func HasPaddedOpeningDelimiter(raw []byte) bool {
-	lines := strings.Split(string(raw), "\n")
-	hdr := indexBlank(lines, 0)
-	if hdr < 0 {
-		return false
-	}
-	boundary := findBoundary(lines[:hdr])
-	if boundary == "" {
-		return false
-	}
-	open, closeB := "--"+boundary, "--"+boundary+"--"
-	for _, line := range lines[hdr:] {
-		switch delimiterLine(line) {
-		case closeB:
-			return false
-		case open:
-			if strings.TrimSuffix(line, "\r") != open {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // indexBlank returns the index of the first empty line at or after from.
 // A line holding only the CR of a CRLF ending counts as empty.
 func indexBlank(lines []string, from int) int {
