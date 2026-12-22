@@ -56,7 +56,7 @@ jobs:
         # The merge queue builds one release binary. `include` cannot drop an
         # entry, so per-architecture settings are expressions below.
         goarch: &linux-smoke-architectures ${{ fromJSON(github.event_name == 'merge_group' && '["amd64"]' || '["amd64", "arm64"]') }}
-    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
     env:
       # Build against the oldest runtime exercised below, matching the Dockerfile.
@@ -172,7 +172,7 @@ jobs:
       fail-fast: false
       matrix:
         goarch: *linux-smoke-architectures
-    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     env:
       # renovate: datasource=docker
@@ -214,7 +214,7 @@ jobs:
     # Run whenever the build did. The default success() also requires the
     # PR-only changes job, which manual and main-branch runs skip.
     if: ${{ !cancelled() && needs.release-linux-smoke.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     container:
       image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
@@ -265,7 +265,8 @@ jobs:
       DOWNLOAD_RETRY: kit-retry 3 5
     needs: changes
     if: *go-changed
-    runs-on: ubuntu-26.04
+    # golangci-lint runs out of memory on the 4-CPU profile, which has 8 GB.
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 37
     steps:
       - uses: actions/checkout@v7.0.1
@@ -328,7 +329,7 @@ jobs:
   test:
     needs: changes
     if: *go-changed
-    runs-on: ubuntu-26.04
+    runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
     steps:
       - uses: actions/checkout@v7.0.1
@@ -358,6 +359,12 @@ jobs:
       # test-sharded runs the Makefile's SHARDED_TEST_PKGS; test-unsharded runs the rest of `make test`.
       - name: Test
         run: make test-benchmark-first-start test-unsharded TEST_TIMEOUT=17m
+
+      # These tests skip on the overlay filesystem of the merge queue's
+      # Namespace runners, which cannot encode file handles. tmpfs can.
+      - name: Test file handle identity on tmpfs
+        if: github.event_name == 'merge_group'
+        run: go test -tags "fts5 sqlite_vec" -exec "env TMPDIR=/dev/shm" -run WithoutBirthTime -v ./internal/config
 
       - name: Check for test reruns
         if: always()
@@ -431,8 +438,12 @@ jobs:
             package: ./internal/api
             job_timeout: 13
             test_timeout: 5m
-    runs-on: ubuntu-26.04
+    runs-on: *linux-runner
     timeout-minutes: ${{ matrix.job_timeout }}
+    env:
+      # Namespace runners block the pivot_root call Bubblewrap makes. There, the
+      # shards leave out these tests and a container runs them.
+      PID_NAMESPACE_TESTS: ${{ matrix.name == 'cli' && github.event_name == 'merge_group' && '^(TestDaemonAutoStartOverDeadSiblingRecord|TestListLiveDaemonRuntimeRecordsKeepsForeignRecord)$' || '' }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -469,7 +480,37 @@ jobs:
       - name: Install test dependencies
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
 
+      # Without pwsh the PowerShell argument tests skip. GitHub-hosted images
+      # include it; the merge queue's Namespace image only has its apt source.
+      - name: Install PowerShell
+        if: matrix.name == 'cli' && github.event_name == 'merge_group'
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/microsoft-prod.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y powershell
+
+      - name: Test PID namespaces in a container
+        if: env.PID_NAMESPACE_TESTS != ''
+        env:
+          # renovate: datasource=docker
+          UBUNTU_IMAGE: ubuntu:24.04
+        run: |
+          mkdir -p dist/pidns
+          go test -c -tags "fts5 sqlite_vec" -o dist/pidns/cmd.test ./cmd/msgvault/cmd
+          kit-retry 3 5 docker pull "$UBUNTU_IMAGE"
+          docker run -d --name pidns \
+            --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE/cmd/msgvault/cmd" \
+            -v "$(go env GOROOT):/usr/local/go:ro" -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
+            -e CI -e PID_NAMESPACE_TESTS "$UBUNTU_IMAGE" sleep infinity
+          docker exec -e DEBIAN_FRONTEND=noninteractive pidns bash -e -c '
+            kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
+            kit-retry 3 5 apt-get install -y --no-install-recommends bubblewrap libstdc++6'
+          docker exec --user "$(id -u):$(id -g)" -e HOME=/tmp pidns bash -e -c '
+            export PATH="/usr/local/go/bin:$PATH"
+            ../../../dist/pidns/cmd.test -test.v -test.timeout 2m "-test.run=$PID_NAMESPACE_TESTS"'
+          docker rm --force pidns
+
       - name: Test package in isolated shards
+        env:
+          TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
 
       - name: Upload test events
@@ -535,7 +576,7 @@ jobs:
   frontend:
     needs: changes
     if: &web-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
-    runs-on: ubuntu-26.04
+    runs-on: *linux-runner
     timeout-minutes: 33
     steps:
       - uses: actions/checkout@v7.0.1
@@ -647,7 +688,7 @@ jobs:
   web-e2e:
     needs: changes
     if: *web-changed
-    runs-on: ubuntu-26.04
+    runs-on: *linux-runner
     timeout-minutes: 31
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1353,7 +1394,7 @@ jobs:
         # settings are expressions below. api also runs the follow-up checks;
         # pg_extra runs PG_MOVED_PKGS instead of a sharded package.
         name: ${{ fromJSON(github.event_name == 'merge_group' && '["store"]' || '["cli", "store", "api", "pg_extra"]') }}
-    runs-on: ubuntu-26.04
+    runs-on: *linux-runner
     timeout-minutes: ${{ matrix.name == 'store' && 84 || matrix.name == 'api' && 30 || 36 }}
     env:
       # renovate: datasource=docker
