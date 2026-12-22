@@ -43,21 +43,4 @@ func TestImportReactionSenders(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, phone, got, emoji)
 	}
-
-	// Simulate an earlier import that credited both unknown senders to the owner.
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
-		INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
-		SELECT m.id, p.id, 'emoji', CASE WHEN m.source_message_id = 'unmapped' THEN '😎' ELSE '👍' END, CURRENT_TIMESTAMP
-		FROM messages m CROSS JOIN participants p
-		WHERE m.source_id = ? AND m.source_message_id IN ('message-incoming', 'unmapped') AND p.phone_number = ?`), summary.SourceID, opts.Phone)
-	require.NoError(t, err)
-	countStale := func() int {
-		var n int
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE p.phone_number = '+12025550123' AND reaction_value IN ('👍', '😎')").Scan(&n))
-		return n
-	}
-	require.Equal(t, 2, countStale())
-	_, err = NewImporter(st, nil).Import(t.Context(), path, opts)
-	require.NoError(t, err)
-	assert.Zero(t, countStale())
 }

@@ -472,8 +472,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle reactions.
 				if reactions, ok := reactionMap[waMsg.RowID]; ok {
-					refs := make([]store.ReactionRef, 0, len(reactions))
-					senderFailed := false
 					for _, r := range reactions {
 						reactionValue := mapReaction(r)
 						if reactionValue == "" {
@@ -504,23 +502,17 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							if err != nil {
 								summary.Errors++
 								imp.progress.OnError(fmt.Errorf("ensure reaction sender: %w", err))
-								senderFailed = true
-								break
+								continue
 							}
 							reactorID = pid
 						}
 
-						refs = append(refs, store.ReactionRef{
-							ParticipantID: reactorID, Type: reactionTypeEmoji, Value: reactionValue,
-							CreatedAt: time.Unix(r.Timestamp/1000, 0).UTC(),
-						})
-					}
-					if !senderFailed {
-						if err := imp.store.ReplaceReactionsContext(ctx, messageID, refs); err != nil {
+						createdAt := time.Unix(r.Timestamp/1000, 0).UTC()
+						if err := imp.store.UpsertReaction(ctx, messageID, reactorID, reactionTypeEmoji, reactionValue, createdAt); err != nil {
 							summary.Errors++
-							imp.progress.OnError(fmt.Errorf("replace reactions: %w", err))
+							imp.progress.OnError(fmt.Errorf("upsert reaction: %w", err))
 						} else {
-							summary.ReactionsAdded += int64(len(refs))
+							summary.ReactionsAdded++
 						}
 					}
 				}
