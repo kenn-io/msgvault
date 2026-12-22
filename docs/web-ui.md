@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -407,8 +407,10 @@ conversations**. Those directions reflect the containing messages and do not
 identify people pictured in an image.
 
 To describe image or video content, or to search with a JPEG, PNG, or WebP
-query image, turn on **Visual search**. The UI tells you that the query goes to
-the configured provider. Visual search requires the separate
+query image, turn on **Visual search**. With built-in local photo search, text
+descriptions search archived photos on your computer without a hosted account,
+while searching by a query image requires a hosted visual provider. Visual
+search requires the separate
 [visual index](/docs/usage/vector-search/#visual-attachment-search); ordinary
 filename browsing does not use that provider.
 

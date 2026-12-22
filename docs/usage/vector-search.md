@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-22"
 title: Vector Search
 description: Find messages by meaning and set up separate people and visual search indexes.
 ---
@@ -915,7 +915,7 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled without an explicit visual provider, photo search runs on this computer and downloads about 650 MB of models on first use. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled and `[vector.multimodal]` leaves `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, and `capabilities_file` unset (with images enabled and video and GIFs off), local photo search runs automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use, indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels on schedule on this computer, and needs no separate `multimodal build --yes` step. Set `enabled = false` under `[vector.multimodal]` to keep local photo search off. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
@@ -935,7 +935,7 @@ For Voyage, first set `vector.multimodal.provider = "voyage"` in your configurat
 ```bash
 msgvault multimodal probe \
   --seeds /private/msgvault/visual-seeds \
-  --out ~/.msgvault/voyage-capabilities.json --yes
+  --output ~/.msgvault/voyage-capabilities.json --yes
 msgvault setup providers
 msgvault daemon restart
 msgvault multimodal build --yes
@@ -955,8 +955,10 @@ msgvault multimodal search "a receipt" --person 123 --direction from_person
 msgvault multimodal search "a diagram" --source 4 --after 2026-01-01 --json
 ```
 
-Pass either a single text query or `--image`, not both. Query images must be
-JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
+Pass either a single text query or `--image`, not both. Query images require a
+hosted visual provider (built-in local photo search accepts text descriptions
+only) and must be JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed
+by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
 returned `--cursor`. You can also filter with `--message`, `--filename`,
 `--mime-prefix`, and `--before`.
 
