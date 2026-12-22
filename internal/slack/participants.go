@@ -134,21 +134,26 @@ func (r *participantResolver) loadUsers(ctx context.Context, c *Client) error {
 	})
 }
 
-// Slack Connect peers can be absent from users.list. Keep the bare ID
-// when Slack can't supply a profile, and retry on the next sync.
+// Slack Connect peers can be absent from users.list. Reuse an archived
+// name when Slack can't supply a profile, and retry on the next sync.
 func (r *participantResolver) loadMissingUser(ctx context.Context, id string) error {
 	if _, ok := r.users[id]; ok || id == "" || r.client == nil {
 		return nil
 	}
 	u, err := r.client.userInfo(ctx, id)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if errors.Is(err, ErrAuth) {
-		return err
-	}
-	if err != nil || u.ID != id {
+	if err != nil {
+		pid, _, err := r.store.ParticipantByIdentifierContext(ctx, participantIdentifierType, r.identifierValue(id))
+		if err != nil {
+			return err
+		}
 		u = User{}
+		if pid != 0 {
+			names, err := r.store.ParticipantDisplayNamesContext(ctx, []int64{pid})
+			if err != nil {
+				return err
+			}
+			u.Profile.DisplayName = names[pid]
+		}
 	}
 	r.users[id] = u
 	return nil
