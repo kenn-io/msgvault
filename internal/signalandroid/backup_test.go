@@ -69,10 +69,16 @@ func TestLongTextHandling(t *testing.T) {
 		name, full, want, messageID, presentSearch, absentSearch string
 		initial, revision                                        []string
 		rerun                                                    bool
-		fileState                                                string
+		fileState, replacement                                   string
+		damaged                                                  bool
 		wantErrors, wantMissing                                  int64
 	}{
 		{name: "file missing", wantMissing: 2, fileState: "missing", want: "Carol here", presentSearch: "Carol"},
+		{name: "short prefix", wantMissing: 2, fileState: "replacement", replacement: "Carol", want: "Carol here", presentSearch: "here"},
+		{name: "short prefix on reimport", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Carol", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
+		{name: "file matches preview", wantMissing: 2, fileState: "replacement", replacement: "Carol here", want: "Carol here", presentSearch: "here"},
+		{name: "prefix beyond preview", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Carol here archived", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
+		{name: "damaged archive", wantMissing: 2, rerun: true, damaged: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol here", presentSearch: "here"},
 		{name: "empty file", wantMissing: 2, rerun: true, fileState: "empty", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
 		{name: "unreadable file", wantMissing: 2, rerun: true, fileState: "unreadable", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix", wantErrors: 1},
 		{
@@ -101,6 +107,22 @@ func TestLongTextHandling(t *testing.T) {
 			presentSearch: "searchablesuffix",
 		},
 		{
+			name: "contact rename with truncated file", wantMissing: 2, rerun: true, fileState: "replacement", replacement: "Hi \uFFFC, look search", full: "Hi \uFFFC, look searchablesuffix", want: "Hi @Alice Example, look searchablesuffix\n\nBeach",
+			messageID:     "signal:group:" + signalfixture.GroupB64 + ":" + signalfixture.BobACI + ":" + ms(signalfixture.TGroup),
+			initial:       []string{`UPDATE attachment SET message_id = 200 WHERE _id = 503`},
+			revision:      []string{`UPDATE recipient SET system_joined_name = 'Renamed Example' WHERE _id = 2`},
+			presentSearch: "searchablesuffix",
+		},
+		{
+			name: "complete captioned file", wantMissing: 1, rerun: true, fileState: "present", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix\n\nBeach",
+			initial: []string{`UPDATE attachment SET message_id = 300 WHERE _id = 500`},
+		},
+		{
+			name: "damaged captioned archive", wantMissing: 2, rerun: true, damaged: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol here\n\nBeach",
+			initial:       []string{`UPDATE attachment SET message_id = 300 WHERE _id = 500`},
+			presentSearch: "here",
+		},
+		{
 			name: "raw preview changed", wantMissing: 2, rerun: true, fileState: "missing", full: "Carol here archivedsuffix", want: "Carol changed",
 			revision:      []string{`UPDATE message SET body = 'Carol changed' WHERE _id = 300`},
 			presentSearch: "changed", absentSearch: "archivedsuffix",
@@ -122,6 +144,10 @@ func TestLongTextHandling(t *testing.T) {
 				require.NoError(os.WriteFile(file, []byte(tc.full), 0o600))
 				runImport(t, st, dir, storage)
 				changeFixture(t, dir, tc.revision...)
+				if tc.damaged {
+					_, err := st.DB().ExecContext(t.Context(), `UPDATE message_bodies SET body_text = replace(body_text, 'Carol here archivedsuffix', 'Carol') WHERE body_text LIKE 'Carol here archivedsuffix%'`)
+					require.NoError(err)
+				}
 			}
 			var progress ImportProgress
 			switch tc.fileState {
@@ -129,6 +155,8 @@ func TestLongTextHandling(t *testing.T) {
 				if tc.rerun {
 					require.NoError(os.Remove(file))
 				}
+			case "replacement":
+				require.NoError(os.WriteFile(file, []byte(tc.replacement), 0o600))
 			case "empty":
 				require.NoError(os.WriteFile(file, nil, 0o600))
 			case "unreadable":

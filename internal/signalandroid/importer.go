@@ -867,6 +867,27 @@ func keepArchivedID(existing map[string]int64, p *pendingMessage) (int64, bool) 
 	return 0, false
 }
 
+func trimCaptions(body string, attachments []sigAttachment) string {
+	for _, a := range slices.Backward(attachments) {
+		if a.Caption != "" {
+			body = strings.TrimSuffix(body, "\n\n"+a.Caption)
+		}
+	}
+	return body
+}
+
+func appendCaptions(body string, attachments []sigAttachment) string {
+	for _, a := range attachments {
+		if a.Caption != "" && a.Caption != body {
+			if body != "" {
+				body += "\n\n"
+			}
+			body += a.Caption
+		}
+	}
+	return body
+}
+
 func (r *run) writeMessage(
 	ctx context.Context, conversationID, archivedID int64, conversation store.ConversationPersistData, members []int64, p pendingMessage,
 	attachments []sigAttachment, reactionsRead bool, reactions []sigReaction, mentions []sigMention,
@@ -898,6 +919,8 @@ func (r *run) writeMessage(
 	if m.Body.Valid {
 		body = applyMentions(m.Body.String, mentions, r.displayName)
 	}
+	archivedText := trimCaptions(archivedBody, attachments)
+	sameRevision := previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body
 	for _, a := range attachments {
 		if a.ContentType == "text/x-signal-plain" {
 			found++
@@ -911,9 +934,12 @@ func (r *run) writeMessage(
 						err = fmt.Errorf("long text exceeds maximum attachment size of %d bytes", r.opts.MaxAttachmentSize)
 					}
 				}
-				if err == nil && len(full) > 0 {
-					body = applyMentions(string(full), mentions, r.displayName)
-					continue
+				if err == nil && len(full) > 0 && !strings.HasPrefix(m.Body.String, string(full)) {
+					text := applyMentions(string(full), mentions, r.displayName)
+					if !sameRevision || len(text) >= len(archivedText) {
+						body = text
+						continue
+					}
 				}
 				if err != nil {
 					r.summary.Errors++
@@ -921,18 +947,13 @@ func (r *run) writeMessage(
 				}
 			}
 			missing++
-			if archivedBody != "" && previousValid && previous.RevisionDateSent == m.RevisionDateSent && previous.Body == m.Body {
+			if sameRevision && !strings.HasPrefix(body, archivedText) {
 				body, preservedBody = archivedBody, true
 			}
 		}
 	}
-	for _, a := range attachments {
-		if !preservedBody && a.Caption != "" && a.Caption != body {
-			if body != "" {
-				body += "\n\n"
-			}
-			body += a.Caption
-		}
+	if !preservedBody {
+		body = appendCaptions(body, attachments)
 	}
 	if cards := contactCardText(m.SharedContacts); !preservedBody && cards != "" {
 		if body != "" {
