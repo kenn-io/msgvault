@@ -836,12 +836,29 @@ func TestUnknownConversationTitle(t *testing.T) {
 	}
 }
 
+func TestUnknownOtherPhoneOwner(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	for _, phone := range []struct{ owner, address string }{
+		{"+15551234567", "+15551234568"},
+		{"+15550000001", "+15551234567"},
+	} {
+		writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="`+phone.address+`" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" /></smses>`)
+		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: phone.owner, IncludeSMS: true})
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+	}
+	var title string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id WHERE p.phone_number='+15551234567'`).Scan(&title))
+	assert.Equal(t, "+15551234567", title)
+}
+
 func TestUnknownReplay(t *testing.T) {
 	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />`
 	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
-	for _, tc := range []struct{ label, records, name, title string }{
-		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "Ann Lee"},
-		{"direct MMS", mms, "Ann Lee", "Ann Lee"},
+	for _, tc := range []struct{ label, records, name, replayTitle string }{
+		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "+15551234567"},
+		{"direct MMS", mms, "Ann Lee", "+15551234567"},
 		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -862,8 +879,10 @@ func TestUnknownReplay(t *testing.T) {
 				var title, name string
 				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT c.title, COALESCE(p.display_name,'') FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id LIMIT 1").Scan(&title, &name))
 				assert.Equal(t, tc.name, name)
-				if replay == 1 || tc.name != "" {
-					assert.Equal(t, tc.title, title)
+				if replay == 1 {
+					assert.Equal(t, tc.replayTitle, title)
+				} else if tc.name != "" {
+					assert.Equal(t, tc.name, title)
 				}
 				var count int
 				require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM participant_contact_observations WHERE address_kind='display_name' AND original_value='Ann Lee' AND superseded_at IS NULL").Scan(&count))

@@ -599,11 +599,7 @@ func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64
 		if !row.UnknownTitle || row.Address == "" || strings.HasPrefix(row.Address, "unknown-call:") || (row.Address == owner && row.MemberCount > 1) {
 			continue
 		}
-		label := contactName(row.Address, row.DisplayName)
-		if label == "" || row.Address == owner {
-			label = row.Address
-		}
-		titles[row.ConversationID] = append(titles[row.ConversationID], label)
+		titles[row.ConversationID] = append(titles[row.ConversationID], row.Address)
 	}
 	for id, labels := range titles {
 		if err := i.store.SetConversationTitle(ctx, sourceID, id, strings.Join(labels, ", ")); err != nil {
