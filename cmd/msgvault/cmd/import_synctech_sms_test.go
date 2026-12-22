@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/synctechsms"
 )
 
 func TestImportSynctechSMSRequiresOwnerPhone(t *testing.T) {
@@ -45,6 +47,7 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 }
 
 func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
 	for _, name := range []string{"import-synctech-sms", "add-synctech-sms-drive"} {
 		t.Run(name, func(t *testing.T) {
 			cfg := config.NewDefaultConfig()
@@ -54,9 +57,43 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 				cmd := newTestRootCmd()
 				cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 				cmd.AddCommand(newImportSynctechSMSCmd(), newAddSynctechSMSDriveCmd())
-				cmd.SetArgs([]string{name, "backup", "--owner-phone", phone})
-				require.ErrorContains(t, cmd.Execute(), "--owner-phone must be an E.164 phone number", phone)
+				args := []string{name, "backup", "--owner-phone", phone}
+				if name == "add-synctech-sms-drive" {
+					args = append(args, "--folder-id", "folder", "--google-account", "user@example.com", "--skip-auth-for-test")
+				}
+				cmd.SetArgs(args)
+				err := cmd.Execute()
+				require.Equal(t, 2, ExitCode(err))
+				require.ErrorContains(t, err, "--owner-phone must be an E.164 phone number", phone)
 			}
 		})
 	}
+}
+
+func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	const phone = "4155551234"
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.InitSchema())
+	_, err = st.GetOrCreateSource(synctechsms.SourceType, phone)
+	require.NoError(t, err)
+
+	input := filepath.Join(t.TempDir(), "sms.xml")
+	require.NoError(t, os.WriteFile(input, []byte(`<smses count="0"/>`), 0o600))
+	for _, args := range [][]string{
+		{"import-synctech-sms", input},
+		{"add-synctech-sms-drive", "pixel", "--folder-id", "folder", "--google-account", "user@example.com", "--skip-auth-for-test"},
+	} {
+		cmd := newTestRootCmd()
+		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd.AddCommand(newImportSynctechSMSCmd(), newAddSynctechSMSDriveCmd())
+		cmd.SetArgs(append(args, "--owner-phone", phone))
+		require.NoError(t, cmd.Execute())
+	}
+	require.Equal(t, phone, cfg.GetSynctechSMSSource("pixel").OwnerPhone)
 }

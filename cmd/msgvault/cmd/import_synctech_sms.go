@@ -2,10 +2,12 @@ package cmd
 
 import (
 	"errors"
-	"regexp"
+	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
@@ -27,7 +29,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if err := validateSynctechOwnerPhone(opts.OwnerPhone); err != nil {
+			if err := usageErr(cmd, validateSynctechOwnerPhone(cmd, opts.OwnerPhone)); err != nil {
 				return err
 			}
 			if !isDaemonCLISubprocess() {
@@ -61,14 +63,26 @@ func init() {
 	rootCmd.AddCommand(newImportSynctechSMSCmd())
 }
 
-var synctechOwnerPhonePattern = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
-
-func validateSynctechOwnerPhone(phone string) error {
+func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 	if phone == "" {
 		return errors.New("--owner-phone is required")
 	}
-	if !synctechOwnerPhonePattern.MatchString(phone) {
-		return errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
+	if textutil.IsE164Phone(phone) || !isDaemonCLISubprocess() {
+		return nil
 	}
-	return nil
+
+	// Older imports used the literal phone as the source key. Changing it
+	// would archive the same backup under a second source.
+	st, cleanup, err := openInitializedStoreForInvocation(cmd.Context(), invocationFromCommand(cmd))
+	if err == nil {
+		defer cleanup()
+		_, err = st.GetSourceByTypeAndIdentifier(cmd.Context(), synctechsms.SourceType, phone)
+		if err == nil {
+			return nil
+		}
+	}
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, store.ErrSourceNotFound) {
+		return classifyCLIError(cmd, err)
+	}
+	return errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
 }
