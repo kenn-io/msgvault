@@ -3,6 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatBytes, formatDateTime, formatRelativeTime, formatShortDate, formatShortDateTime } from './format';
 
 describe('format', () => {
+  it('shows an all-day event on its calendar date without a clock', () => {
+    const instant = '2026-10-31T00:00:00Z';
+    const expected = formatShortDate('2026-10-31T12:00:00');
+    expect(formatShortDate(instant, '2026-10-31')).toBe(expected);
+    expect(formatShortDateTime(instant, '2026-10-31')).toBe(expected);
+  });
   it.each([[120, '120 B'], [3 * 1024, '3 KB'], [1.5 * 1024 * 1024, '1.5 MB'], [3435973837, '3.2 GB']])('formats %d bytes', (value, want) => {
     expect(formatBytes(value)).toBe(want);
   });

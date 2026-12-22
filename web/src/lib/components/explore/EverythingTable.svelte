@@ -582,7 +582,7 @@
                 <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
               {/if}
             {:else if column === 'time'}
-              <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
+              <time datetime={row.all_day_date || row.occurred_at} data-mono>{formatTime(row.occurred_at, row.all_day_date)}</time>
             {:else if column === 'attachments'}
               {#if row.has_attachments}
                 <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>

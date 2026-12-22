@@ -185,6 +185,7 @@ type EntryRow struct {
 	Kind                       EntryKind    `json:"kind"`
 	AnchorMessageID            *int64       `json:"anchor_message_id,omitzero" nullable:"false"`
 	ConversationID             *int64       `json:"conversation_id,omitzero" nullable:"false"`
+	AllDayDate                 string       `json:"all_day_date,omitempty" doc:"Calendar start date (YYYY-MM-DD) for an all-day event."`
 	OccurredAt                 time.Time    `json:"occurred_at"`
 	Match                      MatchSummary `json:"match"`
 	SourceID                   int64        `json:"source_id"`

@@ -1,6 +1,9 @@
 package store
 
-import "encoding/json/v2"
+import (
+	"context"
+	"encoding/json/v2"
+)
 
 const messageTypeCalendarEvent = "calendar_event"
 
@@ -30,4 +33,22 @@ func ParseCalendarProjection(metadata string) *CalendarProjection {
 		projection.AllDay = nil
 	}
 	return projection
+}
+
+// AllDayDates returns the civil start dates for all-day events on a result page.
+func (s *Store) AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error) {
+	dates := make(map[int64]string)
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT id, metadata FROM messages WHERE message_type = 'calendar_event' AND metadata IS NOT NULL AND id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		var metadata string
+		if err := rows.Scan(&id, &metadata); err != nil {
+			return err
+		}
+		event := ParseCalendarProjection(metadata)
+		if event.AllDay != nil && *event.AllDay && event.Start != nil {
+			dates[id] = *event.Start
+		}
+		return nil
+	})
+	return dates, err
 }
