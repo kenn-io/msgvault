@@ -321,9 +321,9 @@ func findFilename(header []string) string {
 
 // resolveAttachment returns the path and size of attDir/<partID>/<name>
 // without reading it. When the exact name cannot be resolved but the part directory
-// holds exactly one file, that file is used, since Apple Mail stores one file
-// per part and may have decoded the name differently than the raw header
-// spells it. name must already have passed findFilename's validation.
+// holds exactly one file besides Finder metadata, that file is used, since
+// Apple Mail stores one file per part and may have decoded the name differently
+// than the raw header spells it. name must already have passed findFilename's validation.
 func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	dir := filepath.Join(attDir, partID)
 	var nameErr error
@@ -346,7 +346,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	}
 	var files []os.DirEntry
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() && !isFinderMetadata(e.Name()) {
 			files = append(files, e)
 		}
 	}
@@ -359,6 +359,12 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 		return "", 0, err
 	}
 	return full, fi.Size(), nil
+}
+
+// isFinderMetadata reports whether name is a file macOS writes beside documents:
+// a .DS_Store or an AppleDouble "._" companion.
+func isFinderMetadata(name string) bool {
+	return name == ".DS_Store" || strings.HasPrefix(name, "._")
 }
 
 // encodedSize is the number of bytes size raw bytes occupy once base64-encoded
