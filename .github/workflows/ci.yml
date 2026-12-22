@@ -47,6 +47,28 @@ jobs:
             frontend:
               - '!{docs/**,*.md}'
 
+  # Report only: every Go test still runs, and the jobs below compare their
+  # results with this choice. See docs/development.md#affected-tests.
+  affected:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skipped: ${{ steps.affected.outputs.skipped }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: kenn-io/actions/affected-tests@feat/affected-tests
+        id: affected
+        # A broken report must not fail the pull request.
+        continue-on-error: true
+        with:
+          mode: report
+
   release-linux-smoke:
     needs: changes
     if: &go-changed ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
@@ -327,7 +349,7 @@ jobs:
         uses: $/.github/actions/go-cache-save
 
   test:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed
     runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 38
@@ -365,6 +387,15 @@ jobs:
       - name: Test file handle identity on tmpfs
         if: github.event_name == 'merge_group'
         run: go test -tags "fts5 sqlite_vec" -exec "env TMPDIR=/dev/shm" -run WithoutBirthTime -v ./internal/config
+
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        with:
+          variant: linux
+          skipped: ${{ needs.affected.outputs.skipped }}
+          reports: gotestsum/*.json
 
       - name: Check for test reruns
         if: always()
@@ -417,7 +448,7 @@ jobs:
   # binary — scripts/test-package-shards.sh, the Linux twin of the Windows
   # lane's script — on its own runner.
   test-sharded:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed
     name: test-sharded (${{ matrix.name }})
     strategy:
@@ -512,6 +543,15 @@ jobs:
         env:
           TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
+
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        with:
+          variant: linux
+          skipped: ${{ needs.affected.outputs.skipped }}
+          reports: gotestsum/*.json
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1
@@ -782,7 +822,7 @@ jobs:
   # Merge groups skip Windows, pgvector, and most PostgreSQL jobs. Every PR runs
   # them before it can be queued; see docs/development.md#ci-and-the-merge-queue.
   test-windows:
-    needs: changes
+    needs: [changes, affected]
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
     runs-on: windows-2025
     timeout-minutes: 47
@@ -920,6 +960,15 @@ jobs:
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        with:
+          variant: windows
+          skipped: ${{ needs.affected.outputs.skipped }}
+          reports: gotestsum/*.json
 
       - name: Print slowest tests
         if: always()

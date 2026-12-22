@@ -14,6 +14,7 @@ workflows:
         - 'actions/setup-node@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'kenn-io/actions@e7ba4b0b573de976989328726cdcc83f8a463367'
+        - 'kenn-io/actions@feat/affected-tests'
         - 'kenn-io/kit@v0.71.0'
         - 'step-security/setup-bun@v2.1.3'
     '.github/workflows/codex-isolation-pr.yml': []
@@ -101,6 +102,13 @@ dependencies:
         repo_id: 1427332808
         uses:
             - 'step-security/paths-filter@5f3d1a83daa17363d18b529d60375e1e36566799'
+    'kenn-io/actions@feat/affected-tests':
+        ref: 'feat/affected-tests'
+        commit: 'sha1-a98503c4e3c0514a9e77717d76064499549287dd'
+        owner_id: 259885253
+        repo_id: 1427332808
+        uses:
+            - 'actions/setup-go@v7.0.0'
     'kenn-io/actions@main':
         ref: 'main'
         commit: 'sha1-0275b7bfe16ba7d0d7c086e00598fb315a7f32ca'

@@ -456,8 +456,8 @@ jobs still run on every push to `main`. Only `CI gate` is a required check, so
 this split needs no branch protection change.
 
 CI jobs for pull requests, pushes, schedules, and manual runs use GitHub-hosted
-runners. The `CI gate`, `changes`, and `Sibling pins on main` jobs take seconds
-and always run on the Namespace profile `namespace-profile-linux-1cpu`.
+runners. The `CI gate`, `changes`, `affected`, and `Sibling pins on main` jobs
+take seconds and always run on the Namespace profile `namespace-profile-linux-1cpu`.
 
 In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
 runners cannot hold up a merge. The build and test jobs use
@@ -473,6 +473,19 @@ These profiles use Namespace's
 [Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
 which disables workload access to Namespace features and APIs. GitHub fork
 approvals, token permissions, and secrets are separate controls.
+
+### Affected tests
+
+The `affected` job works out which Go packages a pull request can affect. It
+only reports for now: every test still runs, and `test`, `test-sharded`, and
+`test-windows` warn when a test fails that selection would have skipped. Their
+job summaries show how much test time selection would have saved.
+
+[`.github/affected-tests.json`](../.github/affected-tests.json) lists what
+imports cannot show. When a test reads another package's files, or builds a
+command, add it under `inputs`. The
+[`affected-tests` action](https://github.com/kenn-io/actions/tree/main/affected-tests)
+explains the format and how to audit it.
 
 ## Lint & Format
 
