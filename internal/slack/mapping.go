@@ -64,7 +64,7 @@ func (m *Message) rendersPayload(text string) bool {
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
 // mention/channel/link tokens are resolved to readable forms and HTML
 // entities unescaped. lookupName returns a user or channel name, or "" if unknown.
-func renderText(raw string, lookupName func(id string) string) string {
+func renderText(raw string, lookupName func(mention string) string) string {
 	text := tokenRe.ReplaceAllStringFunc(raw, func(tok string) string {
 		inner := tok[1 : len(tok)-1]
 		body, label, hasLabel := strings.Cut(inner, "|")
@@ -73,7 +73,7 @@ func renderText(raw string, lookupName func(id string) string) string {
 			if label != "" {
 				return body[:1] + label
 			}
-			if name := lookupName(body[1:]); name != "" {
+			if name := lookupName(body); name != "" {
 				return body[:1] + name
 			}
 			return body

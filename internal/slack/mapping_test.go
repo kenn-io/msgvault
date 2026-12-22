@@ -33,7 +33,7 @@ func TestMapMessageSizeEstimate(t *testing.T) {
 
 func TestRenderText(t *testing.T) {
 	t.Parallel()
-	names := map[string]string{"UALICE": "Alice"}
+	names := map[string]string{"@UALICE": "Alice"}
 	lookup := func(id string) string { return names[id] }
 	tests := []struct {
 		name, in, want string

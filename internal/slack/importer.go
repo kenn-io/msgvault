@@ -140,11 +140,11 @@ func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
 	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval, rosters: make(map[int64][]string)}
 }
 
-func (imp *Importer) mentionName(id string) string {
-	if name, ok := imp.channelNames[id]; ok {
-		return name
+func (imp *Importer) mentionName(mention string) string {
+	if mention[0] == '#' {
+		return imp.channelNames[mention[1:]]
 	}
-	return imp.res.displayName(id)
+	return imp.res.displayName(mention[1:])
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
