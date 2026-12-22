@@ -240,7 +240,7 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"source_conversation_id": msg.SourceConversationID,
 		"subject":                msg.Subject,
 		"snippet":                msg.Snippet,
-		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 		"size_estimate":          msg.SizeEstimate,
 		"has_attachments":        msg.HasAttachments,
 		"from":                   fromAddrs,
@@ -254,6 +254,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.MessageType != "" {
+		output["message_type"] = msg.MessageType
+	}
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}
