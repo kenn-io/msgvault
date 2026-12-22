@@ -1,10 +1,23 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { globSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
-const unitTests = globSync('src/**/*.test.ts').map((file) => file.replaceAll('\\', '/'));
-// A module mock cannot replace a module that an earlier file already loaded.
-const moduleMockTests = unitTests.filter((file) => /\bvi\.(mock|doMock)\(/.test(readFileSync(file, 'utf8')));
+// These files need a fresh module cache. A module mock cannot replace a module
+// that an earlier file loaded, and a helper that registers its own hooks
+// registers them only when it is first loaded.
+const needsOwnModules = /\bvi\.(mock|doMock|resetModules)\(/;
+const registersHooks = /^\s*(before|after)(Each|All)\(/m;
+const read = (file: string) => readFileSync(file, 'utf8');
+const hookHelpers = globSync('src/**/*.test-support.ts')
+  .filter((file) => registersHooks.test(read(file)))
+  .map((file) => `/${basename(file, '.ts')}'`);
+const isolatedTests = globSync('src/**/*.test.ts')
+  .filter((file) => {
+    const source = read(file);
+    return needsOwnModules.test(source) || hookHelpers.some((helper) => source.replaceAll('"', "'").includes(helper));
+  })
+  .map((file) => file.replaceAll('\\', '/'));
 
 export default defineConfig({
   plugins: [svelte()],
@@ -32,8 +45,8 @@ export default defineConfig({
     environment: 'jsdom',
     // Loading jsdom and the components again for each file took most of the run.
     projects: [
-      { extends: true, test: { name: 'shared', isolate: false, include: unitTests.filter((file) => !moduleMockTests.includes(file)) } },
-      { extends: true, test: { name: 'module-mocks', include: moduleMockTests } }
+      { extends: true, test: { name: 'shared', isolate: false, include: ['src/**/*.test.ts'], exclude: isolatedTests } },
+      { extends: true, test: { name: 'isolated', include: isolatedTests } }
     ],
     setupFiles: ['./src/test/setup.ts'],
     exclude: ['tests/**', 'node_modules/**', 'dist/**'],
