@@ -3608,8 +3608,8 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ## import instagram
 
-Import retained personal Instagram inbox JSON and available media from an
-extracted Meta account download.
+Import retained personal Instagram inbox and message request JSON and available
+media from an extracted Meta account download.
 
 ```bash
 msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
@@ -3623,8 +3623,9 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only
-numbered JSON inbox shards under `your_instagram_activity/messages/inbox` are
-supported; HTML, ZIP, and other layouts are ignored or rejected. See
+numbered JSON shards in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported; HTML, ZIP, and other layouts
+are ignored or rejected. See
 [Instagram imports](usage/text-messages.md#import-instagram) for coverage and
 identity limits. Run local file imports on the daemon host.
 
