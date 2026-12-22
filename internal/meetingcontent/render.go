@@ -272,49 +272,62 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 		return admitted, err
 	}
 
-	// Reserve space for plain speech across meetings before repeating it with timing.
+	// Reserve every meeting's plain or only copy of speech before repeating it with timing.
+	var err error
+	for index, entry := range full.Meetings {
+		transcript := entry.Content.Transcript
+		if transcript.State != StateAvailable {
+			continue
+		}
+		if transcript.Text == "" {
+			packet, err = admitSegments(packet, index, transcript.Segments, originals, options)
+		} else {
+			packet, err = largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
+				candidate.Meetings[index].Content.Transcript.Text = value
+			})
+		}
+		if err != nil {
+			return Packet{}, err
+		}
+	}
 	for index, entry := range full.Meetings {
 		transcript := entry.Content.Transcript
 		if transcript.State != StateAvailable || transcript.Text == "" {
 			continue
 		}
-		prefix, err := largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
-			candidate.Meetings[index].Content.Transcript.Text = value
-		})
-		if err != nil {
+		if packet, err = admitSegments(packet, index, transcript.Segments, originals, options); err != nil {
 			return Packet{}, err
 		}
-		packet = prefix
 	}
-	for index, original := range full.Meetings {
-		if original.Content.Transcript.State != StateAvailable {
+	return packet, nil
+}
+
+func admitSegments(packet Packet, index int, segments []Segment, originals map[int64]Entry, options PacketOptions) (Packet, error) {
+	all := clonePacket(packet)
+	all.Meetings[index].Content.Transcript.Segments = append(all.Meetings[index].Content.Transcript.Segments, segments...)
+	if admitted, ok, err := candidateWithinBudget(all, originals, options); err != nil || ok {
+		return admitted, err
+	}
+
+	for _, segment := range segments {
+		candidate := clonePacket(packet)
+		candidate.Meetings[index].Content.Transcript.Segments = append(
+			candidate.Meetings[index].Content.Transcript.Segments, segment,
+		)
+		if admitted, ok, err := candidateWithinBudget(candidate, originals, options); err != nil {
+			return Packet{}, err
+		} else if ok {
+			packet = admitted
 			continue
 		}
-		for _, segment := range original.Content.Transcript.Segments {
-			candidate := clonePacket(packet)
-			candidate.Meetings[index].Content.Transcript.Segments = append(
-				candidate.Meetings[index].Content.Transcript.Segments, segment,
-			)
-			if admitted, ok, err := candidateWithinBudget(candidate, originals, options); err != nil {
-				return Packet{}, err
-			} else if ok {
-				packet = admitted
-				continue
-			}
 
-			prefix, err := largestTextPrefix(packet, segment.Text, originals, options, func(candidate *Packet, value string) {
-				partial := segment
-				partial.Text = value
-				candidate.Meetings[index].Content.Transcript.Segments = append(
-					candidate.Meetings[index].Content.Transcript.Segments, partial,
-				)
-			})
-			if err != nil {
-				return Packet{}, err
-			}
-			packet = prefix
-			break
-		}
+		return largestTextPrefix(packet, segment.Text, originals, options, func(candidate *Packet, value string) {
+			partial := segment
+			partial.Text = value
+			candidate.Meetings[index].Content.Transcript.Segments = append(
+				candidate.Meetings[index].Content.Transcript.Segments, partial,
+			)
+		})
 	}
 	return packet, nil
 }
