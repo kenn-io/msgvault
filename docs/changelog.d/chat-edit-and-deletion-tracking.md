@@ -1,0 +1,6 @@
+### Improvements
+
+- **Inline recent-edit sync.** Normal and scheduled Inline syncs now check the latest 50 message IDs per chat for edits (quiet MCP chats once per day; the CLI connection also catches bot and same-second edits, and after upgrading rewrites up to 50 messages per chat once to record revision numbers, counting toward `--limit`; older edits and reaction-only changes still need `--full`).
+- **iMessage edits, unsends, and tapbacks.** New iMessage imports store tapbacks as reactions on their target messages (previously archived tapback rows stay until cleanup), and full `import-imessage` runs mark edited messages and remove unsent text parts.
+- **Telegram Desktop export edits.** Re-importing a Telegram Desktop export now updates edited messages and indexes revised text. Start with your newest export because older archives lack edit times; the first re-import rewrites edited messages, and imports paused before upgrading restart from the first chat.
+- **Signal Android remote deletions.** Signal Android backups now mark messages deleted for everyone as source-deleted while keeping earlier archived text, attachments, and reactions; re-importing a backup with the original clears the mark only when both conversation and message match.
