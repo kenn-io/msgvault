@@ -178,7 +178,7 @@ func parseTextImport(data []byte) []ImportEntry {
 	lines := strings.Split(string(data), "\n")
 	entries := make([]ImportEntry, 0, len(lines))
 	for _, line := range lines {
-		identifier := strings.TrimSpace(line)
+		identifier := strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
 		if identifier == "" || strings.HasPrefix(identifier, "#") {
 			continue
 		}

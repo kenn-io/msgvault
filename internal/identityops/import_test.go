@@ -22,10 +22,13 @@ func TestParseIdentityImportSupportsTextAndStrictJSONShapes(t *testing.T) {
 		want   []identityops.ImportEntry
 	}{
 		{
-			name:   "text with UTF-8 BOM",
-			input:  "\uFEFFold@example.test\r\n",
+			name:   "concatenated text files with UTF-8 BOMs",
+			input:  "\uFEFFold@example.test\r\n\uFEFFnew@example.test\r\n",
 			format: "aliases.txt",
-			want:   []identityops.ImportEntry{{Identifier: "old@example.test"}},
+			want: []identityops.ImportEntry{
+				{Identifier: "new@example.test"},
+				{Identifier: "old@example.test"},
+			},
 		},
 		{
 			name:  "auto detects JSON with UTF-8 BOM",
