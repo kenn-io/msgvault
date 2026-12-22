@@ -1062,10 +1062,12 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 		model                                string
 		dimensions                           int
 		listed, choice, configured, matching bool
+		savedBatchSize                       int
 		active, building                     string
 		wantErr                              string
 	}{
 		{name: "Nemotron", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096},
+		{name: "Nemotron saved batch size", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
 		{name: "Nemotron reduced width", listed: true, active: older, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
 		{name: "listed", listed: true, choice: true},
 		{name: "own provider", listed: true, configured: true},
@@ -1076,10 +1078,14 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
-			if tc.configured {
+			if tc.configured || tc.savedBatchSize != 0 {
 				file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
-				_, err = file.WriteString("\n[vector.embeddings]\nmodel = \"other\"\n")
+				setting := `model = "other"`
+				if tc.savedBatchSize != 0 {
+					setting = "batch_size = " + strconv.Itoa(tc.savedBatchSize)
+				}
+				_, err = file.WriteString("\n[vector.embeddings]\n" + setting + "\n")
 				require.NoError(t, err)
 				require.NoError(t, file.Close())
 			}
@@ -1141,7 +1147,11 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			assert.Equal(t, tc.model, e.Model)
 			if tc.model == embedlocal.Nemotron35Embed8BModel {
 				assert.Equal(t, 2048, e.MaxInputChars)
-				assert.Equal(t, 8, e.BatchSize)
+				if tc.savedBatchSize != 0 {
+					assert.Equal(t, tc.savedBatchSize, e.BatchSize)
+				} else {
+					assert.Equal(t, 8, e.BatchSize)
+				}
 				assert.Equal(t, "passage: ", e.DocumentPrefix)
 				assert.Equal(t, "query: ", e.QueryPrefix)
 			}

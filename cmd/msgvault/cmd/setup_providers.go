@@ -655,7 +655,10 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		}
 		if lane.Model == embedlocal.Nemotron35Embed8BModel {
 			recipe := nemotronRecipe(embeddings, detection.server.URL)
-			values["max_input_chars"], values["batch_size"] = recipe.MaxInputChars, recipe.BatchSize
+			values["max_input_chars"] = recipe.MaxInputChars
+			if !detection.configKeys.IsDefined("vector", "embeddings", "batch_size") {
+				values["batch_size"] = recipe.BatchSize
+			}
 		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {
 			Path:   []string{tomlTableVector, tomlTableEmbeddings},
