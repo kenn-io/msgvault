@@ -22,7 +22,7 @@ const (
 	logSuffix = ".weechatlog"
 	// WeeChat 4.8 changed the default from local time to UTC with microseconds.
 	timeLayout = "2006-01-02 15:04:05"
-	utcLayout  = "2006-01-02T15:04:05.000000Z"
+	utcLayout  = "2006-01-02 15:04:05.000000Z"
 	// nickModes are the channel-status characters WeeChat puts before a nick.
 	nickModes = "@+%~&!"
 )
@@ -135,7 +135,7 @@ func IsChannel(buffer string) bool {
 // Line is one chat message or /me action from a log.
 type Line struct {
 	// ID is stable across imports: network, buffer, logged time, a digest of
-	// nick and text, and a counter for identical lines in the same second.
+	// nick and text, and a counter for identical lines with the same timestamp.
 	ID     string
 	SentAt time.Time
 	Nick   string
@@ -162,7 +162,6 @@ type Stats struct {
 type lineKey struct {
 	micros int64
 	digest [6]byte
-	utc    bool
 }
 
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
@@ -184,10 +183,9 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			stats.Events++
 			return nil
 		}
-		utc := len(stamp) == len(utcLayout)
 		var sent, wall time.Time
 		var err error
-		if utc {
+		if len(stamp) == len(utcLayout) {
 			sent, err = time.Parse(utcLayout, stamp)
 			wall = sent
 		} else {
@@ -200,7 +198,7 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 		}
 		sum := sha1.Sum([]byte(nick + "\x00" + body)) //nolint:gosec // See the import.
 		key := strings.Replace(stamp, " ", "T", 1) + "/" + hex.EncodeToString(sum[:])[:12]
-		counted := lineKey{micros: wall.UnixMicro(), utc: utc}
+		counted := lineKey{micros: wall.UnixMicro()}
 		copy(counted.digest[:], sum[:])
 		n := seen[counted]
 		seen[counted] = n + 1
