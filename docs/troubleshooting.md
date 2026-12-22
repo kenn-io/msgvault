@@ -45,6 +45,10 @@ You selected the wrong application type. Make sure you choose **Desktop app** wh
 
 You created a "TVs and Limited Input devices" OAuth client, which doesn't work with Gmail because Google's device code flow does not support Gmail scopes. Create a new OAuth client with the **Desktop app** type instead.
 
+### Gmail stopped syncing with "invalid_grant" or "expired or revoked"
+
+Google no longer accepts the account's saved sign-in. In the Web UI, open **Sources** and select [**Reconnect**](/docs/web-ui/#reconnect-gmail). From a terminal on the server, run `msgvault add-account you@gmail.com --force`, adding `--readonly` for a read-only account.
+
 ### Read-only Gmail access
 
 By default, `add-account` requests `gmail.readonly` and `gmail.modify`. To request read access only, pass `--readonly`:

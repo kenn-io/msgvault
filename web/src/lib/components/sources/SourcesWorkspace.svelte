@@ -21,6 +21,7 @@
   import { mailFileImport } from '../../sources/mail-file-import.svelte';
   import { importSummary } from '../../sources/mail-file';
   import ContactPanel from './ContactPanel.svelte';
+  import ReconnectGmailDialog from './ReconnectGmailDialog.svelte';
   import SourcePanel from './SourcePanel.svelte';
 
   type Source = SourceStatus;
@@ -60,6 +61,7 @@
   let contactsRequest: AbortController | undefined;
   let selected = $state<string>();
   let adding = $state(false);
+  let reconnecting = $state<Source>();
   // The kind whose steps the dialog opens at; unset opens the choices.
   let addingKind = $state<CommandSourceKind>();
   let loading = $state(true);
@@ -364,6 +366,13 @@
       onStatusChange();
     }
   }
+  // A new sign-in is only useful once mail flows again, so the sync starts by itself.
+  function reconnected(source: Source): void {
+    reconnecting = undefined;
+    const current = sources.find(({ id }) => id === source.id) ?? source;
+    if (current.can_sync && !triggering) void syncNow(current);
+    else refresh();
+  }
   async function syncContacts(connection: CardDAVConnectionResponse): Promise<void> {
     await contactControllers.get(connection.connection)?.sync();
     if (!disposed) onStatusChange();
@@ -487,7 +496,19 @@
           </div></td>
           <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
           <td class="action">
-            {#if !needsReanchor(source) && (source.can_sync || syncing(source))}
+            {#if source.needs_sign_in && !syncing(source)}
+              <Button
+                size="sm"
+                tone="info"
+                surface="soft"
+                label="Reconnect"
+                ariaLabel={`Reconnect ${label(source)}`}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  reconnecting = source;
+                }}
+              />
+            {:else if !needsReanchor(source) && (source.can_sync || syncing(source))}
               <Button
                 size="sm"
                 tone="info"
@@ -568,6 +589,7 @@
       starting={Boolean(triggering)}
       syncLabel={syncFailed(selectedSource) ? 'Retry sync' : 'Sync now'}
       onSync={() => void syncNow(selectedSource)}
+      onReconnect={() => (reconnecting = selectedSource)}
       onRestart={refresh}
       onclose={() => (selected = undefined)}
       onOpenSettings={() => onOpenSettings('sources')}
@@ -595,6 +617,11 @@
 
 {#if adding && (addingKind !== undefined || sources.length > 0 || contacts.length > 0 || statusError || contactsError)}
   <AddSourceDialog {client} onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} onpartial={() => { refresh(); onStatusChange(); }} onadded={(sourceID) => { onStatusChange(); awaitingSourceID = sourceID; awaitingBaselineRunID = sources.find(source => source.id === sourceID)?.latest_sync?.id; awaitingAttempts = 0; awaitingState = 'awaiting'; refresh(); }} {onOpenSettings} />
+{/if}
+
+{#if reconnecting}
+  {@const source = reconnecting}
+  <ReconnectGmailDialog {client} {source} onclose={() => (reconnecting = undefined)} ondone={() => reconnected(source)} />
 {/if}
 
 <style>
