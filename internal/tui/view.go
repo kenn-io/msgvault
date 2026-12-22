@@ -1031,6 +1031,13 @@ func (m Model) threadView() string {
 	return sb.String()
 }
 
+func (m Model) messageCountSuffix() string {
+	if m.searchQuery != "" && m.searchTotalCount == -1 {
+		return "+"
+	}
+	return ""
+}
+
 // footerView renders the footer with keybindings.
 func (m Model) footerView() string {
 	var keys []string
@@ -1110,7 +1117,7 @@ func (m Model) footerView() string {
 			total := int64(len(m.messages))
 			if m.contextStats != nil && m.contextStats.MessageCount > total {
 				total = m.contextStats.MessageCount
-			} else if m.allMessages && m.stats != nil && m.stats.MessageCount > total {
+			} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
 				// All Messages view - use global stats for total count
 				total = m.stats.MessageCount
 			}
@@ -1118,7 +1125,7 @@ func (m Model) footerView() string {
 				// More messages exist than loaded - show "N of M"
 				posStr = fmt.Sprintf(" %d of %d ", m.cursor+1, total)
 			} else {
-				posStr = fmt.Sprintf(" %d/%d ", m.cursor+1, len(m.messages))
+				posStr = fmt.Sprintf(" %d/%d%s ", m.cursor+1, len(m.messages), m.messageCountSuffix())
 			}
 		}
 
@@ -1146,10 +1153,10 @@ func (m Model) footerView() string {
 			total := int64(len(m.messages))
 			if m.contextStats != nil && m.contextStats.MessageCount > total {
 				total = m.contextStats.MessageCount
-			} else if m.allMessages && m.stats != nil && m.stats.MessageCount > total {
+			} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
 				total = m.stats.MessageCount
 			}
-			posStr = fmt.Sprintf(" msg %d/%d ", m.detailMessageIndex+1, total)
+			posStr = fmt.Sprintf(" msg %d/%d%s ", m.detailMessageIndex+1, total, m.messageCountSuffix())
 		} else {
 			posStr = ""
 		}

@@ -1169,3 +1169,29 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 		assert.Contains(t, lines, "Linked message: 9")
 	}
 }
+
+func TestSearchFooterPosition(t *testing.T) {
+	for _, allMessages := range []bool{true, false} {
+		model := NewBuilder().WithMessages(makeMessages(4)...).
+			WithSize(100, 30).WithLevel(levelMessageList).
+			WithStats(&query.TotalStats{MessageCount: 12}).
+			WithContextStats(&query.TotalStats{MessageCount: 4}).Build()
+		model.allMessages = allMessages
+		model.searchQuery = "garden"
+		model.searchTotalCount = 4
+		assert.Contains(t, model.footerView(), "1/4 ")
+
+		model.level = levelMessageDetail
+		assert.Contains(t, model.footerView(), "msg 1/4 ")
+
+		model.searchTotalCount = -1
+		assert.Contains(t, model.footerView(), "msg 1/4+")
+		model.level = levelMessageList
+		assert.Contains(t, model.footerView(), "1/4+")
+
+		if allMessages {
+			model.searchQuery = ""
+			assert.Contains(t, model.footerView(), "1 of 12 ")
+		}
+	}
+}
