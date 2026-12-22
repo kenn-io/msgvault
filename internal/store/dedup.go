@@ -1307,64 +1307,133 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	return normalizedID, normalizedID != ""
 }
 
-// hiddenContentBatches returns every dedup batch that hid another account's
-// copy whose only visible content match is in sourceID.
-// Content-hash merges don't persist their hash. Only rehash the archive
-// when a hidden copy has no visible match by Message-ID.
-func (s *Store) hiddenContentBatches(ctx context.Context, q contextRowsQuerier, sourceID int64) ([]string, error) {
+// Mail deleted upstream remains visible in the archive. A legacy backfill
+// could strip extra brackets, so confirm stored IDs against available MIME
+// before counting a visible copy, just as duplicate discovery does.
+func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
 	canonical := s.dialect.RFC822CanonicalIDExpr
-	hidden := `h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
-			AND ` + canonical("m.rfc822_message_id") + ` != ''
-			AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `)`
-	batches := make(map[string][]string)
+	key := canonical("h.rfc822_message_id")
+	query := `SELECT h.id, h.delete_batch_id, EXISTS (SELECT 1 FROM message_raw hr WHERE hr.message_id = h.id AND COALESCE(hr.raw_format, 'mime') <> 'ics'), COALESCE(` + key + `, ''), m.source_id, r.message_id, r.raw_data, r.compression
+		FROM messages h
+		LEFT JOIN messages m ON ` + key + ` != '' AND ` + canonical("m.rfc822_message_id") + ` = ` + key + `
+			AND ` + LiveMessagesWhere("m", false) + `
+		LEFT JOIN message_raw r ON r.message_id = m.id
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL`
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	type matches struct {
+		batch                      string
+		hasRaw, removed, remaining bool
+	}
+	copies := make(map[int64]matches)
+	for rows.Next() {
+		var id int64
+		var batch, key string
+		var hasRaw bool
+		var source, rawID sql.NullInt64
+		var compression sql.NullString
+		var raw []byte
+		if err := rows.Scan(&id, &batch, &hasRaw, &key, &source, &rawID, &raw, &compression); err != nil {
+			return nil, err
+		}
+		match := copies[id]
+		match.batch = batch
+		match.hasRaw = hasRaw
+		if source.Valid && (!rawID.Valid || rawMatchesMessageID(raw, compression.String, key)) {
+			if source.Int64 == sourceID {
+				match.removed = true
+			} else {
+				match.remaining = true
+			}
+		}
+		copies[id] = match
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var batches []string
+	var unmatched []int64
+	for id, match := range copies {
+		switch {
+		case match.remaining:
+			continue
+		case match.removed:
+			batches = append(batches, match.batch)
+		case match.hasRaw:
+			unmatched = append(unmatched, id)
+		}
+	}
+	if len(unmatched) == 0 {
+		return batches, nil
+	}
+
+	// Content hashes aren't stored. Only scan other visible accounts if
+	// the account being removed actually matches a hidden copy.
 	removed := make(map[string]bool)
-	for pass, filter := range []string{hidden, LiveMessagesWhere("h", true)} {
-		query := `SELECT h.source_id, h.delete_batch_id, r.raw_data, r.compression
-			FROM messages h JOIN message_raw r ON r.message_id = h.id
-			WHERE COALESCE(r.raw_format, 'mime') <> 'ics' AND ` + filter
-		var args []any
-		if pass == 0 {
-			args = append(args, sourceID)
+	byHash := make(map[string][]string)
+	const from = ` FROM messages m JOIN message_raw r ON r.message_id = m.id
+		WHERE COALESCE(r.raw_format, 'mime') <> 'ics' AND `
+	live := `SELECT r.raw_data, r.compression` + from + LiveMessagesWhere("m", false)
+	if err := s.scanVisibleHashes(ctx, q, live+" AND m.source_id = ?", sourceID, func(hash string) bool {
+		removed[hash] = true
+		return true
+	}); err != nil || len(removed) == 0 {
+		return batches, err
+	}
+	err = queryInChunksContext(ctx, q, unmatched, nil, "SELECT m.id, r.raw_data, r.compression"+from+"m.id IN (%s)", func(rows *loggedRows) error {
+		var id int64
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&id, &raw, &compression); err != nil {
+			return err
 		}
-		rows, err := q.QueryContext(ctx, s.Rebind(query), args...)
-		if err != nil {
-			return nil, err
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil && removed[hash] {
+			byHash[hash] = append(byHash[hash], copies[id].batch)
 		}
-		for rows.Next() {
-			var source int64
-			var batch, compression sql.NullString
-			var raw []byte
-			if err := rows.Scan(&source, &batch, &raw, &compression); err != nil {
-				_ = rows.Close()
-				return nil, err
-			}
-			hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
-			if err != nil {
-				continue
-			}
-			switch {
-			case pass == 0:
-				batches[hash] = append(batches[hash], batch.String)
-			case source != sourceID:
-				delete(batches, hash)
-			case len(batches[hash]) > 0:
-				removed[hash] = true
-			}
+		return nil
+	})
+	if err != nil || len(byHash) == 0 {
+		return batches, err
+	}
+	err = s.scanVisibleHashes(ctx, q, live+" AND m.source_id <> ?", sourceID, func(hash string) bool {
+		delete(byHash, hash)
+		return len(byHash) > 0
+	})
+	for _, ids := range byHash {
+		batches = append(batches, ids...)
+	}
+	return batches, err
+}
+
+func rawMatchesMessageID(raw []byte, compression, key string) bool {
+	decoded, err := mime.DecodeRawMIME(raw, compression)
+	if err != nil {
+		return false
+	}
+	parsed, _ := mime.ParseWithRecovery(decoded, "")
+	return parsed != nil && mime.NormalizeMessageID(parsed.MessageID) == key
+}
+
+func (s *Store) scanVisibleHashes(ctx context.Context, q contextRowsQuerier, query string, sourceID int64, visit func(string) bool) error {
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&raw, &compression); err != nil {
+			return err
 		}
-		_ = rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if len(batches) == 0 {
-			return nil, nil
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil && !visit(hash) {
+			break
 		}
 	}
-	var affected []string
-	for hash, ids := range batches {
-		if removed[hash] {
-			affected = append(affected, ids...)
-		}
-	}
-	return affected, nil
+	return rows.Err()
 }

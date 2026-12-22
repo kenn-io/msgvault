@@ -1310,6 +1310,13 @@ func TestRemoveSourceHiddenCopies(t *testing.T) {
 	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-test")
 	require.NoError(t, err)
 
+	// A legacy backfill stripped both pairs of brackets from unrelated mail.
+	legacy := storetest.NewMessage(other.ID, conv).Build()
+	legacy.RFC822MessageID = msg.RFC822MessageID
+	legacyID, err := f.Store.UpsertMessage(legacy)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertMessageRaw(legacyID, []byte("Message-ID: <<invoice@example.test>>\r\n\r\nOther")))
+
 	const undo = "msgvault deduplicate --undo batch-test"
 	require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), undo)
 	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
@@ -1329,7 +1336,15 @@ func TestRemoveSourceHiddenCopiesByContent(t *testing.T) {
 	require.NoError(t, err)
 	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
 	require.NoError(t, err)
-	hidden := storetest.NewMessage(other.ID, conv).Create(t, f.Store)
+	msg := storetest.NewMessage(other.ID, conv).Build()
+	msg.RFC822MessageID = sql.NullString{String: "legacy@example.test", Valid: true}
+	hidden, err := f.Store.UpsertMessage(msg)
+	require.NoError(t, err)
+	legacy := storetest.NewMessage(other.ID, conv).Build()
+	legacy.RFC822MessageID = msg.RFC822MessageID
+	legacyID, err := f.Store.UpsertMessage(legacy)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertMessageRaw(legacyID, []byte("Message-ID: <<legacy@example.test>>\r\n\r\nOther")))
 	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte("Received: first\nSubject: Invoice\n\nBody")))
 	require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte("Received: second\nSubject: Invoice\n\nBody")))
 	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-content")
@@ -1361,13 +1376,16 @@ func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
 		_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, batch)
 		require.NoError(t, err)
 	}
-	hide(newRFC822Message(t, f, "one", "<one@example.test>"), "one@example.test", "", "batch-c")
+	archived := newRFC822Message(t, f, "one", "<one@example.test>")
+	hide(archived, "one@example.test", "", "batch-c")
 	hide(newRFC822Message(t, f, "two", "<two@example.test>"), "two@example.test", "", "batch-a")
 	const raw = "Subject: Invoice\n\nBody"
 	kept := newRFC822Message(t, f, "three", "")
 	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
 	hide(kept, "", raw, "batch-b")
 	hide(kept, "", raw, "batch-d")
+	setDeletedFromSource(ctx, f, kept)
+	setDeletedFromSource(ctx, f, archived)
 
 	require.EqualError(t, f.Store.CheckSourceRemovalAllowedContext(ctx, f.Source.ID),
 		"removing this account would delete the only visible copy of some messages, "+

@@ -217,45 +217,10 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdenti
 		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
 	}
 
-	// A third account may still have a visible copy. Use the same Message-ID
-	// normalization and visibility rules as duplicate discovery.
-	canonical := s.dialect.RFC822CanonicalIDExpr
-	query := `SELECT DISTINCT h.delete_batch_id FROM messages h
-		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
-		  AND ` + canonical("h.rfc822_message_id") + ` != ''
-		  AND EXISTS (
-		    SELECT 1 FROM messages m WHERE m.source_id = ? AND ` + LiveMessagesWhere("m", true) + `
-		      AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `
-		  )
-		  AND NOT EXISTS (
-		    SELECT 1 FROM messages m WHERE m.source_id <> ? AND ` + LiveMessagesWhere("m", true) + `
-		      AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `
-		  )`
-	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID)
+	batches, err := s.hiddenDuplicateBatches(ctx, q, sourceID)
 	if err != nil {
 		return fmt.Errorf("check hidden duplicates: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var batches []string
-	for rows.Next() {
-		var batch string
-		if err := rows.Scan(&batch); err != nil {
-			return fmt.Errorf("scan hidden duplicate batch: %w", err)
-		}
-		batches = append(batches, batch)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("check hidden duplicates: %w", err)
-	}
-	// Free the pinned connection before the content check queries it.
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close hidden duplicates: %w", err)
-	}
-	contentBatches, err := s.hiddenContentBatches(ctx, q, sourceID)
-	if err != nil {
-		return fmt.Errorf("check hidden duplicates by content: %w", err)
-	}
-	batches = append(batches, contentBatches...)
 	if len(batches) == 0 {
 		return nil
 	}
