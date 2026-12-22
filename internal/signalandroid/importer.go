@@ -933,6 +933,12 @@ func (r *run) writeMessage(
 			body += a.Caption
 		}
 	}
+	if cards := contactCardText(m.SharedContacts); !preservedBody && cards != "" {
+		if body != "" {
+			body += "\n\n"
+		}
+		body += cards
+	}
 
 	var senderID sql.NullInt64
 	pid, ok, err := r.participant(ctx, p.senderID)

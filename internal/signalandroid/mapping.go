@@ -1,6 +1,7 @@
 package signalandroid
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -237,6 +238,59 @@ func applyMentions(body string, mentions []sigMention, nameOf func(int64) string
 		offset += int64(utf16.RuneLen(r))
 	}
 	return b.String()
+}
+
+// contactCardText renders the contact cards shared in a message as text, one
+// paragraph per card. Like Signal, it ignores malformed JSON.
+func contactCardText(contacts string) string {
+	var cards []struct {
+		Name struct {
+			// DisplayName is written only by older Signal versions.
+			DisplayName string `json:"displayName"`
+			Prefix      string `json:"prefix"`
+			GivenName   string `json:"givenName"`
+			MiddleName  string `json:"middleName"`
+			FamilyName  string `json:"familyName"`
+			Suffix      string `json:"suffix"`
+			Nickname    string `json:"nickname"`
+		} `json:"name"`
+		Organization string `json:"organization"`
+		PhoneNumbers []struct {
+			Number string `json:"number"`
+		} `json:"phoneNumbers"`
+		Emails []struct {
+			Email string `json:"email"`
+		} `json:"emails"`
+	}
+	if json.Unmarshal([]byte(contacts), &cards) != nil {
+		return ""
+	}
+	texts := make([]string, 0, len(cards))
+	for _, card := range cards {
+		n := card.Name
+		structured := strings.Join(strings.Fields(strings.Join(
+			[]string{n.Prefix, n.GivenName, n.MiddleName, n.FamilyName, n.Suffix}, " ")), " ")
+		organization := strings.TrimSpace(card.Organization)
+		name := cmp.Or(strings.TrimSpace(n.DisplayName), structured, strings.TrimSpace(n.Nickname), organization)
+		text := "Contact card"
+		addLine := func(label, value string) {
+			if value = strings.TrimSpace(value); value != "" {
+				text += label + value
+			}
+		}
+		addLine(": ", name)
+		if organization != name {
+			addLine("\nOrganization: ", organization)
+		}
+		for _, phone := range card.PhoneNumbers {
+			addLine("\nPhone: ", phone.Number)
+		}
+		for _, email := range card.Emails {
+			addLine("\nEmail: ", email.Email)
+		}
+		texts = append(texts, text)
+	}
+	return strings.Join(texts, "\n\n")
 }
 
 // attachmentMediaType classifies an attachment for msgvault's media views.
