@@ -525,6 +525,28 @@ func TestParseDate(t *testing.T) {
 		want  time.Time // Zero value means we expect parse failure
 	}{
 		// Valid RFC date formats with numeric offsets
+		{"multiple trailing comments", "Fri, 02 Jan 2026 23:59 +0000 (UTC) (sender)",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"short year with weekday", "Fri, 2 Jan 26 23:59 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"short year with seconds", "2 Jan 26 23:59:00 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"universal time", "Fri, 02 Jan 2026 23:59 UT",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"lowercase universal time", "Fri, 02 Jan 2026 23:59 ut",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"last short year in 2000s", "2 Jan 49 23:59 gMt",
+			time.Date(2049, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"first short year in 1900s", "2 Jan 50 23:59 +0000",
+			time.Date(1950, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"short year before Go cutoff", "2 Jan 60 23:59:00 +0000",
+			time.Date(1960, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"explicit future year", "2 Jan 2060 23:59:00 +0000",
+			time.Date(2060, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"minute precision", "Fri, 02 Jan 2026 23:59 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"minute precision without weekday", "2 Jan 2026 23:59 -0700 (MST)",
+			time.Date(2026, 1, 3, 6, 59, 0, 0, time.UTC)},
 		{"RFC1123Z", "Mon, 02 Jan 2006 15:04:05 -0700",
 			time.Date(2006, 1, 2, 22, 4, 5, 0, time.UTC)},
 		{"no weekday", "02 Jan 2006 15:04:05 -0700",
@@ -544,6 +566,10 @@ func TestParseDate(t *testing.T) {
 
 		// Named timezone handling - time values kept as-is, marked UTC
 		// Named TZ offsets are platform-dependent, so we treat them as UTC
+		{"minute precision EST in summer", "2 Jul 2026 23:30 EST",
+			time.Date(2026, 7, 2, 23, 30, 0, 0, time.UTC)},
+		{"minute precision EDT in winter", "Fri, 02 Jan 2026 23:30 EDT",
+			time.Date(2026, 1, 2, 23, 30, 0, 0, time.UTC)},
 		{"RFC1123 named zone MST", "Mon, 2 Jan 2006 15:04:05 MST",
 			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
 		{"single-digit day named zone", "Mon, 2 Jan 2006 15:04:05 PST",

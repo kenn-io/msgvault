@@ -712,27 +712,24 @@ func parseReferences(refs string) []string {
 
 // dateFormats lists common email date formats for parseDate.
 var dateFormats = []string{
-	time.RFC1123Z,                           // "Mon, 02 Jan 2006 15:04:05 -0700"
-	time.RFC1123,                            // "Mon, 02 Jan 2006 15:04:05 MST"
-	"Mon, 2 Jan 2006 15:04:05 -0700",        // Single-digit day
-	"Mon, 2 Jan 2006 15:04:05 MST",          // Single-digit day with named TZ
-	"2 Jan 2006 15:04:05 -0700",             // No weekday
-	"2 Jan 2006 15:04:05 MST",               // No weekday, named TZ
-	"02 Jan 2006 15:04:05 -0700",            // No weekday, zero-padded
-	"02 Jan 2006 15:04:05 MST",              // No weekday, zero-padded, named TZ
-	time.RFC822Z,                            // "02 Jan 06 15:04 -0700"
-	time.RFC822,                             // "02 Jan 06 15:04 MST"
-	time.RFC850,                             // "Monday, 02-Jan-06 15:04:05 MST"
-	time.ANSIC,                              // "Mon Jan _2 15:04:05 2006"
-	time.UnixDate,                           // "Mon Jan _2 15:04:05 MST 2006"
-	"Mon, 02 Jan 2006 15:04:05 -0700 (MST)", // With parenthesized TZ
-	"Mon, 2 Jan 2006 15:04:05 -0700 (MST)",  // Single-digit day with paren TZ
-	time.RFC3339,                            // "2006-01-02T15:04:05Z07:00" (ISO 8601)
-	"2006-01-02T15:04:05Z",                  // ISO 8601 UTC
-	"2006-01-02T15:04:05-07:00",             // ISO 8601 with offset
-	"2006-01-02 15:04:05 -0700",             // SQL-like format
-	"2006-01-02 15:04:05",                   // SQL-like without TZ
-	"Mon, Jan 2 2006 15:04:05 -0700",        // Weekday, US month-day order, no comma after day
+	// RFC 5322 allows an optional weekday and seconds, plus legacy years and zones.
+	"Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST", "Mon, 2 Jan 2006 15:04:05 UT",
+	"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04:05 MST", "2 Jan 2006 15:04:05 UT",
+	"Mon, 2 Jan 2006 15:04 -0700", "Mon, 2 Jan 2006 15:04 MST", "Mon, 2 Jan 2006 15:04 UT",
+	"2 Jan 2006 15:04 -0700", "2 Jan 2006 15:04 MST", "2 Jan 2006 15:04 UT",
+	"Mon, 2 Jan 06 15:04:05 -0700", "Mon, 2 Jan 06 15:04:05 MST", "Mon, 2 Jan 06 15:04:05 UT",
+	"2 Jan 06 15:04:05 -0700", "2 Jan 06 15:04:05 MST", "2 Jan 06 15:04:05 UT",
+	"Mon, 2 Jan 06 15:04 -0700", "Mon, 2 Jan 06 15:04 MST", "Mon, 2 Jan 06 15:04 UT",
+	"2 Jan 06 15:04 -0700", "2 Jan 06 15:04 MST", "2 Jan 06 15:04 UT",
+	time.RFC850,                      // "Monday, 02-Jan-06 15:04:05 MST"
+	time.ANSIC,                       // "Mon Jan _2 15:04:05 2006"
+	time.UnixDate,                    // "Mon Jan _2 15:04:05 MST 2006"
+	time.RFC3339,                     // "2006-01-02T15:04:05Z07:00" (ISO 8601)
+	"2006-01-02T15:04:05Z",           // ISO 8601 UTC
+	"2006-01-02T15:04:05-07:00",      // ISO 8601 with offset
+	"2006-01-02 15:04:05 -0700",      // SQL-like format
+	"2006-01-02 15:04:05",            // SQL-like without TZ
+	"Mon, Jan 2 2006 15:04:05 -0700", // Weekday, US month-day order, no comma after day
 }
 
 // numericOffsetRe matches numeric timezone offsets like +0000, -0700, +00:00, -07:00.
@@ -778,34 +775,27 @@ func parseDate(s string) time.Time {
 	// trailing " ." that no real Date header would ever contain.
 	s = strings.TrimSuffix(s, " .")
 
-	// Strip trailing timezone name in parentheses like "(UTC)" or "(PST)"
-	// but keep the numeric offset for parsing
-	baseStr := s
-	if idx := strings.LastIndex(s, "("); idx > 0 {
-		baseStr = strings.TrimSpace(s[:idx])
+	// A zone can be followed by multiple comments, e.g. "+0000 (UTC) (sender)".
+	s, _, _ = strings.Cut(s, "(")
+	s = strings.TrimSpace(s)
+	// Email zone names are case-insensitive, but Go's layouts expect uppercase.
+	if i := strings.LastIndexByte(s, ' '); i >= 0 {
+		if zone := strings.ToUpper(s[i+1:]); zone != s[i+1:] {
+			s = s[:i+1] + zone
+		}
 	}
-
-	// Check if we have a numeric offset for proper UTC conversion
-	numericOffset := hasNumericOffset(baseStr)
 
 	// Use ParseInLocation with time.UTC so that named timezone abbreviations
 	// (EST, PST, etc.) are treated as offset 0 rather than resolved against
 	// the local system timezone, which is platform-dependent. Numeric offsets
 	// like -0700 are absolute and unaffected by the reference location.
 	for _, format := range dateFormats {
-		if t, err := time.ParseInLocation(format, baseStr, time.UTC); err == nil {
-			return toUTC(t, numericOffset)
-		}
-	}
-
-	// Try original string (some formats expect the parenthesized part)
-	if baseStr != s {
-		for _, format := range dateFormats {
-			if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
-				// Recompute numericOffset for the original string since it may
-				// have a different offset than baseStr (e.g., "+0700 (UTC)")
-				return toUTC(t, hasNumericOffset(s))
+		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
+			// RFC 5322 starts the previous century at 50; Go starts it at 69.
+			if t.Year() >= 2050 && t.Year() <= 2068 && strings.Contains(format, "Jan 06 ") {
+				t = t.AddDate(-100, 0, 0)
 			}
+			return toUTC(t, hasNumericOffset(s))
 		}
 	}
 
