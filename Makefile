@@ -332,7 +332,7 @@ install: build
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
 	rm -rf bin web/dist web/node_modules docs/.venv
-	git clean -fdX -- internal/web/dist
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
