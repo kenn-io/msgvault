@@ -342,6 +342,9 @@ updates existing messages without creating duplicates. When it clears a
 previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
 
+RCS messages get the type `rcs` and the label `RCS`; if an older version of
+msgvault imported them as iMessage, the next full read corrects both.
+
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
 Edited text replaces the archived text. When a message no longer has text in
