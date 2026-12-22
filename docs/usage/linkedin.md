@@ -39,7 +39,9 @@ configured remote daemon. Run the command on that host with `--local` instead.
 | `Shares.csv` | Your posts, grouped by share URL. An imported comment on the same URL points to the archived post. |
 | `Connections.csv` | Profile names and URLs, plus available email observations. Connections never create messages. |
 
-All four filenames can end in an underscore and digits before `.csv`, as in `Shares_123456.csv` and `Comments_123456.csv`. The import summary lists each unused CSV by its path within the export.
+Each filename can also have an underscore and digits before `.csv`, such as
+`Shares_123456.csv`. The import doesn't use any other CSVs, and lists their paths
+when it finishes.
 
 The importer matches filenames and headers case-insensitively and handles any
 column order, UTF-8 BOMs, extra columns, and missing optional columns. It skips
@@ -88,7 +90,8 @@ msgvault import-linkedin example-account ./linkedin-export \
 ```
 
 Pass `--json` to print the source ID along with the added, updated,
-skipped-draft, and connection counts on stdout. If any CSVs went unused, their paths appear in `unused_csvs`.
+skipped-draft, and connection counts on stdout. Paths of any
+unused CSVs are in `unused_csvs`.
 
 ## People and limits
 
