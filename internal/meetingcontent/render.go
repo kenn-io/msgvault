@@ -282,9 +282,7 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 		if transcript.Text == "" {
 			packet, err = admitSegments(packet, index, transcript.Segments, originals, options)
 		} else {
-			packet, err = largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
-				candidate.Meetings[index].Content.Transcript.Text = value
-			})
+			packet, err = admitPlainText(packet, index, transcript, originals, options)
 		}
 		if err != nil {
 			return Packet{}, err
@@ -292,7 +290,7 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 	}
 	for index, entry := range full.Meetings {
 		transcript := entry.Content.Transcript
-		if transcript.State != StateAvailable || transcript.Text == "" {
+		if transcript.State != StateAvailable || transcript.Text == "" || len(packet.Meetings[index].Content.Transcript.Segments) > 0 {
 			continue
 		}
 		if packet, err = admitSegments(packet, index, transcript.Segments, originals, options); err != nil {
@@ -300,6 +298,21 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 		}
 	}
 	return packet, nil
+}
+
+// admitPlainText cuts plain text only if it fits neither alone nor with all its segments.
+func admitPlainText(packet Packet, index int, transcript Transcript, originals map[int64]Entry, options PacketOptions) (Packet, error) {
+	for _, segments := range [][]Segment{nil, transcript.Segments} {
+		candidate := clonePacket(packet)
+		candidate.Meetings[index].Content.Transcript.Text = transcript.Text
+		candidate.Meetings[index].Content.Transcript.Segments = segments
+		if admitted, ok, err := candidateWithinBudget(candidate, originals, options); err != nil || ok {
+			return admitted, err
+		}
+	}
+	return largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
+		candidate.Meetings[index].Content.Transcript.Text = value
+	})
 }
 
 func admitSegments(packet Packet, index int, segments []Segment, originals map[int64]Entry, options PacketOptions) (Packet, error) {
