@@ -46,7 +46,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,
 				summary.AttachmentsImported, summary.FilesImported)
 			if summary.UnpairedSurrogates > 0 {
-				cmd.Printf("Unpaired UTF-16 surrogates replaced with U+FFFD: %d\n", summary.UnpairedSurrogates)
+				cmd.Printf("Characters already broken in the backup (usually emoji), imported as �: %d\n", summary.UnpairedSurrogates)
 			}
 			return nil
 		},
