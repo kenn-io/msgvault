@@ -136,7 +136,7 @@ func isSkippedType(waMessageType int) bool {
 // Output: "+447700900000"
 // Returns empty string for non-phone JIDs (e.g., lid:..., status@broadcast).
 func NormalizePhone(user, server string) string {
-	if user == "" {
+	if user == "" || server == "lid" {
 		return ""
 	}
 
@@ -210,7 +210,7 @@ func chatTitle(chat waChat) string {
 	if chat.Subject.Valid && chat.Subject.String != "" {
 		return chat.Subject.String
 	}
-	if chat.User != "" {
+	if chat.User != "" && chat.Server != "lid" {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString

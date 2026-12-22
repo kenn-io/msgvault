@@ -156,14 +156,18 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
 
-		// For direct chats: add the remote participant. Skip non-phone JIDs
-		// (e.g. lid:..., broadcast) — NormalizePhone returns "" for those.
-		if !isGroupChat(chat) && chat.User != "" {
-			if phone := NormalizePhone(chat.User, chat.Server); phone != "" {
+		var peerID sql.NullInt64
+		if !isGroupChat(chat) {
+			phone := NormalizePhone(chat.User, chat.Server)
+			if chat.Server == "lid" {
+				phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+			}
+			if phone != "" {
 				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp"); err != nil {
 					summary.Errors++
 					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", phone, err))
 				} else {
+					peerID = sql.NullInt64{Int64: participantID, Valid: true}
 					summary.Participants++
 					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, participantID, "member")
 					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, selfParticipantID, "member")
@@ -307,15 +311,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							senderID = sql.NullInt64{Int64: pid, Valid: true}
 						}
 					}
-				} else if !isGroupChat(chat) && waMsg.FromMe == 0 {
-					// In a direct chat, the other person is the sender.
-					phone := NormalizePhone(chat.User, chat.Server)
-					if phone != "" {
-						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-						if err == nil {
-							senderID = sql.NullInt64{Int64: pid, Valid: true}
-						}
-					}
+				} else if waMsg.FromMe == 0 {
+					senderID = peerID
 				}
 
 				// Track sender for participant fallback.
