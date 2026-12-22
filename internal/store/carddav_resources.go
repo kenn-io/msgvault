@@ -96,6 +96,17 @@ type CardDAVApplyResult struct {
 	Removed int
 }
 
+// Retry only the local transaction, never the network request. A joined
+// transaction can only be restarted by its owner.
+func (s *Store) withCardDAVWrite(ctx context.Context, operation string, opts *sql.TxOptions, fn func(*loggedTx) error) error {
+	if writableSnapshot(ctx, s.db.DB) != nil {
+		return s.withTxOptionsContext(ctx, opts, fn)
+	}
+	return retryBusyWriteErr(ctx, s, operation, func() error {
+		return s.withTxOptionsContext(ctx, opts, fn)
+	})
+}
+
 // ApplyCardDAVSyncPlanContext applies a fully fetched network plan in one
 // transaction. Both account and book fences are checked before ledger or
 // person state is read, and the network client is intentionally absent from
@@ -106,8 +117,9 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 	if err := validateCardDAVSyncPlan(plan); err != nil {
 		return nil, err
 	}
-	result := &CardDAVApplyResult{}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	var result *CardDAVApplyResult
+	err := s.withCardDAVWrite(ctx, "apply CardDAV sync plan", nil, func(tx *loggedTx) error {
+		result = &CardDAVApplyResult{}
 		var generation int64
 		if err := tx.QueryRowContext(ctx, `SELECT connection_generation
 			FROM carddav_accounts WHERE id = (SELECT account_id FROM carddav_address_books WHERE id = ?)`+s.dialect.SelectForUpdate(), plan.AddressBookID).Scan(&generation); err != nil {

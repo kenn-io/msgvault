@@ -2,15 +2,17 @@ package store
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
+func cardDAVPublicationStores(t *testing.T) (*Store, *Store, *Person, *CardDAVAccount, CardDAVAddressBook) {
+	t.Helper()
 	require := require.New(t)
-	assert := assert.New(t)
+
 	dbPath := filepath.Join(t.TempDir(), "publication-state.db")
 	reader, err := OpenForTest(t.Context(), dbPath)
 	require.NoError(err)
@@ -21,7 +23,7 @@ func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
 	person, _, err := reader.CreatePersonFromParticipant(participantID)
 	require.NoError(err)
 	allowed := true
-	_, books, err := reader.ReplaceCardDAVDiscoveryContext(t.Context(), CardDAVDiscoveryInput{
+	account, books, err := reader.ReplaceCardDAVDiscoveryContext(t.Context(), CardDAVDiscoveryInput{
 		BaseURL: "https://carddav.example.test", Username: "alice",
 		PrincipalURL: "https://carddav.example.test/principal/",
 		HomeURL:      "https://carddav.example.test/books/",
@@ -36,6 +38,13 @@ func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
 	writer, err := OpenForTest(t.Context(), dbPath)
 	require.NoError(err)
 	t.Cleanup(func() { _ = writer.Close() })
+	return reader, writer, person, account, books[0]
+}
+
+func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	reader, writer, person, _, book := cardDAVPublicationStores(t)
 	reader.cardDAVPublicationStateReadHook = func() {
 		reader.cardDAVPublicationStateReadHook = nil
 		require.NoError(writer.DeletePersonContext(t.Context(), person.ID, person.Revision))
@@ -44,8 +53,44 @@ func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
 	source, err := reader.GetCardDAVPublicationStateSourceContext(t.Context(), person.ID)
 	require.NoError(err)
 	assert.Equal(person.ID, source.PersonID)
-	assert.Equal(books[0].ID, source.ProspectiveBookID,
+	assert.Equal(book.ID, source.ProspectiveBookID,
 		"the remaining reads must come from the same pre-delete snapshot")
 	_, err = reader.GetPersonContext(t.Context(), person.ID)
 	assert.ErrorIs(err, ErrPersonNotFound)
+}
+
+func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
+	for _, operation := range []string{"sync", "publish"} {
+		t.Run(operation, func(t *testing.T) {
+			st, writer, person, account, book := cardDAVPublicationStores(t)
+			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
+			require.NoError(t, err)
+			// Commit after the transaction reads its snapshot, just before its first write.
+			rebind := st.db.rebind
+			defer func() { st.db.rebind = rebind }()
+			committed := false
+			st.db.rebind = func(query string) string {
+				if !committed && (strings.HasPrefix(query, "INSERT") || strings.HasPrefix(query, "UPDATE")) {
+					committed = true
+					_, writeErr := writer.EnsureParticipant("concurrent@example.test", "Concurrent", "example.test")
+					require.NoError(t, writeErr)
+				}
+				return rebind(query)
+			}
+			if operation == "sync" {
+				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{
+					AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+					SyncRevision: book.SyncRevision, NextSyncToken: "next",
+				})
+			} else {
+				_, err = st.PrepareCardDAVPublicationContext(t.Context(), CardDAVPublicationPlan{
+					PersonID: person.ID, Desired: true, AddressBookID: book.ID,
+					Href: book.CanonicalURL + "alice.vcf", LocalHash: snapshot.Fingerprint,
+					OutgoingBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"), OutgoingSemanticHash: "alice",
+				})
+			}
+			require.True(t, committed)
+			require.NoError(t, err)
+		})
+	}
 }
