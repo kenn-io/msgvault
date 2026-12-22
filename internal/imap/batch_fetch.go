@@ -417,7 +417,7 @@ func fetchRefused(err error) bool {
 		return false
 	}
 	_, throttled := commandRetryDelay(err)
-	return !throttled
+	return !throttled && !strings.EqualFold(string(response.Code), string(imap.ResponseCodeUnavailable))
 }
 
 // fetchMailboxChunks retries refused chunks one UID at a time. Other
@@ -492,63 +492,19 @@ func (c *Client) fetchMailboxBatch(
 	markError := func(chunk []batchFetchItem, err error) {
 		markRawBatchError(results, chunk, err)
 	}
+	apply := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
+		return c.applyFetchResults(results, uidToIdx, mailbox, chunk, msgs, forceFullRaw)
+	}
 	return fetchMailboxChunks(ctx, items, fetch, markError, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
-		omitted := c.applyFetchResults(
-			results, uidToIdx, mailbox, chunk, msgs, forceFullRaw)
-		if len(omitted) > 0 {
-			var fatalErr error
-			omitted, fatalErr = c.recheckOmittedRaw(
-				ctx, results, uidToIdx, mailbox, omitted, fetchOpts, forceFullRaw)
-			if fatalErr != nil {
-				return fatalErr
-			}
-		}
-		c.markOmittedOutcome(ctx, mailbox, omitted,
-			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-		return nil
+		omitted := apply(chunk, msgs)
+		// A single omission isn't proof of expunge. Recheck before advancing
+		// HIGHESTMODSEQ past a message that may never be reported again.
+		return fetchMailboxChunks(ctx, omitted, fetch, markError, func(group []batchFetchItem, retry []*imapclient.FetchMessageBuffer) error {
+			c.markOmittedOutcome(ctx, mailbox, apply(group, retry),
+				func(item batchFetchItem, err error) { results[item.idx].Err = err })
+			return nil
+		})
 	})
-}
-
-// recheckOmittedRaw re-asks the server for the UIDs a chunk's FETCH response
-// left out, and returns the ones it leaves out a second time.
-//
-// A UID missing from a FETCH response is not an expunge notice. The server can
-// drop a UID for its own reasons, and believing the first omission loses the
-// message outright on a QRESYNC account: the run acknowledges the UID, stores
-// no membership for it, and still advances HIGHESTMODSEQ, so no later
-// CHANGEDSINCE fetch has any reason to report it. Only the paths that
-// reconcile a mailbox by message count recover on their own.
-//
-// The recheck costs one extra FETCH for a chunk that had an omission, and
-// nothing at all for a chunk that did not. When the recheck itself fails
-// nothing was learned, so the UIDs are recorded as fetch errors rather than
-// absences, which holds the commit back instead of acting on a guess.
-func (c *Client) recheckOmittedRaw(
-	ctx context.Context,
-	results []gmailapi.RawMessageBatchResult,
-	uidToIdx map[imap.UID]int,
-	mailbox string,
-	omitted []batchFetchItem,
-	fetchOpts *imap.FetchOptions,
-	forceFullRaw bool,
-) ([]batchFetchItem, error) {
-	var uidSet imap.UIDSet
-	for _, item := range omitted {
-		uidSet.AddNum(item.uid)
-	}
-	msgs, fatal, err := c.fetchChunk(ctx, mailbox, uidSet, fetchOpts)
-	if fatal {
-		// Without a connection and selected mailbox, later chunks cannot run.
-		return nil, err
-	}
-	if err != nil {
-		c.logger.Warn("could not recheck UIDs missing from a FETCH response",
-			"mailbox", mailbox, "uids", len(omitted), "error", err)
-		markRawBatchError(results, omitted, err)
-		return nil, nil
-	}
-	return c.applyFetchResults(
-		results, uidToIdx, mailbox, omitted, msgs, forceFullRaw), nil
 }
 
 // confirmOmittedPresent asks the server which of the UIDs it left out of both
@@ -790,46 +746,17 @@ func (c *Client) fetchMailboxLabelBatch(
 	markError := func(chunk []batchFetchItem, err error) {
 		markLabelBatchError(results, chunk, err)
 	}
+	apply := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
+		return c.applyLabelFetchResults(results, uidToIdx, mailbox, chunk, msgs)
+	}
 	return fetchMailboxChunks(ctx, items, fetch, markError, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
-		omitted := c.applyLabelFetchResults(results, uidToIdx, mailbox, chunk, msgs)
-		if len(omitted) > 0 {
-			var fatalErr error
-			omitted, fatalErr = c.recheckOmittedLabels(
-				ctx, results, uidToIdx, mailbox, omitted)
-			if fatalErr != nil {
-				return fatalErr
-			}
-		}
-		c.markOmittedOutcome(ctx, mailbox, omitted,
-			func(item batchFetchItem, err error) { results[item.idx].Err = err })
-		return nil
+		omitted := apply(chunk, msgs)
+		return fetchMailboxChunks(ctx, omitted, fetch, markError, func(group []batchFetchItem, retry []*imapclient.FetchMessageBuffer) error {
+			c.markOmittedOutcome(ctx, mailbox, apply(group, retry),
+				func(item batchFetchItem, err error) { results[item.idx].Err = err })
+			return nil
+		})
 	})
-}
-
-// recheckOmittedLabels is recheckOmittedRaw for the label fetch. See that
-// function for why one omission is not enough to call a message gone.
-func (c *Client) recheckOmittedLabels(
-	ctx context.Context,
-	results []gmailapi.MessageLabelsBatchResult,
-	uidToIdx map[imap.UID]int,
-	mailbox string,
-	omitted []batchFetchItem,
-) ([]batchFetchItem, error) {
-	var uidSet imap.UIDSet
-	for _, item := range omitted {
-		uidSet.AddNum(item.uid)
-	}
-	msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, uidSet)
-	if fatal {
-		return nil, err
-	}
-	if err != nil {
-		c.logger.Warn("could not recheck UIDs missing from a label FETCH response",
-			"mailbox", mailbox, "uids", len(omitted), "error", err)
-		markLabelBatchError(results, omitted, err)
-		return nil, nil
-	}
-	return c.applyLabelFetchResults(results, uidToIdx, mailbox, omitted, msgs), nil
 }
 
 // GetMessageLabelsBatch fetches only the Message-ID header needed to recover

@@ -869,12 +869,59 @@ func TestReturnedUIDWithoutHeadersKeepsMembershipObservation(t *testing.T) {
 	assert.Contains(t, observedUIDs(&c), uint32(10))
 }
 
+func TestMailboxFetchErrorsStopFolder(t *testing.T) {
+	for _, response := range []imapapi.Error{
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeUnavailable},
+		{Type: imapapi.StatusResponseTypeNo, Code: imapapi.ResponseCodeLimit},
+		{Type: imapapi.StatusResponseTypeBad},
+	} {
+		items := make([]batchFetchItem, fetchChunkSize+1)
+		for i := range items {
+			items[i].uid = imapapi.UID(i + 1)
+			items[i].idx = i
+		}
+		calls := 0
+		fetch := func(imapapi.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+			calls++
+			return nil, false, &response
+		}
+		results := newLabelBatchResults(make([]string, len(items)))
+		err := fetchMailboxChunks(t.Context(), items, fetch, func(chunk []batchFetchItem, err error) { markLabelBatchError(results, chunk, err) }, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls, response.Code)
+		assert.ErrorIs(t, results[0].Err, &response)
+		assert.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
+	}
+}
+
+func TestRefusedUIDLabelMap(t *testing.T) {
+	for _, omitFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("omitFirst=%t", omitFirst), func(t *testing.T) {
+			client := newTestClient(t, testutil.StartIMAPMemServerRefusingUID(t, 3, 2, omitFirst))
+			require.NoError(t, client.connect(t.Context()))
+			labels, unidentified, missing, err := client.fetchMailboxMessageIDs(t.Context(), "INBOX", []imapapi.UID{1, 2, 3})
+			require.NoError(t, err)
+			assert.Equal(t, map[string]bool{"uid-1@example.com": true, "uid-3@example.com": true}, labels)
+			assert.Empty(t, unidentified)
+			assert.Equal(t, []imapapi.UID{2}, missing)
+		})
+	}
+}
+
+func TestRefusedUIDOnRecheck(t *testing.T) {
+	client := newTestClient(t, testutil.StartIMAPMemServerRefusingUID(t, 2, 2, true))
+	raw, err := client.GetMessagesRawBatchWithErrors(t.Context(), []string{"INBOX|1", "INBOX|2"})
+	require.NoError(t, err)
+	assert.NoError(t, raw[0].Err)
+	assert.ErrorContains(t, raw[1].Err, "message damaged")
+}
+
 func TestRefusedUIDDoesNotBlockMailbox(t *testing.T) {
 	ids := make([]string, fetchChunkSize+1)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("INBOX|%d", i+1)
 	}
-	client := newTestClient(t, testutil.StartIMAPMemServerRefusingUID(t, len(ids), 2))
+	client := newTestClient(t, testutil.StartIMAPMemServerRefusingUID(t, len(ids), 2, false))
 	raw, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
 	require.NoError(t, err)
 	labels, err := client.GetMessageLabelsBatch(t.Context(), ids)

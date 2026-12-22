@@ -226,6 +226,9 @@ func (s *missingUIDSession) Fetch(
 		return fetch(numSet)
 	}
 	if s.config.refuse {
+		if s.config.takeHide() {
+			return nil
+		}
 		return &imap.Error{Type: imap.StatusResponseTypeNo, Text: "message damaged"}
 	}
 	uids, static := uidSet.Nums()
@@ -348,11 +351,17 @@ func StartIMAPMemServerOmittingUIDFromEveryFetch(
 	return addr, user
 }
 
-// StartIMAPMemServerRefusingUID rejects every FETCH containing uid.
-func StartIMAPMemServerRefusingUID(t *testing.T, count int, uid imap.UID) string {
+// StartIMAPMemServerRefusingUID rejects FETCH containing uid, optionally returning an empty first response.
+func StartIMAPMemServerRefusingUID(t *testing.T, count int, uid imap.UID, omitFirst bool) string {
 	t.Helper()
 	config := &missingUIDConfig{mailbox: "INBOX", uid: uid, refuse: true}
-	addr, _ := startIMAPMemServer(t, map[string]int{"INBOX": count}, nil, "", 0, "", config)
+	if omitFirst {
+		config.hideRemaining.Store(1)
+	}
+	addr, user := startIMAPMemServer(t, map[string]int{"INBOX": 0}, nil, "", 0, "", config)
+	for i := 1; i <= count; i++ {
+		AppendIMAPMessageWithMessageID(t, user, "INBOX", fmt.Sprintf("uid-%d@example.com", i))
+	}
 	return addr
 }
 

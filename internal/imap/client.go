@@ -1130,59 +1130,47 @@ func (c *Client) fetchMailboxMessageIDs(
 	var unidentified []imap.UID
 	var missing []imap.UID
 
-	for chunkStart := 0; chunkStart < len(uids); chunkStart += fetchChunkSize {
-		if ctx.Err() != nil {
-			return result, unidentified, missing, ctx.Err()
+	items := make([]batchFetchItem, len(uids))
+	for i, uid := range uids {
+		items[i].uid = uid
+	}
+	fetch := func(set imap.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
+		msgs, fatal, err := c.fetchMessageIDChunk(ctx, mailbox, set)
+		if err != nil && (fatal || !fetchRefused(err)) {
+			return nil, true, fmt.Errorf("message-ID fetch failed in %q: %w", mailbox, err)
 		}
-
-		end := min(chunkStart+fetchChunkSize, len(uids))
-		chunk := uids[chunkStart:end]
-
-		var uidSet imap.UIDSet
-		for _, uid := range chunk {
-			uidSet.AddNum(uid)
-		}
-
-		msgs, _, err := c.fetchMessageIDChunk(ctx, mailbox, uidSet)
-		if err != nil {
-			return result, unidentified, missing, fmt.Errorf(
-				"message-ID fetch failed in %q: %w", mailbox, err)
-		}
+		return msgs, fatal, err
+	}
+	markMissing := func(chunk []batchFetchItem, _ error) { missing = append(missing, chunk[0].uid) }
+	record := func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) []batchFetchItem {
 		seen := c.recordMessageIDResults(mailbox, result, &unidentified, msgs)
-
-		omitted := uidsNotIn(chunk, seen)
-		if len(omitted) == 0 {
-			continue
-		}
-		// The server left these out of a response it answered successfully.
-		// Ask once more before concluding anything: an omission is a fact
-		// about the response, not about the mailbox.
-		var recheckSet imap.UIDSet
-		for _, uid := range omitted {
-			recheckSet.AddNum(uid)
-		}
-		recheckMsgs, _, err := c.fetchMessageIDChunk(ctx, mailbox, recheckSet)
-		if err != nil {
-			return result, unidentified, missing, fmt.Errorf(
-				"message-ID recheck failed in %q: %w", mailbox, err)
-		}
-		seenAgain := c.recordMessageIDResults(mailbox, result, &unidentified, recheckMsgs)
-		withheld := uidsNotIn(omitted, seenAgain)
-		present, err := c.confirmOmittedPresent(ctx, mailbox, withheld)
-		if err != nil {
-			// The search proved nothing, so the map cannot claim to describe
-			// every message in the mailbox.
-			missing = append(missing, withheld...)
-			continue
-		}
-		// A UID the mailbox no longer reports left it, and deletion detection
-		// retires its stored membership. Only a UID the mailbox still holds is
-		// a hole in the map.
-		for _, uid := range withheld {
-			if present[uid] {
-				missing = append(missing, uid)
+		var omitted []batchFetchItem
+		for _, item := range chunk {
+			if !seen[item.uid] {
+				omitted = append(omitted, item)
 			}
 		}
+		return omitted
+	}
+	err := fetchMailboxChunks(ctx, items, fetch, markMissing, func(chunk []batchFetchItem, msgs []*imapclient.FetchMessageBuffer) error {
+		omitted := record(chunk, msgs)
+		return fetchMailboxChunks(ctx, omitted, fetch, markMissing, func(group []batchFetchItem, retry []*imapclient.FetchMessageBuffer) error {
+			withheld := record(group, retry)
+			var absent []imap.UID
+			for _, item := range withheld {
+				absent = append(absent, item.uid)
+			}
+			present, err := c.confirmOmittedPresent(ctx, mailbox, absent)
+			for _, uid := range absent {
+				if err != nil || present[uid] {
+					missing = append(missing, uid)
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return result, unidentified, missing, err
 	}
 	if len(missing) > 0 {
 		c.logger.Warn("label map is missing UIDs the server did not return",
@@ -1215,17 +1203,6 @@ func (c *Client) recordMessageIDResults(
 		}
 	}
 	return seen
-}
-
-// uidsNotIn returns the UIDs of want that seen does not contain.
-func uidsNotIn(want []imap.UID, seen map[imap.UID]bool) []imap.UID {
-	var absent []imap.UID
-	for _, uid := range want {
-		if !seen[uid] {
-			absent = append(absent, uid)
-		}
-	}
-	return absent
 }
 
 // buildLabelMap enumerates every mailbox except \All (whose memberships come
