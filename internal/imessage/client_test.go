@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -584,15 +585,33 @@ func TestImportShortCodeAndNamedSenders(t *testing.T) {
 				INSERT INTO chat_message_join VALUES (1,1);
 				INSERT INTO chat_handle_join VALUES (1,1);`)
 			require.NoError(t, err)
-			f.importChat(t, f.client(t))
+			var dialect query.Dialect = query.SQLiteQueryDialect{}
+			if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+				dialect = query.PostgreSQLQueryDialect{}
+			}
+			engine := query.NewEngineWithDialect(f.st.DB(), dialect)
+			for range 2 {
+				f.importChat(t, f.client(t))
 
-			var name string
-			require.NoError(t, f.st.DB().QueryRowContext(ctx, f.st.Rebind(`
-				SELECT p.display_name FROM messages m
+				var messageID int64
+				var name string
+				require.NoError(t, f.st.DB().QueryRowContext(ctx, f.st.Rebind(`
+				SELECT m.id, p.display_name FROM messages m
 				JOIN participants p ON p.id=m.sender_id
 				JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.participant_id=p.id
-				WHERE m.source_id=?`), f.srcID).Scan(&name))
-			assert.Equal(t, handle, name)
+				WHERE m.source_id=?`), f.srcID).Scan(&messageID, &name))
+				assert.Equal(t, handle, name)
+
+				rows, err := engine.TextAggregate(ctx, query.TextViewContactNames, query.TextAggregateOptions{})
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, handle, rows[0].Key)
+				assert.Equal(t, int64(1), rows[0].Count)
+
+				ids, _, err := f.st.SearchMessageIDsQueryContext(ctx, search.Parse("from:"+handle), 10)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{messageID}, ids)
+			}
 		})
 	}
 }

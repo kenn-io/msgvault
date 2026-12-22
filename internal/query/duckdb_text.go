@@ -6,14 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-func duckDBTextContactExpr(alias string) string {
-	return "COALESCE(NULLIF(" + alias + ".phone_number, ''), NULLIF(" + alias + ".email_address, ''), " + identityindex.ParticipantIdentifierExpr(alias, "") + ")"
-}
 
 // Compile-time interface assertion.
 var _ TextEngine = (*DuckDBEngine)(nil)
@@ -112,7 +107,10 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 				(SELECT mr_fb.participant_id FROM mr mr_fb
 				 WHERE mr_fb.message_id = msg.id AND mr_fb.recipient_type = 'from'
 				 LIMIT 1))
-			  AND `+duckDBTextContactExpr("p_filter")+` = ?
+			  AND COALESCE(
+				NULLIF(p_filter.phone_number, ''),
+				p_filter.email_address
+			  ) = ?
 		)`)
 		args = append(args, filter.ContactPhone)
 	}
@@ -299,7 +297,8 @@ func textAggViewDef(
 ) (aggViewDef, error) {
 	switch view {
 	case TextViewContacts:
-		keyExpr := duckDBTextContactExpr("p_sender")
+		keyExpr := "COALESCE(NULLIF(p_sender.phone_number, ''), " +
+			"p_sender.email_address)"
 		return aggViewDef{
 			keyExpr:    keyExpr,
 			joinClause: textSenderJoin,
