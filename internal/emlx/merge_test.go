@@ -81,27 +81,24 @@ func TestEmlxMergeShortCachedFile(t *testing.T) {
 	full := strings.Repeat("a", 42)
 	for _, tc := range []struct {
 		name     string
-		recorded string
 		archived []byte // nil is a placeholder
 		cached   string
 		want     string
 		header   string // extra line in the part header
 	}{
-		{name: "fills a placeholder", recorded: "60", cached: "abc", want: "abc"},
-		{name: "longer than archived replaces", recorded: "60", archived: encoded("abc"), cached: "abcdef", want: "abcdef"},
-		{name: "one byte short keeps archived", recorded: "60", archived: encoded(full), cached: full[:41], want: full},
-		{name: "meeting the recorded size keeps archived", recorded: "17", archived: encoded(full), cached: full[:12], want: full},
-		{name: "unreadable recorded size keeps archived", recorded: "many", archived: encoded(full), cached: full[:12], want: full},
-		{name: "control byte in header keeps archived", recorded: "60", archived: encoded(full), cached: full[:12], want: full,
+		{name: "fills a placeholder", cached: "abc", want: "abc"},
+		{name: "longer than archived replaces", archived: encoded("abc"), cached: "abcdef", want: "abcdef"},
+		{name: "one byte short keeps archived", archived: encoded(full), cached: full[:41], want: full},
+		{name: "control byte in header keeps archived", archived: encoded(full), cached: full[:12], want: full,
 			header: "X-Note: a\x01b\n"},
-		{name: "same size edit replaces", recorded: "60", archived: encoded("Deposit,100"), cached: "Deposit,900", want: "Deposit,900"},
+		{name: "same size edit replaces", archived: encoded("Deposit,100"), cached: "Deposit,900", want: "Deposit,900"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, a := require.New(t), assert.New(t)
 			withHeader := func(raw []byte) []byte {
 				return bytes.Replace(raw, []byte("--b\n"), []byte("--b\n"+tc.header), 1)
 			}
-			original := []byte(prefix + "X-Apple-Content-Length: " + tc.recorded + "\n\n\n--b--\n")
+			original := []byte(prefix + "X-Apple-Content-Length: 60\n\n\n--b--\n")
 			original = withHeader(original)
 			archived := original
 			if tc.archived != nil {

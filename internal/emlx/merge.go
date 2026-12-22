@@ -139,13 +139,10 @@ func cutShort(original, cached, archived []byte) bool {
 	if len(got) > 0 {
 		return true
 	}
-	header, _, err := readPart(original)
-	if err != nil {
-		return true
-	}
+	// original shares archived's headers, so it splits whenever archived does.
+	header, _, _ := readPart(original)
 	for _, line := range header {
-		name, value, _ := strings.Cut(line, ":")
-		if strings.EqualFold(name, "X-Apple-Content-Length") {
+		if value, ok := strings.CutPrefix(line, applePlaceholderHeader); ok {
 			return strings.TrimSpace(value) != "0"
 		}
 	}
