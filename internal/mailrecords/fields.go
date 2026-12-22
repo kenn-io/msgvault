@@ -116,9 +116,9 @@ func atPath(item graphRecord, paths string) (any, bool) {
 				found = false
 				break
 			}
-			// Resolve only bare references, once per allowlisted path step.
+			// Resolve bare or typed references, once per allowlisted path step.
 			// Inline data stays authoritative and cycles cannot extend the path.
-			if id, ref := m["@id"].(string); ref && len(m) == 1 {
+			if id, ref := m["@id"].(string); ref && isReference(m) {
 				m = item.graph[id]
 			}
 			value, ok = m[key]

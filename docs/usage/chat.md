@@ -798,7 +798,9 @@ message-type filtering.
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
 from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
+malformed or oversized HTML returns no records. Local fragment links such as
+`#outbound` resolve only when the extractor can check the entire JSON-LD graph
+in that script and find a single definition. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with

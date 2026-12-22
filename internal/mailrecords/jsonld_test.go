@@ -280,8 +280,18 @@ func TestGraphReferences(t *testing.T) {
 	}
 	const reservation = `{"@type":"FlightReservation","reservationNumber":"K7TEST","reservationFor":{"@id":"#outbound"}}`
 	const flight = `{"@type":"Flight","@id":"#outbound","flightNumber":"EX42","departureAirport":{"iataCode":"SEA"},"arrivalAirport":{"iataCode":"SFO"},"departureTime":"2026-10-10T10:00:00Z"}`
-	for _, nodes := range []string{reservation + "," + flight, flight + "," + reservation} {
-		result := Extract(Input{HTML: graph(nodes)})
+	const pair = reservation + "," + flight
+	const embedded = `{"reservationFor":` + flight + `}`
+	// The wrapper and array consume two nodes, the reservation five and the flight nine.
+	atLimit := pair + strings.Repeat(",0", maxNodes-16)
+	for _, body := range []string{
+		graph(pair), graph(flight + "," + reservation),
+		graph(reservation + "," + embedded),
+		graph(strings.Replace(pair, `"@id"`, `"@type":"Flight","@id"`, 1)),
+		markup("[" + strings.Replace(pair, `"FlightReservation"`, `"https://schema.org/FlightReservation"`, 1) + "]"),
+		graph(atLimit),
+	} {
+		result := Extract(Input{HTML: body})
 		require.Len(t, result.Records, 1)
 		fields := result.Records[0].Fields
 		assert.Equal(t, "K7TEST", fields["confirmation_code"].Value)
@@ -292,7 +302,10 @@ func TestGraphReferences(t *testing.T) {
 	}
 	for name, body := range map[string]string{
 		"separate graphs":     markup(`[{"@context":"https://schema.org","@graph":[` + reservation + `]},{"@context":"https://schema.org","@graph":[` + flight + `]}]`),
-		"truncated":           graph(reservation + "," + flight + strings.Repeat(",0", maxNodes) + "," + flight),
+		"truncated":           graph(atLimit + ",0"),
+		"hidden duplicate":    graph(atLimit + "," + embedded),
+		"embedded conflict":   graph(pair + "," + strings.Replace(embedded, "EX42", "EX99", 1)),
+		"depth limit":         graph(pair + "," + strings.Repeat("[", maxDepth) + embedded + strings.Repeat("]", maxDepth)),
 		"duplicate":           graph(reservation + "," + flight + "," + flight),
 		"separate scripts":    graph(reservation) + graph(flight),
 		"external":            strings.ReplaceAll(graph(reservation+","+flight), "#outbound", "https://example.org/#outbound"),
