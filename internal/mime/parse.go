@@ -125,7 +125,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 
 	env, err := envelopeFromPart(root)
 	if err != nil {
-		return nil, fmt.Errorf("read MIME envelope: %w", err)
+		return nil, err
 	}
 	if err := env.GatherNestedErrors(); err != nil {
 		return nil, fmt.Errorf("read MIME envelope: gather nested errors: %w", err)

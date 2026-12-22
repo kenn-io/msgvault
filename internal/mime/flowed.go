@@ -1,6 +1,7 @@
 package mime
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2"
@@ -21,7 +22,11 @@ func envelopeFromPart(root *enmime.Part) (*enmime.Envelope, error) {
 		defer func() { part.Content = decoded }()
 		part.Content = []byte(unwrapFlowed(string(decoded), strings.EqualFold(params["delsp"], "yes")))
 	}
-	return envelopeParser.EnvelopeFromPart(root)
+	env, err := envelopeParser.EnvelopeFromPart(root)
+	if err != nil {
+		return nil, fmt.Errorf("read MIME envelope: %w", err)
+	}
+	return env, nil
 }
 
 // unwrapFlowed joins the soft-wrapped lines of RFC 3676 text and removes its
