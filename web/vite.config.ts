@@ -21,7 +21,7 @@ const isolatedTests = globSync('src/**/*.test.ts')
 
 // Watch mode does not sort edited or new files again, so there every file keeps
 // its own environment.
-const watching = !process.argv.includes('run');
+const watching = !process.argv.includes('run') || process.argv.some((arg) => /^(-w|--watch)/.test(arg));
 
 export default defineConfig({
   plugins: [svelte()],
