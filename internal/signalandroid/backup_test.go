@@ -73,6 +73,8 @@ func TestLongTextHandling(t *testing.T) {
 		wantErrors, wantMissing                                  int64
 	}{
 		{name: "file missing", wantMissing: 2, fileState: "missing", want: "Carol here", presentSearch: "Carol"},
+		{name: "short prefix", wantMissing: 2, fileState: "prefix", want: "Carol here", presentSearch: "here"},
+		{name: "short prefix on reimport", wantMissing: 2, rerun: true, fileState: "prefix", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
 		{name: "empty file", wantMissing: 2, rerun: true, fileState: "empty", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix"},
 		{name: "unreadable file", wantMissing: 2, rerun: true, fileState: "unreadable", full: "Carol here archivedsuffix", want: "Carol here archivedsuffix", presentSearch: "archivedsuffix", wantErrors: 1},
 		{
@@ -129,6 +131,8 @@ func TestLongTextHandling(t *testing.T) {
 				if tc.rerun {
 					require.NoError(os.Remove(file))
 				}
+			case "prefix":
+				require.NoError(os.WriteFile(file, []byte("Carol"), 0o600))
 			case "empty":
 				require.NoError(os.WriteFile(file, nil, 0o600))
 			case "unreadable":

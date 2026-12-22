@@ -910,7 +910,8 @@ func (r *run) writeMessage(
 						err = fmt.Errorf("long text exceeds maximum attachment size of %d bytes", r.opts.MaxAttachmentSize)
 					}
 				}
-				if err == nil && len(full) > 0 {
+				truncated := m.Body.Valid && len(full) < len(m.Body.String) && strings.HasPrefix(m.Body.String, string(full))
+				if err == nil && len(full) > 0 && !truncated {
 					body = applyMentions(string(full), mentions, r.displayName)
 					continue
 				}
