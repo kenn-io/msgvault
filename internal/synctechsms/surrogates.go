@@ -3,11 +3,9 @@ package synctechsms
 import (
 	"bufio"
 	"bytes"
-
 	"io"
-
+	"regexp"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -80,22 +78,11 @@ func reference(data []byte) (rune, int) {
 	return rune(value), end + 1
 }
 
+var supplementary = regexp.MustCompile(`[\x{10000}-\x{10FFFF}]`)
+
 // A backup may now write literally an emoji that an earlier one wrote as a pair
 // of references, so every character above U+FFFF counts as one an older import
 // broke into two.
 func legacySurrogateText(text string) string {
-	var out strings.Builder
-	start := 0
-	for pos, ch := range text {
-		if ch > 0xffff {
-			out.WriteString(text[start:pos])
-			out.WriteString("��")
-			start = pos + utf8.RuneLen(ch)
-		}
-	}
-	if start == 0 {
-		return text
-	}
-	out.WriteString(text[start:])
-	return out.String()
+	return supplementary.ReplaceAllLiteralString(text, "\ufffd\ufffd")
 }

@@ -27,6 +27,29 @@ func smsOutgoingStage(state SMSType) int {
 	}
 }
 
+// storedRows reads the rows under keys. Different emoji share an old-form ID,
+// so a row under one of oldKeys counts only when holds accepts its raw record.
+func (i *Importer) storedRows(ctx context.Context, sourceID int64, keys, oldKeys []string, holds func([]byte) bool) (map[string]store.StoredMessage, error) {
+	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range oldKeys {
+		if row, ok := rows[key]; ok && !holds(row.Raw) {
+			delete(rows, key)
+		}
+	}
+	return rows, nil
+}
+
+// holdsText reports whether a raw record's text is one of want.
+func holdsText[T any](text func(T) string, want ...string) func([]byte) bool {
+	return func(raw []byte) bool {
+		var record T
+		return json.Unmarshal(raw, &record) == nil && slices.Contains(want, text(record))
+	}
+}
+
 func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
@@ -51,7 +74,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 			keys = append(keys, smsHistoricalKey(legacy, state))
 		}
 	}
-	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	rows, err := i.storedRows(ctx, sourceID, keys, keys[len(states):], holdsText(func(m SMS) string { return m.Body }, legacy.Body, sms.Body))
 	if err != nil {
 		return "", SMS{}, nil, err
 	}

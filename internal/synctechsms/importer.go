@@ -287,7 +287,7 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	if lookup := legacySurrogateText(text); lookup != text {
 		keys = append(keys, ids(lookup)...)
 	}
-	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
+	rows, err := i.storedRows(ctx, sourceID, keys, keys[2:], holdsText(func(m MMS) string { return mmsPartsText(m, true) }, legacySurrogateText(text), text))
 	if err != nil {
 		return "", nil, err
 	}

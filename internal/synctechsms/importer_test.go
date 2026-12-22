@@ -787,3 +787,37 @@ func TestImportRepairsSurrogateBodies(t *testing.T) {
 		assert.Equal(t, "hi 😀", body)
 	}
 }
+
+func TestImportKeepsOtherEmojiBesideRepairedRow(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+	run := func(body string) []int64 {
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses>
+<sms address="+15551234567" date="1717214400000" type="1" body="`+body+`"/>
+<sms address="+15551234567" date="1717214401000" type="2" body="`+body+`"/>
+<mms date="1717214460000" msg_box="1"><parts><part ct="text/plain" text="`+body+`"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>
+</smses>`)
+		summary, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		return summary.MessageIDs
+	}
+	bodies := func(ids []int64) []string {
+		out := make([]string, len(ids))
+		for n, id := range ids {
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), id).Scan(&out[n]))
+		}
+		return out
+	}
+	first := run("hi ��")
+	require.Len(t, first, 3)
+	assert.Equal(t, first, run("hi 😀"))
+	assert.Empty(t, run("hi 😀"))
+	other := run("hi 🎉")
+	require.Len(t, other, 3)
+	for _, id := range other {
+		assert.NotContains(t, first, id)
+	}
+	assert.Equal(t, []string{"hi 😀", "hi 😀", "hi 😀"}, bodies(first))
+	assert.Equal(t, []string{"hi 🎉", "hi 🎉", "hi 🎉"}, bodies(other))
+}
