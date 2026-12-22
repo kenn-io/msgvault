@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-09-22"
+last_edited: "2026-12-22"
 title: Remote Deployment
 description: Run msgvault in Docker on a remote host and provision it from a machine with a browser.
 ---
@@ -406,18 +406,17 @@ failure and recovery transitions (see
 Back up the bundle folder regularly. Run these commands from that folder, such as `/opt/msgvault`; the archive goes in its parent folder:
 
 ```bash
-backup="../msgvault-backup-$(date +%Y%m%d).tar.gz"
+backup="../msgvault-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 
 # Stop container for consistent backup
-docker-compose stop
-(umask 077; sudo tar -czf "$backup" .)
+docker-compose stop && (umask 077; sudo tar -czf "$backup" .)
 docker-compose start
 
-# Check the archive: prints ./msgvault.db, or nothing if the database is missing
+# Check the archive: prints ./msgvault.db with no errors; any tar error means the backup is incomplete
 sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
 
-`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so `umask 077` keeps it readable only by root. Keep any copies private too.
+`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so keep it and any copies private.
 
 Critical files to include:
 
