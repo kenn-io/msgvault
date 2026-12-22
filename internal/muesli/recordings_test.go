@@ -494,6 +494,10 @@ func TestStageRecordingUploadValidatesAndSnapshotsBytes(t *testing.T) {
 	wrongHash.Hash = strings.Repeat("0", 64)
 	wrongMediaType := upload
 	wrongMediaType.MIMEType = "audio/mp4"
+	empty := testutil.EmptyRecordingWAV()
+	emptyDigest := sha256.Sum256(empty)
+	emptyUpload := upload
+	emptyUpload.Hash, emptyUpload.Size = hex.EncodeToString(emptyDigest[:]), int64(len(empty))
 	for _, tt := range []struct {
 		name    string
 		upload  RecordingUpload
@@ -505,6 +509,7 @@ func TestStageRecordingUploadValidatesAndSnapshotsBytes(t *testing.T) {
 		{name: "hash mismatch", upload: wrongHash, body: data, wantErr: ErrRecordingChanged},
 		{name: "short body", upload: upload, body: data[:len(data)-1], wantErr: ErrRecordingChanged},
 		{name: "wrong media type", upload: wrongMediaType, body: data, wantErr: ErrRemoteValidation},
+		{name: "empty WAV", upload: emptyUpload, body: empty, wantErr: ErrRecordingChanged},
 		{name: "over cap", upload: upload, body: data, maxSize: int64(len(data) - 1), wantErr: ErrRecordingTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

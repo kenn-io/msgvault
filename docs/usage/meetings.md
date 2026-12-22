@@ -1537,7 +1537,7 @@ Run `msgvault sync-muesli mac` normally. Audio becomes an ordinary attachment
 on the meeting message, available in the Web UI and through the message/file
 API. The archive stores bytes by content hash and updates one recording
 attachment per meeting. Rescanning also checks unchanged meetings for late
-audio. Missing, unreadable, incomplete, or recently modified files wait for a
+audio. Missing, empty, unreadable, incomplete, or recently modified files wait for a
 later sync, and a file must be untouched for at least five seconds. Keep
 scheduled rescanning or remote `--watch` enabled to pick up deferred files.
 Source deletion never removes an archived recording.
