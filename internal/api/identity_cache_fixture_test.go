@@ -64,7 +64,7 @@ func ensureIdentityCacheFixtureDatasets(
 }
 
 type analyticsFixture struct {
-	once  sync.Once
+	mu    sync.Mutex
 	files fstest.MapFS
 }
 
@@ -79,7 +79,13 @@ func cachedAnalyticsFixture(tb testing.TB, key string, build func(dir string)) s
 	value, _ := analyticsFixtures.LoadOrStore(key, &analyticsFixture{})
 	fixture, ok := value.(*analyticsFixture)
 	require.True(tb, ok, "analytics fixture cache entry type")
-	fixture.once.Do(func() {
+	func() {
+		// A build that fails its test leaves files nil, so the next test retries.
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		if fixture.files != nil {
+			return
+		}
 		dir := tb.TempDir()
 		build(dir)
 		files := fstest.MapFS{}
@@ -92,8 +98,7 @@ func cachedAnalyticsFixture(tb testing.TB, key string, build func(dir string)) s
 			return err
 		}))
 		fixture.files = files
-	})
-	require.NotNil(tb, fixture.files, "an earlier test failed to build this analytics fixture")
+	}()
 	dir := tb.TempDir()
 	require.NoError(tb, os.CopyFS(dir, fixture.files), "copy analytics fixture")
 	return dir
