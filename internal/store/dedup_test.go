@@ -1414,3 +1414,25 @@ func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
 	}
 	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
 }
+
+func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
+	const raw = "Message-ID: <invoice@example.test>\r\n\r\nBody"
+	for name, stored := range map[string]string{"missing": "", "bracketed": "< invoice@example.test >"} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			ctx := t.Context()
+			kept := newRFC822Message(t, f, "kept", stored)
+			require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+			other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+			require.NoError(t, err)
+			conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+			require.NoError(t, err)
+			hidden, err := f.Store.UpsertMessage(storetest.NewMessage(other.ID, conv).Build())
+			require.NoError(t, err)
+			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw)))
+			_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-content")
+			require.NoError(t, err)
+			require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), "msgvault deduplicate --undo batch-content")
+		})
+	}
+}

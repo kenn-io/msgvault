@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -9,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"net/mail"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1341,48 +1344,83 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 
 	// Content deduplication can match mail with missing or different IDs. Meeting
 	// records stay out: undoing before removal would drop their link choices.
-	removed, err := s.visibleMessageHashes(ctx, q, sourceID)
-	if err != nil || len(removed) == 0 {
-		return batches, err
-	}
+	hidden := make(map[string][]string)
+	ids := make(map[string]bool)
 	query = `SELECT m.delete_batch_id, r.raw_data, r.compression
 		FROM messages m JOIN message_raw r ON r.message_id = m.id
 		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND m.id IN (%s)`
 	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *loggedRows) error {
 		var batch string
-		var raw []byte
+		var data []byte
 		var compression sql.NullString
-		if err := rows.Scan(&batch, &raw, &compression); err != nil {
+		if err := rows.Scan(&batch, &data, &compression); err != nil {
 			return err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
-		if err == nil && removed[hash] {
-			batches = append(batches, batch)
+		raw, err := mime.DecodeRawMIME(data, compression.String)
+		if err != nil {
+			return nil //nolint:nilerr // Unreadable mail has no content to match.
+		}
+		hash := mime.ContentHash(raw)
+		if !slices.Contains(hidden[hash], batch) {
+			hidden[hash] = append(hidden[hash], batch)
+		}
+		ids[headerMessageID(raw)] = true
+		return nil
+	})
+	if err != nil || len(hidden) == 0 {
+		return batches, err
+	}
+	candidates, err := s.visibleMailByMessageID(ctx, q, sourceID, ids)
+	if err != nil {
+		return batches, err
+	}
+	query = `SELECT r.raw_data, r.compression FROM message_raw r
+		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND r.message_id IN (%s)`
+	err = queryInChunksContext(ctx, q, candidates, nil, query, func(rows *loggedRows) error {
+		var data []byte
+		var compression sql.NullString
+		if err := rows.Scan(&data, &compression); err != nil {
+			return err
+		}
+		if hash, err := mime.NormalizedRawMIMEHash(data, compression.String); err == nil {
+			batches = append(batches, hidden[hash]...)
+			delete(hidden, hash)
 		}
 		return nil
 	})
 	return batches, err
 }
 
-func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, sourceID int64) (map[string]bool, error) {
-	query := `SELECT r.raw_data, r.compression FROM messages m JOIN message_raw r ON r.message_id = m.id
-		WHERE m.source_id = ? AND COALESCE(r.raw_format, 'mime') = 'mime' AND ` + LiveMessagesWhere("m", false)
-	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+// headerMessageID returns the one usable Message-ID in raw, or "" without one.
+func headerMessageID(raw []byte) string {
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil || len(msg.Header["Message-Id"]) != 1 {
+		return ""
+	}
+	return mime.NormalizeMessageID(msg.Header.Get("Message-ID"))
+}
+
+// visibleMailByMessageID lists a source's visible messages that could share
+// content with mail having these header IDs. The content hash covers that
+// header, so equal mail has an equal ID, unless either side has none on record.
+func (s *Store) visibleMailByMessageID(ctx context.Context, q contextRowsQuerier, sourceID int64, ids map[string]bool) ([]int64, error) {
+	rows, err := q.QueryContext(ctx, s.Rebind(`SELECT m.id, COALESCE(m.rfc822_message_id, '') FROM messages m
+		WHERE m.source_id = ? AND `+LiveMessagesWhere("m", false)), sourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	hashes := make(map[string]bool)
+	var matches []int64
 	for rows.Next() {
-		var raw []byte
-		var compression sql.NullString
-		if err := rows.Scan(&raw, &compression); err != nil {
+		var id int64
+		var messageID string
+		if err := rows.Scan(&id, &messageID); err != nil {
 			return nil, err
 		}
-		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
-		if err == nil {
-			hashes[hash] = true
+		messageID = strings.Trim(messageID, "<> ")
+		if messageID == "" || ids[""] || ids[messageID] {
+			matches = append(matches, id)
 		}
 	}
-	return hashes, rows.Err()
+	return matches, rows.Err()
 }
