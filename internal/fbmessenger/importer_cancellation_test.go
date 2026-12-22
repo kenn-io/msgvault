@@ -2,7 +2,6 @@ package fbmessenger
 
 import (
 	"context"
-	"database/sql"
 	"log/slog"
 	"sync"
 	"testing"
@@ -12,16 +11,18 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-// cancelOnTxBeginHandler cancels when the store is about to begin a
-// transaction and ready reports true, so that transaction's write runs with a
-// cancelled context. It drives the real importer and store without timing
-// waits or production hooks.
+// cancelOnTxBeginHandler cancels when the store is about to begin or join a
+// transaction for the nth time since ready first reported true, so that
+// transaction's write runs with a cancelled context. It drives the real
+// importer and store without timing waits or production hooks.
 type cancelOnTxBeginHandler struct {
 	slog.Handler
 
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	ready    func() bool
+	nth      int
+	begun    int
 	canceled bool
 }
 
@@ -34,16 +35,19 @@ func (h *cancelOnTxBeginHandler) Handle(_ context.Context, record slog.Record) e
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.canceled && h.ready() {
+	if h.canceled || (h.begun == 0 && !h.ready()) {
+		return nil
+	}
+	if h.begun++; h.begun == h.nth {
 		h.cancel()
 		h.canceled = true
 	}
 	return nil
 }
 
-// A cancellation that fails a write for the last message of a thread must not
-// let the thread checkpoint advance past it, so the resumed import retries the
-// thread and stores what the cancelled run skipped.
+// A cancellation partway through a thread's write must store none of that
+// message and must not let the thread checkpoint advance past it, so the
+// resumed import retries the thread.
 //
 // Not parallel: it replaces the process-wide slog default.
 func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
@@ -51,30 +55,25 @@ func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 3)
 
-	bodyOf := func(ctx context.Context, snippet string) sql.NullString {
-		var body sql.NullString
-		err := st.DB().QueryRowContext(ctx, st.Rebind(`
-			SELECT mb.body_text FROM messages m
-			LEFT JOIN message_bodies mb ON mb.message_id = m.id
-			WHERE m.snippet = ?`), snippet).Scan(&body)
-		require.NoError(err)
-		return body
-	}
-
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// The second thread's only message is written first; the transaction
-	// that follows is its body write.
 	handler := &cancelOnTxBeginHandler{
 		Handler: slog.DiscardHandler,
 		cancel:  cancel,
+		// Both members of the second thread are linked just before its
+		// messages are written.
 		ready: func() bool {
 			var n int
-			require.NoError(st.DB().QueryRowContext(queryCtx, st.Rebind(
-				`SELECT COUNT(*) FROM messages WHERE snippet = ?`), "hello from 1").Scan(&n))
-			return n > 0
+			require.NoError(st.DB().QueryRowContext(queryCtx, `
+				SELECT COUNT(*) FROM conversation_participants cp
+				JOIN conversations c ON c.id = cp.conversation_id
+				WHERE c.source_conversation_id = 'inbox/thread_01_OK'`).Scan(&n))
+			return n == 2
 		},
+		// The batch begins its transaction, then the message and its labels
+		// each join it.
+		nth: 3,
 	}
 	previous := slog.Default()
 	slog.SetDefault(slog.New(handler))
@@ -88,13 +87,12 @@ func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
 	})
 	require.ErrorIs(err, context.Canceled)
 	require.True(handler.canceled)
-	require.False(bodyOf(t.Context(), "hello from 1").Valid,
-		"cancellation must land before the second thread's body write")
+	require.Equal([]string{"hello from 0"}, storedBodies(t, st), "the cancelled message must be rolled back")
 
 	slog.SetDefault(previous)
 	summary := importFixture(t, st, root)
 	assert.True(summary.WasResumed)
-	assert.Equal(sql.NullString{String: "hello from 1", Valid: true}, bodyOf(t.Context(), "hello from 1"),
+	assert.Equal([]string{"hello from 0", "hello from 1", "hello from 2"}, storedBodies(t, st),
 		"the resumed import must retry the thread whose write was cancelled")
 }
 
