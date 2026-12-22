@@ -96,6 +96,13 @@ type CardDAVApplyResult struct {
 	Removed int
 }
 
+// Retry only the local transaction, never the network request.
+func (s *Store) withCardDAVWrite(ctx context.Context, operation string, opts *sql.TxOptions, fn func(*loggedTx) error) error {
+	return retryBusyWriteErr(ctx, s, operation, func() error {
+		return s.withTxOptionsContext(ctx, opts, fn)
+	})
+}
+
 // ApplyCardDAVSyncPlanContext applies a fully fetched network plan in one
 // transaction. Both account and book fences are checked before ledger or
 // person state is read, and the network client is intentionally absent from
@@ -106,8 +113,9 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 	if err := validateCardDAVSyncPlan(plan); err != nil {
 		return nil, err
 	}
-	result := &CardDAVApplyResult{}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	var result *CardDAVApplyResult
+	err := s.withCardDAVWrite(ctx, "apply CardDAV sync plan", nil, func(tx *loggedTx) error {
+		result = &CardDAVApplyResult{}
 		var generation int64
 		if err := tx.QueryRowContext(ctx, `SELECT connection_generation
 			FROM carddav_accounts WHERE id = (SELECT account_id FROM carddav_address_books WHERE id = ?)`+s.dialect.SelectForUpdate(), plan.AddressBookID).Scan(&generation); err != nil {
@@ -588,7 +596,7 @@ func (s *Store) cardDAVResourceNeedsConflictTx(
 // CardDAVRemoteUpdateNeedsConflictContext shares the pull decision with transaction revalidation.
 func (s *Store) CardDAVRemoteUpdateNeedsConflictContext(ctx context.Context, bookID int64, href string, input CardDAVRemoteResource) (bool, error) {
 	var needed bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "check CardDAV remote update conflict", nil, func(tx *loggedTx) error {
 		// Match participant reconciliation's identity-first order before this
 		// preflight locks a CardDAV resource or its person.
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
@@ -975,7 +983,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 		return nil, 0, ErrIdentityMatchNotAcceptable
 	}
 	var accepted *IdentityMatchCandidate
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "accept CardDAV identity match", nil, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
