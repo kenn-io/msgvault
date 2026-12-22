@@ -386,7 +386,7 @@ func TestImportKeepsGuestNameAfterFailedRefresh(t *testing.T) {
 	}
 }
 
-func TestImportKeepsDMTitleWhenParticipantNameDiffers(t *testing.T) {
+func TestImportKeepsDMTitleAndSenderWhenParticipantNameDiffers(t *testing.T) {
 	t.Parallel()
 	f := testWorkspace(t)
 	f.userInfo = map[string]map[string]any{"UALICE": f.users[1]}
@@ -402,6 +402,11 @@ func TestImportKeepsDMTitleWhenParticipantNameDiffers(t *testing.T) {
 		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(),
 			`SELECT title FROM conversations WHERE source_conversation_id = 'D01'`).Scan(&title))
 		assert.Equal(t, "Alice", title)
+		var sender sql.NullString
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(),
+			`SELECT display_name FROM message_recipients WHERE recipient_type = 'from'`).Scan(&sender))
+		assert.Equal(t, "Alice", sender.String)
+		opts.Full = true
 		f.mu.Lock()
 		f.userInfo = nil
 		f.mu.Unlock()

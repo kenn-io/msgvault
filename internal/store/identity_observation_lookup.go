@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -141,6 +142,23 @@ func (s *Store) ClassifyParticipantIdentifierServiceContext(
 		}
 		return nil
 	})
+}
+
+// SourceSenderNameContext prefers the sender's latest name in this source
+// over a participant name shared with other archives.
+func (s *Store) SourceSenderNameContext(ctx context.Context, sourceID, participantID int64) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT mr.display_name FROM message_recipients mr
+		JOIN messages m ON m.id = mr.message_id
+		WHERE m.source_id = ? AND mr.participant_id = ? AND mr.recipient_type = 'from'
+		  AND mr.display_name != '' AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`
+		ORDER BY m.sent_at DESC, m.id DESC LIMIT 1`, sourceID, participantID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		names, err := s.ParticipantDisplayNamesContext(ctx, []int64{participantID})
+		return names[participantID], err
+	}
+	return name, err
 }
 
 // ParticipantDisplayNamesContext returns the non-empty display names of the

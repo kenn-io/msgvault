@@ -147,6 +147,7 @@ func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 		teamID = imp.res.teamID
 	}
 	scoped.res = newParticipantResolver(scoped.store, teamID)
+	scoped.res.sourceID = sourceID
 	scoped.rosters = make(map[int64][]string)
 	return &scoped
 }
