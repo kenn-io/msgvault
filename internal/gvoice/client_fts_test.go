@@ -191,17 +191,26 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	// Earlier releases dropped a line break inside formatted text.
 	formatted := "<span>" + prefix + "Gate 1<br>2</span>"
 	joined, split := prefix+"Gate 12", prefix+"Gate 1\n2"
-	for _, initial := range []string{joined, split} {
-		t.Run("plain then formatted replay", func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		initial string
+		texts   []string
+		want    []string
+	}{
+		"archive kept second": {second, []string{first, second}, []string{first, second}},
+		"archive kept joined": {joined, []string{joined, formatted}, []string{joined, split}},
+		"archive kept split":  {split, []string{joined, formatted}, []string{joined, split}},
+		"plain after split":   {split, []string{joined}, []string{joined, split}},
+	} {
+		t.Run(name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
-			earlier := seedEarlier(t, st, initial)
-			voice := writeTexts(t, joined, formatted)
+			earlier := seedEarlier(t, st, tc.initial)
+			voice := writeTexts(t, tc.texts...)
 			importVoice(t, st, voice, "")
 			imported := stored(t, st)
+			assert.ElementsMatch(t, tc.want, bodiesOf(imported))
+			assert.Equal(t, tc.initial, imported[earlier])
 			importVoice(t, st, voice, "")
 			assert.Equal(t, imported, stored(t, st))
-			assert.Len(t, imported, 1)
-			assert.Contains(t, imported, earlier)
 		})
 	}
 
@@ -224,21 +233,6 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		})
 	}
 
-	// An earlier version stored only one of the pair.
-	t.Run("archive kept second", func(t *testing.T) {
-		assert := assert.New(t)
-		st := testutil.NewTestStore(t)
-		earlier := seedEarlier(t, st, second)
-
-		voice := writeTexts(t, first, second)
-		importVoice(t, st, voice, "")
-		imported := stored(t, st)
-		assert.ElementsMatch([]string{first, second}, bodiesOf(imported))
-		assert.Equal(second, imported[earlier])
-
-		importVoice(t, st, voice, "")
-		assert.Equal(imported, stored(t, st))
-	})
 }
 
 func TestImportFTSFailureContinues(t *testing.T) {

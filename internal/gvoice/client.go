@@ -449,7 +449,7 @@ func rekeyEarlierText(
 		return fmt.Errorf("read earlier import body: %w", err)
 	}
 	matches := func(text string) bool {
-		return strings.ReplaceAll(body, "\n", "") == strings.ReplaceAll(text, "\n", "") || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
+		return body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
 	}
 	if matches(msg.Body) || matches(msg.idBody) {
 		_, err = s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
@@ -1069,7 +1069,7 @@ func (c *Client) indexTextFile(
 	for i, msg := range messages {
 		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
 		if len(msg.idBody) >= legacyIDBodyBytes {
-			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
+			parts[2] = msg.Body
 			parts = append(parts, "full-body")
 		}
 		id := computeMessageID(parts...)
