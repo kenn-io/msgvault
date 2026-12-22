@@ -198,6 +198,8 @@ func originalExportError(operation string, err error) (*toolResult, error) {
 		return toolErrorResult(err.Error()), nil
 	case errors.Is(err, query.ErrOriginalMessageTooLarge):
 		return toolErrorResult(errDownloadTooLarge.Error()), nil
+	case errors.Is(err, store.ErrMessageHidden):
+		return toolErrorResult(store.ErrMessageHidden.Error()), nil
 	case errors.Is(err, store.ErrMessageNotFound):
 		return toolErrorResult("message not found"), nil
 	case errors.Is(err, query.ErrThreadNotFound):

@@ -773,6 +773,7 @@ type cliRebuildFTSEvent struct {
 
 const (
 	cliErrorMessageNotFound    = "message_not_found"
+	cliErrorMessageHidden      = "message_hidden"
 	cliErrorRawMessageNotFound = "raw_message_not_found"
 )
 
@@ -3598,6 +3599,10 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return
 		}
+		if errors.Is(err, store.ErrMessageHidden) {
+			s.writeOriginalExportError(w, "resolve message", err)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 		return
 	}
@@ -3634,12 +3639,8 @@ func (s *Server) handleCLIMessageRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	// Resolve only the ID so the byte limit applies to the raw bytes returned, never the decoded body.
 	id, sourceMessageID, err := resolver.ResolveMessageID(r.Context(), idStr)
-	if errors.Is(err, query.ErrAmbiguousReference) {
+	if errors.Is(err, query.ErrAmbiguousReference) || errors.Is(err, store.ErrMessageNotFound) {
 		s.writeOriginalExportError(w, "resolve raw message", err)
-		return
-	}
-	if errors.Is(err, store.ErrMessageNotFound) {
-		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
 	if err != nil {
@@ -3693,7 +3694,7 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 	})
 	// Scoped reads require a visible candidate. Only the archive catalog can
 	// distinguish a hidden hash from an unlinked blob the owner can recover.
-	if s.sourceScopedRead(r) || (!hasCatalog && s.queryEngineForContext(r.Context()) != nil) {
+	if s.sourceScopedRead(r) {
 		var apiErr *apiHTTPError
 		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
 		if apiErr != nil {
@@ -3816,6 +3817,12 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 		// An internal ID outside the grant may still name a granted message's source ID.
 		if msg != nil && !s.agentObjectSourceAllowed(r, msg.SourceID) {
 			msg = nil
+		}
+		// A hidden internal ID must not open the message whose provider ID is the same number.
+		if resolver, ok := s.queryEngineForContext(r.Context()).(query.MessageIDResolver); ok && msg == nil {
+			if _, _, err := resolver.ResolveMessageID(r.Context(), idStr); errors.Is(err, store.ErrMessageHidden) {
+				return nil, err
+			}
 		}
 	}
 	if msg == nil {

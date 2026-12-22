@@ -81,6 +81,8 @@ func originalExportError(err error) error {
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrInvalidMessageRef}
 	case apiErrorCodeMessageNotFound:
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageNotFound}
+	case apiErrorCodeMessageHidden:
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageHidden}
 	case "thread_not_found":
 		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrThreadNotFound}
 	case "original_message_too_large":

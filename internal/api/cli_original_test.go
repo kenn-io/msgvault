@@ -248,3 +248,28 @@ func TestHandleCLIMessageRawVisibility(t *testing.T) {
 	must.NoError(err)
 	requireErrorCode(t, f.get(t, "/api/v1/cli/message/raw?id=provider-original"), http.StatusConflict, "message_ambiguous")
 }
+
+func TestCLIMessageReadsReportHiddenNumericID(t *testing.T) {
+	t.Parallel()
+	f := newCLIOriginalFixture(t)
+	hidden := strconv.FormatInt(f.withRaw, 10)
+	conv, err := f.st.EnsureConversation(t.Context(), f.sourceID, "thread-other", "Other")
+	require.NoError(t, err)
+	_, err = f.st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{SourceID: f.sourceID, ConversationID: conv, SourceMessageID: hidden, MessageType: "email"},
+		RawMIME: []byte("Subject: Other\r\n\r\nother"),
+	})
+	require.NoError(t, err)
+	routes := []string{"", "/raw", "/original", "/thread"}
+	_, err = f.st.MergeDuplicates(t.Context(), f.noRaw, []int64{f.withRaw}, "batch")
+	require.NoError(t, err)
+	for _, route := range routes {
+		requireErrorCode(t, f.get(t, "/api/v1/cli/message"+route+"?id="+hidden), http.StatusNotFound, "message_hidden")
+	}
+	_, err = f.st.UndoDedup(t.Context(), "batch")
+	require.NoError(t, err)
+	for _, route := range routes {
+		w := f.get(t, "/api/v1/cli/message"+route+"?id="+hidden)
+		assert.Equal(t, http.StatusOK, w.Code, "%s: %s", route, w.Body)
+	}
+}

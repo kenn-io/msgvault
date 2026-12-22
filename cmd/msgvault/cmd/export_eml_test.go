@@ -459,3 +459,54 @@ func TestExportEMLThreadKeepsInitialMembershipDuringInsert(t *testing.T) {
 	}
 	assert.Contains(out.String(), "Exported 501 of 501 messages")
 }
+
+// Some providers number their messages, so a hidden archive ID can equal
+// another message's provider ID.
+func TestHiddenNumericIDNeverOpensProviderMatch(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
+	require.NoError(t, err)
+	persist := func(thread, provider, body string) int64 {
+		conv, err := st.EnsureConversation(t.Context(), src.ID, thread, thread)
+		require.NoError(t, err)
+		id, err := st.PersistMessage(&store.MessagePersistData{
+			Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: provider, MessageType: "email"},
+			BodyText: sql.NullString{String: body, Valid: true},
+			RawMIME:  []byte("Subject: " + body + "\r\n\r\n" + body),
+		})
+		require.NoError(t, err)
+		return id
+	}
+	keep, hidden := persist("copies", "keep", "copy"), persist("copies", "drop", "copy")
+	ref := strconv.FormatInt(hidden, 10)
+	persist("unrelated", ref, "unrelated")
+	_, err = st.MergeDuplicates(t.Context(), keep, []int64{hidden}, "batch")
+	require.NoError(t, err)
+
+	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	exportDir := filepath.Join(dataDir, "export")
+	for name, run := range map[string]func() error{
+		"show":                func() error { return showHTTPMessage(cmd, ref) },
+		"export attachments":  func() error { return runExportAttachmentsHTTP(cmd, ref) },
+		"export eml":          func() error { return runExportEML(cmd, ref, stdoutSentinel) },
+		"export eml --thread": func() error { return runExportEMLThread(cmd, ref, "", exportDir) },
+		"show thread": func() error {
+			thread := newShowThreadCmd()
+			thread.SetContext(cmd.Context())
+			thread.SetOut(out)
+			return thread.RunE(thread, []string{ref})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out.Reset()
+			err := run()
+			require.Error(t, err)
+			classified := classifyCLIError(cmd, err)
+			assert.Equal(t, "message_hidden", classified.Code)
+			assert.Equal(t, 4, classified.ExitCode)
+			assert.Contains(t, classified.Message+classified.Hint, "deduplicate --undo")
+			assert.Empty(t, out.String(), "stdout")
+			assert.NoDirExists(t, exportDir)
+		})
+	}
+}

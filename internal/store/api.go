@@ -278,6 +278,11 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 // callers can use errors.Is to distinguish absence from real DB errors.
 var ErrMessageNotFound = errors.New("message not found")
 
+// ErrMessageHidden is returned for an internal ID whose row is a hidden
+// duplicate. It wraps ErrMessageNotFound; code that retries a missing number as
+// a provider message ID must check it first, or it can open another message.
+var ErrMessageHidden = fmt.Errorf("%w: hidden as a duplicate; 'msgvault deduplicate --undo <batch-id>' restores a copy that deduplication hid", ErrMessageNotFound)
+
 // GetMessageSourceContext resolves only the source attached to one message.
 // Callers use it to authorize access before reading message content.
 func (s *Store) GetMessageSourceContext(ctx context.Context, messageID int64) (*Source, error) {

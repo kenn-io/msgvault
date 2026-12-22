@@ -53,13 +53,13 @@ func runExportAttachmentsHTTP(cmd *cobra.Command, idStr string) error {
 
 	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return notFoundMessageErr(idStr)
+		return notFoundMessageErr(idStr, err)
 	}
 	if err != nil {
 		return fmt.Errorf("get message: %w", err)
 	}
 	if msg == nil {
-		return notFoundMessageErr(idStr)
+		return notFoundMessageErr(idStr, err)
 	}
 
 	if len(msg.Attachments) == 0 {

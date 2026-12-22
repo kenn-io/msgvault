@@ -99,13 +99,14 @@ type MessageIDResolver interface {
 var _ MessageIDResolver = (*SQLiteEngine)(nil)
 
 // ResolveMessageID resolves live archive messages, trying a positive internal ID before an unambiguous provider message ID.
+// A hidden internal ID returns store.ErrMessageHidden and never tries the provider message ID.
 func (e *SQLiteEngine) ResolveMessageID(ctx context.Context, ref string) (int64, string, error) {
 	if n, err := strconv.ParseInt(ref, 10, 64); err == nil && n > 0 {
-		record, err := e.resolveMessageRecord(ctx, MessageRef{ID: n}, nil)
+		record, err := e.resolveMessageRef(ctx, MessageRef{ID: n}, nil)
 		if err == nil {
 			return record.MessageID, record.SourceMessageID, nil
 		}
-		if !errors.Is(err, store.ErrMessageNotFound) {
+		if !errors.Is(err, store.ErrMessageNotFound) || errors.Is(err, store.ErrMessageHidden) {
 			return 0, "", err
 		}
 	}
@@ -123,7 +124,7 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	if maxBytes < 0 || maxBytes == math.MaxInt64 {
 		return nil, errors.New("maxBytes must be non-negative and less than MaxInt64")
 	}
-	record, err := e.resolveMessageRecord(ctx, ref, nil)
+	record, err := e.resolveMessageRef(ctx, ref, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +151,34 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 		return nil, fmt.Errorf("decode original MIME for message %d: %w", record.MessageID, err)
 	}
 	return &OriginalMessage{MessageRecord: *record, MIME: mime}, nil
+}
+
+// resolveMessageRef resolves ref and reports store.ErrMessageHidden when its
+// internal ID names a hidden duplicate the caller may otherwise read.
+func (e *SQLiteEngine) resolveMessageRef(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
+	record, err := e.resolveMessageRecord(ctx, ref, sourceIDs)
+	if ref.ID == 0 || !errors.Is(err, store.ErrMessageNotFound) {
+		return record, err
+	}
+	conditions, args := []string{"m.id = ?", "NOT (" + store.LiveMessagesWhere("m", false) + ")"}, []any{ref.ID}
+	if ref.Account != "" {
+		conditions, args = append(conditions, "s.identifier = ?"), append(args, ref.Account)
+	}
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	var hidden bool
+	if err := e.queryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM messages m JOIN sources s ON s.id = m.source_id
+			WHERE `+strings.Join(conditions, " AND ")+`
+		)`, args...).Scan(&hidden); err != nil {
+		return nil, fmt.Errorf("check hidden message: %w", err)
+	}
+	if hidden {
+		return nil, store.ErrMessageHidden
+	}
+	return nil, err
 }
 
 func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef, sourceIDs []int64) (*MessageRecord, error) {
@@ -344,7 +373,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	if q.ThreadID != "" {
 		header, err = e.resolveThreadRecord(ctx, q.ThreadID, q.Account, q.SourceIDs)
 	} else {
-		header, err = e.resolveMessageRecord(ctx, q.MessageRef, q.SourceIDs)
+		header, err = e.resolveMessageRef(ctx, q.MessageRef, q.SourceIDs)
 	}
 	if err != nil {
 		return nil, err

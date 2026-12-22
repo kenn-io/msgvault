@@ -319,7 +319,7 @@ func TestCachedDownloadsFollowDedupVisibility(t *testing.T) {
 		delete(args, "sha256")
 	}
 	assert.Contains(t, resultText(t, runToolExpectError(t, ToolGetAttachment, x.h.getAttachment, attachment)), "attachment not found")
-	assert.Contains(t, resultText(t, runToolExpectError(t, ToolExportEML, x.h.exportEML, eml)), "message not found")
+	assert.Contains(t, resultText(t, runToolExpectError(t, ToolExportEML, x.h.exportEML, eml)), "hidden as a duplicate")
 	_, err = x.f.Store.UndoDedup(ctx, "batch")
 	require.NoError(t, err)
 	checkVisible()

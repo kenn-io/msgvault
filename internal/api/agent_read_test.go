@@ -843,6 +843,27 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 			assertions.Equal(tc.id, response.ID)
 		}
 	}
+	// A hidden message outside the grant stays undisclosed: the token still reads its own match.
+	_, err = st.MergeDuplicates(t.Context(), ids[1], []int64{ids[0]}, "batch")
+	requirements.NoError(err)
+	for _, agent := range []bool{true, false} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message?id="+strconv.FormatInt(ids[0], 10), nil)
+		w := httptest.NewRecorder()
+		if !agent {
+			req.Header.Set("Authorization", "Bearer owner")
+			srv.Router().ServeHTTP(w, req)
+			requireErrorCode(t, w, http.StatusNotFound, "message_hidden")
+			continue
+		}
+		req.Header.Set(apiprotocol.AgentTokenHeader, token)
+		srv.Router().ServeHTTP(w, req)
+		requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+		var response cliMessageResponse
+		requirements.NoError(json.Unmarshal(w.Body.Bytes(), &response))
+		assertions.Equal(numericSourceMessage, response.ID)
+	}
+	_, err = st.UndoDedup(t.Context(), "batch")
+	requirements.NoError(err)
 	for i, tc := range []struct {
 		path string
 		code int

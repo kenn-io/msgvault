@@ -66,7 +66,7 @@ Examples:
 				request.SourceMessageID = id
 			}
 			page, err := engine.ListThread(cmd.Context(), request)
-			if request.ID != 0 && errors.Is(err, store.ErrMessageNotFound) {
+			if request.ID != 0 && errors.Is(err, store.ErrMessageNotFound) && !errors.Is(err, store.ErrMessageHidden) {
 				request.ID = 0
 				request.SourceMessageID = id
 				page, err = engine.ListThread(cmd.Context(), request)

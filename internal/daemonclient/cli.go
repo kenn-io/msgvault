@@ -441,6 +441,7 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
+	apiErrorCodeMessageHidden   = "message_hidden"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -1401,7 +1402,10 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 				Query: &generated.GetCLIMessageQuery{ID: id},
 			})
 		},
-		func(*generated.GetCLIMessageResp) error {
+		func(resp *generated.GetCLIMessageResp) error {
+			if err := originalExportError(APIResponseError(resp, nil)); errors.Is(err, store.ErrMessageHidden) {
+				return err
+			}
 			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
 		},
 	)
