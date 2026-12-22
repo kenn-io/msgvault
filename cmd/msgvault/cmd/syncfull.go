@@ -69,6 +69,15 @@ Examples:
 	},
 }
 
+func validateSyncFolders(cmd *cobra.Command) error {
+	for _, folder := range syncFolders {
+		if strings.TrimSpace(folder) == "" {
+			return usageErr(cmd, errors.New("--folder cannot be blank"))
+		}
+	}
+	return nil
+}
+
 func validateSyncFullFlags(cmd *cobra.Command) error {
 	if syncRefreshLabels {
 		for _, name := range []string{"query", "before", "after", "folder", "skip-folder"} {
@@ -93,7 +102,7 @@ func validateSyncFullFlags(cmd *cobra.Command) error {
 			return usageErr(cmd, fmt.Errorf("invalid --before date %q (expected YYYY-MM-DD): %w", syncBefore, err))
 		}
 	}
-	return nil
+	return validateSyncFolders(cmd)
 }
 
 // isFullSyncSource reports whether 'msgvault sync-full' downloads src.

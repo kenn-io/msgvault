@@ -136,6 +136,10 @@ escaping:
 msgvault sync-full you@example.com --folder "Receipts, 2025"
 ```
 
+If a name matches no folder, that account's sync fails and the error lists any
+similar names. When syncing all accounts, each IMAP account needs every name;
+name an account to sync just one.
+
 ## Skip Selected Folders
 
 Pass `--skip-folder` to scan every folder except the ones you list:
