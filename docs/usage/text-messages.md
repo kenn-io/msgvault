@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -981,7 +981,9 @@ msgvault import weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
 Point the command at the directory that holds the
 `irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
 log format, where each line is a timestamp, a prefix, and the message,
-separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
+separated by tabs. It reads both default time layouts, even in one log: UTC
+since WeeChat 4.8 (`2025-12-06T10:00:01.123456Z`) and local time before it
+(`2025-12-06 10:00:01`). Logs in subdirectories, rotated or compressed logs, and logs
 with a customized time format or customized join, quit, network, error, or
 action prefixes are not read. Logs of other plugins and IRC server buffers are
 ignored. A network whose name holds dots, such as `irc.example.org`, is told
@@ -1006,12 +1008,13 @@ Members are set again on every run, so they follow a change to `--me`. In a
 private chat, your lines are addressed to the other person and theirs to the
 nick you last used there.
 
-Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
-Unix, msgvault uses the local zone when you omit it. A time that occurs twice
+`--timezone` names the zone WeeChat ran in. It applies only to local log times;
+UTC times ignore it. On Unix, msgvault uses the local zone when you omit it; on
+Windows it is always required. A local time that occurs twice
 when clocks go back is read as its first occurrence.
 
 You can import a growing log directory again and again: each run adds only
-the lines the archive lacks, and identical lines logged in the same second all
+the lines the archive lacks, and identical lines with the same timestamp all
 stay. A last line WeeChat is still writing waits for the next run. So does
 the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or

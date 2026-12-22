@@ -19,16 +19,19 @@ func newImportWeechatCmd() *cobra.Command {
 		Short: "Import WeeChat IRC logs",
 		Long: `Import IRC channels and private messages from the log files written by
 WeeChat's logger plugin (irc.<network>.<buffer>.weechatlog) in its default
-format.
+format. Both default time layouts are read, even in one log: UTC since WeeChat
+4.8 (2025-12-06T10:00:01.123456Z) and local time before it
+(2025-12-06 10:00:01).
 
 Each chat line and /me action becomes one message; each network becomes one
 account. Joins, parts, quits, mode and topic changes, notices and server
 buffers are not imported. --me names your nick, and is repeated for every nick
 you have used. Every --me nick applies to every imported network, so if nick
 ownership differs across networks, import each network's logs from a separate
-directory. Log times carry no offset: --timezone names the zone WeeChat
-ran in. On Unix, an omitted --timezone resolves the local IANA zone; Windows
-has no dependable local IANA zone, so --timezone is required there.
+directory. --timezone names the zone WeeChat ran in and applies only to local
+times; UTC times ignore it. On Unix, an omitted --timezone resolves the local
+IANA zone; Windows has no dependable local IANA zone, so --timezone is
+required there.
 
 Re-running adds only the lines the archive lacks, so a growing log directory
 can be imported again and again. Archived messages stay as first imported.
@@ -63,7 +66,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringArrayVar(&me, "me", nil, "your IRC nick; repeat for each nick you have used (required)")
-	cmd.Flags().StringVar(&timezone, "timezone", "", "IANA timezone the logs were written in (required on Windows)")
+	cmd.Flags().StringVar(&timezone, "timezone", "", "IANA timezone of local log times; UTC times ignore it (required on Windows)")
 	cmd.Flags().BoolVar(&settled, "settled", false, "WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes")
 	_ = cmd.MarkFlagRequired("me")
 	return cmd
