@@ -176,6 +176,7 @@ type fakeSlack struct {
 	// failHistoryContinuations fails only history requests carrying a page
 	// cursor, emulating a walk that dies partway through a multi-page window.
 	failHistoryContinuations bool
+	historyLimited           bool
 	// invalidHistoryCursors makes conversations.history reject the named
 	// cursor strings as expired/invalid Slack pagination state.
 	invalidHistoryCursors map[string]bool
@@ -452,6 +453,7 @@ func (f *fakeSlack) handleHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	f.reply(w, map[string]any{
 		"messages":          msgs,
+		"is_limited":        f.historyLimited,
 		"has_more":          next != "" && !f.forceHasMoreFalse,
 		"response_metadata": map[string]any{"next_cursor": next},
 	})

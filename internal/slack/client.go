@@ -397,6 +397,7 @@ func (c *Client) AllMembers(ctx context.Context, channelID string, fn func(userI
 type HistoryPage struct {
 	Messages   []Message
 	HasMore    bool
+	IsLimited  bool
 	NextCursor string
 }
 
@@ -440,11 +441,15 @@ func (c *Client) historyPageWithLimit(ctx context.Context, p HistoryParams, limi
 	var out struct {
 		apiResponse
 
-		Messages []Message `json:"messages"`
-		HasMore  bool      `json:"has_more"`
+		Messages  []Message `json:"messages"`
+		HasMore   bool      `json:"has_more"`
+		IsLimited bool      `json:"is_limited"`
 	}
 	if err := c.call(ctx, "conversations.history", params, &out); err != nil {
 		return nil, err
+	}
+	if out.Messages == nil {
+		return nil, errors.New("conversations.history returned no messages array")
 	}
 	if out.HasMore && out.Metadata.NextCursor == "" {
 		return nil, errors.New("conversations.history returned has_more without next_cursor")
@@ -452,7 +457,7 @@ func (c *Client) historyPageWithLimit(ctx context.Context, p HistoryParams, limi
 	if p.Cursor != "" && out.Metadata.NextCursor == p.Cursor {
 		return nil, errors.New("conversations.history returned repeated next_cursor")
 	}
-	return &HistoryPage{Messages: out.Messages, HasMore: out.HasMore, NextCursor: out.Metadata.NextCursor}, nil
+	return &HistoryPage{Messages: out.Messages, HasMore: out.HasMore, IsLimited: out.IsLimited, NextCursor: out.Metadata.NextCursor}, nil
 }
 
 // RepliesPage fetches one page of a thread's replies. rootTS must be the
@@ -585,6 +590,9 @@ func (c *Client) repliesPageWithLimit(ctx context.Context, channelID, rootTS, cu
 	}
 	if err := c.call(ctx, "conversations.replies", params, &out); err != nil {
 		return nil, err
+	}
+	if out.Messages == nil {
+		return nil, errors.New("conversations.replies returned no messages array")
 	}
 	if out.HasMore && out.Metadata.NextCursor == "" {
 		return nil, errors.New("conversations.replies returned has_more without next_cursor")
