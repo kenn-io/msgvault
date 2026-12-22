@@ -1472,8 +1472,9 @@ func mergeCatalogMetadata(
 
 // filterChangedReconcileMessages skips messages that are already archived with
 // the exact same raw payload, no attachments on either side, no source
-// tombstone, and no unlinked reply reference. Callers still stage every remote
-// ID so unchanged messages are never tombstoned.
+// tombstone, no unlinked reply reference, and no pin notice linked as a reply
+// by an earlier version. Callers still stage every remote ID so unchanged
+// messages are never tombstoned.
 func (imp *Importer) filterChangedReconcileMessages(
 	ctx context.Context, sourceID, conversationID int64, eligible []Message,
 ) ([]Message, error) {
@@ -1497,7 +1498,8 @@ func (imp *Importer) filterChangedReconcileMessages(
 			prior.DeletedFromSourceAt.Valid ||
 			len(message.Attachments) > 0 ||
 			prior.HasAttachments ||
-			(message.MessageReference != nil && message.MessageReference.MessageID != "" && !prior.ReplyToMessageID.Valid) {
+			(message.MessageReference != nil && message.MessageReference.MessageID != "" &&
+				prior.ReplyToMessageID.Valid == (message.Type == store.DiscordPinNoticeType)) {
 			changed = append(changed, *message)
 			continue
 		}
@@ -1901,7 +1903,13 @@ func (imp *Importer) persistPage(
 				}
 			}
 
-			if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
+			if message.Type == store.DiscordPinNoticeType {
+				// The pinned message stays in metadata. Drop the reply link that
+				// earlier versions stored for it.
+				if err := imp.store.ClearMessageRepliesContext(ctx, sourceID, []int64{messageID}); err != nil {
+					return fmt.Errorf("clear Discord pin notice %s reply link: %w", message.ID, err)
+				}
+			} else if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
 				if err := imp.store.SetReplyToContext(ctx, sourceID, message.ID, reference.MessageID); err != nil {
 					return fmt.Errorf("link Discord reply %s: %w", message.ID, err)
 				}
