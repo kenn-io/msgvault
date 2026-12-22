@@ -48,6 +48,20 @@ type provenance struct {
 	Membership   jsontext.Value `json:"observed_membership_event,omitempty"`
 }
 
+type groupName struct {
+	name string
+	at   time.Time
+}
+
+func setGroupTitles(ctx context.Context, st *store.Store, sourceID int64, names map[int64]groupName) error {
+	for convID, latest := range names {
+		if err := st.SetConversationTitle(ctx, sourceID, convID, latest.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Import replays supplied local files, preserving first-imported messages and
 // repairing only attachment slots that still have no archived bytes.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
@@ -108,7 +122,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 	}
 	var convID int64
 	// A group can span archive parts, and events can arrive newest first.
-	latestName := make(map[int64]time.Time)
+	names := make(map[int64]groupName)
 	retErr = a.events(ctx, func(rec record) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -141,11 +155,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 				summary.InvalidRecords++
 				return nil
 			}
-			if previous, ok := latestName[convID]; !ok || at.After(previous) {
-				if err := st.SetConversationTitle(ctx, source.ID, convID, *update.Name); err != nil {
-					return err
-				}
-				latestName[convID] = at
+			if previous, ok := names[convID]; !ok || at.After(previous.at) {
+				names[convID] = groupName{*update.Name, at}
 			}
 		}
 		prov := provenance{Filename: rec.Filename, Conversation: rec.Peer, Owner: owner}
@@ -244,5 +255,8 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 		summary.MessagesAdded++
 		return nil
 	})
+	if retErr == nil {
+		retErr = setGroupTitles(ctx, st, source.ID, names)
+	}
 	return summary, retErr
 }
