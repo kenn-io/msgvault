@@ -117,6 +117,9 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 		plan.migrateText = false
 		return nil
 	}
+	if estimate.source == "" && marker != nil {
+		return errors.New("the archive for the pending Nemotron migration is missing")
+	}
 	if _, err := loaded.Vector.SemanticPersonEmbeddingProfile(); loaded.Vector.Enabled && err == nil {
 		// A disabled people lane can retain consent. Start checks it too.
 		current := *loaded
@@ -125,17 +128,17 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 		if deps.consentState != nil {
 			consent = deps.consentState(ctx, &current)
 		}
-		if consent == nil || consent.personSemanticErr != nil {
+		if consent == nil {
+			if estimate.source != "" {
+				return errors.New("cannot verify people search consent")
+			}
+		} else if consent.personSemanticErr != nil {
 			return errors.New("cannot verify people search consent")
-		}
-		if consent.PersonSemantic {
+		} else if consent.PersonSemantic {
 			return errNemotronPeopleConsent
 		}
 	}
 	lane.Reason += estimate.description
-	if estimate.source == "" && marker != nil {
-		return errors.New("the archive for the pending Nemotron migration is missing")
-	}
 	if !loaded.Vector.Enabled || estimate.source == "" {
 		// No serving provider. Use the ordinary server setup and build.
 		plan.migrateText = false

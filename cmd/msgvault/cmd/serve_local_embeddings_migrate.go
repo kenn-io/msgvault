@@ -389,12 +389,19 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 		return current, err
 	}
 	type settings struct {
+		Data struct {
+			DataDir     string `toml:"data_dir"`
+			DatabaseURL string `toml:"database_url"`
+		} `toml:"data"`
 		Vector struct {
 			Enabled    bool           `toml:"enabled"`
+			Backend    string         `toml:"backend"`
+			DBPath     string         `toml:"db_path"`
 			Migration  map[string]any `toml:"granite_migration"`
 			Embeddings map[string]any `toml:"embeddings"`
 			Preprocess map[string]any `toml:"preprocess"`
 			Embed      map[string]any `toml:"embed"`
+			People     map[string]any `toml:"people"`
 		} `toml:"vector"`
 	}
 	var before, now settings
@@ -404,7 +411,9 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 	if _, err := toml.Decode(string(current.Content), &now); err != nil {
 		return current, fmt.Errorf("decode current settings: %w", err)
 	}
-	if before.Vector.Migration["target"] == "nemotron" && current.ETag != expected.ETag {
+	if before.Vector.Migration["target"] == "nemotron" &&
+		(before.Data != now.Data || before.Vector.Backend != now.Vector.Backend || before.Vector.DBPath != now.Vector.DBPath ||
+			!reflect.DeepEqual(before.Vector.People, now.Vector.People)) {
 		return current, config.ErrConfigConflict
 	}
 	if before.Vector.Enabled != now.Vector.Enabled || !reflect.DeepEqual(before.Vector.Migration, now.Vector.Migration) ||

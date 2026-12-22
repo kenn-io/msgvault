@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -622,4 +624,130 @@ func TestNemotronRechecksScopeUnderGate(t *testing.T) {
 	building, err := f.handle.vf.Backend.BuildingGeneration(f.ctx)
 	require.NoError(t, err)
 	assert.Nil(t, building)
+}
+
+func TestNemotronSetupMissingArchiveWithEnabledVector(t *testing.T) {
+	content := serverSetupOllamaText + `[vector.people]
+enabled = true
+retention_posture = "provider-declared"
+training_posture = "provider-declared"
+`
+	f := newSetupProvidersFixture(t, content)
+	archive, err := f.load(t).DatabasePath()
+	require.NoError(t, err)
+	_, err = os.Stat(archive)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	deps := f.deps(t)
+	deps.consentState = readSetupConsentState
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+
+	_, err = runServerSetup(t, deps, nil, nemotronArgs("http://127.0.0.1:4600")...)
+	require.NoError(t, err)
+	saved := f.load(t)
+	assert.True(t, saved.Vector.Enabled)
+	assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
+	assert.Equal(t, 4096, saved.Vector.Embeddings.Dimension)
+	assert.Equal(t, []string{"restart", "text"}, steps.calls)
+}
+
+func TestNemotronActivationConfigEditScope(t *testing.T) {
+	t.Run("unrelated edit succeeds", func(t *testing.T) {
+		f := newLocalActivationFixture(t, "previous")
+		f.start(t)
+		requestNemotron(t, f, f.endpoint.URL)
+		f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+			before := api.BeforeActivation(ctx)
+			return f.runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
+				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{{
+					Path: []string{"web"}, Values: map[string]any{"theme": "dark"},
+				}})
+				require.NoError(t, err)
+				return before(ctx)
+			}), req, emit)
+		})
+		require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+		file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		saved, err := f.cfg.ReloadConfigFile(file)
+		require.NoError(t, err)
+		assert.Equal(t, embedlocal.Nemotron35Embed8BModel, saved.Vector.Embeddings.Model)
+		assert.Equal(t, "dark", saved.Web.Theme)
+		_, marker, err := graniteMigrationDigest(file)
+		require.NoError(t, err)
+		assert.Empty(t, marker)
+	})
+
+	for _, tc := range []struct {
+		name string
+		edit config.TableEdit
+	}{
+		{name: "people policy edit conflicts", edit: config.TableEdit{Path: []string{"vector", "people"}, Values: map[string]any{"retention_posture": "zero_data_retention"}}},
+		{name: "data dir edit conflicts", edit: config.TableEdit{Path: []string{"data"}, Values: map[string]any{"data_dir": filepath.Join(t.TempDir(), "other-archive")}}},
+		{name: "vector db_path edit conflicts", edit: config.TableEdit{Path: []string{"vector"}, Values: map[string]any{"db_path": filepath.Join(t.TempDir(), "other-vectors.db")}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "previous")
+			f.start(t)
+			requestNemotron(t, f, f.endpoint.URL)
+			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+				file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), file.ETag, []config.TableEdit{tc.edit})
+				require.NoError(t, err)
+				return api.BeforeActivation(ctx)(ctx)
+			})
+			require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
+			file, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			saved, err := f.cfg.ReloadConfigFile(file)
+			require.NoError(t, err)
+			assert.Equal(t, "previous", saved.Vector.Embeddings.Model)
+		})
+	}
+}
+
+func TestNemotronDryRunPreservesCurrentLaneReport(t *testing.T) {
+	content := serverSetupOllamaText + `[vector.people]
+enabled = true
+retention_posture = "provider-declared"
+training_posture = "provider-declared"
+`
+	f := newSetupProvidersFixture(t, content)
+	f.store = testutil.NewSQLiteTestStoreAt(t, f.load(t).DatabaseDSN())
+	deps := f.deps(t)
+	steps := &serverSetupSteps{}
+	steps.install(&deps)
+
+	laneByID := func(t *testing.T, lanes []laneStatus, id string) laneStatus {
+		t.Helper()
+		for _, lane := range lanes {
+			if lane.Lane == id {
+				return lane
+			}
+		}
+		require.Failf(t, "lane not found", "lane %q not found", id)
+		return laneStatus{}
+	}
+
+	dryOut, err := runServerSetup(t, deps, nil, append(nemotronArgs("http://127.0.0.1:4600"), "--dry-run", "--json")...)
+	require.NoError(t, err)
+	var dry setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(dryOut), &dry))
+	assert.True(t, dry.DryRun)
+	assert.False(t, dry.Applied)
+	assert.NotEqual(t, []string{"msgvault embeddings status"}, laneByID(t, dry.Report.Lanes, laneTextSearch).Next)
+	assert.NotContains(t, laneByID(t, dry.Report.Lanes, lanePersonSearch).Reason, "Review people search consent after the new message index is active.")
+
+	applyOut, err := runServerSetup(t, deps, nil, append(nemotronArgs("http://127.0.0.1:4600"), "--json")...)
+	require.NoError(t, err)
+	var applied setupProvidersOutput
+	require.NoError(t, json.Unmarshal([]byte(applyOut), &applied))
+	assert.False(t, applied.DryRun)
+	assert.True(t, applied.Applied)
+	assert.Equal(t, []string{"msgvault embeddings status"}, laneByID(t, applied.Report.Lanes, laneTextSearch).Next)
+	assert.Equal(t, "Review people search consent after the new message index is active.", laneByID(t, applied.Report.Lanes, lanePersonSearch).Reason)
 }

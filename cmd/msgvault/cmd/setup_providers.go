@@ -1336,7 +1336,7 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
-	if plan.migrateText && plan.writes() {
+	if applied && plan.migrateText {
 		for i := range report.Lanes {
 			if report.Lanes[i].Lane == laneTextSearch {
 				report.Lanes[i].Next = []string{"msgvault embeddings status"}
