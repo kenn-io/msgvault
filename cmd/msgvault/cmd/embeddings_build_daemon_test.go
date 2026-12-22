@@ -152,6 +152,8 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchema())
+	_, err = st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
+	require.NoError(t, err)
 	input, writer, err := os.Pipe()
 	require.NoError(t, err)
 	oldStdin := os.Stdin
@@ -165,7 +167,11 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	select {
 	case err := <-result:
 		require.ErrorContains(t, err, "aborted")
-	case <-time.After(5 * time.Second):
+		// The dropped index probes whether runEmbedWithOptions skips full DDL on the current-schema fast path.
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+		require.Zero(t, count)
+	case <-time.After(20 * time.Second):
 		require.FailNow(t, "build waited on daemon stdin")
 	}
 }
