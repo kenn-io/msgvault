@@ -415,3 +415,43 @@ func TestRenderKeepsFullTranscriptBeforeRepeatingSegments(t *testing.T) {
 	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
 	assert.Equal(t, 2, strings.Count(result.Content, "\n"+speech+"\n"))
 }
+
+func TestRenderKeepsEarlierSegmentOnlySpeech(t *testing.T) {
+	segment := Segment{Text: strings.Repeat("Ship on Friday. ", 30), OffsetSeconds: new(12.5)}
+	entries := []Entry{
+		renderEntry(1, "Planning", Content{Transcript: Transcript{State: StateAvailable, Segments: []Segment{segment}}}),
+		renderEntry(2, "Review", Content{Transcript: Transcript{State: StateAvailable, Text: strings.Repeat("review ", 1000)}}),
+	}
+	result, err := Render("archive", entries, PacketOptions{Format: FormatJSON, IncludeTranscript: true, MaxBytes: 4096})
+	require.NoError(t, err)
+	packet := packetFromJSON(t, result.Content)
+	require.Len(t, packet.Meetings, 2)
+	assert.Equal(t, []Segment{segment}, packet.Meetings[0].Content.Transcript.Segments)
+}
+
+func TestRenderAdmitsEarlierTranscriptAsAWhole(t *testing.T) {
+	allocations := func(count int) float64 {
+		segments := make([]Segment, count)
+		for i := range segments {
+			segments[i] = Segment{Text: "Next item"}
+		}
+		entries := []Entry{
+			renderEntry(1, "Planning", Content{Transcript: Transcript{State: StateAvailable, Segments: segments}}),
+			renderEntry(2, "Review", Content{Transcript: Transcript{State: StateAvailable, Segments: []Segment{{Text: strings.Repeat("review ", 10000)}}}}),
+		}
+		options := PacketOptions{Format: FormatJSON, IncludeTranscript: true, MaxBytes: 32768}
+		var result *PacketResult
+		var err error
+		allocs := testing.AllocsPerRun(3, func() {
+			result, err = Render("archive", entries, options)
+		})
+		require.NoError(t, err)
+		packet := packetFromJSON(t, result.Content)
+		require.Len(t, packet.Meetings, 2)
+		require.Len(t, packet.Meetings[0].Content.Transcript.Segments, count)
+		return allocs
+	}
+	// Both first meetings fit. Only the second should need a prefix search.
+	small := allocations(8)
+	assert.Less(t, allocations(256), 4*small)
+}
