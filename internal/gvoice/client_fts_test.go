@@ -360,3 +360,46 @@ func TestImportShortCodeKeepsOtherSendersText(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&count))
 	assert.Equal(t, 2, count)
 }
+
+func TestImportShortCodeLegacyPrefix(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	voice := writeVoice(t)
+	const timestamp = "2026-01-02T15:00:00Z"
+	path := filepath.Join(voice, "Calls", "Alert - Text - 2026-01-02T15_00_00Z.html")
+	prefix := strings.Repeat("a", 50)
+	write := func(suffix string) {
+		t.Helper()
+		page := strings.NewReplacer(textHTMLPhone, "72975", "Synthetic Peer", "").Replace(textHTML(timestamp, prefix+suffix))
+		require.NoError(t, os.WriteFile(path, []byte(page), 0o600))
+		importVoice(t, st, voice, "")
+	}
+	write("<span>Gate<br>12</span>")
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT id FROM messages").Scan(&id))
+	msg, err := st.GetMessageContext(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "72975", msg.From)
+
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id = NULL, source_message_id = ?"), computeMessageID("", timestamp, prefix))
+	require.NoError(t, err)
+	// Moving the break outside the span changes the ID input but not the stored text.
+	write("Gate<br>12")
+	var actual int64
+	want := computeMessageID("72975", timestamp, prefix+"Gate\n12", "full-body")
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT id FROM messages WHERE source_message_id = ?"), want).Scan(&actual))
+	assert.Equal(t, id, actual)
+}
+
+func TestArchivedPageParsedOnce(t *testing.T) {
+	const timestamp = "2026-01-02T15:00:00Z"
+	raw := []byte(strings.ReplaceAll(textHTML(timestamp, "One", "Two"), textHTMLPhone, "72975"))
+	pages := archivedPages{}
+	first, err := pages.senders(raw)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	clear(first)
+	second, err := pages.senders(bytes.Clone(raw))
+	require.NoError(t, err)
+	assert.Empty(t, second, "a second parse would repopulate the sender index")
+}

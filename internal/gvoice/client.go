@@ -3,12 +3,12 @@ package gvoice
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,6 +45,7 @@ type Client struct {
 	lastFilePath string
 	lastMessages []textMessage
 	lastGroupPar []string
+	archived     archivedPages
 }
 
 // ClientOption configures a Client.
@@ -158,7 +159,7 @@ func (c *Client) Import(
 		return nil, err
 	}
 
-	// Caches
+	c.archived = make(archivedPages)
 	phoneCache := map[string]int64{} // phone → participantID
 	nameEvidenceCache := map[string]struct{}{}
 	convCache := map[string]int64{} // threadID → conversationID
@@ -353,7 +354,7 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
-	if err := rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
+	if err := c.archived.rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
 		return 0, err
 	}
 
@@ -428,10 +429,35 @@ func textMessageID(sender string, msg textMessage) string {
 	return computeMessageID(sender, timestamp, msg.idBody)
 }
 
+type archivedSender struct {
+	at    time.Time
+	phone string
+}
+
+// Each archived text contains the entire page. Keep only sender evidence.
+type archivedPages map[[sha256.Size]byte]map[archivedSender]bool
+
+func (pages archivedPages) senders(raw []byte) (map[archivedSender]bool, error) {
+	key := sha256.Sum256(raw)
+	if senders := pages[key]; senders != nil {
+		return senders, nil
+	}
+	messages, _, _, err := parseTextHTML(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	senders := make(map[archivedSender]bool)
+	for _, msg := range messages {
+		senders[archivedSender{msg.Timestamp.UTC(), msg.SenderPhone}] = true
+	}
+	pages[key] = senders
+	return senders, nil
+}
+
 // Move a matching earlier row to the full ID before updating its body.
 // Otherwise a formatting change can prevent the next replay from matching it.
 // If the earlier import stopped before writing the body, compare snippet and size.
-func rekeyEarlierText(
+func (pages archivedPages) rekeyEarlierText(
 	ctx context.Context,
 	s *store.Store,
 	sourceID int64,
@@ -466,13 +492,11 @@ func rekeyEarlierText(
 		}
 		if isShortCode && len(earlier.Raw) != 0 {
 			// The archive stores the whole conversation page for each text.
-			original, _, _, err := parseTextHTML(bytes.NewReader(earlier.Raw))
+			senders, err := pages.senders(earlier.Raw)
 			if err != nil {
 				return fmt.Errorf("parse earlier import: %w", err)
 			}
-			if !slices.ContainsFunc(original, func(old textMessage) bool {
-				return old.Timestamp.Equal(msg.Timestamp) && old.idBody == msg.idBody && old.SenderPhone == msg.SenderPhone
-			}) {
+			if !senders[archivedSender{msg.Timestamp.UTC(), msg.SenderPhone}] {
 				continue
 			}
 		}
