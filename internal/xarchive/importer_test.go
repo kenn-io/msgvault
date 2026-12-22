@@ -322,13 +322,17 @@ func TestImportGroupNameOnReplay(t *testing.T) {
 	_, err := Import(t.Context(), st, opts)
 	require.NoError(t, err)
 
-	synthetic(t, root, "direct-messages-group.js", start+`,
-		{"conversationNameUpdate":{"initiatingUserId":"2","name":"Book Club","createdAt":"2020-01-02T03:04:05.000Z"}},
+	const names = `[{"dmConversation":{"conversationId":"9","messages":[`
+	synthetic(t, root, "direct-messages-group-part1.js", names+`
 		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Books","createdAt":"2020-01-01T03:04:05.000Z"}}`+end)
+	synthetic(t, root, "direct-messages-group-part2.js", names+`
+		{"conversationNameUpdate":{"initiatingUserId":"2","name":"Book Club","createdAt":"2020-01-03T03:04:05.000Z"}}`+end)
+	synthetic(t, root, "direct-messages-group.js", start+`,
+		{"conversationNameUpdate":{"initiatingUserId":"1","name":"Readers","createdAt":"2020-01-02T03:04:05.000Z"}}`+end)
 	summary, err := Import(t.Context(), st, opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, summary.MessagesSkipped)
-	assert.EqualValues(t, 2, summary.EventsSkipped)
+	assert.EqualValues(t, 3, summary.EventsSkipped)
 	titles, err := st.ConversationTitlesBatchContext(t.Context(), summary.SourceID, []string{"group:9"})
 	require.NoError(t, err)
 	assert.Equal(t, "Book Club", titles["group:9"])
