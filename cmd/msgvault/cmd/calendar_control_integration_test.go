@@ -181,7 +181,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 		cmd.SetArgs(append([]string{"conflicts", "--account", request.Account, "--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T11:00:00Z", "--json"}, args...))
 		var found calcontrol.Result
 		if err := cmd.Execute(); err != nil {
-			return found, err
+			return found, fmt.Errorf("run conflicts: %w", err)
 		}
 		return found, json.Unmarshal(output.Bytes(), &found)
 	}
