@@ -447,7 +447,7 @@ func buildInstagramMessage(item rawInstagramMessage) (Message, int) {
 		msg.IdentityBody = msg.Body
 	} else {
 		msg.Body = renderJSONBody(base)
-		msg.IdentityBody = renderIdentityBody(base)
+		msg.IdentityBody = identityBody(base, msg.Body)
 		if msg.Body == "" && len(item.Media) > 0 {
 			msg.Body = "[file]"
 			msg.IdentityBody = msg.Body

@@ -198,7 +198,7 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 			msg.SentAt = time.UnixMilli(m.TimestampMs).UTC()
 		}
 		msg.Body = renderJSONBody(m)
-		msg.IdentityBody = renderIdentityBody(m)
+		msg.IdentityBody = identityBody(m, msg.Body)
 		msg.Attachments = resolveAttachments(absRoot, m)
 		for _, r := range m.Reactions {
 			msg.Reactions = append(msg.Reactions, Reaction{
@@ -214,20 +214,26 @@ func ParseJSONThread(rootDir, threadDir string) (*Thread, error) {
 	return &thread, nil
 }
 
-// renderIdentityBody returns the body that keys one DYI message. Untyped
-// shares and calls without a duration keep the body they were first archived
-// with, so reimports update those rows in place.
-func renderIdentityBody(m rawJSONMessage) string {
+// missedCallBody also keys every call without a duration, so changing it
+// would duplicate those calls on reimport.
+const missedCallBody = "[call: missed, 0s]"
+
+// identityBody returns the body that keys one DYI message, given its rendered
+// body. Untyped shares and calls without a duration keep the body they were
+// first archived with, so reimports update those rows in place.
+func identityBody(m rawJSONMessage, body string) string {
 	switch strings.ToLower(m.Type) {
 	case "":
-		m.Share = nil
+		if m.Share != nil {
+			m.Share = nil
+			return renderJSONBody(m)
+		}
 	case "call":
 		if m.CallDuration == nil || *m.CallDuration == 0 {
-			missed := true
-			m.Missed = &missed
+			return missedCallBody
 		}
 	}
-	return renderJSONBody(m)
+	return body
 }
 
 // renderJSONBody computes the body string for one DYI message, following
@@ -281,7 +287,7 @@ func renderCallBody(m rawJSONMessage) string {
 		missed = *m.Missed
 	}
 	if missed {
-		return "[call: missed, 0s]"
+		return missedCallBody
 	}
 	if m.CallDuration == nil {
 		return "[call]"

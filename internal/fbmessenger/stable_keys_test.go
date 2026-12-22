@@ -175,6 +175,9 @@ func TestReimportWidenedExportKeepsMissingPhotoOnItsMessage(t *testing.T) {
 // Answered calls without a duration used to be archived as missed calls, so
 // each reimport must correct the row that body was keyed under.
 func TestImportDYI_AnsweredCallReimportUpdatesInPlace(t *testing.T) {
+	// The key earlier releases stored: the digest is the SHA-256 prefix of
+	// "[call: missed, 0s]". Changing it would duplicate archived calls.
+	const archivedKey = "inbox/alice_TEST__c1600000000000-c3bee3e03ab9-0"
 	for _, duration := range []string{"", `,"call_duration":0`} {
 		t.Run("fields="+duration, func(t *testing.T) {
 			require := require.New(t)
@@ -197,7 +200,9 @@ func TestImportDYI_AnsweredCallReimportUpdatesInPlace(t *testing.T) {
 			require.NoError(err)
 			require.EqualValues(1, missedHits())
 			var originalID int64
-			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&originalID))
+			var key string
+			require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id, source_message_id FROM messages").Scan(&originalID, &key))
+			require.Equal(archivedKey, key)
 
 			writeMessengerFile(t, dir, call("false"))
 			for range 2 {

@@ -558,7 +558,11 @@ func TestImportInstagramAnsweredCallReplayUpdatesInPlace(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(1, first.MessagesAdded)
 	var msgID int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages`).Scan(&msgID))
+	var key string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&msgID, &key))
+	// The key earlier releases stored: the digest is the SHA-256 prefix of
+	// "[call: missed, 0s]". Changing it would duplicate archived calls.
+	require.Equal("inbox/mira__c1730500000123-c3bee3e03ab9-0", key)
 
 	call["missed"] = false
 	instagramTestShard(t, root, "mira", call)
