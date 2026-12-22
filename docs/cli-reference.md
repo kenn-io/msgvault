@@ -3031,6 +3031,9 @@ Import a local MBOX archive into msgvault.
 msgvault import-mbox <identifier> <export-file>
 ```
 
+The export file must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 The export file can be a plain mbox file with any extension, or a `.zip` archive
 containing one or more `.mbox` or `.mbx` files.
 
@@ -3111,6 +3114,9 @@ msgvault import-emlx <mail-dir>
 # Legacy form: explicit identifier and directory
 msgvault import-emlx <identifier> <mail-dir>
 ```
+
+The mail directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 Pass an Apple Mail mailbox tree containing `.mbox` or `.imapmbox` directories
 with `Messages/` subdirectories of `.emlx` files, or point directly at one
@@ -3194,6 +3200,9 @@ Import a Microsoft Outlook PST archive into msgvault.
 msgvault import-pst <identifier> <pst-file>
 ```
 
+The PST file must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 The importer preserves PST folder structure as labels, imports email messages,
 and skips non-email items such as calendar entries, contacts, tasks, and notes.
 
@@ -3221,6 +3230,9 @@ in the same run. Native Apple attachments are skipped.
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
 ```
+
+The database or export must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 You must pass `--phone` in E.164 format, for example `+447700900000`.
 
@@ -3295,6 +3307,9 @@ Access enabled in **System Settings**.
 msgvault import-imessage
 ```
 
+The Messages database must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 By default, the command reads `~/Library/Messages/chat.db` in read-only mode.
 Eligible attachments referenced by `chat.db` are copied into the archive. See
 [Text Messages](/docs/usage/text-messages/#import-imessage) for limits, copied
@@ -3360,6 +3375,9 @@ Import texts, calls, and voicemails from a Google Voice Takeout export.
 ```bash
 msgvault import-gvoice <takeout-voice-dir>
 ```
+
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 Pass the `Voice` folder from a Google Takeout export; that folder contains
 `Calls/` and `Phones.vcf`.
@@ -3637,6 +3655,9 @@ Import Facebook Messenger conversations from a Download Your Information export.
 msgvault import-messenger --me <you@facebook.messenger> <dyi-export-dir>
 ```
 
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--me` | (required) | Your synthetic Messenger identifier, e.g. `test.user@facebook.messenger` |
@@ -3656,6 +3677,9 @@ Import SMS Backup & Restore XML or ZIP backups.
 ```bash
 msgvault import-synctech-sms <path> --owner-phone <your-number>
 ```
+
+The backup must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 | Flag | Default | Description |
 |---|---|---|

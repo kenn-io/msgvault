@@ -30,7 +30,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("--owner-phone is required")
 			}
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
 			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
