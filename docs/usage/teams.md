@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-30"
+last_edited: "2026-12-22"
 title: Microsoft Teams
 description: Archive Microsoft Teams chats and channels through delegated Microsoft Graph sync.
 ---
@@ -81,6 +81,12 @@ If a chat page fails midway, msgvault keeps the messages read from earlier pages
 without advancing that chat's cursor, so the next sync fetches the missing
 messages. After an interrupted `--full` sync, unfinished chats and channels have
 no saved cursor yet and are reread from the start on the next sync.
+
+Later runs also archive new and edited replies in channel threads active since
+the last run, however old the thread is. The first run after upgrading reads
+every channel thread once to pick up replies that earlier runs missed, so it
+takes longer. Later runs with `--limit` skip this catch-up; the next run without
+`--limit` picks up those replies.
 
 When Graph refuses access to a chat or cannot read it, msgvault records the chat
 and reason in Sources (with recovery guidance) and continues syncing other
