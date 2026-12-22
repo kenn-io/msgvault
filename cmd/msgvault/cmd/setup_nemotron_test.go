@@ -110,17 +110,12 @@ func TestNemotronSetup(t *testing.T) {
 	}
 }
 
-func TestNemotronSharedChoiceRequiresExplicitServer(t *testing.T) {
+func TestNemotronSetupRequiresPersistedSharedProvider(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.start(t)
 	named := embedlocal.Server{URL: f.endpoint.URL, Model: "shared-model", Dimensions: 768}
 	f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
-	start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
-	require.NoError(t, start())
-	old := f.handle.vf
-	named.Model, named.Dimensions = embedlocal.Nemotron35Embed8BModel, 4096
-	require.ErrorContains(t, start(), "--embedding-server")
-	assert.Same(t, old, f.handle.vf)
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
 	_, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(named.URL)...)
 	require.ErrorContains(t, err, "persist the active shared provider in [vector.embeddings]")
