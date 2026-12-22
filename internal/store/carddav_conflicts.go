@@ -215,7 +215,7 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 		return nil, ErrCardDAVInvalidPlan
 	}
 	var prepared *CardDAVPublication
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "prepare CardDAV local resolution", nil, func(tx *loggedTx) error {
 		source, err := s.lockCardDAVConflictReviewTx(ctx, tx, plan.ConflictID)
 		if err != nil {
 			return err
@@ -367,7 +367,7 @@ func (s *Store) PrepareCardDAVConflictLocalTombstoneContext(
 		s.cardDAVTombstonePrepareSnapshotHook()
 	}
 	var prepared *CardDAVPublication
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withCardDAVWrite(ctx, "prepare CardDAV local tombstone", nil, func(tx *loggedTx) error {
 		var generation int64
 		if err := tx.QueryRowContext(ctx, `SELECT connection_generation FROM carddav_accounts
 			WHERE id = (SELECT account_id FROM carddav_address_books WHERE id = ?)`+s.dialect.SelectForUpdate(), identity.AddressBookID).Scan(&generation); err != nil {
@@ -952,7 +952,7 @@ func (s *Store) RecordCardDAVConflictContext(
 		return nil, err
 	}
 	var conflict *CardDAVConflict
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "record CardDAV conflict", nil, func(tx *loggedTx) error {
 		if err := s.lockCardDAVPublicationTargetTx(ctx, tx, capture.AddressBookID); err != nil {
 			return err
 		}
@@ -1312,7 +1312,7 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 		s.cardDAVConflictResolveSnapshotHook()
 	}
 	var resolved *CardDAVConflict
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withCardDAVWrite(ctx, "resolve CardDAV conflict remotely", nil, func(tx *loggedTx) error {
 		book, err := s.lockCardDAVConflictResolutionBookTx(ctx, tx, identity.AddressBookID)
 		if err != nil {
 			return err
@@ -1443,7 +1443,7 @@ func (s *Store) ResolveCardDAVConflictLocalTombstoneContext(
 		return nil, err
 	}
 	var resolved *CardDAVConflict
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withCardDAVWrite(ctx, "resolve CardDAV local tombstone", nil, func(tx *loggedTx) error {
 		if _, err := s.lockCardDAVConflictResolutionBookTx(ctx, tx, identity.AddressBookID); err != nil {
 			return err
 		}

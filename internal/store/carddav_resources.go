@@ -96,12 +96,8 @@ type CardDAVApplyResult struct {
 	Removed int
 }
 
-// Retry only the local transaction, never the network request. A joined
-// transaction can only be restarted by its owner.
+// Retry only the local transaction, never the network request.
 func (s *Store) withCardDAVWrite(ctx context.Context, operation string, opts *sql.TxOptions, fn func(*loggedTx) error) error {
-	if writableSnapshot(ctx, s.db.DB) != nil {
-		return s.withTxOptionsContext(ctx, opts, fn)
-	}
 	return retryBusyWriteErr(ctx, s, operation, func() error {
 		return s.withTxOptionsContext(ctx, opts, fn)
 	})
@@ -987,7 +983,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 		return nil, 0, ErrIdentityMatchNotAcceptable
 	}
 	var accepted *IdentityMatchCandidate
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "accept CardDAV identity match", nil, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}

@@ -60,11 +60,15 @@ func TestCardDAVPublicationStateSourceUsesOneReadSnapshot(t *testing.T) {
 }
 
 func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
-	for _, operation := range []string{"sync", "publish"} {
+	for _, operation := range []string{"sync", "publish", "resolve conflict"} {
 		t.Run(operation, func(t *testing.T) {
 			st, writer, person, account, book := cardDAVPublicationStores(t)
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
 			require.NoError(t, err)
+			var conflict *CardDAVConflict
+			if operation == "resolve conflict" {
+				conflict = cardDAVDeletionConflict(t, st, account, book)
+			}
 			// Commit after the transaction reads its snapshot, just before its first write.
 			rebind := st.db.rebind
 			defer func() { st.db.rebind = rebind }()
@@ -77,12 +81,20 @@ func TestCardDAVWritesRetryConcurrentCommit(t *testing.T) {
 				}
 				return rebind(query)
 			}
-			if operation == "sync" {
+			switch operation {
+			case "sync":
 				_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{
 					AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
 					SyncRevision: book.SyncRevision, NextSyncToken: "next",
 				})
-			} else {
+			case "resolve conflict":
+				var resolved *CardDAVConflict
+				resolved, err = st.ResolveCardDAVConflictRemoteContext(t.Context(), CardDAVConflictRemoteResolution{
+					ConflictID: conflict.ID, ExpectedMappingRevision: conflict.MappingRevision, RemoteTombstone: true,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, CardDAVConflictResolved, resolved.Status)
+			case "publish":
 				_, err = st.PrepareCardDAVPublicationContext(t.Context(), CardDAVPublicationPlan{
 					PersonID: person.ID, Desired: true, AddressBookID: book.ID,
 					Href: book.CanonicalURL + "alice.vcf", LocalHash: snapshot.Fingerprint,
@@ -125,4 +137,26 @@ func TestCardDAVSyncRunRetriesWriterLock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, attempts)
 	assert.Equal(t, account.ID, run.AccountID)
+}
+
+func cardDAVDeletionConflict(t *testing.T, st *Store, account *CardDAVAccount, book CardDAVAddressBook) *CardDAVConflict {
+	t.Helper()
+	card := CardDAVRemoteResource{
+		Href: book.CanonicalURL + "bob.vcf", RemoteUID: "bob", RemoteETag: `"one"`, SemanticHash: "bob",
+		RemoteBody: []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:bob\r\nFN:Bob\r\nEND:VCARD\r\n"), DisplayName: "Bob",
+	}
+	_, err := st.ApplyCardDAVSyncPlanContext(t.Context(), CardDAVSyncPlan{
+		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
+		SyncRevision: book.SyncRevision, Upserts: []CardDAVRemoteResource{card},
+	})
+	require.NoError(t, err)
+	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+	require.NoError(t, err)
+	conflict, err := st.RecordCardDAVConflictContext(t.Context(), CardDAVConflictCapture{
+		AddressBookID: book.ID, Href: card.Href, ExpectedMappingRevision: mapping.MappingRevision,
+		BaseLocalHash: mapping.LocalHash, LocalHash: mapping.LocalHash, LocalBody: card.RemoteBody,
+		BaseRemoteHash: mapping.RemoteSemanticHash, BaseRemoteETag: mapping.RemoteETag, RemoteTombstone: true,
+	})
+	require.NoError(t, err)
+	return conflict
 }
