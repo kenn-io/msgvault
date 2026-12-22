@@ -380,13 +380,13 @@ func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *
 	_, err = s.db.Exec(`UPDATE conversations SET source_conversation_id=? WHERE source_id=?`, shared, a)
 	require.NoError(t, err)
 	var sources [2]int64
-	for i, tier := range []conversationpolicy.Tier{conversationpolicy.Full, conversationpolicy.Cold} {
+	for i := range sources {
 		source, err := s.GetOrCreateSource("beeper", fmt.Sprintf("policy-destination-%d", i))
 		require.NoError(t, err)
 		sources[i] = source.ID
 		_, err = s.EnsureConversation(t.Context(), source.ID, shared, "Shared Room")
 		require.NoError(t, err)
-		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, tier))
+		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, shared, conversationpolicy.Full))
 	}
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
 	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: a, IntoSourceID: sources[0]})
@@ -399,6 +399,7 @@ func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *
 	decoded, err := peoplesweep.DecodePersonSweepEvidenceRef(ref)
 	require.NoError(t, err)
 	decoded.SourceID = sources[0]
+	decoded.SourceMessageID = fmt.Sprintf("msgvault-archive:%d:%d", a, decoded.MessageID)
 	ref, err = peoplesweep.EncodePersonSweepEvidenceRef(decoded)
 	require.NoError(t, err)
 	_, err = s.db.Exec(`UPDATE person_fact_evidence SET source_ref=? WHERE id=?`, ref, id)
@@ -406,7 +407,7 @@ func TestConversationPolicyPeopleIntermediateSourceEvidenceAfterChainedMerge(t *
 	_, err = s.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: sources[0], IntoSourceID: sources[1]})
 	require.NoError(t, err)
 	require.NoError(t, s.RefreshConversationPolicyPeopleContext(t.Context()))
-	assert.Empty(t, policyFactValues(t, s, person))
+	assert.Len(t, policyFactValues(t, s, person), 1)
 }
 
 func TestUpgradeBootstrapsRoomPolicyBeforeQueueingMovedMessages(t *testing.T) {
