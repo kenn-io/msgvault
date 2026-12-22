@@ -477,9 +477,10 @@ approvals, token permissions, and secrets are separate controls.
 ### Affected tests
 
 The `affected` job works out which Go packages a pull request can affect. It
-only reports for now: every test still runs, and `test`, `test-sharded`, and
-`test-windows` warn when a test fails that selection would have skipped. Their
-job summaries show how much test time selection would have saved.
+only reports for now: every test still runs. The Linux and Windows SQLite test
+jobs warn when a test fails that selection would have skipped, and show how much
+test time selection would have saved. Each saves its comparison as an
+`affected-tests-*` artifact, which `affected-tests gather` adds up.
 
 [`.github/affected-tests.json`](../.github/affected-tests.json) lists what
 imports cannot show. When a test reads another package's files, or builds a

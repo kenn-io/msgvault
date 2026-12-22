@@ -6,7 +6,7 @@
   "ignore": ["docs/**", "web/**", "website/**", "*.md"],
   "inputs": {
     "cmd/msgvault/cmd": {
-      "files": ["internal/fbmessenger/testdata/**", "internal/slack/testdata/**"],
+      "files": ["internal/**/testdata/**"],
       "packages": ["cmd/msgvault", "internal/testutil/secretcommand/**"]
     },
     "internal/api": {
@@ -15,12 +15,13 @@
     },
     "internal/attachmentverify": {"files": ["internal/slack/testdata/**"]},
     "internal/importer": {"files": ["internal/mime/testdata/**", "internal/pst/testdata/**"]},
-    "internal/mcp": {"files": ["api/openapi.yaml"]},
+    "internal/mcp": {"files": ["api/openapi.yaml", "internal/agentguide/testdata/**"]},
     "internal/meetingarchive": {"files": ["internal/muesli/testdata/**"]},
     "internal/peoplesweep": {"packages": ["cmd/msgvault-codex-bridge"]},
     "internal/query": {"files": ["internal/tiktokexport/testdata/**"]},
     "internal/savedview": {"files": ["testdata/savedview*"]},
     "internal/scheduler": {"files": ["web/src/lib/settings/cron-corpus.json"]},
+    "internal/store": {"files": ["internal/emailattribution/testdata/**", "web/src/lib/directory/*.test-fixture.json"]},
     "internal/testutil/dbtest": {"files": ["internal/store/schema.sql"]},
     "scripts": {"files": ["docs/assets/**", "docs/screenshots/**"]},
     "scripts/contextual-retrieval-eval": {"files": ["testdata/contextual-eval/**"]},

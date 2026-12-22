@@ -104,11 +104,12 @@ dependencies:
             - 'step-security/paths-filter@5f3d1a83daa17363d18b529d60375e1e36566799'
     'kenn-io/actions@feat/affected-tests':
         ref: 'feat/affected-tests'
-        commit: 'sha1-a98503c4e3c0514a9e77717d76064499549287dd'
+        commit: 'sha1-516c95855526463343c1cc0c57c17139f39090fa'
         owner_id: 259885253
         repo_id: 1427332808
         uses:
             - 'actions/setup-go@v7.0.0'
+            - 'actions/upload-artifact@v7.0.2'
     'kenn-io/actions@main':
         ref: 'main'
         commit: 'sha1-0275b7bfe16ba7d0d7c086e00598fb315a7f32ca'
