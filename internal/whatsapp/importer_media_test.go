@@ -65,6 +65,29 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Equal(t, wantHash, hash)
 	})
 
+	t.Run("falls back to filename when the stripped path is a symlink", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		flat := filepath.Join(dir, "photo.jpg")
+		require.NoError(t, os.WriteFile(flat, content, 0o600))
+		if err := os.Symlink(flat, filepath.Join(dir, "Images", "photo.jpg")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("tries the stripped path when the inner Media is a file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Media"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Images", "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
 	t.Run("returns empty for missing media file", func(t *testing.T) {
 		opts := newOpts(t)
 		summary := &ImportSummary{}
