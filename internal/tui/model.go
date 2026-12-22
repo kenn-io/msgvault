@@ -1060,9 +1060,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 			q := search.ParseOR(queryStr)
 			searchFilter := emailScopedMessageFilter(m.searchFilter)
 			m.sourceScope.apply(&searchFilter)
-			if m.searchMode != searchModeSemantic {
-				searchFilter.Sorting = query.MessageSorting{Field: m.msgSortField, Direction: m.msgSortDirection}
-			}
+			searchFilter.Sorting = query.MessageSorting{Field: m.msgSortField, Direction: m.msgSortDirection}
 
 			start := time.Now()
 			var results []query.MessageSummary
