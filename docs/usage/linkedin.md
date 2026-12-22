@@ -76,6 +76,8 @@ update existing messages and add new rows, while absent rows never delete
 archived messages. Because the export has no stable message ID, a change to the
 subject, text, or attachment links creates a separate message. Posts match by
 URL when present, and comments match by post URL, date, and content.
+Running the import again removes the stray quotes around each line from posts
+imported earlier.
 
 If an import is interrupted or fails, run it again from the start. Existing
 message identities prevent duplicate rows. Other source identifiers, including

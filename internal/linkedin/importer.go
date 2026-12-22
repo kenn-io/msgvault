@@ -374,11 +374,12 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		}
 
 	case "shares.csv":
-		body = r["sharecommentary"]
+		commentary := r["sharecommentary"]
+		body = postBody(commentary)
 		post = linkURL(r["sharelink"])
 		sourceID = "post:" + postKey(post)
 		if post == "" {
-			sourceID = "post:" + digest(sent.String(), body, strings.TrimSpace(r["sharedurl"]), strings.TrimSpace(r["mediaurl"]))
+			sourceID = "post:" + digest(sent.String(), commentary, strings.TrimSpace(r["sharedurl"]), strings.TrimSpace(r["mediaurl"]))
 		}
 		thread = sourceID
 		title = snippet(body)
@@ -511,6 +512,15 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		imp.sum.MessagesAdded++
 	}
 	return nil
+}
+
+func postBody(commentary string) string {
+	// After CSV decoding, LinkedIn's per-line quotes surround each newline.
+	const separator = "\"\n\""
+	if n := strings.Count(commentary, "\n"); n > 0 && strings.Count(commentary, separator) == n {
+		return strings.ReplaceAll(commentary, separator, "\n")
+	}
+	return commentary
 }
 
 func snippet(s string) string {
