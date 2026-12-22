@@ -157,6 +157,21 @@ func TestGmailReconnectFinishesFromAPastedAddress(t *testing.T) {
 	assert.ElementsMatch(t, []string{oauth.ScopeGmailReadonly, oauth.ScopeCalendarReadonly}, scopes)
 }
 
+func TestGmailReconnectAsksForReadAccessWithoutASavedGrant(t *testing.T) {
+	for _, tc := range []struct{ name, token string }{{"missing token", ""}, {"malformed token", "{"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGmailReconnect(t, "web", "https://archive.example/")
+			if tc.token == "" {
+				require.NoError(t, os.Remove(oauth.TokenFilePath(f.tokensDir, reconnectAccount)))
+			} else {
+				f.saveToken(t, tc.token)
+			}
+			_, _, google := f.begin(t, "https://archive.example")
+			assert.Equal(t, oauth.ScopeGmailReadonly, google.Get("scope"))
+		})
+	}
+}
+
 func TestGmailReconnectReturnsToARegisteredPage(t *testing.T) {
 	f := newGmailReconnect(t, "web", "https://archive.example/")
 	_, event, google := f.begin(t, "https://archive.example")

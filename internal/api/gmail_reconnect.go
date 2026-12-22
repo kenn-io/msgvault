@@ -69,7 +69,7 @@ func (s *Server) registerGmailReconnectRoutes(api huma.API) {
 }
 
 // handleReconnectGmail replaces a Gmail source's rejected or missing token,
-// keeping its OAuth app and granted scopes.
+// keeping its OAuth app and any scopes the saved token records.
 func (s *Server) handleReconnectGmail(w http.ResponseWriter, r *http.Request) {
 	var req gmailReconnectRequest
 	if !decodeStrictSettingsJSON(w, r, &req) {
@@ -108,6 +108,11 @@ func (s *Server) handleReconnectGmail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_client", "Could not read the Google client: "+err.Error())
 		return
+	}
+	if token, err := mgr.InspectToken(r.Context(), source.Identifier); err != nil || !token.Exists {
+		// Only the token recorded whether the account was read-only, so ask for
+		// no more than a sync needs.
+		mgr = mgr.WithScopes(oauth.ScopesGmailReadonly)
 	}
 	redirect, direct, err := mgr.RedirectFor(r.Header.Get("Origin") + "/")
 	if err != nil {

@@ -684,7 +684,10 @@ A Gmail account shows **Needs sign-in** when its Google sign-in expired, was
 revoked, or is missing. Select **Reconnect**, then **Open sign-in page**, and
 approve access for the same account. The account keeps its OAuth app and its
 existing permissions, including read-only access, and a sync starts when
-sign-in finishes. Nothing changes if you cancel, decline, or choose a different
+sign-in finishes. If the account's saved token is missing or unreadable, msgvault
+can't tell what access it had and asks for read-only access; run
+`msgvault add-account you@gmail.com --force` on the server to allow changes in
+Gmail again. Nothing changes if you cancel, decline, or choose a different
 account. A sign-in expires after ten minutes.
 
 If your browser runs on another computer, Google's last page is a
