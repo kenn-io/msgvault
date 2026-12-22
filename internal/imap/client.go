@@ -30,6 +30,15 @@ import (
 // Option is a functional option for Client.
 type Option func(*Client)
 
+// WithListPageSize sets how many message IDs to return between checkpoints.
+func WithListPageSize(size int) Option {
+	return func(c *Client) {
+		if size > 0 {
+			c.listPageSize = size
+		}
+	}
+}
+
 // WithLogger sets the logger.
 func WithLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
@@ -128,11 +137,12 @@ type Client struct {
 
 	mu                          sync.Mutex
 	conn                        *imapclient.Client
-	selectedMailbox             string               // currently selected mailbox
-	selectedUIDValidity         uint32               // UIDVALIDITY from the last SELECT
-	expectedUIDValidity         map[string]uint32    // per mailbox, required before removing messages
-	selectedNumMessages         uint32               // EXISTS count from the last SELECT
-	mailboxCache                []string             // cached list of selectable mailboxes
+	selectedMailbox             string            // currently selected mailbox
+	selectedUIDValidity         uint32            // UIDVALIDITY from the last SELECT
+	expectedUIDValidity         map[string]uint32 // per mailbox, required before removing messages
+	selectedNumMessages         uint32            // EXISTS count from the last SELECT
+	mailboxCache                []string          // cached list of selectable mailboxes
+	listPageSize                int
 	messageListCache            []gmailapi.MessageID // full message ID list, built once per session
 	trashMailboxes              map[string]bool      // LIST-advertised \Trash mailboxes, or fallback Trash names
 	trashMailbox                string               // cached primary trash mailbox name
@@ -1977,7 +1987,7 @@ func (c *Client) ListMailboxes(ctx context.Context) ([]MailboxInfo, error) {
 // ListMessages returns a page of message IDs from all IMAP mailboxes.
 //
 // The first call (pageToken == "") enumerates all mailboxes and caches the full
-// list of message IDs; subsequent calls return successive pages of listPageSize
+// list of message IDs; subsequent calls return successive pages
 // using the returned NextPageToken as a numeric offset. This matches the Gmail
 // pagination contract so the sync loop checkpoints and reports progress
 // frequently on large mailboxes.
@@ -2013,7 +2023,11 @@ func (c *Client) ListMessages(ctx context.Context, query string, pageToken strin
 		return &gmailapi.MessageListResponse{ResultSizeEstimate: total}, nil
 	}
 
-	end := min(offset+listPageSize, len(all))
+	pageSize := c.listPageSize
+	if pageSize == 0 {
+		pageSize = listPageSize
+	}
+	end := offset + min(pageSize, len(all)-offset)
 
 	nextToken := ""
 	if end < len(all) {

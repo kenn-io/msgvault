@@ -1496,13 +1496,14 @@ func TestIMAPRelocationConfiguredConflictDenied(t *testing.T) {
 // returns the raw Full result, so tests can distinguish a completed run that
 // reports per-item errors from an aborted one.
 func runScriptedRelocationSyncSummary(
-	t *testing.T, st *store.Store, identifier, addr string,
+	t *testing.T, st *store.Store, identifier, addr string, extra ...imap.Option,
 ) (*gmail.SyncSummary, error) {
 	t.Helper()
 	testCtx := scriptedSyncTestContext(t)
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
 	require.NoError(t, err)
-	client := newScriptedRFC7162Client(t, addr, imapFolderStateOptionsForTest(testCtx, st, source, false)...)
+	opts := imapFolderStateOptionsForTest(testCtx, st, source, false)
+	client := newScriptedRFC7162Client(t, addr, append(opts, extra...)...)
 	options := msgsync.DefaultOptions()
 	options.SourceType = sourceTypeIMAP
 	options.NoResume = true
@@ -1865,12 +1866,6 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 		message.Body = "draftmirrorword"
 		return message
 	}
-	filler := func(n int) scriptedRFC7162Message {
-		message := newScriptedRFC7162Message(imapapi.UID(n),
-			fmt.Sprintf("alias-fill-%d@example.test", n), imapapi.FlagSeen)
-		message.Body = fmt.Sprintf("fillerbody%d", n)
-		return message
-	}
 
 	baseline := scriptedRFC7162Snapshot{Capabilities: scriptedRFC7162Capabilities(), Mailboxes: []scriptedRFC7162Mailbox{
 		scriptedRFC7162Inbox(55, 1, 1),
@@ -1889,13 +1884,6 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	// Bind one preferred mirror, then seed the other aliases as an older
 	// archive that matched all three by Message-ID would have done.
 	binding := baseline.clone()
-	binding.Mailboxes[0].UIDNext = 104
-	binding.Mailboxes[0].HighestModSeq = 2
-	binding.Mailboxes[0].ChangedUIDs = nil
-	for uid := 1; uid <= 103; uid++ {
-		binding.Mailboxes[0].ChangedUIDs = append(binding.Mailboxes[0].ChangedUIDs, imapapi.UID(uid))
-		binding.Mailboxes[0].Messages = append(binding.Mailboxes[0].Messages, filler(uid))
-	}
 	binding.Mailboxes[2].UIDNext = 4
 	binding.Mailboxes[2].HighestModSeq = 2
 	binding.Mailboxes[2].ChangedUIDs = []imapapi.UID{1}
@@ -1918,14 +1906,13 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 
 	// Failing sync: the canonical mirror vanishes, the selector's candidate
 	// cannot be fetched, the remaining alias only changes flags, and two new
-	// unrelated messages arrive. Enough filler keeps the flag-changed alias
-	// on the second page.
+	// unrelated messages arrive. List one ID per page so the flag-changed
+	// alias lands on a later page.
 	failing := binding.clone()
-	failing.Mailboxes[0].UIDNext = 106
+	failing.Mailboxes[0].UIDNext = 3
 	failing.Mailboxes[0].HighestModSeq = 3
-	failing.Mailboxes[0].ChangedUIDs = []imapapi.UID{104, 105}
-	failing.Mailboxes[0].Messages = append([]scriptedRFC7162Message(nil), binding.Mailboxes[0].Messages...)
-	for _, n := range []int{104, 105} {
+	failing.Mailboxes[0].ChangedUIDs = []imapapi.UID{1, 2}
+	for _, n := range []int{1, 2} {
 		message := newScriptedRFC7162Message(imapapi.UID(n),
 			fmt.Sprintf("alias-new-%d@example.test", n), imapapi.FlagSeen)
 		message.Body = fmt.Sprintf("newbody%d", n)
@@ -1941,7 +1928,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	failing.Mailboxes[2].Messages = []scriptedRFC7162Message{unreadable, flagged}
 	server.setSnapshot(failing)
 
-	summary, fullErr := runScriptedRelocationSyncSummary(t, st, identifier, addr)
+	summary, fullErr := runScriptedRelocationSyncSummary(t, st, identifier, addr, imap.WithListPageSize(1))
 	require.NoError(fullErr, "the failing candidate defers instead of aborting the run")
 	require.Positive(summary.Errors)
 	assert.Equal(int64(2), summary.MessagesAdded, "unrelated new mail still ingests")
@@ -1959,7 +1946,7 @@ func TestIMAPRelocationFailedTargetAliasDoesNotConsumeOldKey(t *testing.T) {
 	assert.Equal(beforeStates, afterStates, "a run reporting errors publishes no folder state")
 
 	// A repeated failing attempt stays stable.
-	summary, fullErr = runScriptedRelocationSyncSummary(t, st, identifier, addr)
+	summary, fullErr = runScriptedRelocationSyncSummary(t, st, identifier, addr, imap.WithListPageSize(1))
 	require.NoError(fullErr)
 	require.Positive(summary.Errors)
 	after, err = st.GetMessage(id)
