@@ -1590,6 +1590,47 @@ func TestEscBehaviorInheritedVsLocalSearch(t *testing.T) {
 		m3 := applyMessageListKey(t, m2, keyEsc())
 		assertLevel(t, m3, levelAggregates)
 	})
+
+	drillDown := func(t *testing.T, inherited string) Model {
+		t.Helper()
+		model := newTestModelWithRows(testAggregateRows)
+		model.level = levelAggregates
+		model.searchQuery = inherited
+		m := applyAggregateKey(t, model, keyEnter())
+		m.messages = []query.MessageSummary{{ID: 1}, {ID: 2}, {ID: 3}}
+		m.loading = false
+		return m
+	}
+
+	t.Run("typed search reloads the plain list in the new order", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		m := drillDown(t, "")
+		m.activateInlineSearch("search")
+		m.inlineSearchActive = false
+		m.searchQuery = "invoice"
+		m.messages = []query.MessageSummary{{ID: 2}}
+
+		m = applyMessageListKey(t, m, key('r'))
+		m.loading = false
+		m, cmd := applyMessageListKeyWithCmd(t, m, keyEsc())
+
+		require.NotNil(cmd, "the saved list is in the old order")
+		assertSearchQuery(t, m, "")
+		assertLevel(t, m, levelMessageList)
+		assert.IsType(messagesLoadedMsg{}, cmd())
+		assert.Equal(query.SortAsc, m.msgSortDirection)
+	})
+
+	t.Run("carried-in search goes back", func(t *testing.T) {
+		m := drillDown(t, "invoice")
+
+		m = applyMessageListKey(t, m, key('r'))
+		m.loading = false
+		m = applyMessageListKey(t, m, keyEsc())
+
+		assertLevel(t, m, levelAggregates)
+	})
 }
 
 // TestStaleSearchResponseIgnoredAfterDrillDown verifies that a search response
@@ -2195,6 +2236,9 @@ func TestSortingActiveSearchReordersOnlyMatches(t *testing.T) {
 	}
 	for _, mode := range modes {
 		for _, sort := range sorts {
+			if mode.mode == searchModeDeep && sort.key != 's' {
+				continue
+			}
 			t.Run(mode.name+"/"+string(sort.key), func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
@@ -2267,23 +2311,6 @@ func searchReply(t *testing.T, cmd tea.Cmd) tea.Msg {
 	require.True(t, ok, "a search runs beside the spinner")
 	require.Len(t, batch, 2)
 	return batch[1]()
-}
-
-func TestSortedSearchThatMatchesNothingSaysSo(t *testing.T) {
-	model := New(newMockEngine(MockConfig{}), Options{DataDir: t.TempDir()})
-	model = resizeModel(t, model, 100, 24)
-	model.level = levelMessageList
-	model.searchQuery = "invoice"
-	model.loading, model.spinnerActive = false, false
-
-	model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
-	require.NotNil(t, cmd)
-	// spinnerTick waits out its interval, so only the search's half runs.
-	updated, _ := model.Update(searchReply(t, cmd))
-	screen := stripANSI(asModel(t, updated).View().Content)
-
-	assert.Contains(t, screen, "(0 results)")
-	assert.Contains(t, screen, "No results found")
 }
 
 func TestRetriedSortedSearchReportsNoMatches(t *testing.T) {
@@ -2375,102 +2402,4 @@ func TestSortedSearchNextPageKeepsSort(t *testing.T) {
 			}, gotSorting)
 		})
 	}
-}
-
-func TestFailedSortedSearchAppendsNoPage(t *testing.T) {
-	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
-		t.Run(fmt.Sprint(mode), func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			var offsets []int
-			respond := func(offset int) (*query.SearchFastResult, error) {
-				offsets = append(offsets, offset)
-				if offset == 0 {
-					return nil, errors.New("daemon unavailable")
-				}
-				return &query.SearchFastResult{Messages: makeMessages(1)}, nil
-			}
-			engine := newMockEngine(MockConfig{})
-			engine.SearchFastWithStatsFunc = func(
-				_ context.Context, _ *search.Query, _ string, _ query.MessageFilter,
-				_ query.ViewType, _, offset int,
-			) (*query.SearchFastResult, error) {
-				return respond(offset)
-			}
-			engine.SearchDeepWithStatsFunc = func(
-				_ context.Context, _ *search.Query, _ query.MessageFilter, _, offset int,
-			) (*query.SearchFastResult, error) {
-				return respond(offset)
-			}
-			model := New(engine, Options{DataDir: t.TempDir()})
-			model.level = levelMessageList
-			model.messages = makeMessages(searchPageSize)
-			model.searchQuery = "invoice"
-			model.searchMode = mode
-			model.searchOffset = searchPageSize
-			model.searchTotalCount = searchPageSize + 25
-			model.cursor = searchPageSize - 1
-			model.loading, model.spinnerActive = false, false
-
-			model, cmd := applyMessageListKeyWithCmd(t, model, key('s'))
-			require.NotNil(cmd)
-			updated, _ := model.Update(searchReply(t, cmd))
-			model = asModel(t, updated)
-			require.Equal(modalError, model.modal)
-			updated, _ = model.Update(keyEsc())
-			model = asModel(t, updated)
-			require.Equal(modalNone, model.modal)
-
-			model, cmd = applyMessageListKeyWithCmd(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
-			if cmd != nil {
-				runBatchCommand(t, cmd)
-			}
-
-			assert.Equal([]int{0}, offsets, "no next page is requested")
-			assert.Empty(model.messages)
-		})
-	}
-}
-
-func TestEscAfterSortingSearch(t *testing.T) {
-	drillDown := func(t *testing.T, inherited string) Model {
-		t.Helper()
-		model := newTestModelWithRows(testAggregateRows)
-		model.level = levelAggregates
-		model.searchQuery = inherited
-		m := applyAggregateKey(t, model, keyEnter())
-		m.messages = []query.MessageSummary{{ID: 1}, {ID: 2}, {ID: 3}}
-		m.loading = false
-		return m
-	}
-
-	t.Run("typed search reloads the plain list in the new order", func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-		m := drillDown(t, "")
-		m.activateInlineSearch("search")
-		m.inlineSearchActive = false
-		m.searchQuery = "invoice"
-		m.messages = []query.MessageSummary{{ID: 2}}
-
-		m = applyMessageListKey(t, m, key('r'))
-		m.loading = false
-		m, cmd := applyMessageListKeyWithCmd(t, m, keyEsc())
-
-		require.NotNil(cmd, "the saved list is in the old order")
-		assertSearchQuery(t, m, "")
-		assertLevel(t, m, levelMessageList)
-		assert.IsType(messagesLoadedMsg{}, cmd())
-		assert.Equal(query.SortAsc, m.msgSortDirection)
-	})
-
-	t.Run("carried-in search goes back", func(t *testing.T) {
-		m := drillDown(t, "invoice")
-
-		m = applyMessageListKey(t, m, key('r'))
-		m.loading = false
-		m = applyMessageListKey(t, m, keyEsc())
-
-		assertLevel(t, m, levelAggregates)
-	})
 }

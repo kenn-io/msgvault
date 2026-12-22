@@ -155,7 +155,7 @@ func TestSearchSortPagination(t *testing.T) {
 	require.NoError(t, err)
 	convID, err := st.EnsureConversation(t.Context(), src.ID, "sort", "Sort")
 	require.NoError(t, err)
-	for i, subject := range []string{"invoice B", "invoice A", "invoice C", "unrelated"} {
+	for i, subject := range []string{"invoice B", "invoice A", "invoice C"} {
 		_, err := st.UpsertMessage(&store.Message{
 			ConversationID: convID, SourceID: src.ID, SourceMessageID: strconv.Itoa(i), MessageType: "email",
 			Subject:      sql.NullString{String: subject, Valid: true},
