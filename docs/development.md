@@ -393,9 +393,10 @@ CI's explicit `test-unsharded` and package-shard jobs keep their existing layout
 
 Go tests run through [gotestsum](https://github.com/gotestyourself/gotestsum),
 a tool dependency in `go.mod`. `make test`, the PostgreSQL targets, and CI's
-Windows package and pgvector steps do not rerun failed tests, because a test that fails only in
-some orders would pass when rerun alone. CI's other inline test steps rerun each
-failed test up to twice and list rerun tests in `gotestsum/<suite>-reruns.txt`.
+Windows package and pgvector steps do not rerun failed tests, because a test
+that fails only after certain other tests would pass when rerun alone. CI's
+other inline test steps rerun each failed test up to twice and list rerun tests
+in `gotestsum/<suite>-reruns.txt`.
 Every run records its `go test -json` events in `gotestsum/<suite>.json`. CI
 uploads those files as `gotestsum-<suite>-attempt-<n>` artifacts when a step
 fails, when gotestsum reruns a test, and on every rerun attempt of the workflow,
@@ -419,16 +420,21 @@ main run's `test-postgres-sharded (store)` job with:
 gh run view -R kenn-io/msgvault --job <job-id> --log | cut -f3- | sed 's/^[^ ]* //' | grep -E '^--- (PASS|SKIP|FAIL): [^/ ]+ \(' | sort
 ```
 
-PR and main CI use fixed test order so Go can reuse cached results for
-unchanged packages. The nightly Race detector workflow sets `TEST_SHUFFLE=on`
-to catch tests that depend on execution order. To repeat a
-failing order, pass the seed from the `-test.shuffle <seed>` output to
-`go test -shuffle=<seed>`. A failed shard also prints its `-test.run=<pattern>`;
-replay it with
+Tests run in source order by default, including in PR and main CI, because Go
+does not cache the results of shuffled tests. Shards and steps that pass
+`-count=1` never use cached results.
+
+The nightly Race detector workflow sets `TEST_SHUFFLE=on`, which runs tests in
+random order to catch those that depend on others running first. The Make
+targets and `scripts/test-package-shards.sh` read the same variable;
+`scripts/test-package-shards.ps1` does not. To repeat a failing order, pass the
+seed from the `-test.shuffle <seed>` output to `go test -shuffle=<seed>`. A
+failed shard also prints its `-test.run=<pattern>`; replay it with
 `go test -tags "fts5 sqlite_vec" -run '<pattern>' -shuffle=<seed> <package>`.
 
 The Race detector workflow (`.github/workflows/race.yml`) runs the SQLite
-suite with `-race` every night and on manual dispatch. It does not block merges.
+suite with `-race` and in random order every night and on manual dispatch. It
+does not block merges.
 
 In CI, Vitest and Playwright retry a failed test twice and write JSON reports
 under `web/test-results/vitest/` and `web/test-results/playwright/`. CI uploads

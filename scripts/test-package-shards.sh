@@ -6,7 +6,8 @@
 # many cores the runner has. This compiles the package once, lists its tests,
 # deals them by recorded duration if the package has a weights file for the
 # selected database, or round-robin otherwise. Each shard runs with -test.run
-# pinned to its names. Set TEST_SHUFFLE=on to shuffle and print the seed.
+# pinned to its names, in source order. TEST_SHUFFLE=on runs them in random order
+# and prints the seed; TEST_SHUFFLE=<seed> repeats that order.
 #
 # Every shard's test2json events are collected in gotestsum/<suite>.json under
 # the current directory, the file CI uploads as an artifact. The suite defaults

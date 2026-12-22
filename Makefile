@@ -36,9 +36,10 @@ BUILD_TAGS := fts5 sqlite_vec
 TEST_TIMEOUT := 60m
 # Run go test through gotestsum. It records the test2json events in
 # gotestsum/<suite>.json, which CI uploads as an artifact. Failed tests are not
-# rerun: a rerun alone would pass a test that fails only in some orders.
-# When TEST_SHUFFLE is set, print each package's seed,
-# which gotestsum otherwise shows only for failed packages.
+# rerun: a test that fails only after certain other tests would pass when rerun
+# alone. Tests run in source order unless TEST_SHUFFLE is set to "on" or a seed.
+# The post-run command then prints each package's seed, which gotestsum
+# otherwise shows only for failed packages.
 # Usage: $(call gotestsum,<suite>,<packages>,<go test flags>)
 gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons text \
 	--jsonfile gotestsum/$(1).json --rerun-fails=0 --rerun-fails-report gotestsum/$(1)-reruns.txt \
