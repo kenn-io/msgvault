@@ -141,9 +141,11 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 		lines = append(lines, batchLine("chat-a", fmt.Sprintf("m-%d", i), fmt.Sprintf("line %d", i), ""))
 	}
 	repeated := fmt.Sprintf("m-%d", batchSize+1)
+	mail := strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1)
+	mail = strings.Replace(mail, `{"name": "Example Sender", "id": "sender-1"}`, `{"name": "Mailname", "email": "mail@example.org"}`, 1)
 	lines = append(lines,
 		batchLine("chat-a", repeated, "edited later in the file", ""),
-		strings.Replace(batchLine("chat-a", "mail-1", "an email body", ""), `"chat_line"`, `"email"`, 1),
+		mail,
 	)
 
 	result, skipped, err := importLines(t, st, lines...)
@@ -156,6 +158,10 @@ func TestImportFileWritesManyMessagesPerTransaction(t *testing.T) {
 		WHERE m.source_message_id = ? AND b.body_text = ?`, repeated, "edited later in the file"),
 		"the later copy of a repeated ID wins")
 	assert.Equal(batchSize+3, countRows(t, st, `SELECT message_count FROM conversations`))
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Mailname", "mail@example.org")
+	assert.Len(before["mail@example.org"], 1)
+	assert.Empty(before["Mailname"], "email indexes the sender's address only")
+	assert.Equal(before, after)
 
 	result, _, err = importLines(t, st, lines...)
 	require.NoError(err)

@@ -500,3 +500,19 @@ func TestTextImportSenderSearchSurvivesFTSRebuild(t *testing.T) {
 	}
 	assert.Equal(t, before, after)
 }
+
+func TestTextImportKeepsOwnerLabelSearchableWhenOwnerIsNamed(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	opts := textOptions()
+	opts.Me = "Orla"
+	_, err := st.EnsureParticipantByPhone(t.Context(), opts.Phone, "Alice", "whatsapp")
+	require.NoError(err)
+	_, err = importTextForTest(t.Context(), NewImporter(st, nil),
+		textFile(t, "13/6/26, 10:00 - Bobbert: asters\n13/6/26, 10:01 - Orla: water\n"), opts)
+	require.NoError(err)
+	before, after := testutil.SearchAroundFTSRebuild(t, st, "Orla", opts.Phone)
+	assert.Len(before["Orla"], 1)
+	assert.Equal(before["Orla"], before[opts.Phone])
+	assert.Equal(before, after)
+}

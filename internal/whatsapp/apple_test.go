@@ -475,6 +475,14 @@ func TestImportApplePushNames(t *testing.T) {
 	before, after := testutil.SearchAroundFTSRebuild(t, st, "Push Roster Only", "Push Name Only")
 	check.Len(before, 2, "every sender term matches after import")
 	check.Equal(before, after)
+	provenance := func(source store.Provenance) (count int) {
+		need.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+			`SELECT COUNT(*) FROM participant_contact_observations WHERE original_value = 'Push Name Only' AND source = ?`,
+		), source).Scan(&count))
+		return count
+	}
+	check.Zero(provenance(store.ProvenanceVCardImport), "a push name did not come from a vCard")
+	check.Equal(1, provenance(store.ProvenanceArchiveObservation))
 
 	var messageCount int
 	need.NoError(st.DB().QueryRowContext(

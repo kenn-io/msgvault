@@ -288,6 +288,25 @@ func TestImporterMakesMessagesSearchable(t *testing.T) {
 	assert.Empty(t, searchIDs(&search.Query{TextTerms: []string{"widgetsync"}}), "the replaced body leaves the index")
 }
 
+func TestImporterSenderSearchFollowsMessageType(t *testing.T) {
+	for messageType, wantName := range map[string]int{
+		"feed_item": 1, "email": 0, "calendar_event": 0, "meeting_transcript": 0,
+	} {
+		t.Run(messageType, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			req := validRequest(t)
+			req.Message.MessageType = messageType
+			req.Message.Sender = MessageImportSender{Name: "Bobbert", Email: "sender@example.org"}
+			_, err := NewImporter(st, Hooks{}).Import(t.Context(), req)
+			require.NoError(t, err)
+			before, after := testutil.SearchAroundFTSRebuild(t, st, "Bobbert", "sender@example.org")
+			assert.Len(t, before["Bobbert"], wantName)
+			assert.Len(t, before["sender@example.org"], 1)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
 func TestImporterScopesExternalIDsBySource(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

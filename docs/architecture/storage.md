@@ -322,10 +322,11 @@ whether to fail its operation, count an error, or log a warning.
 
 | Entry and typical production callers | Transaction and error contract |
 |---|---|
-| `PersistMessageContext` with `MessagePersistData.FTS` or `IndexStoredFTS`: Gmail/IMAP Syncer, Discord and message-import writers | Indexes inside the message transaction using the backend-specific paths below. Recognized PostgreSQL overflow in the savepoint path permits a terminal unsearchable entry. Other errors roll back the transaction unless SQLite's `OnFTSError` callback returns nil. Without `FTS` or `IndexStoredFTS`, no search entry is created. |
+| `PersistMessageContext` or `PersistMessagesContext` with `MessagePersistData.IndexStoredFTS`: message import, Telegram, WeeChat, WhatsApp Apple and text exports, Matrix, Google Chat, Signal, Chatwoot, Reddit, X, iMazing and Discord data packages. With `MessagePersistData.FTS`: Gmail/IMAP Syncer, Slack, Discord sync, LinkedIn, Instagram, TikTok, Meta and meeting importers | `IndexStoredFTS` builds the document from the rows just written; `FTS` takes it from the caller. Indexes inside the message transaction using the backend-specific paths below. Recognized PostgreSQL overflow in the savepoint path permits a terminal unsearchable entry. Other errors roll back the transaction unless SQLite's `OnFTSError` callback returns nil. Without `FTS` or `IndexStoredFTS`, no search entry is created. |
 | `UpdateArchivedEmailTextContext`: retained-MIME email repair and Heal through `internal/rederive` | Compares first, then locks and repairs derived text and search together using `upsertFTSOrUnsearchable`. A comparison overflow can match an existing terminal entry; other comparison errors propagate. |
-| `UpsertFTSContext`: mail-file, Beeper, Slack, Teams, WhatsApp, Facebook Messenger and Synctech SMS importers; calendar sync | Writes the supplied `FTSDoc` directly, without comparing it first. Returns indexing errors, including overflow. It neither saves the message nor records a terminal overflow state. |
-| `IndexStoredMessageContext`: Google Voice, iMessage and LINE imports | Loads the stored body and envelope, calls `FTSMatches`, and writes only a mismatching entry. Load, comparison and upsert errors propagate, including overflow during comparison. It has no terminal overflow policy. |
+| `UpsertFTSContext`: mail-file importers; Google Calendar sync | Writes the supplied `FTSDoc` directly, without comparing it first. Returns indexing errors, including overflow. It neither saves the message nor records a terminal overflow state. |
+| `IndexStoredMessageContext`: Google Voice, iMessage, LINE, Teams, WhatsApp Android, Facebook Messenger and Synctech SMS imports; Beeper through `IndexStoredMessageWithSenderNameContext` | Loads the stored body and envelope, calls `FTSMatches`, and writes only a mismatching entry. Load, comparison and upsert errors propagate, including overflow during comparison. It has no terminal overflow policy. |
+| `RefreshStoredMessageFTSContext`: Signal and Instagram imports; `RefreshPhoneSenderFTSContext`: WhatsApp contact and Apple imports, when a sender gains a name | Rebuilds saved entries from stored rows with `upsertFTSOrUnsearchable`. The sender form commits one bounded page of messages at a time, so an error keeps earlier pages. |
 | `UpdateMessageDerivedText`: Beeper repair | Updates body, snippet and FTS in one transaction using the direct dialect writer. Every FTS error rolls back that repair, including overflow. Previously committed provider data remains. |
 
 The two standalone entries, `UpsertFTSContext` and
@@ -336,12 +337,12 @@ include a caller's earlier message commit and do not use `derived_fts`.
 Sync-scoped views still check generation and ownership when FTS is unavailable.
 The entries otherwise skip indexing when FTS is unavailable.
 
-Google Voice and iMessage log an indexing error and continue after saving the
-message. Several direct-upsert callers also continue: Beeper and Teams count
-errors, while calendar sync and Facebook Messenger log warnings. Slack
-propagates cancellation and deadline errors. Mail-file ingestion logs errors
-and, in strict mode, also returns an incomplete-ingestion error. These are
-caller policies, not a best-effort guarantee of either Store API.
+Google Voice, iMessage, Facebook Messenger, Synctech SMS and calendar sync log
+an indexing error and continue after saving the message. Beeper, Teams and
+WhatsApp Android count it and continue. Slack's `OnFTSError` callback counts
+it too, but propagates cancellation and deadline errors. Mail-file ingestion
+logs errors and, in strict mode, also returns an incomplete-ingestion error.
+These are caller policies, not a best-effort guarantee of either Store API.
 
 Use atomic persistence when search must participate in the message commit
 under the recognized-overflow policy. Use the standalone entries to index
@@ -350,6 +351,12 @@ already saved data, handling their errors explicitly. Use
 document; use `UpsertFTSContext` when the caller supplies the search fields.
 Use the corresponding repair API for derived text rather than treating every
 repair as having the email repair contract.
+
+Prefer `IndexStoredFTS` for chat importers, because a rebuild then derives the
+same document. Slack supplies `FTS` because its PostgreSQL page writes use a
+batch path that indexes messages before their recipient rows exist, and
+`IndexStoredFTS` disables that path. It takes addresses from the resolved
+participants, not the workspace directory, to match a rebuild.
 
 #### What does recognized overflow mean?
 

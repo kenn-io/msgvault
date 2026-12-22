@@ -235,10 +235,10 @@ func importNetwork(ctx context.Context, st *store.Store, network string, files [
 						IdentityDerivedIsFromMe: item.fromMe,
 						Snippet:                 sql.NullString{String: snippet, Valid: true}, SizeEstimate: int64(len(line.Text)),
 					},
-					Conversation: &chat,
-					BodyText:     sql.NullString{String: line.Text, Valid: true},
-					Recipients:   recipients,
-					FTS:          &store.FTSDoc{Body: line.Text, FromAddr: line.Nick},
+					Conversation:   &chat,
+					BodyText:       sql.NullString{String: line.Text, Valid: true},
+					Recipients:     recipients,
+					IndexStoredFTS: true,
 				})
 			}
 			if len(batch) > 0 {
