@@ -1019,7 +1019,7 @@ func (c *Client) indexTextFile(
 
 	var result []indexEntry
 	for i, msg := range messages {
-		bodyPrefix := msg.Body
+		bodyPrefix := msg.idBody
 		if len(bodyPrefix) > 50 {
 			bodyPrefix = bodyPrefix[:50]
 		}

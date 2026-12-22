@@ -2,6 +2,7 @@ package gvoice
 
 import (
 	"bytes"
+	"database/sql"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -83,4 +84,30 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	raw, err := st.GetMessageRaw(id)
 	require.NoError(err)
 	assert.NotEmpty(raw)
+}
+
+func TestImportCorrectsJoinedLinesInPlace(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	voice := writeVoice(t)
+	page := `<div class="message"><abbr class="dt" title="2020-02-05T11:16:14Z"></abbr>` +
+		`<a class="tel" href="tel:+12025550101"></a><q><span>Gate 1<br>2 tickets</span></q></div>`
+	require.NoError(os.WriteFile(filepath.Join(voice, "Calls", "Synthetic Peer - Text - 2020-02-05T11_16_14Z.html"), []byte(page), 0o600))
+	st := testutil.NewTestStore(t)
+	importVoice(t, st, voice, t.TempDir())
+
+	// Earlier releases stored the joined text and hashed it into the message ID.
+	var id int64
+	var sourceID string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&id, &sourceID))
+	assert.Equal(computeMessageID("+12025550101", "2020-02-05T11:16:14Z", "Gate 12 tickets"), sourceID)
+	require.NoError(st.UpsertMessageBodyContext(t.Context(), id,
+		sql.NullString{String: "Gate 12 tickets", Valid: true}, sql.NullString{}))
+
+	importVoice(t, st, voice, t.TempDir())
+	var count int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(1, count)
+	body, err := st.GetMessageBodyText(t.Context(), id)
+	require.NoError(err)
+	assert.Equal("Gate 1\n2 tickets", body)
 }

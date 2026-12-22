@@ -424,6 +424,7 @@ func TestExtractQBodyLineBreaks(t *testing.T) {
 		`Gate 1<br>2 tickets`:                  "Gate 1\n2 tickets",
 		`<b><i>Gate 1<br></i></b>2 tickets`:    "Gate 1\n2 tickets",
 		`Gate 1<span><br>2 tickets</span>`:     "Gate 1\n2 tickets",
+		`<span>Gate 1<br> </span>2 tickets`:    "Gate 1\n 2 tickets",
 		`<span>Gate 1<br></span>`:              "Gate 1",
 		`<span>see <a>this</a><br></span><br>`: "see this",
 	}
