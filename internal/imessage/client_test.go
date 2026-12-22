@@ -1353,3 +1353,34 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestImportOutgoingFirstDirectChatTitle(t *testing.T) {
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(ctx, `
+ INSERT INTO message (guid,date,text,is_from_me,handle_id) VALUES
+ ('sent',700000000,'Hello',1,NULL),('reply',700000001,'Hi',0,1);
+ INSERT INTO chat VALUES ('any;-;peer@example.test','', 'peer@example.test');
+ INSERT INTO chat_message_join VALUES (1,1),(1,2);
+ INSERT INTO chat_handle_join VALUES (1,1);`)
+	require.NoError(t, err)
+	client, err := NewClient(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("apple_messages", "outgoing-first")
+	require.NoError(t, err)
+
+	for i := range 2 {
+		if i == 1 {
+			// Simulate an archive imported before the title fallback.
+			_, err = st.DB().ExecContext(ctx, "UPDATE conversations SET title = ''")
+			require.NoError(t, err)
+		}
+		_, err = client.Import(ctx, st, source.ID)
+		require.NoError(t, err)
+		var title string
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COALESCE(title, '') FROM conversations").Scan(&title))
+		assert.Equal(t, "peer@example.test", title)
+	}
+}
