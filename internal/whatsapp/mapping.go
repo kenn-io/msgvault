@@ -1,12 +1,13 @@
 package whatsapp
 
 import (
+	"cmp"
 	"database/sql"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // isGroupChat returns true if the chat represents a group conversation.
@@ -52,20 +53,8 @@ func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID 
 		}
 	}
 
-	text := msg.TextData
-	if !text.Valid || text.String == "" {
-		text = caption
-	}
-	snippet := sql.NullString{}
-	if text.Valid && text.String != "" {
-		s := text.String
-		if utf8.RuneCountInString(s) > 100 {
-			// Truncate to 100 runes, preserving multi-byte characters.
-			runes := []rune(s)
-			s = string(runes[:100])
-		}
-		snippet = sql.NullString{String: s, Valid: true}
-	}
+	text := cmp.Or(msg.TextData.String, caption.String)
+	snippet := sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""}
 
 	return store.Message{
 		ConversationID:  conversationID,

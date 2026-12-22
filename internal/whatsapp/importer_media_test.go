@@ -157,7 +157,7 @@ func TestImportMediaCaptionSnippet(t *testing.T) {
 	path := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
 		_, err := db.ExecContext(ctx, `
 			UPDATE message SET text_data = NULL WHERE _id = 100;
-			INSERT INTO message VALUES (300, 10, 0, 'video', 3, 1700000002000, 2, '', 0, 0);
+			INSERT INTO message VALUES (300, 10, 0, 'video', 3, 1699999999000, 2, '', 0, 0);
 			INSERT INTO message_media (message_row_id, mime_type, media_caption) VALUES
 				(100, 'image/jpeg', 'Our new kitchen'),
 				(200, 'image/jpeg', 'Extra caption'),
@@ -183,6 +183,10 @@ func TestImportMediaCaptionSnippet(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, want, got.String, key)
 		}
+		var preview sql.NullString
+		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT last_message_preview FROM conversations WHERE source_id = ? AND title = ?`), summary.SourceID, "Example Group One").Scan(&preview)
+		require.NoError(t, err)
+		assert.Equal(t, "Our new kitchen", preview.String)
 	}
 	check()
 	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET snippet = NULL WHERE source_message_id = 'message-incoming'")
