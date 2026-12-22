@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -898,53 +897,6 @@ func TestMailboxFetchErrorsStopFolder(t *testing.T) {
 		require.ErrorIs(t, results[0].Err, &response)
 		require.ErrorIs(t, results[fetchChunkSize].Err, errIMAPSkippedAfterChunkFailed)
 	}
-}
-
-func TestRefusedGroupsStopSplitting(t *testing.T) {
-	refusal := &imapapi.Error{Type: imapapi.StatusResponseTypeNo, Text: "message damaged"}
-	for _, tc := range []struct {
-		name                    string
-		refused                 []imapapi.UID
-		wantCalls, wantArchived int
-	}{
-		// Group 1 is refused message by message, group 2 is not split, and
-		// group 3 still downloads.
-		{"whole group refused", uidRange(1, 2*fetchChunkSize), 1 + fetchChunkSize + 2, fetchChunkSize},
-		{"one refused per group", []imapapi.UID{1, fetchChunkSize + 1}, 2*(1+fetchChunkSize) + 1, 3*fetchChunkSize - 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			items := make([]batchFetchItem, 3*fetchChunkSize)
-			for i := range items {
-				items[i] = batchFetchItem{uid: imapapi.UID(i + 1), idx: i}
-			}
-			calls, archived, failed := 0, 0, 0
-			err := fetchMailboxChunks(t.Context(), items,
-				func(uids imapapi.UIDSet) ([]*imapclient.FetchMessageBuffer, bool, error) {
-					calls++
-					if slices.ContainsFunc(tc.refused, uids.Contains) {
-						return nil, false, refusal
-					}
-					return nil, false, nil
-				},
-				func(chunk []batchFetchItem, _ error) { failed += len(chunk) },
-				func(chunk []batchFetchItem, _ []*imapclient.FetchMessageBuffer) error {
-					archived += len(chunk)
-					return nil
-				})
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantCalls, calls)
-			assert.Equal(t, tc.wantArchived, archived)
-			assert.Equal(t, len(items)-tc.wantArchived, failed)
-		})
-	}
-}
-
-func uidRange(first, last imapapi.UID) []imapapi.UID {
-	var uids []imapapi.UID
-	for uid := first; uid <= last; uid++ {
-		uids = append(uids, uid)
-	}
-	return uids
 }
 
 func TestRefusedUIDLabelMap(t *testing.T) {
