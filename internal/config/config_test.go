@@ -992,6 +992,63 @@ oauth_app = "personal"
 	require.Truef(src.Backend == "drive" && src.OwnerPhone == "+15550000001" && src.FolderID == "drive-folder-id" && src.GoogleAccount == "user@example.com" && src.StableAfter == "10m", "source mismatch: %#v", src)
 }
 
+func TestAddSynctechSMSSourceRejectsInlineSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const original = `[synctech_sms]
+sources = [{name="old", backend="drive", owner_phone="+15550000001", folder_id="old-folder", google_account="user@example.com", include_sms=true}]
+`
+	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+	source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+	err := AddSynctechSMSSource(path, source)
+	require.ErrorIs(t, err, ErrAmbiguousConfigTarget)
+	require.ErrorContains(t, err, "synctech_sms sources must use array tables")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, original, string(got))
+}
+
+func TestAddSynctechSMSSourcePreservesEmptyListComments(t *testing.T) {
+	for _, original := range []string{
+		"[synctech_sms]\nsources = [] # note",
+		"synctech_sms = { sources = [] } # note",
+		"[synctech_sms]\nsources = [\n  # { name = \"old\" },\n] # note",
+		"synctech_sms = { sources = [\n  # { name = \"old\" },\n] } # note",
+	} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "# note")
+			if strings.Contains(original, "old") {
+				require.Contains(t, string(data), `# { name = "old" },`)
+			}
+		})
+	}
+}
+
+func TestAddSynctechSMSSourceEmptyList(t *testing.T) {
+	for _, original := range []string{"[synctech_sms]\nsources = []", "synctech_sms = { sources = [] }"} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			require.NoError(t, os.Chmod(path, 0o644))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			require.NotNil(t, cfg.GetSynctechSMSSource("new"))
+			if runtime.GOOS != "windows" {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+			}
+		})
+	}
+}
+
 func TestSynctechSMSScheduledSources(t *testing.T) {
 	cfg := NewDefaultConfig()
 	cfg.SynctechSMS.Sources = []SynctechSMSSource{
