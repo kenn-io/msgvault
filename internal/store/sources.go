@@ -203,7 +203,10 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 // CheckSourceRemovalAllowedContext provides a read-only removal preflight.
 // Removal still checks under its identity lock before changing archive state.
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
-	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
+	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
+	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+	})
 }
 
 func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdentityQuerier, sourceID int64) error {

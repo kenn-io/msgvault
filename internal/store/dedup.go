@@ -1339,14 +1339,15 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 		return batches, err
 	}
 
-	// Content deduplication can match messages with missing or different IDs.
+	// Content deduplication can match mail with missing or different IDs. Meeting
+	// records stay out: undoing before removal would drop their link choices.
 	removed, err := s.visibleMessageHashes(ctx, q, sourceID)
 	if err != nil || len(removed) == 0 {
 		return batches, err
 	}
 	query = `SELECT m.delete_batch_id, r.raw_data, r.compression
 		FROM messages m JOIN message_raw r ON r.message_id = m.id
-		WHERE COALESCE(r.raw_format, 'mime') <> 'ics' AND m.id IN (%s)`
+		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND m.id IN (%s)`
 	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *loggedRows) error {
 		var batch string
 		var raw []byte
@@ -1365,7 +1366,7 @@ func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQue
 
 func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, sourceID int64) (map[string]bool, error) {
 	query := `SELECT r.raw_data, r.compression FROM messages m JOIN message_raw r ON r.message_id = m.id
-		WHERE m.source_id = ? AND COALESCE(r.raw_format, 'mime') <> 'ics' AND ` + LiveMessagesWhere("m", false)
+		WHERE m.source_id = ? AND COALESCE(r.raw_format, 'mime') = 'mime' AND ` + LiveMessagesWhere("m", false)
 	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
 	if err != nil {
 		return nil, err
