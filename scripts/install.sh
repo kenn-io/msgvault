@@ -223,7 +223,7 @@ install_from_release() {
         sudo mv "$tmpdir/$BINARY_NAME" "$install_dir/"
     fi || error "Could not move $BINARY_NAME to $dest"
     chmod +x "$dest" || error "Could not make $dest executable"
-    [ -f "$dest" ] && [ -x "$dest" ] || error "Expected an executable file at $dest"
+    [ -f "$dest" ] && [ -x "$dest" ] || error "Could not install $BINARY_NAME: $dest is missing or not executable"
 
     # macOS code signing
     if [ "$os" = "darwin" ]; then
