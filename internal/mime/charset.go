@@ -2,6 +2,7 @@ package mime
 
 import (
 	"bytes"
+	"fmt"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -60,9 +61,18 @@ var extendedName = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|;\s*(filename|name)
 // Use the body charset table without calling our media type parser recursively.
 var attachmentNameParser = enmime.NewParser(enmime.DisableCharacterDetection(true))
 
+func parseAttachmentMediaType(value string) (string, map[string]string, []string, error) {
+	kind, params, invalid, err := mediatype.Parse(value)
+	if err != nil {
+		return kind, params, invalid, fmt.Errorf("parse attachment parameters: %w", err)
+	}
+	return kind, params, invalid, nil
+}
+
 func parseAttachmentParams(value string) (string, map[string]string, []string, error) {
+	kind, fallback, invalid, err := parseAttachmentMediaType(value)
 	if !strings.Contains(value, "*") {
-		return mediatype.Parse(value)
+		return kind, fallback, invalid, err
 	}
 
 	// Go's MIME parser joins and unescapes RFC 2231 segments but drops the
@@ -89,20 +99,25 @@ func parseAttachmentParams(value string) (string, map[string]string, []string, e
 		}
 		return match[:m[4]] + "utf-8''"
 	})
-	kind, params, invalid, err := mediatype.Parse(value)
+	if value == original {
+		return kind, fallback, invalid, err
+	}
+	kind, params, invalid, err := parseAttachmentMediaType(value)
 	for key, label := range encodings {
 		raw, ok := params[key]
-		if !ok || strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
+		plain, hasPlain := fallback[key]
+		if !ok || raw == plain || strings.EqualFold(label, "utf-8") || strings.EqualFold(label, "us-ascii") {
 			continue
 		}
 		part, readErr := attachmentNameParser.ReadParts(strings.NewReader("Content-Type: text/plain; charset=" + label + "\r\n\r\n" + raw))
-		// Some charset labels select a decoder that emits only U+FFFD.
-		if readErr == nil && len(part.Errors) == 0 && string(part.Content) != "\uFFFD" {
-			params[key] = string(part.Content)
-			continue
+		if readErr == nil && len(part.Errors) == 0 {
+			decoded := string(part.Content)
+			if decoded != "\uFFFD" && (!hasPlain || !strings.ContainsRune(decoded, utf8.RuneError)) {
+				params[key] = decoded
+				continue
+			}
 		}
-		_, fallback, _, _ := mediatype.Parse(original)
-		if plain, ok := fallback[key]; ok {
+		if hasPlain {
 			params[key] = plain
 		} else {
 			delete(params, key)

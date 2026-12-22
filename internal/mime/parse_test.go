@@ -924,6 +924,10 @@ func TestParse_ExtendedAttachmentName(t *testing.T) {
 		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-kr''abc.pdf", "fallback.pdf"},
 		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-cn''abc.pdf", "fallback.pdf"},
 		{"application/pdf", "attachment; filename*=hz-gb-2312''~%7BVP~%7D.pdf", "中.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*=UTF-16BE''bad%ZZ.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="=?UTF-8?B?Y2Fmw6kucGRm?="; filename*=ISO-8859-1''bad%ZZ.pdf`, "café.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=gb2312''%D6.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=gb2312''%D6.pdf", "\uFFFD.pdf"},
 		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
