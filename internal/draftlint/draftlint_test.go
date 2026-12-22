@@ -12,6 +12,9 @@ func TestCheck(t *testing.T) {
 		name, body, kind, code, severity string
 	}{
 		{name: "signature", body: "Best, [Your Name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "formal greeting", body: "您好[Your Name]", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "greeting", body: "你好[NAME]，", code: CodeUnresolvedPlaceholder, severity: "error"},
+		{name: "emphasis", body: "_[NAME]_", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "name", body: "Hi [name]", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "company", body: "At [CoMpAnY]", code: CodeUnresolvedPlaceholder, severity: "error"},
 		{name: "placeholder", body: "Hi FIRST_NAME,\n\nThanks", code: CodeUnresolvedPlaceholder, severity: "error"},

@@ -3,7 +3,6 @@ package draftlint
 import (
 	"regexp"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/vector/preprocess"
@@ -34,7 +33,8 @@ func Check(in Input) Result {
 		case "[your name]", "[name]", "[company]":
 			// Allow indexing expressions and Markdown links.
 			prev, _ := utf8.DecodeLastRuneInString(scan[:loc[0]])
-			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' || strings.HasPrefix(scan[loc[1]:], "(") {
+			index := 'a' <= prev && prev <= 'z' || 'A' <= prev && prev <= 'Z' || '0' <= prev && prev <= '9'
+			if index || strings.HasPrefix(scan[loc[1]:], "(") {
 				continue
 			}
 		}
