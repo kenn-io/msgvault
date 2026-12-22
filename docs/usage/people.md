@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-16"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -248,6 +248,57 @@ Review notes are private profile data. Avoid putting unnecessary personal
 details in them. For the matching CLI and token-guarded API, see the
 [CLI reference](/docs/cli-reference/#identity-matches) and
 [API reference](/docs/api-server/#identity-match-review-and-scoring).
+
+### Link Beeper participants across bridges
+
+After moving a chat network to a different Beeper bridge, preview the old and
+new participants together. This local operation uses archived evidence and
+makes no provider or model calls.
+
+```bash
+msgvault identity matches link-beeper --dry-run
+msgvault identity matches link-beeper --review-token <token>
+```
+
+Check the messages sent, source IDs and saved person for each participant.
+Rows with the same component ID are already linked. A row with no source IDs
+is an existing peer that would come along with its component. The preview
+omits names, raw handles and provider IDs. To inspect an ID privately, run
+`msgvault timeline --with participant:42` or `msgvault person card person:7`
+with the corresponding ID. If the reviewed groups change, preview again.
+
+Each side needs a current Full observation proving its own Beeper account
+and service. The network and stable provider ID must match exactly across
+accounts. Supported networks are X, Telegram, Discord, Messenger (including
+Facebook) and Signal (UUID only). Phone numbers and `imessagecloud` ghosts
+are outside this operation. Phone matching belongs to exact CardDAV binding
+with a retained card.
+
+A group with one saved person extends that person's membership. A group
+without a person stays a linked cluster. The command skips competing profiles
+(`two_people`), ambiguous IDs (`multiple_keys`), prior rejections or conflicts
+(`declined`) and existing matches awaiting separate review (`existing_candidate`).
+For `overlapping_cluster`, apply the first proposal and preview again.
+See the [CLI reference](../cli-reference.md#identity-matches) for all skip
+reasons, including `phone_based`. Keep the batch ID to undo the links later.
+
+```bash
+msgvault identity matches link-beeper --undo --batch <id> --dry-run
+msgvault identity matches link-beeper --undo --batch <id>
+```
+
+Undo records your rejection of each system match the batch still owns.
+`link-beeper` skips proposals that would reconnect the separated groups,
+even through another participant. Other importers can link them through
+separate matches. You can inspect and accept the rejected match with its
+current review token. Once you relink the groups, a new preview can propose
+additional participants.
+
+After a split, undo immediately releases memberships that lost their
+support, even if another batch still links some of those participants.
+It keeps independent assignments and memberships supported by the group's
+current exact CardDAV matches. Manually unlinking participants keeps their
+assignments. Repeating undo has no effect.
 
 ## Optional identity scoring
 

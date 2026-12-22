@@ -113,7 +113,7 @@ func (r *observationRecorder) capture(
 	}
 
 	observedAt := time.Now().UTC()
-	sourceRef := observationSourceRef(cc.AccountID, u.ID)
+	sourceRef := beeperidentity.ObservationSourceRef(cc.AccountID, u.ID)
 	var results []*store.RecordContactObservationResult
 	addresses := observedAddresses(u, anchor)
 	if key := telegramSharedKey(slug, u); key != "" {
@@ -372,12 +372,6 @@ func observedAddresses(u *User, providerIdentity string) []observedAddress {
 		})
 	}
 	return addresses
-}
-
-// observationSourceRef identifies the fact that produced an observation: the
-// Beeper account and the user it was seen on.
-func observationSourceRef(accountID, userID string) string {
-	return "beeper:" + accountID + ":" + userID
 }
 
 func derefString(value *string) string {

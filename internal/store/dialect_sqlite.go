@@ -1979,6 +1979,7 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		{`ALTER TABLE person_fact_decisions ADD COLUMN outcome TEXT`, "person_fact_decisions.outcome"},
 		{`ALTER TABLE carddav_sync_runs ADD COLUMN binding_conflicts INTEGER CHECK (binding_conflicts IS NULL OR binding_conflicts >= 0)`, "carddav_sync_runs.binding_conflicts"},
 		{`ALTER TABLE person_participants ADD COLUMN carddav_owned BOOLEAN NOT NULL DEFAULT FALSE`, "person_participants.carddav_owned"},
+		{`ALTER TABLE person_participants ADD COLUMN auto_link_person_id INTEGER`, "person_participants.auto_link_person_id"},
 		{`ALTER TABLE carddav_resources ADD COLUMN owns_display_name BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.owns_display_name"},
 		{`ALTER TABLE carddav_resources ADD COLUMN locally_published BOOLEAN NOT NULL DEFAULT FALSE`, "carddav_resources.locally_published"},
 		{`ALTER TABLE person_match_judgment_cursor ADD COLUMN started_at_zero BOOLEAN NOT NULL DEFAULT FALSE`, "person_match_judgment_cursor.started_at_zero"},

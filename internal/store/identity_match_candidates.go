@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -701,132 +703,142 @@ func (s *Store) decideIdentityMatchCandidateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		current, err := getIdentityMatchCandidateTx(ctx, tx, candidateID)
-		if err != nil {
+		var err error
+		if candidate, before, err = s.decideIdentityMatchCandidateTx(ctx, tx, candidateID, state, decidedBy, notes, reviewToken); err != nil {
 			return err
 		}
-		if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) {
-			if err := s.checkAutomaticObservationCandidateTx(ctx, tx, current); err != nil {
-				return err
-			}
+		return s.retireRejectedGhostMembersTx(ctx, tx, before, state)
+	})
+	return candidate, before, err
+}
+
+func (s *Store) decideIdentityMatchCandidateTx(ctx context.Context, tx *loggedTx, candidateID int64,
+	state IdentityMatchState, decidedBy string, notes, reviewToken *string,
+) (candidate, before *IdentityMatchCandidate, err error) {
+	current, err := getIdentityMatchCandidateTx(ctx, tx, candidateID)
+	if err != nil {
+		return nil, before, err
+	}
+	if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) {
+		if err := s.checkAutomaticObservationCandidateTx(ctx, tx, current); err != nil {
+			return nil, before, err
 		}
-		before = current
-		if reviewToken != nil {
-			actual, fingerprintErr := identityMatchFingerprintContext(ctx, tx, current, true)
-			if fingerprintErr != nil {
-				return fingerprintErr
-			}
-			if actual != *reviewToken {
-				if current.State == state && current.DecidedBy != nil &&
-					*current.DecidedBy == string(ProvenanceUser) {
-					matches, receiptErr := identityMatchReviewReceiptMatchesTxContext(
-						ctx, tx, current, state, *reviewToken)
-					if receiptErr != nil {
-						return receiptErr
-					}
-					if matches {
-						candidate = current
-						return nil
-					}
-				}
-				return ErrIdentityMatchReviewStale
-			}
+	}
+	before = current
+	if reviewToken != nil {
+		actual, fingerprintErr := identityMatchFingerprintContext(ctx, tx, current, true)
+		if fingerprintErr != nil {
+			return nil, before, fingerprintErr
+		}
+		if actual != *reviewToken {
 			if current.State == state && current.DecidedBy != nil &&
-				*current.DecidedBy == string(ProvenanceUser) &&
-				(state != IdentityMatchStateAccepted || !current.applicationPending) {
-				candidate = current
-				return nil
-			}
-		}
-		if current.State == IdentityMatchStateAccepted && state == IdentityMatchStateRejected {
-			if current.DecidedBy != nil && *current.DecidedBy == string(ProvenanceUser) {
-				return ErrIdentityMatchAlreadyAccepted
-			}
-			if current.LeftKind == IdentityMatchParticipant &&
-				current.RightKind == IdentityMatchParticipant {
-				if err := s.rejectSystemAcceptedIdentityMatchTxContext(
-					ctx, tx, current.LeftID, current.RightID, current.ID,
-				); err != nil {
-					return err
+				*current.DecidedBy == string(ProvenanceUser) {
+				matches, receiptErr := identityMatchReviewReceiptMatchesTxContext(
+					ctx, tx, current, state, *reviewToken)
+				if receiptErr != nil {
+					return nil, before, receiptErr
+				}
+				if matches {
+					candidate = current
+					return candidate, before, nil
 				}
 			}
+			return nil, before, ErrIdentityMatchReviewStale
 		}
-		// A system decision is a compare-and-set from the reviewable candidate
-		// state. In particular, a user rejection that wins the identity lock
-		// must not be overwritten by a stale importer snapshot. Explicit users
-		// may still reverse their own rejection through the accept endpoint.
-		if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
-			current.State == IdentityMatchStateRejected {
-			return ErrIdentityMatchRejected
+		if current.State == state && current.DecidedBy != nil &&
+			*current.DecidedBy == string(ProvenanceUser) &&
+			(state != IdentityMatchStateAccepted || !current.applicationPending) {
+			candidate = current
+			return candidate, before, nil
 		}
-		if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
-			current.State != IdentityMatchStateCandidate {
-			// System acceptance is a compare-and-set from the reviewable
-			// candidate state. Conflict and every other terminal state must
-			// survive a stale importer snapshot just like rejection does.
-			return ErrIdentityMatchNotAccepted
+	}
+	if current.State == IdentityMatchStateAccepted && state == IdentityMatchStateRejected {
+		if current.DecidedBy != nil && *current.DecidedBy == string(ProvenanceUser) {
+			return nil, before, ErrIdentityMatchAlreadyAccepted
 		}
-		if current.State == IdentityMatchStateAccepted && state != IdentityMatchStateAccepted &&
-			state != IdentityMatchStateRejected &&
-			current.LeftKind == IdentityMatchParticipant &&
+		if current.LeftKind == IdentityMatchParticipant &&
 			current.RightKind == IdentityMatchParticipant {
-			edges, err := s.loadComponentEdgesTxContext(ctx, tx, current.LeftID, current.RightID)
-			if err != nil {
-				return err
-			}
-			if _, linked := componentOf(current.LeftID, edges)[current.RightID]; linked {
-				return ErrIdentityMatchAlreadyApplied
+			if err := s.rejectSystemAcceptedIdentityMatchTxContext(
+				ctx, tx, current.LeftID, current.RightID, current.ID,
+			); err != nil {
+				return nil, before, err
 			}
 		}
-		// Only a stable-provider-id candidate that records which stable ID
-		// matched may be accepted without explicit user confirmation; the basis
-		// label alone is caller-supplied and proves nothing.
-		if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
-			(current.Basis != IdentityMatchStableProviderID ||
-				current.NormalizedValue == nil ||
-				strings.TrimSpace(*current.NormalizedValue) == "") {
-			return ErrIdentityMatchNotAcceptable
+	}
+	// A system decision is a compare-and-set from the reviewable candidate
+	// state. In particular, a user rejection that wins the identity lock
+	// must not be overwritten by a stale importer snapshot. Explicit users
+	// may still reverse their own rejection through the accept endpoint.
+	if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
+		current.State == IdentityMatchStateRejected {
+		return nil, before, ErrIdentityMatchRejected
+	}
+	if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
+		current.State != IdentityMatchStateCandidate {
+		// System acceptance is a compare-and-set from the reviewable
+		// candidate state. Conflict and every other terminal state must
+		// survive a stale importer snapshot just like rejection does.
+		return nil, before, ErrIdentityMatchNotAccepted
+	}
+	if current.State == IdentityMatchStateAccepted && state != IdentityMatchStateAccepted &&
+		state != IdentityMatchStateRejected &&
+		current.LeftKind == IdentityMatchParticipant &&
+		current.RightKind == IdentityMatchParticipant {
+		edges, err := s.loadComponentEdgesTxContext(ctx, tx, current.LeftID, current.RightID)
+		if err != nil {
+			return nil, before, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE identity_match_candidates SET
+		if _, linked := componentOf(current.LeftID, edges)[current.RightID]; linked {
+			return nil, before, ErrIdentityMatchAlreadyApplied
+		}
+	}
+	// Only a stable-provider-id candidate that records which stable ID
+	// matched may be accepted without explicit user confirmation; the basis
+	// label alone is caller-supplied and proves nothing.
+	if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
+		(current.Basis != IdentityMatchStableProviderID ||
+			current.NormalizedValue == nil ||
+			strings.TrimSpace(*current.NormalizedValue) == "") {
+		return nil, before, ErrIdentityMatchNotAcceptable
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE identity_match_candidates SET
 			state = ?, decided_by = ?, decided_at = `+s.dialect.Now()+`,
 			notes = ?, pre_conflict_state = NULL,
 			application_pending = ?,
 			observation_conflict_origin = CASE WHEN ?
 				THEN NULL ELSE observation_conflict_origin END,
 			updated_at = `+s.dialect.Now()+` WHERE id = ?`,
-			state, decidedBy, stringValue(notes), state == IdentityMatchStateAccepted,
-			state == IdentityMatchStateConflict && decidedBy == string(ProvenanceUser), candidateID,
-		); err != nil {
-			return fmt.Errorf("decide identity match candidate: %w", err)
+		state, decidedBy, stringValue(notes), state == IdentityMatchStateAccepted,
+		state == IdentityMatchStateConflict && decidedBy == string(ProvenanceUser), candidateID,
+	); err != nil {
+		return nil, before, fmt.Errorf("decide identity match candidate: %w", err)
+	}
+	if reviewToken != nil && state == IdentityMatchStateAccepted {
+		fingerprint, fingerprintErr := identityMatchFingerprintContext(ctx, tx, current, false)
+		if fingerprintErr != nil {
+			return nil, before, fingerprintErr
 		}
-		if reviewToken != nil && state == IdentityMatchStateAccepted {
-			fingerprint, fingerprintErr := identityMatchFingerprintContext(ctx, tx, current, false)
-			if fingerprintErr != nil {
-				return fingerprintErr
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO identity_match_review_decisions
+		if _, err := tx.ExecContext(ctx, `INSERT INTO identity_match_review_decisions
 				(candidate_id, evidence_fingerprint) VALUES (?, ?)
 				ON CONFLICT (candidate_id) DO UPDATE
 				SET evidence_fingerprint = excluded.evidence_fingerprint`, candidateID, fingerprint); err != nil {
-				return fmt.Errorf("persist identity match review fingerprint: %w", err)
-			}
-		} else if _, err := tx.ExecContext(ctx,
-			`DELETE FROM identity_match_review_decisions WHERE candidate_id = ?`, candidateID); err != nil {
-			return fmt.Errorf("clear identity match review fingerprint: %w", err)
+			return nil, before, fmt.Errorf("persist identity match review fingerprint: %w", err)
 		}
-		if reviewToken != nil && decidedBy == string(ProvenanceUser) &&
-			(state == IdentityMatchStateAccepted || state == IdentityMatchStateRejected) {
-			if err := recordIdentityMatchReviewReceiptTxContext(
-				ctx, tx, candidateID, state, *reviewToken); err != nil {
-				return err
-			}
-		} else if _, err := tx.ExecContext(ctx,
-			`DELETE FROM identity_match_review_receipts WHERE candidate_id = ?`, candidateID); err != nil {
-			return fmt.Errorf("clear identity match review receipt: %w", err)
+	} else if _, err := tx.ExecContext(ctx,
+		`DELETE FROM identity_match_review_decisions WHERE candidate_id = ?`, candidateID); err != nil {
+		return nil, before, fmt.Errorf("clear identity match review fingerprint: %w", err)
+	}
+	if reviewToken != nil && decidedBy == string(ProvenanceUser) &&
+		(state == IdentityMatchStateAccepted || state == IdentityMatchStateRejected) {
+		if err := recordIdentityMatchReviewReceiptTxContext(
+			ctx, tx, candidateID, state, *reviewToken); err != nil {
+			return nil, before, err
 		}
-		candidate, err = getIdentityMatchCandidateTx(ctx, tx, candidateID)
-		return err
-	})
+	} else if _, err := tx.ExecContext(ctx,
+		`DELETE FROM identity_match_review_receipts WHERE candidate_id = ?`, candidateID); err != nil {
+		return nil, before, fmt.Errorf("clear identity match review receipt: %w", err)
+	}
+	candidate, err = getIdentityMatchCandidateTx(ctx, tx, candidateID)
 	return candidate, before, err
 }
 
@@ -885,10 +897,14 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 	if changed == 0 {
 		return nil
 	}
-	if err := s.reapplyAcceptedIdentityMatchAfterRejectionTxContext(
-		ctx, tx, candidateID, leftID, rightID, originalEdges,
-	); err != nil {
-		return err
+	// A replacement owner preserves connectivity. For a single-edge
+	// component the direct pair lookup already exhausted all alternatives.
+	if replacementID == 0 && len(originalEdges) > 1 {
+		if err := s.reapplyAcceptedIdentityMatchAfterRejectionTxContext(
+			ctx, tx, candidateID, leftID, rightID, originalEdges,
+		); err != nil {
+			return err
+		}
 	}
 	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
 		return fmt.Errorf("bump identity revision after identity match rejection: %w", err)
@@ -913,68 +929,56 @@ func (s *Store) reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 	}
 	originalClusters := clustersFromEdges(originalEdges)
 	currentClusters := clustersFromEdges(currentEdges)
-	rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
-		FROM identity_match_candidates
-		WHERE id <> ? AND state = ?
-		  AND left_kind = ? AND right_kind = ?
-		ORDER BY CASE WHEN decided_by = 'user' THEN 0 ELSE 1 END, id`,
-		rejectedCandidateID, IdentityMatchStateAccepted,
-		IdentityMatchParticipant, IdentityMatchParticipant,
-	)
+	// Choose the first crossing assertion across all chunks (user, then ID).
+	var replacement, lo, hi int64
+	var manual bool
+	err = visitAcceptedParticipantMatchesTx(ctx, tx, originalClusters, func(id int64, edge linkEdge, user bool) {
+		if id == rejectedCandidateID || (currentClusters[edge.a] != 0 && currentClusters[edge.a] == currentClusters[edge.b]) {
+			return
+		}
+		if replacement == 0 || (user && !manual) || (user == manual && id < replacement) {
+			replacement, manual = id, user
+			lo, hi = normalizeEdge(edge.a, edge.b)
+		}
+	})
 	if err != nil {
-		return fmt.Errorf("list accepted identity matches after rejection: %w", err)
+		return err
 	}
-	type acceptedPair struct {
-		id, left, right int64
-		decidedBy       sql.NullString
-	}
-	accepted := make([]acceptedPair, 0)
-	for rows.Next() {
-		var candidate acceptedPair
-		if err := rows.Scan(
-			&candidate.id, &candidate.left, &candidate.right, &candidate.decidedBy,
-		); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan accepted identity match after rejection: %w", err)
-		}
-		accepted = append(accepted, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("iterate accepted identity matches after rejection: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close accepted identity matches after rejection: %w", err)
-	}
-
-	for _, candidate := range accepted {
-		originalLeft, leftWasLinked := originalClusters[candidate.left]
-		originalRight, rightWasLinked := originalClusters[candidate.right]
-		if !leftWasLinked || !rightWasLinked || originalLeft != originalRight {
-			continue
-		}
-		currentLeft, leftStillLinked := currentClusters[candidate.left]
-		currentRight, rightStillLinked := currentClusters[candidate.right]
-		if leftStillLinked && rightStillLinked && currentLeft == currentRight {
-			continue
-		}
-		lo, hi := normalizeEdge(candidate.left, candidate.right)
-		if candidate.decidedBy.String == string(ProvenanceUser) {
-			_, err = tx.ExecContext(ctx, `INSERT INTO participant_links
-				(participant_a, participant_b) VALUES (?, ?)`, lo, hi)
-		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO participant_links
-				(participant_a, participant_b, identity_match_candidate_id)
-				VALUES (?, ?, ?)`, lo, hi, candidate.id)
-		}
-		if err != nil {
-			return fmt.Errorf("reapply accepted identity match %d after rejection: %w",
-				candidate.id, err)
-		}
-		// Removing one edge from the link forest creates exactly two components;
-		// the first accepted assertion crossing that split restores the original
-		// connectivity, so no further candidate can require a new edge.
+	if replacement == 0 {
 		return nil
+	}
+	var owner any = replacement
+	if manual {
+		owner = nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links
+		(participant_a, participant_b, identity_match_candidate_id)
+		VALUES (?, ?, ?)`, lo, hi, owner); err != nil {
+		return fmt.Errorf("reapply accepted identity match %d after rejection: %w", replacement, err)
+	}
+	return nil
+}
+
+// Only assertions within the original component can reconnect a split.
+// Restrict the indexed left endpoint in chunks to stay below parameter limits.
+func visitAcceptedParticipantMatchesTx(ctx context.Context, tx *loggedTx, clusters map[int64]int64, visit func(int64, linkEdge, bool)) error {
+	args := []any{IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
+	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(clusters)), args, `SELECT id, left_id, right_id, decided_by
+		FROM identity_match_candidates
+		WHERE state = ? AND left_kind = ? AND right_kind = ?
+		  AND left_id IN (%s)`, func(rows *loggedRows) error {
+		var id, left, right int64
+		var decidedBy sql.NullString
+		if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
+			return fmt.Errorf("scan accepted identity match: %w", err)
+		}
+		if clusters[left] == clusters[right] {
+			visit(id, linkEdge{left, right}, decidedBy.String == string(ProvenanceUser))
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("list accepted identity matches: %w", err)
 	}
 	return nil
 }
@@ -1281,6 +1285,11 @@ func (s *Store) collapseIdentityMatchCandidateMergeGroupTx(
 		}
 	}
 
+	if winner.LeftKind == IdentityMatchParticipant && winner.Basis == IdentityMatchStableProviderID {
+		if err := mergeGhostCandidateOwnershipTx(ctx, tx, group); err != nil {
+			return fmt.Errorf("merge Beeper batch ownership: %w", err)
+		}
+	}
 	for _, loser := range group[1:] {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO identity_match_candidate_sources

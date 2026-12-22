@@ -879,6 +879,112 @@ components:
         - count
         - total_seconds
       type: object
+    BeeperGhostCluster:
+      properties:
+        conflict:
+          type: string
+        network:
+          type: string
+        participants:
+          items:
+            $ref: "#/components/schemas/BeeperGhostParticipant"
+          type: array
+      required:
+        - network
+        - participants
+      type: object
+    BeeperGhostLinkOptions:
+      additionalProperties: false
+      properties:
+        batch_id:
+          format: int64
+          type: integer
+        dry_run:
+          type: boolean
+        review_token:
+          type: string
+        undo:
+          type: boolean
+      type: object
+    BeeperGhostLinkResult:
+      properties:
+        batch_id:
+          format: int64
+          type: integer
+        cache_state:
+          enum:
+            - ready
+            - stale
+          type: string
+        clusters:
+          items:
+            $ref: "#/components/schemas/BeeperGhostCluster"
+          type: array
+        identity_revision:
+          format: int64
+          type: integer
+        kept:
+          format: int64
+          type: integer
+        links:
+          format: int64
+          type: integer
+        memberships:
+          format: int64
+          type: integer
+        review_token:
+          type: string
+        skipped:
+          items:
+            $ref: "#/components/schemas/BeeperGhostSkip"
+          type: array
+      required:
+        - batch_id
+        - clusters
+        - skipped
+        - links
+        - memberships
+        - kept
+      type: object
+    BeeperGhostParticipant:
+      properties:
+        component_id:
+          format: int64
+          type: integer
+        messages_sent:
+          format: int64
+          type: integer
+        participant_id:
+          format: int64
+          type: integer
+        person_id:
+          format: int64
+          type: integer
+        source_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+      required:
+        - participant_id
+        - source_ids
+        - person_id
+        - messages_sent
+        - component_id
+      type: object
+    BeeperGhostSkip:
+      properties:
+        count:
+          format: int64
+          type: integer
+        network:
+          type: string
+        reason:
+          type: string
+      required:
+        - reason
+        - count
+      type: object
     BodySearchContext:
       properties:
         context_snippets:
@@ -19528,7 +19634,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.117.0
+  version: 5.132.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -25812,6 +25918,63 @@ paths:
       security:
         - apiKey: []
       summary: Get authenticated health details
+      tags:
+        - API
+  /api/v1/identity/beeper-links:
+    post:
+      operationId: linkBeeperGhostParticipants
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BeeperGhostLinkOptions"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BeeperGhostLinkResult"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Preview, apply or undo a reviewed batch of Beeper participant links
       tags:
         - API
   /api/v1/identity/cache-refresh:

@@ -73,6 +73,7 @@ type IdentityMatchRejectResponse struct {
 }
 
 func (s *Server) registerIdentityMatchRoutes(api huma.API) {
+	s.registerBeeperGhostLinkRoute(api)
 	list := rawAPIV1Operation("listIdentityMatchCandidates", http.MethodGet,
 		"/identity/match-candidates", "List reviewable identity match candidates")
 	list.Description = "Candidates are evidence-backed suggestions, never applied links. " +

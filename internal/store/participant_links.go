@@ -92,15 +92,15 @@ func (s *Store) loadLinkEdgesTxContext(
 	return scanLinkEdges(rows)
 }
 
-func (s *Store) loadComponentEdgesTxContext(ctx context.Context, tx *loggedTx, a, b int64) ([]linkEdge, error) {
+func (s *Store) loadComponentEdgesTxContext(ctx context.Context, tx *loggedTx, ids ...int64) ([]linkEdge, error) {
 	return s.loadComponentEdgesContext(ctx, func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
 		return tx.QueryContext(ctx, query, args...)
-	}, a, b)
+	}, ids...)
 }
 
-func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdentityQuery, a, b int64) ([]linkEdge, error) {
+func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdentityQuery, ids ...int64) ([]linkEdge, error) {
 	rows, err := query(ctx, `WITH RECURSIVE walk(id, parent) AS (
-		SELECT id, CAST(0 AS BIGINT) FROM participants WHERE id IN (?, ?)
+		SELECT id, CAST(0 AS BIGINT) FROM participants WHERE id IN (`+placeholders(len(ids))+`)
 		UNION
 		SELECT CASE WHEN l.participant_a = walk.id THEN l.participant_b ELSE l.participant_a END, walk.id
 		FROM walk JOIN participant_links l ON l.participant_a = walk.id OR l.participant_b = walk.id
@@ -108,7 +108,7 @@ func (s *Store) loadComponentEdgesContext(ctx context.Context, query sourceIdent
 	)
 	SELECT DISTINCT CASE WHEN id < parent THEN id ELSE parent END,
 		CASE WHEN id < parent THEN parent ELSE id END
-	FROM walk WHERE parent <> 0`, a, b)
+	FROM walk WHERE parent <> 0`, int64sToAny(ids)...)
 	if err != nil {
 		return nil, fmt.Errorf("query participant component links: %w", err)
 	}
@@ -367,7 +367,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, bindingOwnership{})
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -510,70 +510,74 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			}
 			return ErrAlreadyLinked
 		}
-		var insertErr error
-		if ownerCandidateID > 0 {
-			_, insertErr = tx.ExecContext(ctx,
-				`INSERT INTO participant_links
-				 (participant_a, participant_b, identity_match_candidate_id)
-				 VALUES (?, ?, ?)`, lo, hi, ownerCandidateID)
-		} else {
-			_, insertErr = tx.ExecContext(ctx,
-				`INSERT INTO participant_links (participant_a, participant_b)
-				 VALUES (?, ?)`, lo, hi)
-		}
-		if insertErr != nil {
-			return fmt.Errorf("insert participant link: %w", insertErr)
-		}
-		if personID != 0 {
-			if err := extendActivePersonMergeLineageTx(
-				ctx, tx, personID, lo, hi, edges, !confirmMembership,
-			); err != nil {
-				return err
-			}
-			var changed bool
-			if confirmMembership {
-				changed, err = s.bindPersonParticipantsTx(ctx, tx, personID, unionMembers)
-			} else {
-				var owned bool
-				owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
-				if err != nil {
-					return err
-				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
-			}
-			if err != nil {
-				return err
-			}
-			if changed {
-				if !confirmMembership {
-					if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
-						return err
-					}
-				}
-
-				if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
-					return err
-				}
-				if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
-					ctx, tx, personID,
-				); err != nil {
-					return err
-				}
-			}
-		}
-		revision, err = s.bumpIdentityRevisionContext(ctx, tx)
-		if err == nil {
-			linked = true
-			if personID != 0 {
-				err = s.publishPersonIdentityScopeChangesTx(ctx, tx, []int64{personID})
-			}
-		}
+		revision, err = s.insertParticipantLinkTx(ctx, tx, lo, hi, ownerCandidateID, confirmMembership, personID, unionMembers, edges)
+		linked = err == nil
 		if err == nil && afterLink != nil {
 			err = afterLink(ctx, tx)
 		}
 		return err
 	})
 	return revision, linked, err
+}
+
+// insertParticipantLinkTx joins two disjoint components under the identity lock.
+func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, hi, ownerCandidateID int64,
+	confirmMembership bool, personID int64, unionMembers []int64, edges []linkEdge,
+) (int64, error) {
+	var insertErr error
+	if ownerCandidateID > 0 {
+		_, insertErr = tx.ExecContext(ctx,
+			`INSERT INTO participant_links
+				 (participant_a, participant_b, identity_match_candidate_id)
+				 VALUES (?, ?, ?)`, lo, hi, ownerCandidateID)
+	} else {
+		_, insertErr = tx.ExecContext(ctx,
+			`INSERT INTO participant_links (participant_a, participant_b)
+				 VALUES (?, ?)`, lo, hi)
+	}
+	if insertErr != nil {
+		return 0, fmt.Errorf("insert participant link: %w", insertErr)
+	}
+	if personID != 0 {
+		if err := extendActivePersonMergeLineageTx(
+			ctx, tx, personID, lo, hi, edges, !confirmMembership,
+		); err != nil {
+			return 0, err
+		}
+		var owned bindingOwnership
+		if !confirmMembership {
+			var err error
+			owned, err = automaticBindingOwnershipTx(ctx, tx, personID, unionMembers)
+			if err != nil {
+				return 0, err
+			}
+		}
+		changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+		if err != nil {
+			return 0, err
+		}
+		if changed {
+			if !confirmMembership {
+				if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
+					return 0, err
+				}
+			}
+
+			if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
+				return 0, err
+			}
+			if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
+				ctx, tx, personID,
+			); err != nil {
+				return 0, err
+			}
+		}
+	}
+	revision, err := s.bumpIdentityRevisionContext(ctx, tx)
+	if err == nil && personID != 0 {
+		err = s.publishPersonIdentityScopeChangesTx(ctx, tx, []int64{personID})
+	}
+	return revision, err
 }
 
 type activePersonMergeLineageState struct {
@@ -788,13 +792,16 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		if err != nil {
 			return err
 		}
-		if err := s.publishPersonIdentityScopeChangesTx(context.Background(), tx, trackedPeople); err != nil {
-			return err
-		}
-		return s.invalidatePersonEnrichmentIdentitiesTx(
-			context.Background(), tx, affectedPeople...)
+		return s.finishParticipantUnlinkTx(context.Background(), tx, trackedPeople, affectedPeople)
 	})
 	return revision, err
+}
+
+func (s *Store) finishParticipantUnlinkTx(ctx context.Context, tx *loggedTx, scopePeople, invalidate []int64) error {
+	if err := s.publishPersonIdentityScopeChangesTx(ctx, tx, scopePeople); err != nil {
+		return err
+	}
+	return s.invalidatePersonEnrichmentIdentitiesTx(ctx, tx, invalidate...)
 }
 
 // rejectAcceptedIdentityMatchesAcrossUnlinkTx suppresses every accepted
@@ -827,6 +834,13 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
 	right := componentOf(b, remaining)
 	if _, stillConnected := left[b]; stillConnected {
 		return nil
+	}
+
+	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, a, left); err != nil {
+		return err
+	}
+	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, b, right); err != nil {
+		return err
 	}
 
 	// Scan accepted participant candidates without interpolating the component
@@ -1217,8 +1231,10 @@ func deleteClusterEdges(ctx context.Context, tx *loggedTx, ids []int64) error {
 // so the whole pass is O(nodes + edges) regardless of how many disconnected
 // components the edge list contains.
 func clustersFromEdges(edges []linkEdge) map[int64]int64 {
-	adj := buildAdjacency(edges)
+	return clustersFromAdjacency(buildAdjacency(edges))
+}
 
+func clustersFromAdjacency(adj map[int64][]int64) map[int64]int64 {
 	ids := make([]int64, 0, len(adj))
 	for id := range adj {
 		ids = append(ids, id)

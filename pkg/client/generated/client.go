@@ -559,6 +559,10 @@ type ClientInterface interface {
 	GetHealth(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResponse, error)
 	GetHealthWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*GetHealthResp, error)
 
+	// LinkBeeperGhostParticipants Preview, apply or undo a reviewed batch of Beeper participant links
+	LinkBeeperGhostParticipants(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResponse, error)
+	LinkBeeperGhostParticipantsWithResponse(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResp, error)
+
 	// RefreshIdentityCache Refresh identity datasets
 	RefreshIdentityCache(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RefreshIdentityCacheResponse, error)
 	RefreshIdentityCacheWithResponse(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*RefreshIdentityCacheResp, error)
@@ -9421,6 +9425,70 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...runtime.RequestEdi
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/health")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// LinkBeeperGhostParticipants Preview, apply or undo a reviewed batch of Beeper participant links
+func (c *Client) LinkBeeperGhostParticipants(ctx context.Context, options *LinkBeeperGhostParticipantsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*LinkBeeperGhostParticipantsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/identity/beeper-links",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*LinkBeeperGhostParticipantsResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(LinkBeeperGhostParticipantsErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "LinkBeeperGhostParticipantsErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(LinkBeeperGhostParticipantsResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "LinkBeeperGhostParticipantsResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/identity/beeper-links")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

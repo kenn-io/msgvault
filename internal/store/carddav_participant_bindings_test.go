@@ -495,6 +495,9 @@ func TestCardDAVParticipantBindingManualPromotionAndLinkConfirmOwnership(t *test
 			card := remoteResource(book.CanonicalURL+"manual.vcf", "manual-card", "Alex Example", "alex@example.test", "one")
 			applyParticipantBindingCards(t, st, account, book, card)
 			require.True(bindingOwned(t, st, a))
+			if action == "repeat-link" {
+				require.True(bindingOwned(t, st, b))
+			}
 			if action == "promote" {
 				_, _, err = st.CreatePersonFromParticipant(a)
 			} else {
@@ -502,10 +505,17 @@ func TestCardDAVParticipantBindingManualPromotionAndLinkConfirmOwnership(t *test
 			}
 			require.NoError(err)
 			assert.False(bindingOwned(t, st, a))
+			if action != "promote" {
+				assert.False(bindingOwned(t, st, b))
+			}
 			_, err = st.ReconcileCardDAVParticipantBindingsContext(t.Context(), store.CardDAVParticipantBindingOptions{Undo: true})
 			require.NoError(err)
 			person := bindingCardPerson(t, st, book, card.Href)
-			assert.Contains(person.ParticipantIDs, a)
+			if action == "promote" {
+				assert.Equal([]int64{a}, person.ParticipantIDs)
+			} else {
+				assert.ElementsMatch([]int64{a, b}, person.ParticipantIDs)
+			}
 		})
 	}
 }
