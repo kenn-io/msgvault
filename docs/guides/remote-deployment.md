@@ -410,13 +410,14 @@ backup="../msgvault-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 
 # Stop container for consistent backup
 docker-compose stop && (umask 077; sudo tar -czf "$backup" .)
-docker-compose start
 
-# Check the archive: prints ./msgvault.db with no errors; any tar error means the backup is incomplete
-sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
+# Restart, then check the archive: prints ./msgvault.db with no errors; any tar error means the backup is incomplete
+docker-compose start && sudo tar -tzf "$backup" | grep -Fx ./msgvault.db
 ```
 
-`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so keep it and any copies private.
+`sudo` lets `tar` read the files the container creates as root. The archive holds your OAuth tokens and API key, so keep it and any copies private. It's owned by root and readable only by root, so copying it off the server needs `sudo`.
+
+To back up a running server with only a brief pause, use [`msgvault backup`](/docs/usage/backup/), which can also verify its snapshots; it leaves out `config.toml` and `tokens/` unless you pass the flags that include them.
 
 Critical files to include:
 
