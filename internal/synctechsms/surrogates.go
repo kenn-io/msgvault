@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -53,24 +54,57 @@ func (r *surrogateReader) reference(offset int) (rune, int) {
 	if offset > 0 {
 		prefix = "&#"
 	}
-	data, _ := r.Peek(offset + len(prefix) + 8)
-	data = data[offset:]
-	if !bytes.HasPrefix(data, []byte(prefix)) {
+	start := offset + len(prefix)
+	if start > r.Size() {
+		r.Reader = bufio.NewReaderSize(r.Reader, 2*r.Size())
+	}
+	data, _ := r.Peek(start)
+	if !bytes.HasPrefix(data[offset:], []byte(prefix)) {
 		return 0, 0
 	}
-	end := bytes.IndexByte(data, ';')
-	if end < 0 {
-		return 0, 0
-	}
-	digits := data[len(prefix):end]
 	base := 10
-	if len(digits) > 0 && digits[0] == 'x' {
-		digits = digits[1:]
-		base = 16
+	for end := start; ; end++ {
+		if end == r.Size() {
+			r.Reader = bufio.NewReaderSize(r.Reader, 2*r.Size())
+		}
+		data, err := r.Peek(end + 1)
+		if err != nil {
+			return 0, 0
+		}
+		b := data[end]
+		if end == start && b == 'x' && base == 10 {
+			base = 16
+			start++
+			continue
+		}
+		if b == ';' {
+			digits := data[start:end]
+			value, err := strconv.ParseUint(string(digits), base, 16)
+			if err != nil {
+				return 0, 0
+			}
+			return rune(value), end + 1 - offset
+		}
+		if !(b >= '0' && b <= '9' || base == 16 && (b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F')) {
+			return 0, 0
+		}
 	}
-	value, err := strconv.ParseUint(string(digits), base, 16)
-	if err != nil {
-		return 0, 0
+}
+
+// Older imports hashed one replacement character per UTF-16 code unit.
+func legacySurrogateText(text string) string {
+	var out strings.Builder
+	start := 0
+	for pos, ch := range text {
+		if ch > 0xffff {
+			out.WriteString(text[start:pos])
+			out.WriteString("��")
+			start = pos + utf8.RuneLen(ch)
+		}
 	}
-	return rune(value), end + 1
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
 }

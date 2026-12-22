@@ -3,6 +3,7 @@ package synctechsms
 import (
 	"context"
 	"encoding/json/v2"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,20 +30,37 @@ func smsOutgoingStage(state SMSType) int {
 func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS) (string, SMS, *store.StoredMessage, error) {
 	original := smsHistoricalKey(sms, sms.Type)
 	effective := sms
+	legacy := sms
+	legacy.Body = legacySurrogateText(sms.Body)
+	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	address := strings.TrimSpace(sms.Address)
 	if smsOutgoingStage(sms.Type) == 0 || sms.Timestamp.IsZero() || address == "" ||
 		strings.EqualFold(address, "null") || address == "insert-address-token" {
-		return original, effective, nil, nil
+		if legacy.Body == sms.Body {
+			return original, effective, nil, nil
+		}
+		states = []SMSType{sms.Type}
 	}
 
-	states := []SMSType{SMSTypeSent, SMSTypeOutbox, SMSTypeQueued}
 	keys := make([]string, 0, len(states))
 	for _, state := range states {
 		keys = append(keys, smsHistoricalKey(sms, state))
 	}
+	if legacy.Body != sms.Body {
+		for _, state := range states {
+			keys = append(keys, smsHistoricalKey(legacy, state))
+		}
+	}
 	rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
 	if err != nil {
 		return "", SMS{}, nil, err
+	}
+	current := keys[:len(states)]
+	if len(keys) > len(states) && !slices.ContainsFunc(current, func(key string) bool { return rows[key].ID != 0 }) {
+		keys = keys[len(states):]
+		original = smsHistoricalKey(legacy, sms.Type)
+	} else {
+		keys = current
 	}
 	var selected store.StoredMessage
 	var selectedKey string
@@ -58,6 +76,12 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		parsed := json.Unmarshal(stored.Raw, &previous) == nil
 		if parsed && previous.SubID.Valid && previous.SubID.String != "-1" && sms.SubID.Valid && sms.SubID.String != "-1" && previous.SubID.String != sms.SubID.String {
 			continue
+		}
+		if parsed && previous.Body == legacy.Body && previous.Body != sms.Body {
+			previous.Body = sms.Body
+			if previous.RawAttrs != nil {
+				previous.RawAttrs["body"] = sms.Body
+			}
 		}
 		if key == original {
 			if parsed && smsOutgoingStage(previous.Type) > smsOutgoingStage(sms.Type) {
@@ -77,6 +101,7 @@ func (i *Importer) resolveSMSState(ctx context.Context, sourceID int64, sms SMS)
 		}
 		return selectedKey, effective, &selected, nil
 	}
+	original = smsHistoricalKey(sms, sms.Type)
 	fallback := rows[original]
 	return original, effective, &fallback, nil
 }

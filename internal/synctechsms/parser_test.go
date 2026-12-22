@@ -89,7 +89,7 @@ func TestParseRejectsInvalidBase64Part(t *testing.T) {
 }
 
 func TestParseSurrogateReferences(t *testing.T) {
-	const backup = `<smses><sms body="😀 &#55357;&#56832;&#xD83D;&#xDE00; &#128512; &amp;#55357; &#55357;!&#56832; &#55357;&#55357;&#56832;"/></smses>`
+	backup := `<smses><sms body="😀 &#` + strings.Repeat("0", 4089) + `55357;&#56832;&#x0000D83D;&#00000056832; &#128512; &amp;#55357; &#55357;!&#56832; &#55357;&#55357;&#56832;"/></smses>`
 	const want = "😀 😀😀 😀 &#55357; �!� �😀"
 	doc, err := Parse(strings.NewReader(backup))
 	require.NoError(t, err)

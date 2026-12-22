@@ -246,13 +246,25 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 		// The sender keeps identical replies from different people apart.
 		// Earlier imports left it out of the key, so a row archived under
 		// that key keeps it for its own sender.
-		senderMsgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs), strconv.FormatInt(senderID, 10))
-		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, []string{msgID, senderMsgID})
+		senderKey := strconv.FormatInt(senderID, 10)
+		ids := func(text string) []string {
+			parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
+			return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
+		}
+		keys := ids(srcIDPart)
+		if legacy := legacySurrogateText(srcIDPart); legacy != srcIDPart {
+			keys = append(keys, ids(legacy)...)
+		}
+		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, keys)
 		if err != nil {
 			return 0, 0, false, err
 		}
-		if rows[msgID].SenderID.Int64 != senderID {
-			msgID = senderMsgID
+		msgID = keys[1]
+		for _, key := range keys {
+			if rows[key].SenderID.Int64 == senderID {
+				msgID = key
+				break
+			}
 		}
 		row := rows[msgID]
 		preloaded = &row

@@ -754,9 +754,36 @@ func TestImportCountsUnpairedSurrogates(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "one.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="&#55357;&#56832; &#55357;"/></smses>`)
-	writeFile(t, filepath.Join(dir, "two.xml"), `<smses><sms address="+15551234567" date="1717214401000" type="1" body="&#xDE00; &#65533; �"/></smses>`)
+	writeFile(t, filepath.Join(dir, "two.xml"), `<smses><sms address="+15551234567" date="1717214401000" type="1" body="&#x0000DE00; &#65533; �"/></smses>`)
 	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.UnpairedSurrogates)
+}
+
+func TestImportRepairsSurrogateBodies(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true})
+	write := func(body, state string) {
+		writeFile(t, filepath.Join(dir, "messages.xml"), `<smses>
+<sms address="+15551234567" date="1717214400000" type="1" body="`+body+`"/>
+<sms address="+15551234567" date="1717214401000" type="`+state+`" body="`+body+`"/>
+<mms date="1717214460000" msg_box="1"><parts><part ct="text/plain" text="`+body+`"/></parts><addrs><addr address="+15551234567" type="137"/></addrs></mms>
+</smses>`)
+	}
+	write("hi ��", "6")
+	first, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, first.MessageIDs, 3)
+	write("hi &#55357;&#56832;", "2")
+	repaired, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Zero(t, repaired.SMSImported)
+	assert.Zero(t, repaired.MMSImported)
+	for _, id := range first.MessageIDs {
+		var body string
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), id).Scan(&body))
+		assert.Equal(t, "hi 😀", body)
+	}
 }
