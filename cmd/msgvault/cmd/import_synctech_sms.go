@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"regexp"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -26,8 +27,8 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if opts.OwnerPhone == "" {
-				return errors.New("--owner-phone is required")
+			if err := validateSynctechOwnerPhone(opts.OwnerPhone); err != nil {
+				return err
 			}
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
@@ -58,4 +59,16 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 
 func init() {
 	rootCmd.AddCommand(newImportSynctechSMSCmd())
+}
+
+var synctechOwnerPhonePattern = regexp.MustCompile(`^\+[1-9][0-9]{6,14}$`)
+
+func validateSynctechOwnerPhone(phone string) error {
+	if phone == "" {
+		return errors.New("--owner-phone is required")
+	}
+	if !synctechOwnerPhonePattern.MatchString(phone) {
+		return errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
+	}
+	return nil
 }

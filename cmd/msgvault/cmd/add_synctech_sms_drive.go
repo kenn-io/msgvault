@@ -40,8 +40,8 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 				return errors.New("configuration is unavailable")
 			}
 			cfg := state.cfg
-			if opts.OwnerPhone == "" {
-				return errors.New("--owner-phone is required")
+			if err := validateSynctechOwnerPhone(opts.OwnerPhone); err != nil {
+				return err
 			}
 			if opts.FolderID == "" {
 				return errors.New("--folder-id is required")

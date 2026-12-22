@@ -43,3 +43,20 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 	cmd.SetArgs([]string{"import-synctech-sms", "--owner-phone", "+15550000001", input})
 	require.NoError(t, cmd.Execute(), "Execute")
 }
+
+func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
+	for _, name := range []string{"import-synctech-sms", "add-synctech-sms-drive"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := config.NewDefaultConfig()
+			cfg.HomeDir = t.TempDir()
+			cfg.Data.DataDir = cfg.HomeDir
+			for _, phone := range []string{"4155551234", "+1415-555-1234", "+0123456789", "+123", "+1234567890123456"} {
+				cmd := newTestRootCmd()
+				cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+				cmd.AddCommand(newImportSynctechSMSCmd(), newAddSynctechSMSDriveCmd())
+				cmd.SetArgs([]string{name, "backup", "--owner-phone", phone})
+				require.ErrorContains(t, cmd.Execute(), "--owner-phone must be an E.164 phone number", phone)
+			}
+		})
+	}
+}
