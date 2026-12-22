@@ -250,6 +250,57 @@ func TestParseFile_RestoresTwoAttachments(t *testing.T) {
 	assert.NotContains(raw, "X-Apple-Content-Length")
 }
 
+func TestParseFile_RestoresAfterPaddedOpeningDelimiter(t *testing.T) {
+	part := func(delimiter, name string) []string {
+		return []string{
+			delimiter,
+			"Content-Disposition: attachment; filename=\"" + name + "\"",
+			"Content-Type: application/pdf",
+			"X-Apple-Content-Length: 10",
+			"",
+			"",
+		}
+	}
+	invoice, credit := []byte("%PDF-invoice"), []byte("%PDF-credit")
+	for _, tc := range []struct{ name, nl, padding string }{
+		{"space", "\n", " "},
+		{"tab CRLF", "\r\n", "\t "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			padded := "--pair" + tc.padding
+			lines := []string{
+				"From: a@example.com",
+				`Content-Type: multipart/mixed; boundary="pair"`,
+				"",
+				"--pair" + tc.padding,
+				"Content-Type: text/plain",
+				"",
+				"two documents",
+			}
+			lines = append(lines, part("--pair", "invoice.pdf")...)
+			lines = append(lines, part(padded, "credit.pdf")...)
+			lines = append(lines, "--pair--", "")
+			path := writePartial(t, t.TempDir(), 12, strings.Join(lines, tc.nl), map[string][]byte{
+				"2/invoice.pdf": invoice,
+				"3/credit.pdf":  credit,
+			})
+
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(err)
+			assert.Equal(2, msg.RestoredAttachments)
+			assert.Contains(string(msg.Raw), base64.StdEncoding.EncodeToString(invoice))
+			assert.Contains(string(msg.Raw), tc.nl+padded+tc.nl+"Content-Disposition")
+			assert.Contains(string(msg.Raw), base64.StdEncoding.EncodeToString(credit))
+
+			parts, err := splitParts(msg.Raw)
+			require.NoError(err)
+			assert.Len(parts, 5, "preamble, three parts and the closing delimiter")
+		})
+	}
+}
+
 func TestParseFile_PreservesCRLF(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

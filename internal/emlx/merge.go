@@ -187,7 +187,7 @@ func PopulatedParts(archived []byte) map[string]bool {
 }
 
 // splitParts keeps every original byte, including mixed line endings and the
-// preamble/epilogue. Closing delimiters may carry MIME trailing whitespace;
+// preamble/epilogue. Delimiters may carry MIME trailing whitespace;
 // EOF after the final part is retained without inventing a closing delimiter.
 func splitParts(raw []byte) ([][]byte, error) {
 	lines := strings.Split(string(raw), "\n")
@@ -204,8 +204,8 @@ func splitParts(raw []byte) ([][]byte, error) {
 	offset := 0
 	closed := false
 	for _, line := range lines {
-		trimmed := strings.TrimSuffix(line, "\r")
-		closing := strings.TrimRight(trimmed, " \t") == closeB
+		trimmed := delimiterLine(line)
+		closing := trimmed == closeB
 		if !closed && (trimmed == open || closing) {
 			starts = append(starts, offset)
 			if closing {
