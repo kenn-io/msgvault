@@ -265,7 +265,7 @@ func fetchReactions(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		query := fmt.Sprintf(`
 			SELECT
 				ao.parent_message_row_id,
-				COALESCE(ao.from_me, 0),
+				COALESCE(ao.from_me, -1),
 				ao.sender_jid_row_id,
 				sj.raw_string,
 				sj.user,
