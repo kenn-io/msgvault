@@ -290,12 +290,39 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 			return Packet{}, err
 		}
 	}
+	return admitTimedSegments(packet, full, originals, options)
+}
+
+func admitTimedSegments(packet, full Packet, originals map[int64]Entry, options PacketOptions) (Packet, error) {
+	var err error
 	for index, entry := range full.Meetings {
 		transcript := entry.Content.Transcript
 		if transcript.State != StateAvailable || transcript.Text == "" {
 			continue
 		}
 		if packet, err = admitSegments(packet, index, transcript.Segments, originals, options); err != nil {
+			return Packet{}, err
+		}
+		// Timing can replace a truncation notice and free space for cut plain text.
+		if packet, err = restoreCutText(packet, full, originals, options); err != nil {
+			return Packet{}, err
+		}
+	}
+	return packet, nil
+}
+
+func restoreCutText(packet, full Packet, originals map[int64]Entry, options PacketOptions) (Packet, error) {
+	var err error
+	for index, entry := range full.Meetings {
+		transcript := entry.Content.Transcript
+		// An empty Text marks a segment-only meeting, whose speech would be duplicated.
+		if transcript.State != StateAvailable || packet.Meetings[index].Content.Transcript.Text == transcript.Text {
+			continue
+		}
+		packet, err = largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
+			candidate.Meetings[index].Content.Transcript.Text = value
+		})
+		if err != nil {
 			return Packet{}, err
 		}
 	}
