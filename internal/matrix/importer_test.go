@@ -1056,6 +1056,13 @@ func TestMessageBodyFormattedText(t *testing.T) {
 		{"<pre></pre><p>hello</p><pre></pre>", "hello"},
 		{"<pre><code>b: 1\n</code></pre><p>done</p>", "b: 1\n\ndone"},
 		{"<p>Some   YAML</p><pre>key:<br>  value</pre><p>End</p>", "Some YAML\n\nkey:\n  value\n\nEnd"},
+		{"<script>hidden<pre>secret</pre></script>visible", "visible"},
+		{"<head>hidden<pre>secret</pre></head>visible", "visible"},
+		{"<style>hidden<pre>secret</pre></style>visible", "visible"},
+		{"price <USD", "price <USD"},
+		{"<pre>price <USD", "price <USD"},
+		{"<p>before</p><pre></pre><p>after</p>", "before\n\nafter"},
+		{"<p>before</p><pre><code></code></pre><p>after</p>", "before\n\nafter"},
 	} {
 		content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML, FormattedBody: tc.html, Body: "fallback"}
 		assert.Equal(t, tc.want, messageBody(content), tc.html)

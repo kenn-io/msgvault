@@ -836,8 +836,8 @@ func StripHTML(rawHTML string) string {
 	return strings.TrimSpace(StripHTMLFragment(rawHTML, false))
 }
 
-// StripHTMLFragment keeps boundary line breaks when joining adjacent fragments.
-// For preformatted fragments it also preserves spaces and blank lines.
+// StripHTMLFragment is StripHTML without the final trim. For preformatted
+// fragments it also preserves spaces and blank lines.
 func StripHTMLFragment(rawHTML string, preformatted bool) string {
 	// Remove script, style, and head tags entirely (including their content)
 	text := scriptTagRe.ReplaceAllString(rawHTML, "")
