@@ -200,6 +200,102 @@ func TestGlobalTextSearchRefinementStaysGlobal(t *testing.T) {
 	assert.Len(model.textState.breadcrumbs, 1, "refinement must preserve the original search breadcrumb")
 }
 
+// reverseTimelineTextEngine holds two hits in separate conversations and, like
+// the real engines, returns nothing for a conversation that does not exist.
+type reverseTimelineTextEngine struct {
+	meetingModeTextEngine
+}
+
+func (reverseTimelineTextEngine) TextSearch(
+	context.Context, string, *int64, int, int,
+) ([]query.MessageSummary, error) {
+	return []query.MessageSummary{
+		{ID: 2, ConversationID: 702, FromName: "Ben", Snippet: "Itinerary newer"},
+		{ID: 1, ConversationID: 701, FromName: "Ana", Snippet: "Itinerary older"},
+	}, nil
+}
+
+func (reverseTimelineTextEngine) ListConversationMessages(
+	_ context.Context, conversationID int64, filter query.TextFilter,
+) ([]query.MessageSummary, error) {
+	if conversationID != 701 {
+		return nil, nil
+	}
+	if filter.SortDirection == query.SortAsc {
+		return []query.MessageSummary{{ID: 1}, {ID: 3}}, nil
+	}
+	return []query.MessageSummary{{ID: 3}, {ID: 1}}, nil
+}
+
+func textMessageIDs(model Model) []int64 {
+	ids := make([]int64, 0, len(model.textState.messages))
+	for _, message := range model.textState.messages {
+		ids = append(ids, message.ID)
+	}
+	return ids
+}
+
+// runTextSearch submits an inline search and applies its result.
+func runTextSearch(t *testing.T, model Model, text string) Model {
+	t.Helper()
+	model, _ = sendKey(t, model, key('/'))
+	model.searchInput.SetValue(text)
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(t, cmd)
+	return sendMsg(t, model, cmd())
+}
+
+// reverseTimeline presses r and applies the reload, if the key started one.
+func reverseTimeline(t *testing.T, model Model) Model {
+	t.Helper()
+	model, cmd := sendKey(t, model, key('r'))
+	if cmd != nil {
+		model = sendMsg(t, model, cmd())
+	}
+	return model
+}
+
+func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.textEngine = reverseTimelineTextEngine{}
+	model.textState = textState{level: textLevelConversations}
+
+	model = runTextSearch(t, model, "Itinerary")
+	assert.Equal([]int64{2, 1}, textMessageIDs(model))
+	model.textState.cursor = 1
+
+	model = reverseTimeline(t, model)
+	assert.Equal([]int64{1, 2}, textMessageIDs(model))
+	assert.True(model.textState.globalSearchTimeline)
+	assert.False(model.loading)
+	assert.Zero(model.textState.cursor)
+	view := stripANSI(model.renderTextView())
+	assert.Contains(view, "Itinerary older")
+	assert.Contains(view, "Itinerary newer")
+	assert.Contains(model.textBreadcrumb(), "oldest first")
+
+	model = runTextSearch(t, model, "Itinerary")
+	assert.Equal([]int64{1, 2}, textMessageIDs(model), "a new search keeps the chosen order")
+
+	model = reverseTimeline(t, model)
+	assert.Equal([]int64{2, 1}, textMessageIDs(model))
+	assert.True(model.textState.globalSearchTimeline)
+}
+
+func TestConversationTimelineReverseReloadsConversation(t *testing.T) {
+	assert := assert.New(t)
+	model, _ := newTextTimelineDetailModel(t)
+	model.textEngine = reverseTimelineTextEngine{}
+
+	model = reverseTimeline(t, model)
+	assert.Equal([]int64{1, 3}, textMessageIDs(model))
+	assert.False(model.textState.globalSearchTimeline)
+
+	model = reverseTimeline(t, model)
+	assert.Equal([]int64{3, 1}, textMessageIDs(model))
+}
+
 type globalSearchTitleTextEngine struct {
 	meetingModeTextEngine
 }
