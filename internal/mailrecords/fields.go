@@ -105,7 +105,7 @@ func atPath(item graphRecord, paths string) (any, bool) {
 		var value any = item.object
 		pathContext := item.context
 		found := true
-		for key := range strings.SplitSeq(path, ".") {
+		for i, key := range strings.Split(path, ".") {
 			m, ok := value.(map[string]any)
 			if !ok {
 				found = false
@@ -116,9 +116,9 @@ func atPath(item graphRecord, paths string) (any, bool) {
 				found = false
 				break
 			}
-			// Resolve bare or typed references, once per allowlisted path step.
+			// Resolve references reached through properties, never the record itself.
 			// Inline data stays authoritative and cycles cannot extend the path.
-			if id, ref := m["@id"].(string); ref && isReference(m) {
+			if id, ref := m["@id"].(string); i > 0 && ref && isReference(m) {
 				m = item.graph[id]
 			}
 			value, ok = m[key]

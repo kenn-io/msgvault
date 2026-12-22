@@ -216,7 +216,7 @@ func walk(value any, context jsonldContext, depth int, nodes *int, graph graphIn
 	case map[string]any:
 		context = objectContext(v, context)
 		graph.add(v, context)
-		if name := recordType(v["@type"], context == contextSchema); name != "" && len(*pending) < MaxRecords {
+		if name := recordType(v["@type"], context == contextSchema); name != "" {
 			*pending = append(*pending, graphRecord{name, v, context, graph})
 		}
 		keys := make([]string, 0, len(v))

@@ -320,4 +320,11 @@ func TestGraphReferences(t *testing.T) {
 	result := Extract(Input{HTML: graph(`{"@type":"ParcelDelivery","partOfOrder":{"@id":"#order"}},{"@id":"#order","@type":"Order","orderNumber":"A123"}`)})
 	require.Len(t, result.Records, 2)
 	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
+
+	typed := graph(`{"@type":"ParcelDelivery","partOfOrder":{"@type":"Order","@id":"#order"}},{"@id":"#order","@type":"Order","orderNumber":"A123","price":"42"}`)
+	result = Extract(Input{HTML: typed})
+	require.Len(t, result.Records, 3)
+	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
+	assert.NotContains(t, result.Records[1].Fields, "amount")
+	assert.Contains(t, result.Records[2].Fields, "amount")
 }
