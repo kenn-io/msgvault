@@ -86,6 +86,11 @@ type Job struct {
 	Name     string
 	Schedule string
 	Run      func(context.Context) error
+	// MaxStartDelay skips a scheduled run whose callback starts more than this
+	// long after its slot, for example after the computer wakes from sleep. The
+	// next slot runs as usual. Time spent waiting for the work gate does not
+	// count, and manual runs are unaffected. Zero allows any delay.
+	MaxStartDelay time.Duration
 	// Preemptible permits cancellation for another scheduled job. Enable only
 	// when the job can resume from persisted progress after cancellation.
 	Preemptible bool
@@ -363,15 +368,28 @@ func (s *Scheduler) AddJob(job Job) error {
 // addJob registers job. An indexing job may have no schedule and also says
 // whether it runs after each successful sync.
 func (s *Scheduler) addJob(job Job, afterSync bool) error {
+	if job.MaxStartDelay < 0 {
+		return errors.New("job start delay limit must be non-negative")
+	}
 	if job.MaxRuntime < 0 {
 		return errors.New("job runtime budget must be non-negative")
 	}
 	if job.Name == "" || job.Run == nil {
 		return errors.New("job name and run function are required")
 	}
-	callback := func() {
+	callback := cron.FuncJobWithContext(func(ctx context.Context) {
+		if info, ok := cron.RunInfoFromContext(ctx); ok && job.MaxStartDelay > 0 {
+			// Round(0) drops the slot's monotonic reading, which can exclude
+			// time the computer spent asleep.
+			if delay := time.Since(info.ScheduledTime.Round(0)); delay > job.MaxStartDelay {
+				s.logger.Info("scheduled job skipped: started too long after its slot",
+					"job", job.Name, "slot", info.ScheduledTime,
+					"delay", delay, "max_start_delay", job.MaxStartDelay)
+				return
+			}
+		}
 		s.onJobTick(job.Name)
-	}
+	})
 	var entryID cron.EntryID
 	schedule := job.Schedule
 	if job.Interval != 0 {
@@ -384,14 +402,14 @@ func (s *Scheduler) addJob(job Job, afterSync bool) error {
 			return fmt.Errorf("invalid job interval %s: use positive whole seconds", job.Interval)
 		}
 		var err error
-		entryID, err = s.cron.ScheduleJob(cron.Every(job.Interval), cron.FuncJob(callback))
+		entryID, err = s.cron.ScheduleJob(cron.Every(job.Interval), callback)
 		if err != nil {
 			return fmt.Errorf("schedule job every %s: %w", job.Interval, err)
 		}
 		schedule = "@every " + job.Interval.String()
 	} else if job.Schedule != "" {
 		var err error
-		entryID, err = s.cron.AddFunc(job.Schedule, callback)
+		entryID, err = s.cron.AddJob(job.Schedule, callback)
 		if err != nil {
 			return fmt.Errorf("invalid cron expression %q: %w", job.Schedule, err)
 		}
