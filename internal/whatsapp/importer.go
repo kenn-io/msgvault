@@ -324,7 +324,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Build and upsert the message.
-				msg := mapMessage(waMsg, conversationID, source.ID, senderID)
+				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
 				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++

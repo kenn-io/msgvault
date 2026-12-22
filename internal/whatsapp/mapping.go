@@ -38,7 +38,7 @@ func mapConversation(chat waChat) (sourceConvID, convType, title string) {
 
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
 // The conversationID and sourceID must be resolved before calling.
-func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
+func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
 	sentAt := sql.NullTime{}
 	if msg.Timestamp > 0 {
 		// WhatsApp timestamps are in milliseconds since epoch.
@@ -52,9 +52,13 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 		}
 	}
 
+	text := msg.TextData
+	if !text.Valid || text.String == "" {
+		text = caption
+	}
 	snippet := sql.NullString{}
-	if msg.TextData.Valid && msg.TextData.String != "" {
-		s := msg.TextData.String
+	if text.Valid && text.String != "" {
+		s := text.String
 		if utf8.RuneCountInString(s) > 100 {
 			// Truncate to 100 runes, preserving multi-byte characters.
 			runes := []rune(s)

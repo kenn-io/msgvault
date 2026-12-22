@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -148,4 +149,43 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		sourcePartKey: "whatsapp:media",
 		size:          int64(len("sticker bytes")),
 	}, got[1])
+}
+
+func TestImportMediaCaptionSnippet(t *testing.T) {
+	ctx := t.Context()
+	long := strings.Repeat("界", 100)
+	path := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
+		_, err := db.ExecContext(ctx, `
+			UPDATE message SET text_data = NULL WHERE _id = 100;
+			INSERT INTO message VALUES (300, 10, 0, 'video', 3, 1700000002000, 2, '', 0, 0);
+			INSERT INTO message_media (message_row_id, mime_type, media_caption) VALUES
+				(100, 'image/jpeg', 'Our new kitchen'),
+				(200, 'image/jpeg', 'Extra caption'),
+				(300, 'video/mp4', ?);`, long+"!")
+		require.NoError(t, err)
+	})
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	imp := NewImporter(st, nil)
+	check := func() {
+		t.Helper()
+		summary, err := imp.Import(ctx, path, opts)
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+		for key, want := range map[string]string{
+			"message-incoming":     "Our new kitchen",
+			"message-second-group": "second group message",
+			"video":                long,
+		} {
+			var got sql.NullString
+			err := st.DB().QueryRowContext(ctx, st.Rebind("SELECT snippet FROM messages WHERE source_id = ? AND source_message_id = ?"), summary.SourceID, key).Scan(&got)
+			require.NoError(t, err)
+			assert.Equal(t, want, got.String, key)
+		}
+	}
+	check()
+	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET snippet = NULL WHERE source_message_id = 'message-incoming'")
+	require.NoError(t, err)
+	check()
 }
