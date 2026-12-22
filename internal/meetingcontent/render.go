@@ -272,7 +272,34 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 		return admitted, err
 	}
 
-	// Reserve every meeting's plain or only copy of speech before repeating it with timing.
+	packet, err := admitSpeech(packet, full, originals, options)
+	if err != nil {
+		return Packet{}, err
+	}
+	for index, entry := range full.Meetings {
+		transcript := entry.Content.Transcript
+		if transcript.State != StateAvailable || transcript.Text == "" || len(packet.Meetings[index].Content.Transcript.Segments) > 0 {
+			continue
+		}
+		if packet, err = admitSegments(packet, index, transcript.Segments, originals, options); err != nil {
+			return Packet{}, err
+		}
+	}
+	return packet, nil
+}
+
+// admitSpeech reserves every meeting's plain or only copy of speech before repeating it with timing.
+func admitSpeech(packet, full Packet, originals map[int64]Entry, options PacketOptions) (Packet, error) {
+	plain := clonePacket(full)
+	for index := range plain.Meetings {
+		if transcript := &plain.Meetings[index].Content.Transcript; transcript.Text != "" {
+			transcript.Segments = nil
+		}
+	}
+	if admitted, ok, err := candidateWithinBudget(plain, originals, options); err != nil || ok {
+		return admitted, err
+	}
+
 	var err error
 	for index, entry := range full.Meetings {
 		transcript := entry.Content.Transcript
@@ -285,15 +312,6 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 			packet, err = admitPlainText(packet, index, transcript, originals, options)
 		}
 		if err != nil {
-			return Packet{}, err
-		}
-	}
-	for index, entry := range full.Meetings {
-		transcript := entry.Content.Transcript
-		if transcript.State != StateAvailable || transcript.Text == "" || len(packet.Meetings[index].Content.Transcript.Segments) > 0 {
-			continue
-		}
-		if packet, err = admitSegments(packet, index, transcript.Segments, originals, options); err != nil {
 			return Packet{}, err
 		}
 	}

@@ -441,3 +441,26 @@ func TestRenderKeepsShortTranscriptWhenSegmentReplacesNotice(t *testing.T) {
 	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
 	assert.Contains(t, result.Content, speech)
 }
+
+func TestRenderKeepsEarlierEndingWhenLaterSpeechIsTimedOnly(t *testing.T) {
+	speech := strings.Repeat("inventory ", 400) + "Set the deposit to $500"
+	first := renderEntry(1, "Deposit", Content{Transcript: Transcript{
+		State: StateAvailable, Text: speech, Segments: []Segment{{Text: speech, OffsetSeconds: new(12.0)}},
+	}})
+	second := renderEntry(2, "Review", Content{Transcript: Transcript{
+		State: StateAvailable, Segments: []Segment{{Text: "Agreed.", OffsetSeconds: new(3.0)}},
+	}})
+	options := PacketOptions{Format: FormatMarkdown, IncludeTranscript: true}
+
+	// Budget for every word once, including the notice for the omitted repeat.
+	once := Packet{ArchiveUID: "archive", RequestedMessageIDs: []int64{1, 2}, Meetings: []Entry{normalizeEntry(first), normalizeEntry(second)}}
+	once.Meetings[0].Content.Transcript.Segments = nil
+	_, rendered, err := preparePacket(once, map[int64]Entry{1: first, 2: second}, options)
+	require.NoError(t, err)
+	options.MaxBytes = len(rendered)
+
+	result, err := Render("archive", []Entry{first, second}, options)
+	require.NoError(t, err)
+	require.Contains(t, result.Content, "Agreed.")
+	assert.Contains(t, result.Content, "Set the deposit to $500")
+}
