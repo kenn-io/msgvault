@@ -75,7 +75,7 @@ func validateSynctechOwnerPhone(cmd *cobra.Command, phone string) error {
 
 	// Older imports used the literal phone as the source key. Changing it
 	// would archive the same backup under a second source.
-	invalid := errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000)")
+	invalid := errors.New("--owner-phone must be an E.164 phone number (e.g., +447700900000); if you imported before, pass the number exactly as shown by 'msgvault list-accounts'")
 	ctx := cmd.Context()
 	st, cleanup, err := openInitializedStoreForInvocation(ctx, invocationFromCommand(cmd))
 	if errors.Is(err, os.ErrNotExist) {

@@ -63,7 +63,7 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 				}
 				cmd.SetArgs(args)
 				err := cmd.Execute()
-				require.ErrorContains(t, err, "--owner-phone must be an E.164 phone number", phone)
+				require.ErrorContains(t, err, "--owner-phone must be an E.164 phone number (e.g., +447700900000); if you imported before, pass the number exactly as shown by 'msgvault list-accounts'", phone)
 			}
 		})
 	}
@@ -71,14 +71,8 @@ func TestSynctechSMSRejectsInvalidOwnerPhone(t *testing.T) {
 
 func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
+	cfg, st := openTestDaemonAnalyticsStore(t)
 	const phone = "4155551234"
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(t, st.InitSchema())
 	source, err := st.GetOrCreateSource(synctechsms.SourceType, phone)
 	require.NoError(t, err)
 	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
@@ -108,15 +102,9 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	require := require.New(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
+	cfg, st := openTestDaemonAnalyticsStore(t)
 	const phone = "4155551234"
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.GetOrCreateSource(synctechsms.SourceType, phone)
+	_, err := st.GetOrCreateSource(synctechsms.SourceType, phone)
 	require.NoError(err)
 
 	cmd := newTestRootCmd()
