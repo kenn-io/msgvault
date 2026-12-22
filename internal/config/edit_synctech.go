@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -59,9 +60,28 @@ func removeEmptySynctechSources(lines []tomlLine, target []string, meta toml.Met
 			}
 		}
 	}
-	lines, err := editTOMLPath(lines, target, "", true)
+	return removeEmptySourcesAssignment(lines, target)
+}
+
+func removeEmptySourcesAssignment(lines []tomlLine, target []string) ([]byte, error) {
+	family := dottedTOMLFamily(lines, target)
+	if len(family) != 1 || !equalPath(family[0].fullPath(), target) {
+		return nil, ErrAmbiguousConfigTarget
+	}
+	start := family[0].line
+	end, _, _, err := assignmentSpan(lines, start)
 	if err != nil {
 		return nil, err
 	}
-	return joinTOMLLines(lines), nil
+	// An empty source list has no string values, so every # starts a comment.
+	kept := lines[:start]
+	for _, line := range lines[start : end+1] {
+		if i := strings.IndexByte(line.body, '#'); i >= 0 {
+			if strings.TrimSpace(line.body[:i]) != "" {
+				line.body = line.body[i:]
+			}
+			kept = append(kept, line)
+		}
+	}
+	return joinTOMLLines(append(kept, lines[end+1:]...)), nil
 }

@@ -1007,6 +1007,28 @@ sources = [{name="old", backend="drive", owner_phone="+15550000001", folder_id="
 	require.Equal(t, original, string(got))
 }
 
+func TestAddSynctechSMSSourcePreservesEmptyListComments(t *testing.T) {
+	for _, original := range []string{
+		"[synctech_sms]\nsources = [] # note",
+		"synctech_sms = { sources = [] } # note",
+		"[synctech_sms]\nsources = [\n  # { name = \"old\" },\n] # note",
+		"synctech_sms = { sources = [\n  # { name = \"old\" },\n] } # note",
+	} {
+		t.Run(original, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
+			source := SynctechSMSSource{Name: "new", Backend: "drive", OwnerPhone: "+15550000002", FolderID: "new-folder", GoogleAccount: "user@example.com", IncludeSMS: true}
+			require.NoError(t, AddSynctechSMSSource(path, source))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Contains(t, string(data), "# note")
+			if strings.Contains(original, "old") {
+				require.Contains(t, string(data), `# { name = "old" },`)
+			}
+		})
+	}
+}
+
 func TestAddSynctechSMSSourceEmptyList(t *testing.T) {
 	for _, original := range []string{"[synctech_sms]\nsources = []", "synctech_sms = { sources = [] }"} {
 		t.Run(original, func(t *testing.T) {
