@@ -27,7 +27,7 @@ var showMessageCmd = &cobra.Command{
 	Use:     "show-message <id>",
 	Aliases: []string{"show"},
 	Short:   "Show full message details",
-	Long: `Show the complete details of a message by its internal ID or Gmail ID.
+	Long: `Show the complete details of a message by its internal ID or source ID.
 
 Uses configured remote server or the local daemon by default.
 Use --local to use the local daemon even when a remote is configured.
@@ -59,15 +59,15 @@ Examples:
 }
 
 // resolveMessageIDArg validates a positional message-reference argument for
-// commands that accept either an internal numeric ID or a source/Gmail message
+// commands that accept either an internal numeric ID or a source message
 // ID. Empty or whitespace-only input, and malformed numeric input such as
 // "42.5" or "1e3", are rejected up front with a clear error so the user is not
 // misled by a downstream "message not found". Any other non-empty value is
-// forwarded unchanged (it may be a Gmail/source ID like "18f0abc123def").
+// forwarded unchanged (it may be a source ID like "18f0abc123def").
 func resolveMessageIDArg(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", fmt.Errorf("invalid message ID: %q (expected a number or Gmail ID)", raw)
+		return "", fmt.Errorf("invalid message ID: %q (expected a number or source ID)", raw)
 	}
 	if _, intErr := strconv.ParseInt(trimmed, 10, 64); intErr != nil {
 		if _, floatErr := strconv.ParseFloat(trimmed, 64); floatErr == nil {
