@@ -181,9 +181,8 @@ msgvault sync-discord 123456789012345678 --after 2025-01-01
 ```
 
 A bounded sync defers the full-source automatic repair of message text and
-metadata, so rows older than the bound stay untouched. The next sync without
-`--after` runs any repair still due. To repair historical rows without
-contacting Discord, run `msgvault repair-derived --source-type discord`.
+metadata, so rows older than the bound stay untouched. When historical rows
+need repair, run `msgvault repair-derived --source-type discord`.
 
 Pass `--full` to ignore normal completion cursors, re-fetch all available
 history, repair existing rows, and detect historical upstream deletions:
@@ -239,7 +238,7 @@ Discord usually sends a channel mention as an ID, such as
 `#ops-alerts`, in message text, previews, and search. Mentions of archived
 threads and forum posts use their titles. A mention stays as an ID when
 msgvault has no name for it or when it appears inside code. Role mentions also
-stay as IDs. The archived Discord JSON is unchanged.
+stay as IDs.
 
 After you upgrade, the first sync without `--after` rebuilds the text of
 messages you already archived, once, so their mentions show names too. If
@@ -308,8 +307,8 @@ row unresolved. Therefore, NULL alone doesn't prove that a historical message
 is non-voice. Before interpreting that value, run
 `msgvault repair-derived --source-type discord` or inspect the archived
 `discord_json`. Repair reads the archive and updates message text, previews,
-search entries, and derived message and attachment metadata; it doesn't change
-the archived JSON or download or rewrite media.
+search entries, and derived message and attachment metadata only; it doesn't
+download or rewrite media.
 
 ### Reactions
 

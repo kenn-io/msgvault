@@ -103,14 +103,14 @@ type ContainerIssue struct {
 // Importer ingests one Discord guild through the shared store and sync-run
 // lifecycle.
 type Importer struct {
-	channelNames map[string]string
-	store        *store.Store
-	api          API
-	pageSize     int
-	now          func() time.Time
+	store    *store.Store
+	api      API
+	pageSize int
+	now      func() time.Time
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
+	channelNames map[string]string
 }
 
 // NewImporter constructs the provider orchestration layer.
@@ -192,9 +192,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if lowerBound == "" && channelsErr == nil {
 		// The automatic pass scans the complete source. Defer it for bounded
 		// imports so --after leaves earlier archive rows untouched.
-		var repairSummary *rederive.Summary
-		var repairErr error
-		repairSummary, summary.RepairRan, repairErr = rederive.RunIfStale(ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress)
+		repairSummary, repairRan, repairErr := rederive.RunIfStale(
+			ctx, imp.store, sourceTypeDiscord, opts.GuildID, source.ID, opts.Progress,
+		)
+		summary.RepairRan = repairRan
 		if repairSummary != nil {
 			summary.MessageMetadataRepaired = repairSummary.MessageMetadataRewritten
 			summary.AttachmentsRetagged = repairSummary.AttachmentsTagged
