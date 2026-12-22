@@ -43,6 +43,7 @@ func TestMessageInlineAttachmentMarkers(t *testing.T) {
 		want                      string
 	}{
 		{"inline files", "imessage", marked, "", files, visible},
+		{"RCS files", "rcs", marked, "", files, visible},
 		{"snippet fallback", "imessage", "", marked, files, visible},
 		{"no attachment evidence", "imessage", marked, "", nil, marked},
 		{"other provider", "signal", marked, "", files, marked},

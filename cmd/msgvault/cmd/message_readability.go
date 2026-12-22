@@ -55,7 +55,7 @@ func messageTextBody(message *query.MessageDetail, stripQuoted bool) (string, bo
 	}
 	// Signal uses the same marker for mentions. An iMessage import can
 	// preserve the source attachment flag even without attachment rows.
-	if message.MessageType == "imessage" && (message.HasAttachments || len(message.Attachments) > 0) {
+	if (message.MessageType == "imessage" || message.MessageType == "rcs") && (message.HasAttachments || len(message.Attachments) > 0) {
 		body = strings.ReplaceAll(body, "\uFFFC", "[attachment]")
 	}
 	return body, hasBody
