@@ -1071,6 +1071,7 @@ func (c *Client) indexTextFile(
 		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
 		if len(msg.idBody) >= legacyIDBodyBytes {
 			// Keeps this ID distinct from an earlier 50-byte ID of a longer text.
+			parts[2] = msg.Body
 			parts = append(parts, "full-body")
 		}
 		id := computeMessageID(parts...)

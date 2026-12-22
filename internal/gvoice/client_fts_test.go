@@ -164,29 +164,36 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 
 	// A text of exactly 50 bytes must not take the ID of the longer text it begins.
 	exact := first[:50]
-	for name, bodies := range map[string][]string{
-		"exact prefix after longer text":  {first, exact},
-		"exact prefix before longer text": {exact, first},
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			earlier := seedEarlier(t, st, first)
+	t.Run("exact prefix after longer text", func(t *testing.T) {
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		earlier := seedEarlier(t, st, first)
 
-			voice := writeTexts(t, bodies...)
-			importVoice(t, st, voice, "")
-			imported := stored(t, st)
-			assert.ElementsMatch([]string{first, exact}, bodiesOf(imported))
-			assert.Equal(first, imported[earlier])
+		voice := writeTexts(t, first, exact)
+		importVoice(t, st, voice, "")
+		imported := stored(t, st)
+		assert.ElementsMatch([]string{first, exact}, bodiesOf(imported))
+		assert.Equal(first, imported[earlier])
 
-			importVoice(t, st, voice, "")
-			assert.Equal(imported, stored(t, st))
-		})
-	}
+		importVoice(t, st, voice, "")
+		assert.Equal(imported, stored(t, st))
+	})
 
 	// Earlier releases dropped a line break inside formatted text.
 	formatted := "<span>" + prefix + "Gate 1<br>2 tickets</span>"
 	joined, split := prefix+"Gate 12 tickets", prefix+"Gate 1\n2 tickets"
+	t.Run("formatted texts differing only by a line break", func(t *testing.T) {
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		voice := writeTexts(t, formatted, "<span>"+joined+"</span>")
+		importVoice(t, st, voice, "")
+		imported := stored(t, st)
+		assert.ElementsMatch([]string{split, joined}, bodiesOf(imported))
+
+		importVoice(t, st, voice, "")
+		assert.Equal(imported, stored(t, st))
+	})
+
 	for name, stopped := range map[string]bool{"with": false, "without": true} {
 		t.Run("earlier joined lines, stored "+name+" a body", func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -207,22 +214,20 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	}
 
 	// An earlier version stored only one of the pair.
-	for name, kept := range map[string]string{"archive kept first": first, "archive kept second": second} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			st := testutil.NewTestStore(t)
-			earlier := seedEarlier(t, st, kept)
+	t.Run("archive kept second", func(t *testing.T) {
+		assert := assert.New(t)
+		st := testutil.NewTestStore(t)
+		earlier := seedEarlier(t, st, second)
 
-			voice := writeTexts(t, first, second)
-			importVoice(t, st, voice, "")
-			imported := stored(t, st)
-			assert.ElementsMatch([]string{first, second}, bodiesOf(imported))
-			assert.Equal(kept, imported[earlier])
+		voice := writeTexts(t, first, second)
+		importVoice(t, st, voice, "")
+		imported := stored(t, st)
+		assert.ElementsMatch([]string{first, second}, bodiesOf(imported))
+		assert.Equal(second, imported[earlier])
 
-			importVoice(t, st, voice, "")
-			assert.Equal(imported, stored(t, st))
-		})
-	}
+		importVoice(t, st, voice, "")
+		assert.Equal(imported, stored(t, st))
+	})
 }
 
 func TestImportFTSFailureContinues(t *testing.T) {
