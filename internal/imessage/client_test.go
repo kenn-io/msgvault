@@ -561,6 +561,39 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Equal(1, labels)
 }
 
+func TestImportShortCodeAndNamedSenders(t *testing.T) {
+	for _, handle := range []string{"72404", "ParcelDesk"} {
+		t.Run(handle, func(t *testing.T) {
+			ctx := t.Context()
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(ctx, "UPDATE handle SET id=?", handle)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `
+				INSERT INTO message (date,text) VALUES (725760000,'Alert');
+				INSERT INTO chat SELECT 'SMS;-;' || id, '', id FROM handle;
+				INSERT INTO chat_message_join VALUES (1,1);
+				INSERT INTO chat_handle_join VALUES (1,1);`)
+			require.NoError(t, err)
+			client, err := NewClient(ctx, path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.Close() })
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("apple_messages", "alerts")
+			require.NoError(t, err)
+			_, err = client.Import(ctx, st, source.ID)
+			require.NoError(t, err)
+
+			var name string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`
+				SELECT p.display_name FROM messages m
+				JOIN participants p ON p.id=m.sender_id
+				JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.participant_id=p.id
+				WHERE m.source_id=?`), source.ID).Scan(&name))
+			assert.Equal(t, handle, name)
+		})
+	}
+}
+
 func TestImportEmailHandlesKeepSourceEvidenceAndRecipientAddresses(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
