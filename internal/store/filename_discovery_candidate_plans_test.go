@@ -101,10 +101,7 @@ func filenameObservedStore(t *testing.T) (*Store, *filenamePostingObserver) {
 		st = newPGStoreInternal(t)
 		path = st.dbPath
 	} else {
-		var err error
-		st, err = OpenForTest(t.Context(), path)
-		require.NoError(t, err)
-		require.NoError(t, st.InitSchema())
+		st = sqliteTestStoreAt(t, path)
 	}
 	observer := &filenamePostingObserver{}
 	dsn := path
