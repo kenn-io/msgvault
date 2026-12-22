@@ -278,7 +278,16 @@ func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOp
 			continue
 		}
 
-		if original.Content.Transcript.Text != "" {
+		if original.Content.Transcript.Text != "" && len(original.Content.Transcript.Segments) > 0 {
+			full.Meetings[index].Content.Transcript.Segments = nil
+			if admitted, ok, err := candidateWithinBudget(full, originals, options); err != nil {
+				return Packet{}, err
+			} else if ok {
+				packet = admitted
+			}
+		}
+
+		if original.Content.Transcript.Text != "" && packet.Meetings[index].Content.Transcript.Text == "" {
 			prefix, err := largestTextPrefix(packet, original.Content.Transcript.Text, originals, options, func(candidate *Packet, value string) {
 				candidate.Meetings[index].Content.Transcript.Text = value
 			})
