@@ -1410,7 +1410,7 @@ func (s *Store) adoptCardDAVNameOnAcceptTx(
 	input := CardDAVRemoteResource{Href: resource.Href, RemoteBody: resource.RemoteBody}
 	for _, occurrence := range envelope.PropertyTree {
 		if strings.EqualFold(occurrence.Property.Name, "FN") {
-			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 			if err != nil {
 				return vcard.ResourceEnvelope{}, false, fmt.Errorf("decode accepted CardDAV candidate FN: %w", err)
 			}
@@ -1468,7 +1468,7 @@ func (s *Store) addCardDAVImportedProjectionTx(
 		var value, uri string
 		var err error
 		if name == "FN" {
-			value, err = vcard.PropertyValue(incoming.RenderMetadata.StoredVersion, property)
+			value, err = vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, property)
 		} else {
 			// Legacy cards may quoted-printable encode addresses; an
 			// undecodable value is skipped, as participant binding does.
@@ -1604,7 +1604,7 @@ func cardDAVHasUsableFullName(envelope vcard.ResourceEnvelope) (bool, error) {
 		if !strings.EqualFold(occurrence.Property.Name, "FN") {
 			continue
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return false, fmt.Errorf("decode CardDAV FN: %w", err)
 		}
@@ -1783,7 +1783,7 @@ func (s *Store) legacyCardDAVPublicationFullNameTx(
 		return "", err
 	}
 	if mode == cardDAVRebaseAcceptRemote {
-		seed, err := vcard.PropertyValue(incoming.RenderMetadata.StoredVersion, current.Property)
+		seed, err := vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, current.Property)
 		if err != nil {
 			return "", fmt.Errorf("decode legacy CardDAV FN: %w", err)
 		}
@@ -1828,7 +1828,7 @@ func LegacyCardDAVPublicationFullName(envelope vcard.ResourceEnvelope, originalR
 		if occurrence.Identity.Equal(current.Identity) || !bareCardDAVFullName(occurrence) || owned(occurrence) {
 			continue
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return vcard.PropertyOccurrence{}, false, fmt.Errorf("decode duplicate CardDAV FN: %w", err)
 		}
@@ -1847,7 +1847,7 @@ func firstBareCardDAVFullName(envelope vcard.ResourceEnvelope) (vcard.PropertyOc
 		if !bareCardDAVFullName(occurrence) {
 			return vcard.PropertyOccurrence{}, "", false, nil
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return vcard.PropertyOccurrence{}, "", false, fmt.Errorf("decode CardDAV FN: %w", err)
 		}
@@ -1994,7 +1994,7 @@ func (s *Store) prepareCardDAVEnvelopeTx(
 			if !strings.EqualFold(occurrence.Property.Name, "FN") {
 				continue
 			}
-			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 			if err != nil {
 				return envelope, nil, err
 			}

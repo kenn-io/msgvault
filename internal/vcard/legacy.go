@@ -155,6 +155,21 @@ func DecodeLegacyRawValue(property Property) (string, error) {
 	return raw, nil
 }
 
+// FullNameValue returns the text of an FN property, undoing legacy transfer and
+// character-set encoding. An undecodable name keeps its undecoded text, so a
+// malformed card still shows a name and cannot fail the sync that carries it.
+func FullNameValue(version Version, property Property) (string, error) {
+	decoded := property
+	var err error
+	if decoded.RawValue, err = DecodeLegacyRawValue(property); err == nil {
+		if value, err := PropertyValue(version, decoded); err == nil {
+			return value, nil
+		}
+	}
+	property.RawValue = strings.ToValidUTF8(property.RawValue, "\uFFFD")
+	return PropertyValue(version, property)
+}
+
 // decodeLegacyTransfer undoes the quoted-printable transfer encoding and the
 // declared charset of a legacy value and reports whether it was
 // quoted-printable. Line breaks are left as decoded: a quoted-printable body
