@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -120,7 +121,8 @@ func placeholderBody(m *Message) string {
 
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
-// while the message text stays empty.
+// while the message text stays empty. An attachment field is left out when the
+// attachment's fallback summary already states it.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
 	for _, src := range payloadSources(m) {
@@ -130,41 +132,61 @@ func payloadText(m *Message, lookupName func(string) string) string {
 		} else {
 			s = renderText(src.Text, lookupName)
 		}
-		if s = strings.TrimSpace(s); s != "" {
-			parts = append(parts, s)
+		if src.label != "" {
+			s = unescapeEntities(src.label) + ": " + s
 		}
+		s = strings.TrimSpace(s)
+		if s == "" || containsWords(unescapeEntities(src.fallback), s) {
+			continue
+		}
+		parts = append(parts, s)
 	}
 	return strings.Join(parts, "\n")
 }
 
+// payloadSource is one raw text of a message's payload with its Slack text
+// type. Attachment fields also carry their title as a literal label, and the
+// fallback summary that may already state them.
+type payloadSource struct {
+	BlockText
+
+	label    string
+	fallback string
+}
+
 // payloadSources returns the raw texts of a message's legacy attachments and
-// Block Kit blocks, in body order, each with its Slack text type. Per
-// attachment, the mandatory fallback summary replaces the individual parts,
-// except fields it does not already state. rich_text blocks are skipped (they
-// duplicate the message text field).
-func payloadSources(m *Message) []BlockText {
-	var src []BlockText
-	mrkdwn := func(text string) { src = append(src, BlockText{Type: "mrkdwn", Text: text}) }
+// Block Kit blocks, in body order. Per attachment, the mandatory fallback
+// summary replaces the individual parts except the fields. Slack defines the
+// fallback and field titles as plain text, and field values as mrkdwn only
+// when mrkdwn_in lists "fields". rich_text blocks are skipped (they duplicate
+// the message text field).
+func payloadSources(m *Message) []payloadSource {
+	var src []payloadSource
+	add := func(textType, text string) {
+		src = append(src, payloadSource{BlockText: BlockText{Type: textType, Text: text}})
+	}
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
 		if a.Fallback != "" {
-			mrkdwn(a.Fallback)
+			add("plain_text", a.Fallback)
 		} else {
-			mrkdwn(a.Pretext)
-			mrkdwn(a.Title)
-			mrkdwn(a.Text)
+			add("mrkdwn", a.Pretext)
+			add("mrkdwn", a.Title)
+			add("mrkdwn", a.Text)
+		}
+		valueType := "plain_text"
+		if slices.Contains(a.MrkdwnIn, "fields") {
+			valueType = "mrkdwn"
 		}
 		for _, f := range a.Fields {
-			field := f.Value
-			if f.Title != "" {
-				field = f.Title + ": " + f.Value
-			}
-			if !containsWords(a.Fallback, field) {
-				mrkdwn(field)
-			}
+			src = append(src, payloadSource{
+				BlockText: BlockText{Type: valueType, Text: f.Value},
+				label:     f.Title,
+				fallback:  a.Fallback,
+			})
 		}
 		if a.Fallback == "" {
-			mrkdwn(a.Footer)
+			add("mrkdwn", a.Footer)
 		}
 	}
 	for i := range m.Blocks {
@@ -172,30 +194,39 @@ func payloadSources(m *Message) []BlockText {
 		switch b.Type {
 		case "section", "header":
 			if b.Text != nil {
-				src = append(src, *b.Text)
+				add(b.Text.Type, b.Text.Text)
 			}
-			src = append(src, b.Fields...)
+			for _, f := range b.Fields {
+				add(f.Type, f.Text)
+			}
 		case "context":
 			for _, e := range b.Elements {
-				src = append(src, BlockText(e))
+				add(e.Type, e.Text)
 			}
 		}
 	}
 	return src
 }
 
-// containsWords reports whether text contains phrase as a run of whole words,
-// ignoring spacing and the punctuation around each word, so "Severity: 1" is
-// not found in "Severity: 10".
+// containsWords reports whether text contains the non-blank phrase as a run of
+// whole words, ignoring spacing. The phrase must match exactly, so "[1, 5]" is
+// not found in "[1, 5)", but text may put brackets or sentence punctuation
+// around it, as in "(Severity: 1)."
 func containsWords(text, phrase string) bool {
-	normalize := func(s string) string {
-		words := strings.Fields(s)
-		for i, w := range words {
-			words[i] = strings.TrimRight(strings.TrimLeft(w, "(["), ".,;)]")
+	text = " " + strings.Join(strings.Fields(text), " ") + " "
+	phrase = strings.Join(strings.Fields(phrase), " ")
+	for start := 0; ; start++ {
+		i := strings.Index(text[start:], phrase)
+		if i < 0 {
+			return false
 		}
-		return " " + strings.Join(words, " ") + " "
+		start += i
+		before := strings.TrimRight(text[:start], "([")
+		after := strings.TrimLeft(text[start+len(phrase):], ".,;)]")
+		if strings.HasSuffix(before, " ") && strings.HasPrefix(after, " ") {
+			return true
+		}
 	}
-	return strings.Contains(normalize(text), normalize(phrase))
 }
 
 // mapMessage converts a Slack Message into a store.Message plus its rendered
