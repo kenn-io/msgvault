@@ -1320,3 +1320,24 @@ func TestRemoveSourceHiddenCopies(t *testing.T) {
 	assert.EqualValues(t, 1, restored)
 	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
 }
+
+func TestRemoveSourceHiddenCopiesByContent(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	kept := newRFC822Message(t, f, "kept", "")
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	hidden := storetest.NewMessage(other.ID, conv).Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte("Received: first\nSubject: Invoice\n\nBody")))
+	require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte("Received: second\nSubject: Invoice\n\nBody")))
+	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-content")
+	require.NoError(t, err)
+	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
+	require.ErrorContains(t, err, "msgvault deduplicate --undo batch-content")
+
+	visible := storetest.NewMessage(other.ID, conv).Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertMessageRaw(visible, []byte("Subject: Invoice\n\nBody")))
+	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}

@@ -206,7 +206,7 @@ func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID i
 	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
 }
 
-func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatementQuerier, sourceID int64) error {
+func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdentityQuerier, sourceID int64) error {
 	var merged bool
 	if err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT EXISTS (
  SELECT 1 FROM source_merges WHERE from_source_id = ? OR into_source_id = ?
@@ -235,10 +235,13 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 	var batch string
 	err := q.QueryRowContext(ctx, s.Rebind(query), sourceID, sourceID, sourceID).Scan(&batch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		batch, err = s.hiddenContentBatch(ctx, q, sourceID)
 	}
 	if err != nil {
 		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	if batch == "" {
+		return nil
 	}
 	return fmt.Errorf("removing this account would leave only hidden copies of some messages in other accounts; first run: msgvault deduplicate --undo %s", batch)
 }
@@ -394,7 +397,7 @@ func (s *Store) removeSourceSerialized(
 		return false, 0, err
 	}
 
-	if err := s.requireSourceRemovalAllowed(ctx, conn, sourceID); err != nil {
+	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
 		return false, 0, err
 	}
 

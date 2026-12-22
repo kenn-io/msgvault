@@ -1306,3 +1306,62 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
 	return normalizedID, normalizedID != ""
 }
+
+// Content-hash merges don't persist their hash. Only rehash the archive
+// when a hidden copy has no visible match by Message-ID.
+func (s *Store) hiddenContentBatch(ctx context.Context, q contextRowsQuerier, sourceID int64) (string, error) {
+	canonical := s.dialect.RFC822CanonicalIDExpr
+	hidden := `h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
+			AND ` + canonical("m.rfc822_message_id") + ` != ''
+			AND ` + canonical("m.rfc822_message_id") + ` = ` + canonical("h.rfc822_message_id") + `)`
+	batches := make(map[string]string)
+	removed := make(map[string]bool)
+	for pass, filter := range []string{hidden, LiveMessagesWhere("h", true)} {
+		query := `SELECT h.source_id, h.delete_batch_id, r.raw_data, r.compression
+			FROM messages h JOIN message_raw r ON r.message_id = h.id
+			WHERE COALESCE(r.raw_format, 'mime') <> 'ics' AND ` + filter
+		var args []any
+		if pass == 0 {
+			args = append(args, sourceID)
+		}
+		rows, err := q.QueryContext(ctx, s.Rebind(query), args...)
+		if err != nil {
+			return "", err
+		}
+		for rows.Next() {
+			var source int64
+			var batch, compression sql.NullString
+			var raw []byte
+			if err := rows.Scan(&source, &batch, &raw, &compression); err != nil {
+				_ = rows.Close()
+				return "", err
+			}
+			hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+			if err != nil {
+				continue
+			}
+			switch {
+			case pass == 0:
+				batches[hash] = batch.String
+			case source != sourceID:
+				delete(batches, hash)
+			case batches[hash] != "":
+				removed[hash] = true
+			}
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		if len(batches) == 0 {
+			return "", nil
+		}
+	}
+	for hash, batch := range batches {
+		if removed[hash] {
+			return batch, nil
+		}
+	}
+	return "", nil
+}
