@@ -1195,3 +1195,15 @@ func TestSearchFooterPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestThreadMessageFooterPosition(t *testing.T) {
+	model := NewBuilder().WithMessages(makeMessages(4)...).
+		WithSize(100, 30).WithLevel(levelMessageDetail).Build()
+	model.searchQuery = "garden"
+	model.searchTotalCount = -1
+	model.threadMessages = makeMessages(6)
+	model.detailFromThread = true
+	model.detailMessageIndex = 5
+
+	assert.Contains(t, model.footerView(), "msg 6/6 ")
+}

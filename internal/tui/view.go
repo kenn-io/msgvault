@@ -1031,11 +1031,20 @@ func (m Model) threadView() string {
 	return sb.String()
 }
 
-func (m Model) messageCountSuffix() string {
-	if m.searchQuery != "" && m.searchTotalCount == -1 {
-		return "+"
+// messageTotal returns the message count for the list and message footers, with
+// a "+" suffix when the search total is unknown.
+func (m Model) messageTotal() (int64, string) {
+	total := int64(len(m.messages))
+	if m.contextStats != nil && m.contextStats.MessageCount > total {
+		total = m.contextStats.MessageCount
+	} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
+		// All Messages view - use global stats for total count
+		total = m.stats.MessageCount
 	}
-	return ""
+	if m.searchQuery != "" && m.searchTotalCount == -1 {
+		return total, "+"
+	}
+	return total, ""
 }
 
 // footerView renders the footer with keybindings.
@@ -1112,20 +1121,12 @@ func (m Model) footerView() string {
 		}
 		keys = append(keys, "/ search", helpLabelHelp)
 		if len(m.messages) > 0 {
-			// Show position / total - use contextStats for actual total when drilled down,
-			// or global stats for All Messages view
-			total := int64(len(m.messages))
-			if m.contextStats != nil && m.contextStats.MessageCount > total {
-				total = m.contextStats.MessageCount
-			} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
-				// All Messages view - use global stats for total count
-				total = m.stats.MessageCount
-			}
+			total, suffix := m.messageTotal()
 			if total > int64(len(m.messages)) {
 				// More messages exist than loaded - show "N of M"
 				posStr = fmt.Sprintf(" %d of %d ", m.cursor+1, total)
 			} else {
-				posStr = fmt.Sprintf(" %d/%d%s ", m.cursor+1, len(m.messages), m.messageCountSuffix())
+				posStr = fmt.Sprintf(" %d/%d%s ", m.cursor+1, total, suffix)
 			}
 		}
 
@@ -1148,17 +1149,12 @@ func (m Model) footerView() string {
 			keys = append(keys, "e attachments")
 		}
 		keys = append(keys, helpLabelBack, "q quit")
-		// Show message position (N/M) in the list - reuse total from parent view
-		if len(m.messages) > 0 {
-			total := int64(len(m.messages))
-			if m.contextStats != nil && m.contextStats.MessageCount > total {
-				total = m.contextStats.MessageCount
-			} else if m.searchQuery == "" && m.allMessages && m.stats != nil && m.stats.MessageCount > total {
-				total = m.stats.MessageCount
-			}
-			posStr = fmt.Sprintf(" msg %d/%d%s ", m.detailMessageIndex+1, total, m.messageCountSuffix())
-		} else {
-			posStr = ""
+		// Show message position (N/M) in the thread or list it was opened from
+		if m.detailFromThread {
+			posStr = fmt.Sprintf(" msg %d/%d ", m.detailMessageIndex+1, len(m.threadMessages))
+		} else if len(m.messages) > 0 {
+			total, suffix := m.messageTotal()
+			posStr = fmt.Sprintf(" msg %d/%d%s ", m.detailMessageIndex+1, total, suffix)
 		}
 
 	case levelThreadView:
