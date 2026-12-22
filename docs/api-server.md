@@ -235,7 +235,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.140.0**.
+
+Schema 5.140.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}`, adds
+`expected.write_target_publish_policy` to that request, and adds
+`auto_published` and `publication_held` to sync responses. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 

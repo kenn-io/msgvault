@@ -1919,3 +1919,52 @@ func TestCardDAVIdentityChangeWaitsForResolvedConflictAuditSweep(t *testing.T) {
 	assert.Equal(account.ConnectionGeneration+1, afterAccount.ConnectionGeneration)
 	assert.NotEqual(book.ID, books[0].ID)
 }
+
+func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	input := cardDAVRoleDiscovery()
+	account, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, input)
+	require.NoError(t, err)
+	first, second := books[0].ID, books[1].ID
+	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}
+	all := target
+	all.PublishPolicy = "all"
+	invalid := target
+	invalid.PublishPolicy = "curated"
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, invalid, nil), store.ErrCardDAVInvalidPublishPolicy)
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, target, &store.CardDAVBookRoleExpectation{
+		WriteTargetPublishPolicy: new(""),
+	}), store.ErrCardDAVInvalidPublishPolicy)
+	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{
+		IsSubscribed: true, PublishPolicy: "all",
+	}, nil), store.ErrCardDAVPublishPolicyNeedsWriteTarget)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, first, all, nil))
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, first, target, nil))
+	_, books, err = st.ReplaceCardDAVDiscoveryContext(ctx, input)
+	require.NoError(t, err)
+	assert.Equal(t, "all", books[0].PublishPolicy)
+
+	person := mustPromotedPerson(ctx, t, st, "removed@example.com", "Removed")
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO carddav_publication_optouts
+		(address_book_id, person_id) VALUES (?, ?)`), first, person.ID)
+	require.NoError(t, err)
+	input.Books = input.Books[1:]
+	_, books, err = st.ReplaceCardDAVDiscoveryContext(ctx, input)
+	require.NoError(t, err)
+	require.Len(t, books, 2)
+	assert.Equal(t, first, books[0].ID)
+	ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	require.NoError(t, err)
+	assert.Empty(t, ids)
+
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, all, nil))
+	ids, _, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{person.ID}, ids, "opt-outs apply only to the original book")
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+	books, err = st.ListCardDAVAddressBooksContext(ctx, account.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "manual", books[0].PublishPolicy)
+	assert.Equal(t, "manual", books[1].PublishPolicy)
+}

@@ -1882,6 +1882,14 @@ components:
           type: string
         needs_full_reconcile:
           type: boolean
+        publish_policy:
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookResponsePublishPolicyManual
+            - CardDAVBookResponsePublishPolicyAll
         subscribed:
           type: boolean
         url:
@@ -1896,6 +1904,7 @@ components:
         - subscribed
         - lookup_source
         - needs_full_reconcile
+        - publish_policy
       type: object
     CardDAVBookRolesExpectation:
       additionalProperties: false
@@ -1909,6 +1918,15 @@ components:
           format: int64
           minimum: 0
           type: integer
+        write_target_publish_policy:
+          description: Policy of the current write target. Omission assumes manual.
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookRolesExpectationWriteTargetPublishPolicyManual
+            - CardDAVBookRolesExpectationWriteTargetPublishPolicyAll
       required:
         - subscribed
         - lookup_source
@@ -1921,6 +1939,15 @@ components:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
           type: boolean
+        publish_policy:
+          description: Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookRolesRequestPublishPolicyManual
+            - CardDAVBookRolesRequestPublishPolicyAll
         subscribed:
           type: boolean
         write_target:
@@ -18104,6 +18131,10 @@ components:
       type: object
     SyncResult:
       properties:
+        auto_published:
+          description: People newly published or adopted under the all policy.
+          format: int64
+          type: integer
         binding_conflicts:
           description: CardDAV binding conflicts archive-wide at this run.
           format: int64
@@ -18116,6 +18147,10 @@ components:
             $ref: "#/components/schemas/ConnectionSyncOutcome"
           type: array
         created:
+          format: int64
+          type: integer
+        publication_held:
+          description: People skipped for review, conflicts, groups or ambiguous mappings.
           format: int64
           type: integer
         removed:
@@ -19609,7 +19644,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.139.0
+  version: 5.140.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

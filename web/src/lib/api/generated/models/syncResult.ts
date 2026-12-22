@@ -5,11 +5,15 @@ import type { ConnectionSyncOutcome } from "./connectionSyncOutcome";
 import type { SyncResultStatus } from "./syncResultStatus";
 
 export interface SyncResult {
+  /** People newly published or adopted under the all policy. */
+  auto_published?: number;
   /** CardDAV binding conflicts archive-wide at this run. */
   binding_conflicts?: number;
   books: number;
   connections?: ConnectionSyncOutcome[];
   created: number;
+  /** People skipped for review, conflicts, groups or ambiguous mappings. */
+  publication_held?: number;
   removed: number;
   status?: SyncResultStatus;
   updated: number;

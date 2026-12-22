@@ -16,10 +16,11 @@ import (
 )
 
 var (
-	ErrTruncatedSnapshot  = errors.New("CardDAV snapshot was truncated")
-	ErrSyncTokenCycle     = errors.New("CardDAV sync token continuation cycle")
-	ErrIncompleteMultiget = errors.New("CardDAV multiget response was incomplete")
-	ErrGroupCard          = errors.New("CardDAV resource is a contact group, not a person")
+	errPublicationIncomplete = errors.New("CardDAV automatic publication did not finish in this sync window")
+	ErrTruncatedSnapshot     = errors.New("CardDAV snapshot was truncated")
+	ErrSyncTokenCycle        = errors.New("CardDAV sync token continuation cycle")
+	ErrIncompleteMultiget    = errors.New("CardDAV multiget response was incomplete")
+	ErrGroupCard             = errors.New("CardDAV resource is a contact group, not a person")
 )
 
 const (
@@ -56,6 +57,8 @@ type SyncResult struct {
 	Created          int                     `json:"created"`
 	Updated          int                     `json:"updated"`
 	Removed          int                     `json:"removed"`
+	AutoPublished    int                     `json:"auto_published,omitzero" doc:"People newly published or adopted under the all policy."`
+	PublicationHeld  int                     `json:"publication_held,omitzero" doc:"People skipped for review, conflicts, groups or ambiguous mappings."`
 	BindingConflicts *int                    `json:"binding_conflicts,omitempty" doc:"CardDAV binding conflicts archive-wide at this run."`
 	Status           string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
@@ -148,6 +151,7 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	if err != nil {
 		return total, err
 	}
+	var pulledTarget store.CardDAVAddressBook
 	for _, initial := range books {
 		if !initial.IsSubscribed && !initial.IsLookupSource {
 			continue
@@ -164,15 +168,30 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		if applied == nil {
 			continue
 		}
+		if initial.IsWriteTarget && initial.IsSubscribed && initial.PublishPolicy == "all" {
+			pulledTarget = initial
+		}
 		total.Books++
 		total.Created += applied.Created
 		total.Updated += applied.Updated
 		total.Removed += applied.Removed
 	}
-	if err := s.reconcilePublications(operationCtx, recovered); err != nil {
+	var policyResult *SyncResult
+	if pulledTarget.ID != 0 {
+		policyResult = &total
+	}
+	if err := s.reconcilePublications(operationCtx, recovered, false, policyResult); err != nil {
 		failures = append(failures, err)
 		if isGlobalSyncFailure(operationCtx, err) {
 			return total, errors.Join(failures...)
+		}
+	}
+	if pulledTarget.ID != 0 {
+		if err := s.publishByPolicy(operationCtx, pulledTarget, &total); err != nil {
+			failures = append(failures, err)
+			if isGlobalSyncFailure(operationCtx, err) {
+				return total, errors.Join(failures...)
+			}
 		}
 	}
 	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {
@@ -256,6 +275,9 @@ func cardDAVSyncPublicFailure(err error) (string, string) {
 	}
 	if errors.Is(err, ErrOperationLimit) || errors.Is(err, ErrResponseLimit) {
 		return "safety_limit", "CardDAV sync exceeded its safety limits."
+	}
+	if errors.Is(err, errPublicationIncomplete) {
+		return "safety_limit", errPublicationIncomplete.Error()
 	}
 	return "sync_failed", "CardDAV sync failed."
 }
@@ -373,10 +395,10 @@ func (s *Service) fetchPlan(
 	return plan, err
 }
 
-func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteResource, error) {
+func parseRemotePersonCard(body []byte) (vcard.ResourceEnvelope, error) {
 	envelope, err := vcard.ParseResourceEnvelope(body)
 	if err != nil {
-		return store.CardDAVRemoteResource{}, fmt.Errorf("parse remote CardDAV vCard: %w", err)
+		return vcard.ResourceEnvelope{}, fmt.Errorf("parse remote CardDAV vCard: %w", err)
 	}
 	// Check the parsed properties before projecting any contact fields. A
 	// group can have a display name and even share an email with a member.
@@ -386,17 +408,25 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 		case "KIND", "X-ADDRESSBOOKSERVER-KIND":
 			decoded, err := vcard.DecodeLegacyRawValue(property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				return vcard.ResourceEnvelope{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
 			}
 			property.RawValue = decoded
 			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				return vcard.ResourceEnvelope{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
 			}
 			if strings.EqualFold(strings.TrimSpace(value), "group") {
-				return store.CardDAVRemoteResource{}, ErrGroupCard
+				return vcard.ResourceEnvelope{}, ErrGroupCard
 			}
 		}
+	}
+	return envelope, nil
+}
+
+func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteResource, error) {
+	envelope, err := parseRemotePersonCard(body)
+	if err != nil {
+		return store.CardDAVRemoteResource{}, err
 	}
 	semanticHash, err := SemanticHash(body)
 	if err != nil {

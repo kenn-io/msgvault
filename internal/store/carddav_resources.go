@@ -609,7 +609,8 @@ func (s *Store) CardDAVRemoteUpdateNeedsConflictContext(ctx context.Context, boo
 	return needed, err
 }
 
-const cardDAVImportedSourceFilter = `person_id = ? AND source = ? AND source_ref = ? AND source_resource_uid = ?`
+const cardDAVImportProvenance = `source = ? AND source_ref = ? AND source_resource_uid = ?`
+const cardDAVImportedSourceFilter = `person_id = ? AND ` + cardDAVImportProvenance
 
 const cardDAVImportedRowFilter = cardDAVImportedSourceFilter + ` AND active_until IS NULL AND superseded_at IS NULL`
 
@@ -1541,6 +1542,20 @@ func (s *Store) createCardDAVImportedPersonTx(
 	}
 	if err := s.addCardDAVImportedProjectionTx(ctx, tx, bookID, personID, input, &incoming, nil); err != nil {
 		return nil, nil, nil, err
+	}
+	// A reimport can mint a different person UID after unsubscribe drops
+	// the ledger. Carry forward exclusions from this exact source resource
+	// without treating its name, href or remote UID as a person match.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id)
+		SELECT o.address_book_id, ? FROM carddav_publication_optouts o
+		WHERE EXISTS (
+			SELECT 1 FROM person_names WHERE person_id = o.person_id AND `+cardDAVImportProvenance+`
+			UNION ALL
+			SELECT 1 FROM person_contact_points WHERE person_id = o.person_id AND `+cardDAVImportProvenance+`
+		) ON CONFLICT DO NOTHING`, personID,
+		ProvenanceCardDAVImport, incoming.SourceRef, input.Href,
+		ProvenanceCardDAVImport, incoming.SourceRef, input.Href); err != nil {
+		return nil, nil, nil, fmt.Errorf("restore CardDAV publication opt-outs: %w", err)
 	}
 	revision := int64(1)
 	return &personID, &revision, &incoming, nil

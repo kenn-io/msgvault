@@ -109,7 +109,8 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	if source.Conflict != nil {
 		return s.approveConflictPublicationUnlocked(operationCtx, source.Conflict.ID, token)
 	}
-	return s.publishCurrentFromSourceUnlocked(operationCtx, personID, token, source)
+	mutation := Mutation{PersonID: personID, Desired: true, explicitPublish: true}
+	return s.publishCurrentFromSourceUnlocked(operationCtx, mutation, token, source)
 }
 
 func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
@@ -163,24 +164,38 @@ func (s *Service) currentPublicationPlanFromSource(ctx context.Context, personID
 	return source, plan, nil
 }
 
-func (s *Service) publishCurrentUnlocked(ctx context.Context, personID int64, token string) error {
-	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
+func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation, token string) error {
+	source, err := s.store.LoadCardDAVPublicationReviewSourceContext(ctx, mutation.PersonID)
 	if err != nil {
 		if token != "" {
 			return reviewArtifactSourceError(err)
 		}
 		return err
 	}
-	return s.publishCurrentFromSourceUnlocked(ctx, personID, token, source)
+	return s.publishCurrentFromSourceUnlocked(ctx, mutation, token, source)
 }
 
-func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, personID int64, token string, source *store.CardDAVPublicationReviewSource) error {
-	source, plan, err := s.currentPublicationPlanFromSource(ctx, personID, source)
+func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, mutation Mutation, token string, source *store.CardDAVPublicationReviewSource) error {
+	source, plan, err := s.currentPublicationPlanFromSource(ctx, mutation.PersonID, source)
 	if err != nil {
 		if token != "" && (errors.Is(err, store.ErrCardDAVNoWriteTarget) || errors.Is(err, store.ErrCardDAVAddressBookNotFound) || errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVPublicationPending)) {
 			return store.ErrCardDAVReviewStale
 		}
 		return err
+	}
+	plan.ExplicitPublish = mutation.explicitPublish
+	if autoPublishBookID := mutation.autoPublishBookID; autoPublishBookID != 0 {
+		if plan.AddressBookID != autoPublishBookID {
+			return store.ErrCardDAVPublicationChanged
+		}
+		plan.AutoPublish = true
+	}
+	// Check the fenced remote body before a semantic no-op can adopt a
+	// legacy group or an update can leave a pending intent.
+	if r := source.Resource; r != nil {
+		if _, err := parseRemotePersonCard(r.RemoteBody); errors.Is(err, ErrGroupCard) {
+			return err
+		}
 	}
 	var prepared *store.CardDAVPublication
 	if token == "" {
@@ -198,6 +213,9 @@ func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, personID
 		return err
 	}
 	if prepared.Noop {
+		if plan.AutoPublish && !prepared.Desired {
+			return store.ErrCardDAVPublicationChanged
+		}
 		return nil
 	}
 	return s.executeMutation(ctx, prepared)

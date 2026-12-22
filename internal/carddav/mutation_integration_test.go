@@ -698,6 +698,13 @@ func TestUnpublishPersonDeletesConditionallyButKeepsPerson(t *testing.T) {
 	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
 }
 
+func TestUnpublishUnknownPersonWithTarget(t *testing.T) {
+	t.Parallel()
+	svc, _, book := newPolicyService(t)
+	require.True(t, book.IsWriteTarget)
+	require.ErrorIs(t, svc.UnpublishPerson(t.Context(), 999999), store.ErrPersonNotFound)
+}
+
 func TestUnpublishRemoteImportWithoutPublicationPreservesSource(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

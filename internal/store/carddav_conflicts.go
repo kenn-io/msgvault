@@ -712,6 +712,9 @@ func (s *Store) completeCardDAVConflictLocalTombstoneTx(
 		return nil, ErrCardDAVConflictStale
 	}
 	if retainPerson {
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, conflict.AddressBookID, *mapping.PersonID); err != nil {
+			return nil, err
+		}
 		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, *mapping.PersonID); err != nil {
 			return nil, err
 		}

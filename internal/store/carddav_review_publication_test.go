@@ -23,6 +23,29 @@ func reviewedCurrentPlan(t *testing.T, st *store.Store, personID int64) store.Ca
 	return store.CardDAVReviewedPublicationPlan{Publication: plan, Fence: fence, ApprovalToken: store.CardDAVReviewToken(fence)}
 }
 
+func TestOptOutUnpublishedRejectsChangedPublicationOrTarget(t *testing.T) {
+	for _, change := range []string{"publication", "target"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			st, _, book := newCardDAVResourceStore(t)
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, PublishPolicy: "all"}, nil))
+			personID := inferenceReviewPerson(t, st)
+			if change == "publication" {
+				plan := reviewedCurrentPlan(t, st, personID).Publication
+				_, err := st.PrepareCardDAVPublicationContext(ctx, plan)
+				require.NoError(t, err)
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVPublicationChanged)
+			} else {
+				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+				require.ErrorIs(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, book.ID, personID), store.ErrCardDAVNoWriteTarget)
+			}
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT count(*) FROM carddav_publication_optouts WHERE address_book_id = ? AND person_id = ?`), book.ID, personID).Scan(&count))
+			assert.Zero(t, count)
+		})
+	}
+}
+
 func TestReviewedPublicationStoreRejectsChangedArtifactFences(t *testing.T) {
 	for _, field := range []string{"body", "person", "inference", "generation", "book_revision", "write_target", "href", "token", "mapping", "mutation", "conflict", "etag"} {
 		t.Run(field, func(t *testing.T) {
@@ -236,15 +259,113 @@ func TestReviewedPublicationReopenPreservesExactIntentProof(t *testing.T) {
 	assert.Equal(pending.ApprovedMutationRevision, after.ApprovedMutationRevision)
 }
 
-func TestCurrentPublicationOrdinaryPreparationRejectsChangedSourceFence(t *testing.T) {
-	st, _, book := newCardDAVResourceStore(t)
-	personID := inferenceReviewPerson(t, st)
-	reviewed := reviewedCurrentPlan(t, st, personID)
-	reviewed.Publication.SourceFence = &reviewed.Fence
-	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books SET sync_revision = sync_revision + 1 WHERE id = ?`), book.ID)
-	require.NoError(t, err)
-	_, err = st.PrepareCardDAVPublicationContext(t.Context(), reviewed.Publication)
-	require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
-	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
-	require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
+	t.Run("book revision", func(t *testing.T) {
+		st, _, book := newCardDAVResourceStore(t)
+		personID := inferenceReviewPerson(t, st)
+		reviewed := reviewedCurrentPlan(t, st, personID)
+		reviewed.Publication.SourceFence = &reviewed.Fence
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books SET sync_revision = sync_revision + 1 WHERE id = ?`), book.ID)
+		require.NoError(t, err)
+		_, err = st.PrepareCardDAVPublicationContext(t.Context(), reviewed.Publication)
+		require.ErrorIs(t, err, store.ErrCardDAVStalePlan)
+		_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+		require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+	})
+
+	all := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all"}
+	for _, change := range []string{
+		"before first publish", "unpublish", "manual", "transfer", "new publication",
+		"identity candidate", "source conflict", "source conflict during reconciliation",
+	} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			st, account, source, mapping := seededCardDAVConflictMapping(t)
+			books := addCardDAVRoleTransitionBook(t, st, account, source)
+			target := books[1]
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, target.ID, all, nil))
+			require.NotNil(t, mapping.PersonID)
+			id := *mapping.PersonID
+			if change == "identity candidate" {
+				id = inferenceReviewPerson(t, st)
+			}
+			ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+			require.NoError(t, err)
+			require.Contains(t, ids, id)
+
+			publish := func() {
+				t.Helper()
+				plan := reviewedCurrentPlan(t, st, id).Publication
+				plan.ExplicitPublish = true
+				pending, err := st.PrepareCardDAVPublicationContext(ctx, plan)
+				require.NoError(t, err)
+				require.NoError(t, st.CommitCardDAVPublicationContext(ctx, store.CardDAVCanonicalMutation{
+					Publication: *pending, Remote: store.CardDAVRemoteResource{
+						Href: plan.Href, RemoteETag: "one", RemoteBody: plan.OutgoingBody, SemanticHash: plan.OutgoingSemanticHash,
+					},
+				}))
+			}
+			enrolled := change == "source conflict during reconciliation"
+			if enrolled {
+				publish()
+			}
+			reviewed := reviewedCurrentPlan(t, st, id)
+			plan := reviewed.Publication
+			plan.SourceFence = &reviewed.Fence
+			plan.AutoPublish = !enrolled
+
+			switch change {
+			case "before first publish":
+				require.NoError(t, st.OptOutUnpublishedCardDAVPersonContext(ctx, target.ID, id))
+			case "unpublish":
+				publish()
+				pending, err := st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
+					PersonID: id, AddressBookID: target.ID, Href: plan.Href, Desired: false,
+				})
+				require.NoError(t, err)
+				require.NoError(t, st.CommitCardDAVPublicationContext(ctx, store.CardDAVCanonicalMutation{Publication: *pending, Tombstone: true}))
+			case "new publication":
+				publish()
+			case "manual":
+				manual := all
+				manual.PublishPolicy = "manual"
+				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, target.ID, manual, nil))
+			case "transfer":
+				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, source.ID, all, nil))
+			case "identity candidate":
+				_, _, err = st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+					LeftKind: store.IdentityMatchCardDAVResource, LeftID: mapping.ID,
+					RightKind: store.IdentityMatchPerson, RightID: id,
+					Basis: store.IdentityMatchEmail, State: store.IdentityMatchStateCandidate, Source: store.ProvenanceCardDAVImport,
+				})
+				require.NoError(t, err)
+			case "source conflict", "source conflict during reconciliation":
+				// The source changes without invalidating the target book's fence.
+				_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(mapping))
+				require.NoError(t, err)
+			}
+
+			prepared, err := st.PrepareCardDAVPublicationContext(ctx, plan)
+			switch change {
+			case "transfer":
+				require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
+			case "source conflict during reconciliation":
+				require.ErrorIs(t, err, store.ErrCardDAVPublicationHeld)
+			default:
+				require.NoError(t, err)
+				assert.True(t, prepared.Noop)
+				assert.False(t, prepared.Desired)
+			}
+			if change == "unpublish" || change == "before first publish" {
+				ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+				require.NoError(t, err)
+				assert.NotContains(t, ids, id)
+				publish()
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*) FROM carddav_publication_optouts
+					WHERE address_book_id = ? AND person_id = ?`), target.ID, id).Scan(&count))
+				assert.Zero(t, count)
+			}
+		})
+	}
 }

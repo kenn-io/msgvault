@@ -5038,12 +5038,16 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `person publish <person-id>` / `person unpublish <person-id>` | Publish a saved profile or remove its remote card |
 | `person publish <person-id> --preview` | Print the exact vCard and approval token as JSON without publishing |
 | `person publish <person-id> --approve <token>` | Approve reviewed changes; conflict previews also need explicit `keep_local` resolution |
-| `carddav books [--connection <name>]` | List discovered books, owning connection names and roles |
-| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source]` | Replace all three roles; omitted flags become false |
+| `carddav books [--connection <name>]` | List discovered books, owning connection names, roles and publication policy |
+| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--publish-policy manual\|all]` | Replace all three roles. Omitted role flags become false. Omitting the policy preserves it on the current target. |
 | `carddav bind-participants [--dry-run] [--undo] [--json]` | Reconcile exact archived email/phone matches from retained subscribed cards; preview counts without writes, or undo only automatic memberships |
 | `carddav conflicts list` | List unresolved conflicts |
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |
 | `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote>` | Choose the local or remote side explicitly |
+
+The default policy is `manual`. Read
+[publish everyone on sync](usage/people-carddav.md#publish-everyone-on-sync)
+before choosing `all`, which can export Private Notes.
 
 Running `add-carddav` without `--connection` saves the connection as `default`.
 Passing `--connection` to `sync-carddav` syncs that single connection, including
@@ -5052,7 +5056,8 @@ when no connection is enabled fails as unavailable. Aggregate sync prints counts
 codes per connection and exits nonzero on partial or failed runs. Book IDs,
 publication commands, and conflict commands are global, while network requests
 use the owning connection's credentials.
-Sync reports binding conflicts archive-wide at the time of the run, including
+Under `all`, sync reports new publications and holds when either count is nonzero.
+It also reports binding conflicts archive-wide at the time of the run, including
 conflicts from other connections.
 
 Directory and integrations can also use the
@@ -5195,7 +5200,7 @@ observed identities and reports the matched person or participant.
 new person each time. Unmatched contacts are reported without being added.
 Ambiguous matches and unbound clusters return coded errors with resolution details (`--json`
 prints the error envelope). `--publish` publishes only a new person. Without
-`--publish`, everything stays local. Publication uses the existing CardDAV
+`--publish`, creation stays local until an explicit publish or a sync under the `all` policy. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 
