@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -570,7 +571,7 @@ func contactName(address, value string) string {
 }
 
 func (i *Importer) repairUnknownNames(ctx context.Context, sourceID int64) error {
-	rows, err := i.store.SynctechUnknownNames(ctx, sourceID)
+	rows, err := i.store.SynctechMembers(ctx, sourceID)
 	if err != nil {
 		return err
 	}
@@ -589,24 +590,38 @@ func (i *Importer) repairUnknownNames(ctx context.Context, sourceID int64) error
 }
 
 func (i *Importer) titleUnnamedConversations(ctx context.Context, sourceID int64) error {
-	rows, err := i.store.SynctechUnknownNames(ctx, sourceID)
+	members, err := i.store.SynctechMembers(ctx, sourceID)
 	if err != nil {
 		return err
 	}
-	owner := canonicalAddress(i.opts.OwnerPhone)
-	titles := make(map[int64][]string)
-	for _, row := range rows {
-		if !row.UnknownTitle || row.Address == "" || strings.HasPrefix(row.Address, "unknown-call:") || (row.Address == owner && row.MemberCount > 1) {
-			continue
-		}
-		titles[row.ConversationID] = append(titles[row.ConversationID], row.Address)
-	}
-	for id, labels := range titles {
-		if err := i.store.SetConversationTitle(ctx, sourceID, id, strings.Join(labels, ", ")); err != nil {
+	for id, title := range fallbackTitles(members, canonicalAddress(i.opts.OwnerPhone)) {
+		if err := i.store.SetConversationTitle(ctx, sourceID, id, title); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// fallbackTitles names each chat whose title is blank, a placeholder, or just
+// its members' numbers. A member without a recorded name keeps the number.
+func fallbackTitles(members []store.SynctechMember, owner string) map[int64]string {
+	current := make(map[int64]string)
+	numbers, labels := make(map[int64][]string), make(map[int64][]string)
+	for _, m := range members {
+		if m.Address == "" || strings.HasPrefix(m.Address, "unknown-call:") || (m.Address == owner && m.MemberCount > 1) {
+			continue
+		}
+		current[m.ConversationID] = strings.TrimSpace(m.Title)
+		numbers[m.ConversationID] = append(numbers[m.ConversationID], m.Address)
+		labels[m.ConversationID] = append(labels[m.ConversationID], cmp.Or(m.RecordedName, m.Address))
+	}
+	titles := make(map[int64]string)
+	for id, title := range current {
+		if title == "" || title == "(Unknown)" || title == strings.Join(numbers[id], ", ") {
+			titles[id] = strings.Join(labels[id], ", ")
+		}
+	}
+	return titles
 }
 
 func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {

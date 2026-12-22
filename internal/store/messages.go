@@ -9546,37 +9546,44 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 	}
 }
 
-// SynctechUnknownName identifies a conversation or participant labeled with the backup's placeholder.
-type SynctechUnknownName struct {
+// SynctechMember is one member of a SyncTech conversation. RecordedName is the
+// source's own active recorded name for the participant.
+type SynctechMember struct {
 	ConversationID, ParticipantID int64
 	Address, DisplayName          string
+	Title, RecordedName           string
 	MemberCount                   int
-	UnknownTitle                  bool
 }
 
-// SynctechUnknownNames includes every member of an untitled conversation so group titles can be rebuilt.
-func (s *Store) SynctechUnknownNames(ctx context.Context, sourceID int64) ([]SynctechUnknownName, error) {
+// synctechRecordedName reads the newest name that conversation c's source
+// holds as active for participant p.
+const synctechRecordedName = `COALESCE((SELECT o.original_value FROM participant_contact_observations o
+	WHERE o.participant_id = p.id AND o.source_id = c.source_id AND o.address_kind = 'display_name'
+	  AND o.active_until IS NULL AND o.superseded_at IS NULL ORDER BY o.id DESC LIMIT 1), '')`
+
+// SynctechMembers lists the members of every conversation in a source.
+func (s *Store) SynctechMembers(ctx context.Context, sourceID int64) ([]SynctechMember, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, p.id, COALESCE(NULLIF(p.phone_number, ''), (SELECT MIN(pi.identifier_value)
 				FROM participant_identifiers pi WHERE pi.participant_id = p.id AND pi.identifier_type = 'synctech_sms'), ''),
 			COALESCE(p.display_name, ''), COUNT(*) OVER (PARTITION BY c.id),
-			TRIM(COALESCE(c.title, '')) IN ('', '(Unknown)')
+			COALESCE(c.title, ''), `+synctechRecordedName+`
 		FROM conversations c
 		JOIN conversation_participants cp ON cp.conversation_id = c.id
 		JOIN participants p ON p.id = cp.participant_id
-		WHERE c.source_id = ? AND (TRIM(COALESCE(c.title, '')) IN ('', '(Unknown)') OR TRIM(p.display_name) = '(Unknown)')
+		WHERE c.source_id = ?
 		ORDER BY c.id, p.id`, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var names []SynctechUnknownName
+	var members []SynctechMember
 	for rows.Next() {
-		var n SynctechUnknownName
-		if err := rows.Scan(&n.ConversationID, &n.ParticipantID, &n.Address, &n.DisplayName, &n.MemberCount, &n.UnknownTitle); err != nil {
+		var m SynctechMember
+		if err := rows.Scan(&m.ConversationID, &m.ParticipantID, &m.Address, &m.DisplayName, &m.MemberCount, &m.Title, &m.RecordedName); err != nil {
 			return nil, err
 		}
-		names = append(names, n)
+		members = append(members, m)
 	}
-	return names, rows.Err()
+	return members, rows.Err()
 }

@@ -839,26 +839,61 @@ func TestUnknownConversationTitle(t *testing.T) {
 func TestUnknownOtherPhoneOwner(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
-	for _, phone := range []struct{ owner, address string }{
-		{"+15551234567", "+15551234568"},
-		{"+15550000001", "+15551234567"},
+	for _, phone := range []struct{ owner, address, name string }{
+		{"+15551234567", "+15551234568", "(Unknown)"},
+		{"+15550000002", "+15551234567", "Ann Lee"},
+		{"+15550000001", "+15551234567", "(Unknown)"},
 	} {
-		writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="`+phone.address+`" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" /></smses>`)
+		writeFile(t, filepath.Join(dir, "backup.xml"), `<smses><sms address="`+phone.address+`" date="1717214400000" type="1" body="hello" contact_name="`+phone.name+`" /></smses>`)
 		imp := NewImporter(f.Store, ImportOptions{OwnerPhone: phone.owner, IncludeSMS: true})
 		_, err := imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 	}
 	var title string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id WHERE p.phone_number='+15551234567'`).Scan(&title))
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT c.title FROM conversations c JOIN messages m ON m.conversation_id=c.id JOIN participants p ON p.id=m.sender_id JOIN sources s ON s.id=c.source_id WHERE p.phone_number='+15551234567' AND s.identifier='+15550000001'`).Scan(&title))
 	assert.Equal(t, "+15551234567", title)
+}
+
+func TestUnknownNamedLater(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true, IncludeCalls: true})
+	importXML := func(xml string) {
+		t.Helper()
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "backup.xml"), xml)
+		_, err := imp.ImportPath(ctx, dir)
+		require.NoError(t, err)
+	}
+	titles := func() []string {
+		t.Helper()
+		rows, err := f.Store.DB().QueryContext(ctx, "SELECT title FROM conversations WHERE source_conversation_id LIKE 'text:%' ORDER BY title")
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var got []string
+		for rows.Next() {
+			var title string
+			require.NoError(t, rows.Scan(&title))
+			got = append(got, title)
+		}
+		require.NoError(t, rows.Err())
+		return got
+	}
+	importXML(`<smses><sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />
+		<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="(Unknown)"><parts><part seq="0" ct="text/plain" text="hello" /></parts>
+		<addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /><addr address="+15551234568" type="151" /></addrs></mms></smses>`)
+	assert.Equal(t, []string{"+15551234567", "+15551234567, +15551234568"}, titles())
+
+	importXML(`<calls><call number="+15551234567" duration="42" date="1717218000000" type="1" presentation="1" contact_name="Ann Lee" /></calls>`)
+	assert.Equal(t, []string{"Ann Lee", "Ann Lee, +15551234568"}, titles())
 }
 
 func TestUnknownReplay(t *testing.T) {
 	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="hello" contact_name="(Unknown)" />`
 	const mms = `<mms date="1717214460000" msg_box="1" m_id="mms-1" contact_name="Ann Lee"><parts><part seq="0" ct="text/plain" text="hello" /></parts><addrs><addr address="+15551234567" type="137" /><addr address="+15550000001" type="151" /></addrs></mms>`
 	for _, tc := range []struct{ label, records, name, replayTitle string }{
-		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "+15551234567"},
-		{"direct MMS", mms, "Ann Lee", "+15551234567"},
+		{"mixed SMS", sms + strings.NewReplacer("4400000", "4401000", "(Unknown)", "Ann Lee").Replace(sms) + strings.Replace(sms, "4400000", "4402000", 1), "Ann Lee", "Ann Lee"},
+		{"direct MMS", mms, "Ann Lee", "Ann Lee"},
 		{"group MMS", strings.Replace(mms, "</addrs>", `<addr address="+15551234568" type="151" /></addrs>`, 1), "", "+15551234567, +15551234568"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
