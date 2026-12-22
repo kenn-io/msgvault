@@ -1905,7 +1905,7 @@ the source's `[[muesli]]` configuration (recordings are off by default).
 `recording_max_bytes` caps each file at 4 GiB by default, and the remote daemon
 also enforces `[server].muesli_recording_max_bytes` (also 4 GiB by default).
 Oversized recordings report a retryable error; raise both applicable caps and
-sync again. Missing, incomplete, or recently written files wait for a later sync
+sync again. Missing, empty, incomplete, or recently written files wait for a later sync
 without failing the meeting import, and the summary reports stored and deferred
 recordings. You do not need recording flags for manual sync, watch, scheduled
 sync, or the completion hook. See

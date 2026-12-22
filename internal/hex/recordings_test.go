@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"os"
@@ -77,9 +76,7 @@ func TestHeaderOnlyTracksWaitForSamples(t *testing.T) {
 	st, imp, opts := importFixture(t)
 	dir := fixtureMeeting(t, opts.MeetingsDir, "empty-tracks", "complete")
 	fixtureTranscript(t, dir)
-	empty := testutil.RecordingWAV()[:44]
-	binary.LittleEndian.PutUint32(empty[4:], 36)
-	binary.LittleEndian.PutUint32(empty[40:], 0)
+	empty := testutil.EmptyRecordingWAV()
 	for _, track := range []string{"system", "microphone"} {
 		path := filepath.Join(dir, track+".wav")
 		must.NoError(os.WriteFile(path, empty, 0600))

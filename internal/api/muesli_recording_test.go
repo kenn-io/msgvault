@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/muesli"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type recordingBoundaryStore struct {
@@ -39,7 +40,7 @@ func (s *recordingBoundaryStore) ImportMuesliRecording(_ context.Context, _ mues
 }
 
 func syntheticMuesliRecording() []byte {
-	return []byte("RIFF\x04\x00\x00\x00WAVE")
+	return testutil.RecordingWAV()
 }
 
 func syntheticMuesliM4A() []byte {
