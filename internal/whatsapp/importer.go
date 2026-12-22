@@ -156,23 +156,24 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
 
-		// For direct chats: add the remote participant. Skip non-phone JIDs
-		// (e.g. lid:..., broadcast) — NormalizePhone returns "" for those.
-		if !isGroupChat(chat) && chat.User != "" {
-			if phone := NormalizePhone(chat.User, chat.Server); phone != "" {
-				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp"); err != nil {
+		var peerID sql.NullInt64
+		var peerPhone string
+		if !isGroupChat(chat) {
+			peerPhone = NormalizePhone(chat.User, chat.Server)
+			if chat.Server == "lid" {
+				peerPhone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+			}
+			if peerPhone != "" {
+				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, peerPhone, "", "whatsapp"); err != nil {
 					summary.Errors++
-					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", phone, err))
+					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", peerPhone, err))
 				} else {
-					summary.Participants++
+					peerID = sql.NullInt64{Int64: participantID, Valid: true}
 					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, participantID, "member")
-					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, selfParticipantID, "member")
+					summary.Participants++
 				}
 			}
-		}
-
-		// For group chats: add all group participants.
-		if isGroupChat(chat) {
+		} else {
 			members, err := fetchGroupParticipants(ctx, waDB, chat.RawString)
 			if err != nil {
 				summary.Errors++
@@ -180,6 +181,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			} else {
 				for _, member := range members {
 					phone := NormalizePhone(member.MemberUser, member.MemberServer)
+					if member.MemberServer == "lid" {
+						phone = resolveLidSender(member.MemberJIDRowID, member.MemberServer, lidMap)
+					}
 					if phone == "" {
 						continue // Non-phone JID — skip.
 					}
@@ -283,9 +287,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				if waMsg.FromMe == 1 {
 					senderID = sql.NullInt64{Int64: selfParticipantID, Valid: true}
 				} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
-					// Lid JID — resolve via jid_map before trying NormalizePhone,
-					// because lid user strings can be 15 digits and pass E.164
-					// validation despite not being real phone numbers.
 					phone := resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
 					if phone != "" {
 						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
@@ -307,15 +308,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							senderID = sql.NullInt64{Int64: pid, Valid: true}
 						}
 					}
-				} else if !isGroupChat(chat) && waMsg.FromMe == 0 {
-					// In a direct chat, the other person is the sender.
-					phone := NormalizePhone(chat.User, chat.Server)
-					if phone != "" {
-						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-						if err == nil {
-							senderID = sql.NullInt64{Int64: pid, Valid: true}
-						}
-					}
+				} else if waMsg.FromMe == 0 {
+					senderID = peerID
 				}
 
 				// Track sender for participant fallback.
@@ -520,12 +514,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// FTS indexing.
 				if bodyText.Valid {
-					senderAddr := ""
+					senderAddr := peerPhone
 					if waMsg.FromMe == 1 {
 						senderAddr = opts.Phone
 					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
 						senderAddr = resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
-					} else if waMsg.SenderUser.Valid {
+					} else if waMsg.SenderUser.Valid && waMsg.SenderUser.String != "" {
 						senderAddr = NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
 					}
 					if err := imp.store.UpsertFTSContext(ctx, messageID, "", bodyText.String, senderAddr, "", ""); err != nil {
@@ -553,11 +547,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		// Participant fallback: ensure every resolved sender is a conversation
 		// participant. Covers groups where group_participants is empty (newer
 		// WhatsApp versions) and any senders discovered via lid resolution.
+		chatSenderIDs[selfParticipantID] = struct{}{}
 		for pid := range chatSenderIDs {
 			_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, pid, "member")
 		}
-		// Always include self as participant.
-		_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, selfParticipantID, "member")
 
 		imp.progress.OnChatComplete(chat.RawString, chatAdded)
 	}
