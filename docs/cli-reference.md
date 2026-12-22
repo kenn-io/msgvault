@@ -6089,12 +6089,13 @@ backend must support orphan pruning.
 ## multimodal
 
 Build, inspect, and search the optional visual attachment index. When search by
-meaning is enabled and `[vector.multimodal]` sets no explicit provider or
-`enabled = false`, built-in local photo search runs automatically on schedule
-without a separate consent command. Hosted providers (`voyage`, `kit`,
-`vertex`) require `[vector.multimodal]` configuration and explicit consent via
-`multimodal build --yes`; Voyage also requires a probed capability manifest.
-See [Visual attachment search](usage/vector-search.md#visual-attachment-search).
+meaning is enabled and [`[vector.multimodal]`](configuration.md#vectormultimodal)
+is otherwise unconfigured (and does not set `enabled = false`), built-in local
+photo search runs automatically on schedule without a separate consent command.
+Hosted providers (`voyage`, `kit`, `vertex`) require `[vector.multimodal]`
+configuration and explicit consent via `multimodal build --yes`; Voyage also
+requires a probed capability manifest. See
+[Visual attachment search](usage/vector-search.md#visual-attachment-search).
 
 | Subcommand | Purpose |
 |---|---|

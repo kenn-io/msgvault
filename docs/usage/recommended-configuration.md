@@ -50,8 +50,8 @@ choose people to track, or enroll anyone in conversation briefs.
 | Key present                             | Lanes                                                                           | Model                                                                               | Notes                                                                                                                                                                                  |
 | --------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `VOYAGE_API_KEY`                        | text search, semantic people search, visual attachments (after the probe)       | `voyage-context-4` (1024), `voyage-multimodal-3.5` (1024)                           | Beeper chats use conversation windows; meetings use speaker turns. Other messages share the generation as individual documents.                                                        |
-| `OPENAI_API_KEY`                        | text search only when no Voyage key      | `text-embedding-3-small` (1536)               | The OpenAI text path gives per-message vectors and does not enable visual search. Configure a visual provider separately.                                                     |
-| no key for the feature being configured | text: Ollama with `granite-embedding:30m`, then the shared local server; photos: built-in local photo search once text search is on; sweep: loopback Ollama at `[chat].server` | `granite-embedding:30m` (384); built-in local visual model; `[chat].model` for the sweep with `--allow-sensitive` | Text uses Ollama only without Voyage or OpenAI keys. Local photo search starts automatically when search by meaning is enabled and `[vector.multimodal]` has no explicit provider or `enabled = false` (downloads about 650 MB on first use). Inference uses Ollama without an OpenAI key, even when Voyage or Mistral is configured. The Ollama model must already be installed. Setup asks before downloading missing files for the shared local server. |
+| `OPENAI_API_KEY`                        | text search only when no Voyage key (plus built-in local photo search when `[vector.multimodal]` is otherwise unconfigured) | `text-embedding-3-small` (1536); built-in local visual model | The OpenAI text path gives per-message vectors. Built-in local photo search starts automatically unless `[vector.multimodal]` sets `enabled = false` or configures another visual provider (see [`[vector.multimodal]`](../configuration.md#vectormultimodal)). |
+| no key for the feature being configured | text: Ollama with `granite-embedding:30m`, then the shared local server; photos: built-in local photo search once text search is on; sweep: loopback Ollama at `[chat].server` | `granite-embedding:30m` (384); built-in local visual model; `[chat].model` for the sweep with `--allow-sensitive` | Text uses Ollama only without Voyage or OpenAI keys. Local photo search starts automatically when search by meaning is enabled and [`[vector.multimodal]`](../configuration.md#vectormultimodal) is otherwise unconfigured without `enabled = false` (downloads about 650 MB on first use). Inference uses Ollama without an OpenAI key, even when Voyage or Mistral is configured. The Ollama model must already be installed. Setup asks before downloading missing files for the shared local server. |
 
 These defaults apply during setup, not as runtime failover. Adding a Voyage key
 does not replace an existing OpenAI text index, and an unavailable inference
@@ -167,8 +167,9 @@ for the build and search workflow.
 
 ### `[vector.multimodal]`
 
-When search by meaning is enabled and `[vector.multimodal]` does not configure
-another provider or `enabled = false`, built-in local photo search runs
+When search by meaning is enabled and
+[`[vector.multimodal]`](../configuration.md#vectormultimodal) is otherwise
+unconfigured (without `enabled = false`), built-in local photo search runs
 automatically on Apple Silicon Macs, Linux, and Windows (downloading about
 650 MB on first use). To use Voyage instead, first set
 `vector.multimodal.provider = "voyage"` in your configuration. Voyage needs a
