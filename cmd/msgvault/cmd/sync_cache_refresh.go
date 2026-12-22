@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
@@ -64,6 +66,24 @@ func manualSyncCLICommand(args []string) bool {
 		return true
 	case "sync-slack", "sync-teams", "sync-beeper", "sync-chatwoot", "sync-discord", "sync-matrix", "sync-telegram", "sync-inline", "backfill-inline-media", "sync-circleback", "sync-plaud",
 		"sync-pocket", "sync-notion-meetings", "sync-twenty", "sync-muesli", "sync-hex", "sync-granola", "sync-omi", "sync-calendar", "sync-synctech-sms", "sync-twilio", "sync-bland":
+		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "repair-merged" {
+			yes, undo := false, false
+			for _, arg := range args[2:] {
+				if arg == "--yes" {
+					yes = true
+				}
+				if arg == "--undo" || strings.HasPrefix(arg, "--undo=") {
+					undo = true
+				}
+				if value, ok := strings.CutPrefix(arg, "--yes="); ok {
+					enabled, err := strconv.ParseBool(value)
+					if err == nil {
+						yes = enabled
+					}
+				}
+			}
+			return yes || undo
+		}
 		if args[0] == "sync-beeper" && len(args) > 1 && args[1] == "reanchor" {
 			return false
 		}
