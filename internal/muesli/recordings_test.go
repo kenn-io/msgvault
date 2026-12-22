@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -81,12 +80,7 @@ func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
 	f := newImporterFixture(t)
 	path := filepath.Join(filepath.Dir(f.path), "meeting-recordings", "review.wav")
 	insertRow(t, f.muesli, "meetings", completedMeeting(map[string]any{"saved_recording_path": path}))
-	// One second of 16 kHz mono 16-bit PCM.
-	audio := make([]byte, 44+32000)
-	copy(audio, testutil.RecordingWAV()[:44])
-	binary.LittleEndian.PutUint32(audio[4:], uint32(len(audio)-8))
-	binary.LittleEndian.PutUint32(audio[40:], 32000)
-	writeRecording(t, f.path, "review.wav", audio)
+	writeRecording(t, f.path, "review.wav", testutil.RecordingWAV())
 	opts := ImportOptions{Recordings: true, AttachmentsDir: t.TempDir()}
 	_, err := f.run(t, opts)
 	require.NoError(err)
@@ -97,10 +91,7 @@ func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
 	_, err = f.run(t, opts)
 	require.NoError(err)
 
-	empty := testutil.RecordingWAV()[:44]
-	binary.LittleEndian.PutUint32(empty[4:], 36)
-	binary.LittleEndian.PutUint32(empty[40:], 0)
-	writeRecording(t, f.path, "review.wav", empty)
+	writeRecording(t, f.path, "review.wav", testutil.EmptyRecordingWAV())
 	summary, err := f.run(t, opts)
 	require.NoError(err)
 	assert.Equal(int64(0), summary.RecordingsStored)
