@@ -1662,15 +1662,17 @@ page.
 
 To follow new changes without walking the archive, make your first request
 with `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check
-that `GET /api/v1/health` reports `api_schema_version` 5.121.0 or a later 5.x version.
-Older daemons ignore `start` and return archive history. The Go `pkg/client`
-and MCP `list_changes` check the version for you.
+that `GET /api/v1/health` reports `api_schema_version` 5.119.0 or a later 5.x version.
+Older daemons ignore `start` and return archive history. MCP `list_changes`
+detects that response and returns `operation_not_supported`.
 
 The response has `messages: []`, `count: 0`, and `has_more: false`. Save
 `next_cursor` and send it as `cursor` on later polls. Omit `start` and repeat
 the same filters. The cursor skips changes strictly before `complete_through`,
-the latest safe commit bound. An open writer can hold that bound behind the
-clock. Changes stamped exactly at the bound remain eligible once it advances.
+a safe commit bound. It never skips a change that commits after the server
+takes this position. An open or just-finished writer can hold the bound behind
+the clock, so your first poll can include changes from before your request.
+Changes stamped exactly at the bound remain eligible once it advances.
 The usual grant, filter, and [restore rules](#delivery-contract) apply.
 
 Pass `person_id` to select messages sent by a person's currently linked

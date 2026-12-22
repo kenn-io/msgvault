@@ -153,26 +153,20 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 		if decodeErr != nil {
 			return invalid()
 		}
-		if input.Start != nil && *input.Start == generated.ListChangedMessagesQueryStartNow {
-			// A long-lived MCP proxy can reconnect to a different daemon.
-			// Check at the time of the request, only for this opt-in.
-			health, healthErr := b.client.Health(ctx)
-			if healthErr != nil {
-				if apiErr, ok := errors.AsType[*daemonclient.APIError](healthErr); ok && apiErr.Status == http.StatusUnauthorized {
-					return operationFailure("unauthorized", false), true, nil
-				}
-				return mcpRequestFailure(healthErr, false), true, healthErr
-			}
-			if health == nil || health.APISchemaVersion == nil || !apiprotocol.SupportsChangesStartNow(*health.APISchemaVersion) {
-				return operationFailure("operation_not_supported", false), true, nil
-			}
-		}
 		query := &generated.ListChangedMessagesQuery{
 			Start: input.Start, Cursor: input.Cursor, Limit: input.Limit, PersonID: input.PersonID,
 			SourceID: input.SourceIDs, ConversationID: input.ConversationIDs, IncomingOnly: input.IncomingOnly,
 		}
 		result, err = readMCPArchivePageJSON[generated.ChangesResponse](ctx, b.client, "/api/v1/messages/changes",
 			&generated.ListChangedMessagesRequestOptions{Query: query}, b.changesRefusal)
+		if err == nil && !result.IsError && input.Start != nil && *input.Start == generated.ListChangedMessagesQueryStartNow {
+			// start=now always answers with an empty final page. Anything else
+			// comes from an older daemon that ignored start and began a walk of
+			// the archive, which a long-lived proxy can reach by reconnecting.
+			if page, ok := result.Output.(generated.ChangesResponse); !ok || len(page.Messages) > 0 || page.HasMore {
+				return operationFailure("operation_not_supported", false), true, nil
+			}
+		}
 	case "list_source_status":
 		input, decodeErr := decodeMCPOperationArguments[sourceStatusArguments](args)
 		if decodeErr != nil {

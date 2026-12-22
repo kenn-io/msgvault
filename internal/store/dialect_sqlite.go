@@ -147,7 +147,45 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	return d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
+	before, err := d.readCommittedState(ctx, conn)
+	if err != nil {
+		return WatermarkBounds{}, err
+	}
+	return d.readWatermarkBoundsSince(ctx, conn, before)
+}
+
+// sqliteCommittedState is what had committed when a bound read began.
+type sqliteCommittedState struct {
+	version int64     // PRAGMA data_version: moves when another connection commits
+	newest  time.Time // greatest committed watermark; zero when there is none
+}
+
+// readCommittedState reads version before newest. A commit between the two
+// then looks like one that came later, which can only move the start back.
+func (d *SQLiteDialect) readCommittedState(ctx context.Context, conn *sql.Conn) (sqliteCommittedState, error) {
+	var state sqliteCommittedState
+	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&state.version); err != nil {
+		return state, fmt.Errorf("read database version: %w", err)
+	}
+	var newest nullableTimestamp
+	if err := conn.QueryRowContext(ctx, "SELECT MAX(content_changed_at) FROM messages").Scan(&newest); err != nil {
+		return state, fmt.Errorf("read newest message watermark: %w", err)
+	}
+	if newest.Valid {
+		state.newest = newest.Time.UTC()
+	}
+	return state, nil
+}
+
+// readWatermarkBoundsSince reads the bounds and sets StartBound to the commit
+// bound, unless something committed after before was read. The proof may then
+// cover a change the caller has not seen, so the start falls back to the newest
+// watermark in before. Writers take turns, so every later commit is stamped at
+// or above it.
+func (d *SQLiteDialect) readWatermarkBoundsSince(
+	ctx context.Context, conn *sql.Conn, before sqliteCommittedState,
+) (WatermarkBounds, error) {
+	bounds, err := d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
 		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
 		if err != nil {
 			return time.Time{}, false, time.Time{}, err
@@ -165,6 +203,18 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 		}
 		return quiescent, proved, now, nil
 	})
+	if err != nil {
+		return WatermarkBounds{}, err
+	}
+	var version int64
+	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
+		return WatermarkBounds{}, fmt.Errorf("read database version: %w", err)
+	}
+	bounds.StartBound = bounds.CommitBound
+	if version != before.version && before.newest.Before(bounds.StartBound) {
+		bounds.StartBound = before.newest
+	}
+	return bounds, nil
 }
 
 // proveQuiescentInstant runs one probe and folds its result into the remembered

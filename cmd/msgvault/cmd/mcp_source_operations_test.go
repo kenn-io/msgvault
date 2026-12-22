@@ -744,38 +744,20 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 	}
 }
 
-func TestListChangesStartNowPreservesUnauthorized(t *testing.T) {
-	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/health", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"unauthorized","message":"Grant revoked"}`))
-	})
-	backend := &daemonMCPOperations{client: client, delegated: true, supported: []string{"list_changes"}}
-	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
-	require.NoError(t, err)
-	assert.Equal(t, operationFailure("unauthorized", false), result)
-}
-
-func TestListChangesStartNowRequiresSupport(t *testing.T) {
-	for _, version := range []string{"5.120.0", "5.+121.0", "6.0.0"} {
-		t.Run(version, func(t *testing.T) {
+func TestListChangesStartNowRefusesArchiveHistory(t *testing.T) {
+	for _, tc := range []struct{ name, page string }{
+		{"history page", `{"messages":[{"id":1,"content_changed_at":"2020-01-01T00:00:00Z"}],"count":1,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":"2026-09-01T12:00:00Z"}`},
+		{"empty page with more to scan", `{"messages":[],"count":0,"has_more":true,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":"2026-09-01T12:00:00Z"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/messages/changes", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/v1/health":
-					_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, version)
-				case "/api/v1/messages/changes":
-					assert.Equal(t, "beginning", r.URL.Query().Get("start"))
-					_, _ = w.Write([]byte(`{"messages":[],"count":0,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":null}`))
-				default:
-					assert.Fail(t, "unexpected request", r.URL.Path)
-				}
+				_, _ = w.Write([]byte(tc.page))
 			})
 			backend := &daemonMCPOperations{client: client, supported: []string{"list_changes"}}
 			result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
 			require.NoError(t, err)
-			require.True(t, result.IsError)
 			assert.Equal(t, operationFailure("operation_not_supported", false), result)
 			result, err = backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "beginning"})
 			require.NoError(t, err)

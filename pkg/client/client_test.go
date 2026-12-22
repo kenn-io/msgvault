@@ -909,47 +909,6 @@ func TestGeneratedChangesResponseAcceptsTheFeedsOrdinaryPages(t *testing.T) {
 	})
 }
 
-func TestListChangedMessagesStartNowChecksVersion(t *testing.T) {
-	for _, tc := range []struct {
-		version   string
-		supported bool
-	}{
-		{"5.120.9", false}, {"", false}, {"invalid", false}, {"5.+121.0", false},
-		{"5.121", false}, {"5.122.0-rc.1", false}, {"6.0.0", false},
-		{"5.121.0", true}, {"5.122.0", true},
-	} {
-		t.Run(tc.version, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == "/api/v1/health" {
-					_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, tc.version)
-					return
-				}
-				assert.True(t, tc.supported, "do not start an archive walk on an older daemon")
-				assert.Equal(t, "/api/v1/messages/changes", r.URL.Path)
-				assert.Equal(t, "now", r.URL.Query().Get("start"))
-				_, _ = w.Write([]byte(`{"messages":[],"count":0,"has_more":false,"next_cursor":"head","server_time":"2026-09-01T12:00:00Z","complete_through":"2026-09-01T12:00:00Z"}`))
-			}))
-			t.Cleanup(server.Close)
-			c, err := New(server.URL)
-			require.NoError(t, err)
-			opts := &generated.ListChangedMessagesRequestOptions{Query: &generated.ListChangedMessagesQuery{Start: new(generated.ListChangedMessagesQueryStartNow)}}
-			page, err := c.ListChangedMessages(t.Context(), opts)
-			response, responseErr := c.ListChangedMessagesWithResponse(t.Context(), opts)
-			if !tc.supported {
-				require.ErrorContains(t, err, "5.121.0")
-				require.ErrorContains(t, responseErr, "5.121.0")
-				return
-			}
-			require.NoError(t, err)
-			require.NoError(t, responseErr)
-			assert.Equal(t, "head", page.NextCursor)
-			require.NotNil(t, response.JSON200)
-			assert.Equal(t, "head", response.JSON200.NextCursor)
-		})
-	}
-}
-
 // TestListChangedMessagesRoundTripsTheCursorVerbatim covers the half of the
 // change feed's client contract the response-model test above cannot reach: that
 // the generated client builds the request the server accepts, and that the

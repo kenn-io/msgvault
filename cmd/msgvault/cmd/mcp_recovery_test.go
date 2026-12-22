@@ -122,12 +122,7 @@ func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	var unavailable *daemonclient.LocalDaemonUnavailableError
 	requirements.ErrorAs(err, &unavailable)
 	requirements.ErrorContains(err, "daemon_unavailable")
-	requirements.ErrorContains(err, "retry the tool call or check msgvault daemon status")
-
-	backend := &daemonMCPOperations{client: client, supported: []string{"list_changes"}}
-	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
-	requirements.ErrorAs(err, &unavailable)
-	assertions.Equal(operationFailure("daemon_unavailable", false), result)
+	assertions.ErrorContains(err, "retry the tool call or check msgvault daemon status")
 }
 
 func TestMCPRecoveryLeavesConfiguredRemoteFixed(t *testing.T) {

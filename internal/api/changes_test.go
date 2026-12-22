@@ -356,6 +356,30 @@ func TestChangesEndpoint_StartNow(t *testing.T) {
 	assert.Equal(t, []int64{atBound, later[0]}, changedIDs(resumed))
 }
 
+// A change stamped before the starting position is taken but committed after it
+// must still reach the consumer.
+func TestChangesEndpoint_StartNowDeliversWriteInProgress(t *testing.T) {
+	t.Parallel()
+	srv, st := newChangesServer(t)
+	ids := seedMoreChangedMessages(t, st, "history", 2)
+	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", ids...)
+	// SQLite needs one reading of the bound from before the writer begins.
+	getChangesPage(t, srv, "/api/v1/messages/changes")
+
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(t.Context(), st.Rebind(`UPDATE messages SET subject = ? WHERE id = ?`), "in progress", ids[0])
+	require.NoError(t, err)
+
+	head := getChangesPage(t, srv, "/api/v1/messages/changes?start=now")
+	assert.Empty(t, head.Messages)
+	require.NoError(t, tx.Commit())
+
+	resumed := getChangesPage(t, srv, changesTarget(head.NextCursor, 10))
+	assert.Equal(t, []int64{ids[0]}, changedIDs(resumed))
+}
+
 func TestChangesEndpoint_StartNowUsesBoundBeforeClock(t *testing.T) {
 	t.Parallel()
 	bound := time.Date(2026, 7, 26, 10, 0, 0, 0, time.UTC)
@@ -1129,7 +1153,7 @@ type stubChangedMessageLister struct {
 }
 
 func (s *stubChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
-	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
+	return store.WatermarkBounds{Now: s.page.ServerTime, StartBound: s.page.CompleteThrough}, nil
 }
 
 func (s *stubChangedMessageLister) ListChangedMessages(
@@ -1275,7 +1299,7 @@ type unidentifiedChangedMessageLister struct {
 }
 
 func (s *unidentifiedChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
-	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
+	return store.WatermarkBounds{Now: s.page.ServerTime, StartBound: s.page.CompleteThrough}, nil
 }
 
 func (s *unidentifiedChangedMessageLister) ListChangedMessages(

@@ -57,8 +57,8 @@ type ColumnMigration struct {
 	Desc string // short label for error messages
 }
 
-// WatermarkBounds is the pair of instants the content-change feed reads before
-// every page. They answer two different questions and must not be conflated.
+// WatermarkBounds is the set of instants the content-change feed reads before
+// every page. They answer different questions and must not be conflated.
 //
 // Now is the database server's clock. It is what a consumer needs for overlap
 // arithmetic against a watermark, and it is published as the page's
@@ -100,9 +100,17 @@ type ColumnMigration struct {
 // SQLiteDialect.ReadWatermarkBounds). A dialect that cannot establish a bound
 // it can TRUST returns an error instead, which is a different thing — see
 // PostgreSQLDialect.visibilityFloor.
+//
+// StartBound is where a consumer that wants only new changes may begin. Nothing
+// that commits after ReadWatermarkBounds first looks at the database is stamped
+// below it.
+// CommitBound does not promise that: SQLite waits for a writer to finish, so
+// its proof can already cover a change that committed during the wait. Paging
+// still delivers that change, but a cursor starting there would skip it.
 type WatermarkBounds struct {
 	Now         time.Time
 	CommitBound time.Time
+	StartBound  time.Time
 }
 
 // Dialect abstracts database-specific SQL generation and behavior.

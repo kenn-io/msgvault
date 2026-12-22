@@ -4157,7 +4157,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	if startNow {
 		var bounds store.WatermarkBounds
 		bounds, err = lister.ChangeFeedBounds(r.Context())
-		page.ServerTime, page.CompleteThrough = bounds.Now, bounds.CommitBound
+		page.ServerTime, page.CompleteThrough = bounds.Now, bounds.StartBound
 	} else {
 		// One extra row decides has_more without a count == limit false positive.
 		readLimit := limit + 1
