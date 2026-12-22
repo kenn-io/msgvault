@@ -372,6 +372,46 @@ func TestParseFile_PicksSingleFileWhenNameDiffers(t *testing.T) {
 	}
 }
 
+func TestParseFile_IgnoresFinderMetadataInPartDirectory(t *testing.T) {
+	pdf := []byte("%PDF-1.6\n%fake pdf content\n")
+	finder := []byte("synthetic Finder metadata")
+	tests := []struct {
+		name        string
+		attachments map[string][]byte
+		want        []byte // nil: the placeholder must stay
+	}{
+		{"only .DS_Store", map[string][]byte{"2/.DS_Store": finder}, nil},
+		{"only AppleDouble", map[string][]byte{"2/._invoice.pdf": finder}, nil},
+		{"exact name", map[string][]byte{
+			"2/.DS_Store": finder, "2/._invoice.pdf": finder, "2/invoice.pdf": pdf,
+		}, pdf},
+		{"different name", map[string][]byte{
+			"2/.DS_Store": finder, "2/._Invoice 7.pdf": finder, "2/Invoice 7.pdf": pdf,
+		}, pdf},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			raw := placeholderMIME("\n", "=-b", "invoice.pdf", 60)
+			path := writePartial(t, t.TempDir(), 7, raw, tt.attachments)
+
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(err)
+			if tt.want == nil {
+				assert.Equal(0, msg.RestoredAttachments)
+				assert.Equal(raw, string(msg.Raw), "part must stay a placeholder")
+				return
+			}
+			assert.Equal(1, msg.RestoredAttachments)
+			parsed, err := mime.Parse(msg.Raw)
+			require.NoError(err)
+			require.Len(parsed.Attachments, 1)
+			assert.Equal(tt.want, parsed.Attachments[0].Content)
+		})
+	}
+}
+
 func TestParseFile_RejectsPathTraversalInFilename(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
