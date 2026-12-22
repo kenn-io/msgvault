@@ -931,3 +931,13 @@ func TestParseNamedPartWithoutDisposition(t *testing.T) {
 	assert.Equal(t, "a.html", msg.Attachments[2].Filename)
 	assert.Equal(t, []byte("<p>page</p>"), msg.Attachments[2].Content)
 }
+
+func TestParseNamedSinglePartBody(t *testing.T) {
+	for _, mediaType := range []string{"text/plain", "text/html"} {
+		t.Run(mediaType, func(t *testing.T) {
+			msg := mustParse(t, []byte("Content-Type: "+mediaType+"; name=body.txt\r\n\r\nbody"))
+			assert.Contains(t, msg.BodyText, "body")
+			assert.Empty(t, msg.Attachments)
+		})
+	}
+}

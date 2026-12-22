@@ -166,21 +166,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		msg.References = parseReferences(refs)
 	}
 
-	// Process attachments (both explicit attachments and inlines)
-	// Filter out text/plain and text/html parts that are actually body content,
-	// matching Python's behavior: only include parts with a filename OR
-	// explicit Content-Disposition: attachment
-	msg.Attachments = append(msg.Attachments, processParts(env.Attachments, false)...)
-	msg.Attachments = append(msg.Attachments, processParts(env.Inlines, true)...)
-	// enmime can also use named text parts as body content.
-	otherParts := root.BreadthMatchAll(func(part *enmime.Part) bool {
-		return part.Disposition == "" && !strings.HasPrefix(part.ContentType, "multipart/")
-	})
-	msg.Attachments = append(msg.Attachments, processOtherParts(otherParts)...)
-	// enmime can list one inline octet-stream part in both categories.
-	// Preserve physical occurrences so parsed evidence matches keyed storage.
-	msg.Attachments = DistinctAttachments(msg.Attachments)
-
+	msg.Attachments = collectAttachments(env)
 	msg.CalendarParts = calendarParts(root)
 
 	// Collect any parsing errors
@@ -436,14 +422,32 @@ func normalizeMalformedContentTypes(root *enmime.Part) {
 	}
 }
 
-// Recover named parts that enmime left unclassified. For malformed content types,
-// a Content-ID alone also identifies an inline resource.
-func processOtherParts(parts []*enmime.Part) []Attachment {
+func collectAttachments(env *enmime.Envelope) []Attachment {
 	var result []Attachment
-	for _, part := range parts {
-		if part.FileName == "" && (part.ContentType != malformedContentType || part.ContentID == "") {
-			continue
+	// enmime can list an inline octet stream in both categories.
+	seen := make(map[*enmime.Part]bool)
+	add := func(part *enmime.Part, inline bool) {
+		if seen[part] || isBodyPart(part) {
+			return
 		}
+		seen[part] = true
+		result = append(result, makeAttachment(part, inline))
+	}
+	for _, part := range env.Attachments {
+		add(part, false)
+	}
+	for _, part := range env.Inlines {
+		add(part, true)
+	}
+
+	// Look beyond OtherParts for named text files, but leave the single-part
+	// body to enmime. A malformed part can identify an inline by Content-ID alone.
+	others := env.Root.BreadthMatchAll(func(part *enmime.Part) bool {
+		return part != env.Root && part.Disposition == "" && !seen[part] &&
+			!strings.HasPrefix(part.ContentType, "multipart/") &&
+			(part.FileName != "" || (part.ContentType == malformedContentType && part.ContentID != ""))
+	})
+	for _, part := range others {
 		result = append(result, makeAttachment(part, part.ContentID != ""))
 	}
 	return result
@@ -655,17 +659,6 @@ func isBodyPart(part *enmime.Part) bool {
 	}
 	// Text/plain or text/html without filename and not explicitly attachment → body part
 	return true
-}
-
-// processParts filters body parts and converts the remaining parts to Attachments.
-func processParts(parts []*enmime.Part, isInline bool) []Attachment {
-	var result []Attachment
-	for _, part := range parts {
-		if !isBodyPart(part) {
-			result = append(result, makeAttachment(part, isInline))
-		}
-	}
-	return result
 }
 
 // makeAttachment creates an Attachment from an enmime Part.
