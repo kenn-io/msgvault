@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Pinning an old Discord post no longer counts as a reply to it, so the channel's last personal activity stays put. The pin notice still records which message was pinned. To correct pins archived earlier, run `msgvault sync-discord <guild-id> --full`.
+- When someone else pins your Discord post, the pin no longer counts as a reply, so it no longer updates the channel's last personal activity. The pin notice still records which message was pinned. To correct pins archived earlier, run `msgvault sync-discord <guild-id> --full`.
