@@ -756,7 +756,7 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		To:                to,
 		Cc:                m.Cc,
 		Bcc:               m.Bcc,
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
