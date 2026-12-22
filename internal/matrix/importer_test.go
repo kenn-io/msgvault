@@ -1039,6 +1039,19 @@ func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
 	assert.NotZero(ids["$good"])
 }
 
+func TestMessageBodyFormattedText(t *testing.T) {
+	for _, tc := range []struct{ html, want string }{
+		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
+		{`<img alt="photo">a   <b>word</b>`, "a word"},
+		{"<pre><code>  if a &lt; b:\n      run()\n\n\n  done()</code></pre>", "  if a < b:\n      run()\n\n\n  done()"},
+		{"<p>Some   YAML</p><pre>key:<br>  value</pre><p>End</p>", "Some YAML\n\nkey:\n  value\n\nEnd"},
+	} {
+		content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML, FormattedBody: tc.html, Body: "fallback"}
+		assert.Equal(t, tc.want, messageBody(content), tc.html)
+	}
+}
+
 func TestMessageBodyKeepsCaptionsAndDropsReplyFallbacks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		raw  string
