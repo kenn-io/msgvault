@@ -1,6 +1,7 @@
 package mbox
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -242,6 +243,55 @@ func TestReader_Next_AcceptsNoSecondsSeparators(t *testing.T) {
 
 	_, err = r.Next()
 	require.ErrorIs(err, io.EOF, "expected EOF")
+}
+
+func TestReader_Next_SplitsOnQuotedLocalPartSender(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	mboxData := strings.Join([]string{
+		"From lunch@example.org Mon Dec 21 08:00:00 2026",
+		"Subject: Lunch",
+		"",
+		"Noon at the cafe.",
+		"",
+		`From "rail desk"@example.org Mon Dec 21 09:00:00 2026`,
+		"Subject: Booking",
+		"",
+		"Westbridge departure at 10:15.",
+		`From "quoted text" Mon Dec 21 09:30:00 2026`,
+		"",
+		"From agenda@example.org Mon Dec 21 10:00:00 2026",
+		"Subject: Agenda",
+		"",
+		"Standup first.",
+		"",
+	}, "\n")
+
+	r := NewReader(strings.NewReader(mboxData))
+
+	var subjects []string
+	var raws []string
+	for {
+		msg, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(err, "Next()")
+		raws = append(raws, string(msg.Raw))
+		for line := range strings.SplitSeq(string(msg.Raw), "\n") {
+			if subject, ok := strings.CutPrefix(line, "Subject: "); ok {
+				subjects = append(subjects, subject)
+				break
+			}
+		}
+	}
+
+	require.Len(raws, 3)
+	assert.Equal([]string{"Lunch", "Booking", "Agenda"}, subjects)
+	assert.NotContains(raws[0], "Westbridge")
+	assert.Contains(raws[1], "Westbridge departure")
+	assert.Contains(raws[1], `From "quoted text" Mon Dec 21 09:30:00 2026`+"\n",
+		"quoted prose without @domain stays in the body")
 }
 
 func TestReader_Offset_RespectsSeekPosition(t *testing.T) {
