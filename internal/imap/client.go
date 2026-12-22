@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v7"
 	imap "github.com/emersion/go-imap/v2"
@@ -1774,10 +1775,12 @@ func (c *Client) effectiveFolderIncludeLocked() []string {
 
 func unknownFolderError(folder string, mailboxes []string) error {
 	want := strings.ToLower(folder)
+	allowTypo := utf8.RuneCountInString(want) > 1
 	var suggestions []string
 	for _, mailbox := range mailboxes {
 		name := strings.ToLower(mailbox)
-		if strings.Contains(name, want) || namematch.AtMostOne(name, want) {
+		leaf := name[strings.LastIndexAny(name, "./")+1:]
+		if strings.Contains(name, want) || allowTypo && (namematch.AtMostOne(name, want) || namematch.AtMostOne(leaf, want)) {
 			suggestions = append(suggestions, strconv.Quote(mailbox))
 		}
 	}

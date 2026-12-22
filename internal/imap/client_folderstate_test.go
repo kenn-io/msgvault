@@ -1429,3 +1429,8 @@ func TestListMessages_UnknownFolderListsAllSuggestions(t *testing.T) {
 		assert.ErrorContains(t, err, name)
 	}
 }
+
+func TestUnknownFolderSuggestions(t *testing.T) {
+	assert.ErrorContains(t, unknownFolderError("Reciepts", []string{"INBOX.Receipts"}), "INBOX.Receipts")
+	assert.EqualError(t, unknownFolderError("A", []string{"B"}), `unknown IMAP folder "A"`)
+}
