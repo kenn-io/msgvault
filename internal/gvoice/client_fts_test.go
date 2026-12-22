@@ -191,17 +191,19 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 	// Earlier releases dropped a line break inside formatted text.
 	formatted := "<span>" + prefix + "Gate 1<br>2</span>"
 	joined, split := prefix+"Gate 12", prefix+"Gate 1\n2"
-	t.Run("plain then formatted replay", func(t *testing.T) {
-		st := testutil.NewTestStore(t)
-		earlier := seedEarlier(t, st, joined)
-		voice := writeTexts(t, joined, formatted)
-		importVoice(t, st, voice, "")
-		imported := stored(t, st)
-		importVoice(t, st, voice, "")
-		assert.Equal(t, imported, stored(t, st))
-		assert.Len(t, imported, 1)
-		assert.Contains(t, imported, earlier)
-	})
+	for _, initial := range []string{joined, split} {
+		t.Run("plain then formatted replay", func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			earlier := seedEarlier(t, st, initial)
+			voice := writeTexts(t, joined, formatted)
+			importVoice(t, st, voice, "")
+			imported := stored(t, st)
+			importVoice(t, st, voice, "")
+			assert.Equal(t, imported, stored(t, st))
+			assert.Len(t, imported, 1)
+			assert.Contains(t, imported, earlier)
+		})
+	}
 
 	for name, stopped := range map[string]bool{"with": false, "without": true} {
 		t.Run("earlier joined lines, stored "+name+" a body", func(t *testing.T) {
