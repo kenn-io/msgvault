@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-22"
 title: Discord
 description: Import personal Discord data packages or archive guild channels through a read-only bot.
 ---
@@ -241,14 +241,20 @@ threads and forum posts use their titles. A mention stays as an ID when
 msgvault has no name for it or when it appears inside code. Role mentions also
 stay as IDs. The archived Discord JSON is unchanged.
 
-After you upgrade, the first sync without `--after` also updates mentions in
-messages you already archived. If Discord's channel list can't be fetched, the
-update waits for a later sync.
+After you upgrade, the first sync without `--after` rebuilds the text of
+messages you already archived, once, so their mentions show names too. If
+Discord's channel list can't be fetched, the rebuild waits for a later sync.
+
+If you ran `msgvault repair-derived --source-type discord` before that first
+sync, run it again afterward. The earlier repair couldn't name channels that
+have no archived conversation, such as voice channels, because msgvault learns
+those names during a sync.
 
 When a channel is renamed, messages that a later sync fetches again take the new
 name. Older messages keep the previous name until you run
-`msgvault sync-discord <guild-id> --full`, or a sync without `--after` followed
-by `msgvault repair-derived --source-type discord`. If Discord sent the
+`msgvault sync-discord <guild-id> --full`, or any sync followed by
+`msgvault repair-derived --source-type discord`. Syncs with `--after` also save
+channel names, so they work here too. If Discord sent the
 channel's name with the message, msgvault always uses that name.
 
 ### Voice message metadata
