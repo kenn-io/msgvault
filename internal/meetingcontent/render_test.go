@@ -407,4 +407,11 @@ func TestRenderKeepsFullTranscriptBeforeRepeatingSegments(t *testing.T) {
 	require.NoError(t, err)
 	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
 	assert.Contains(t, result.Content, "Set the deposit to $500")
+
+	second := renderEntry(47, "Deposit", entry.Content)
+	options.MaxBytes = 8288
+	result, err = Render("archive", []Entry{entry, second}, options)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
+	assert.Equal(t, 2, strings.Count(result.Content, "\n"+speech+"\n"))
 }

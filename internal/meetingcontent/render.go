@@ -264,37 +264,31 @@ func admitActions(packet Packet, originals map[int64]Entry, options PacketOption
 }
 
 func admitTranscripts(packet Packet, originals map[int64]Entry, options PacketOptions) (Packet, error) {
-	for index := range packet.Meetings {
-		original := originals[packet.Meetings[index].Meeting.MessageID]
+	full := clonePacket(packet)
+	for index, entry := range packet.Meetings {
+		full.Meetings[index].Content.Transcript = originals[entry.Meeting.MessageID].Content.Transcript
+	}
+	if admitted, ok, err := candidateWithinBudget(full, originals, options); err != nil || ok {
+		return admitted, err
+	}
+
+	// Reserve space for plain speech across meetings before repeating it with timing.
+	for index, entry := range full.Meetings {
+		transcript := entry.Content.Transcript
+		if transcript.State != StateAvailable || transcript.Text == "" {
+			continue
+		}
+		prefix, err := largestTextPrefix(packet, transcript.Text, originals, options, func(candidate *Packet, value string) {
+			candidate.Meetings[index].Content.Transcript.Text = value
+		})
+		if err != nil {
+			return Packet{}, err
+		}
+		packet = prefix
+	}
+	for index, original := range full.Meetings {
 		if original.Content.Transcript.State != StateAvailable {
 			continue
-		}
-		full := clonePacket(packet)
-		full.Meetings[index].Content.Transcript = cloneTranscript(original.Content.Transcript)
-		if admitted, ok, err := candidateWithinBudget(full, originals, options); err != nil {
-			return Packet{}, err
-		} else if ok {
-			packet = admitted
-			continue
-		}
-
-		if original.Content.Transcript.Text != "" && len(original.Content.Transcript.Segments) > 0 {
-			full.Meetings[index].Content.Transcript.Segments = nil
-			if admitted, ok, err := candidateWithinBudget(full, originals, options); err != nil {
-				return Packet{}, err
-			} else if ok {
-				packet = admitted
-			}
-		}
-
-		if original.Content.Transcript.Text != "" && packet.Meetings[index].Content.Transcript.Text == "" {
-			prefix, err := largestTextPrefix(packet, original.Content.Transcript.Text, originals, options, func(candidate *Packet, value string) {
-				candidate.Meetings[index].Content.Transcript.Text = value
-			})
-			if err != nil {
-				return Packet{}, err
-			}
-			packet = prefix
 		}
 		for _, segment := range original.Content.Transcript.Segments {
 			candidate := clonePacket(packet)
@@ -333,10 +327,10 @@ func largestTextPrefix(
 	apply func(*Packet, string),
 ) (Packet, error) {
 	runes := []rune(text)
-	low, high := 1, len(runes)-1
+	low, high := 1, len(runes)
 	best := packet
-	for low <= high {
-		middle := low + (high-low)/2
+	// Complete text can cost less than a prefix with a truncation notice.
+	for middle := high; low <= high; middle = low + (high-low)/2 {
 		candidate := clonePacket(packet)
 		apply(&candidate, string(runes[:middle]))
 		admitted, ok, err := candidateWithinBudget(candidate, originals, options)
