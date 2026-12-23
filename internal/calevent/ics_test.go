@@ -399,6 +399,9 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 			requirements.NoError(err)
 			requirements.True(ok)
 			assertions.Equal(tt.kind, e.Kind)
+			if tt.name == "bare dates" {
+				assertions.True(e.AllDay)
+			}
 			if tt.end != "" {
 				requirements.NotNil(e.End)
 				assertions.Equal(tt.end, e.End.Format(time.RFC3339))
