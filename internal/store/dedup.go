@@ -44,6 +44,7 @@ const rfc822CanonicalIndexName = "idx_messages_rfc822_message_id_canonical"
 // DuplicateMessageRow holds metadata needed to select the survivor in a
 // duplicate group. Lightweight return type for the store layer.
 type DuplicateMessageRow struct {
+	ConversationID   int64
 	ID               int64
 	SourceID         int64
 	SourceType       string
@@ -266,6 +267,34 @@ func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64
 	return groups, rows.Err()
 }
 
+type DuplicateConversationMessage struct {
+	ID, ConversationID int64
+	SentAt             sql.NullTime
+}
+
+// DuplicateConversationMessages includes live messages without duplicates in the selected conversations.
+func (s *Store) DuplicateConversationMessages(ctx context.Context, ids []int64, sourceIDs ...int64) ([]DuplicateConversationMessage, error) {
+	query := `SELECT m.id, m.conversation_id, m.sent_at FROM messages m WHERE ` + LiveMessagesWhere("m", true)
+	var args []any
+	if len(sourceIDs) > 0 {
+		filter, sources := messageExportInClause("m.source_id", sourceIDs)
+		query += " AND " + filter
+		args = sources
+	}
+	scope, scopeArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	query += scope + " AND m.conversation_id IN (%s)"
+	var out []DuplicateConversationMessage
+	err := queryInChunksContext(ctx, s.db, ids, append(args, scopeArgs...), query, func(rows *loggedRows) error {
+		var m DuplicateConversationMessage
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.SentAt); err != nil {
+			return err
+		}
+		out = append(out, m)
+		return nil
+	})
+	return out, err
+}
+
 // duplicateGroupMessageColumns is the SELECT column list shared by
 // GetDuplicateGroupMessages and GetDuplicateGroupMessagesBatch: the message
 // metadata, correlated subqueries (label count and from address), and EXISTS
@@ -274,7 +303,7 @@ func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64
 // can't drift apart; GetDuplicateGroupMessagesBatch prepends
 // m.rfc822_message_id (needed to key its result map) since it has no per-call
 // rfc822ID to bind.
-var duplicateGroupMessageColumns = `m.id, m.source_id, s.source_type, s.identifier,
+var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.source_type, s.identifier,
 		       m.source_message_id,
 		       COALESCE(m.subject, ''), m.sent_at, m.archived_at,
 		       COALESCE(m.rfc822_message_id, ''), COALESCE(CAST(m.metadata AS TEXT), ''),
@@ -359,7 +388,7 @@ func (s *Store) GetDuplicateGroupMessages(
 		var evidence duplicateMetadataEvidence
 		var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 		if err := rows.Scan(
-			&dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
+			&dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
@@ -466,7 +495,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			var evidence duplicateMetadataEvidence
 			var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 			if err := rows.Scan(
-				&rfc822ID, &dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
+				&rfc822ID, &dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
@@ -757,26 +786,31 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 // reversed — those changes are additive enrichment that leaves
 // survivors strictly better off.
 func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
-	var restored int64
+	var count int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		result, err := tx.ExecContext(ctx, `
-			UPDATE messages
-			SET deleted_at = NULL, delete_batch_id = NULL
-			WHERE delete_batch_id = ?
-		`, batchID)
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL WHERE delete_batch_id=?`, batchID)
 		if err != nil {
 			return err
 		}
-		restored, err = result.RowsAffected()
+		count, err = result.RowsAffected()
 		if err != nil {
 			return err
 		}
-		return s.journalDedupChange(ctx, tx, restored)
+		if count == 0 {
+			return nil
+		}
+		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE messages SET delete_batch_id=NULL WHERE delete_batch_id=?`, batchID); err != nil {
+			return err
+		}
+		return s.journalDedupChange(ctx, tx, count)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("undo dedup: %w", err)
 	}
-	return restored, nil
+	return count, nil
 }
 
 // DeleteDedupedBatch permanently deletes all hidden rows associated with a
@@ -1305,4 +1339,84 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	}
 	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
 	return normalizedID, normalizedID != ""
+}
+
+func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
+	canonical := s.dialect.RFC822CanonicalIDExpr
+	key := canonical("h.rfc822_message_id")
+	query := `SELECT h.id, h.delete_batch_id, EXISTS (SELECT 1 FROM messages m WHERE m.source_id = ?
+			AND h.rfc822_message_id <> '' AND ` + canonical("m.rfc822_message_id") + ` = ` + key + `
+			AND ` + LiveMessagesWhere("m", false) + `)
+		FROM messages h
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL`
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var batches []string
+	var unmatched []int64
+	for rows.Next() {
+		var id int64
+		var batch string
+		var matched bool
+		if err := rows.Scan(&id, &batch, &matched); err != nil {
+			return nil, err
+		}
+		if matched {
+			batches = append(batches, batch)
+		} else {
+			unmatched = append(unmatched, id)
+		}
+	}
+	if err := rows.Err(); err != nil || len(unmatched) == 0 {
+		return batches, err
+	}
+
+	// Content deduplication can match mail with missing or different IDs. Meeting
+	// records stay out: undoing before removal would drop their link choices.
+	removed, err := s.visibleMessageHashes(ctx, q, sourceID)
+	if err != nil || len(removed) == 0 {
+		return batches, err
+	}
+	query = `SELECT m.delete_batch_id, r.raw_data, r.compression
+		FROM messages m JOIN message_raw r ON r.message_id = m.id
+		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND m.id IN (%s)`
+	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *loggedRows) error {
+		var batch string
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&batch, &raw, &compression); err != nil {
+			return err
+		}
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil && removed[hash] {
+			batches = append(batches, batch)
+		}
+		return nil
+	})
+	return batches, err
+}
+
+func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, sourceID int64) (map[string]bool, error) {
+	query := `SELECT r.raw_data, r.compression FROM messages m JOIN message_raw r ON r.message_id = m.id
+		WHERE m.source_id = ? AND COALESCE(r.raw_format, 'mime') = 'mime' AND ` + LiveMessagesWhere("m", false)
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	hashes := make(map[string]bool)
+	for rows.Next() {
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&raw, &compression); err != nil {
+			return nil, err
+		}
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil {
+			hashes[hash] = true
+		}
+	}
+	return hashes, rows.Err()
 }

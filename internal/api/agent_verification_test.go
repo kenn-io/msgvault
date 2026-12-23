@@ -24,6 +24,7 @@ import (
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -538,7 +539,7 @@ func TestAgentVerificationAttachments(t *testing.T) {
 			for _, blob := range backends {
 				srv.blobStore = nil
 				if blob {
-					bs, err := attachmentstore.New(store.NewPackCatalog(st), cfg.AttachmentsDir())
+					bs, err := attachmentstore.New(packcatalog.New(st), cfg.AttachmentsDir())
 					requirements.NoError(err)
 					srv.blobStore = bs
 					t.Cleanup(func() { requirements.NoError(bs.Close()) })

@@ -148,7 +148,7 @@ var multimodalSearchCmd = &cobra.Command{
 		_, _ = fmt.Fprintln(w, "RANK\tDATE\tFILE\tMESSAGE\tSCORE")
 		for _, result := range response.Results {
 			_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%d\t%.4f\n", result.Rank,
-				result.SentAt.Format("2006-01-02"), result.Filename, result.MessageID, result.Score)
+				formatSummaryDate(result.SentAt), result.Filename, result.MessageID, result.Score)
 		}
 		if response.NextCursor != "" {
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "next cursor:", response.NextCursor)

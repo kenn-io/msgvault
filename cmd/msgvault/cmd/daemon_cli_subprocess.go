@@ -56,7 +56,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
-	if isMailImportCommand(args) {
+	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "import-whatsapp") {
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open import cancellation pipe: %w", err)

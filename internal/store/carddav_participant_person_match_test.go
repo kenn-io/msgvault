@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -344,6 +345,7 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 		name, version, fullNames, want string
 	}{
 		{"blank name before the real one", "4.0", "FN: \r\nFN:Alex Example", "Alex Example"},
+		{"structured name", "4.0", "N:Example;Alex", "Alex Example"},
 		{"legacy encoding", "2.1", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0", "Анна"},
 		{"undecodable bytes", "2.1", "FN;CHARSET=X-UNKNOWN:Al\xe9x", "Al\uFFFDx"},
 	} {
@@ -381,9 +383,14 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 			assert.Equal(tc.want, *person.DisplayName)
 			names, err := st.ListPersonNamesContext(t.Context(), chosen, true)
 			require.NoError(err)
-			require.Len(names, 1)
-			require.NotNil(names[0].Formatted)
-			assert.Equal(tc.want, *names[0].Formatted)
+			if strings.HasPrefix(tc.fullNames, "N:") {
+				// The fallback supplies a display name without inventing an FN.
+				assert.Empty(names)
+			} else {
+				require.Len(names, 1)
+				require.NotNil(names[0].Formatted)
+				assert.Equal(tc.want, *names[0].Formatted)
+			}
 			assert.Positive(cardDAVImportedRows(t, st, chosen))
 			other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
 			require.NoError(err)

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
@@ -481,7 +482,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
-		blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+		blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 		if err != nil {
 			return false, err
 		}
@@ -745,7 +746,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 			return count, err
 		}
 		if entry != nil {
-			blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+			blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 			if err != nil {
 				return count, err
 			}

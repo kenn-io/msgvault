@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inbucket/html2text"
 	"github.com/jhillyerd/enmime/v2"
-	"github.com/jhillyerd/enmime/v2/mediatype"
+	"go.kenn.io/kit/htmltext"
+	xhtml "golang.org/x/net/html"
 )
 
 const (
@@ -27,9 +27,10 @@ const (
 
 // DecoderVersion invalidates saved inconclusive attachment repair outcomes.
 // Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
-const DecoderVersion = 1
+const DecoderVersion = 3
 
 var envelopeParser = enmime.NewParser(
+	enmime.DisableTextConversion(true),
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
 )
 
@@ -52,9 +53,11 @@ type Message struct {
 	InReplyTo       string
 	ListID          string
 	AutoSubmitted   string
+	AutoRespond     string
 	Precedence      string
 	ListUnsubscribe bool
 	HasCalendarPart bool
+	HasReactionPart bool
 	References      []string
 	BodyText        string
 	BodyHTML        string
@@ -93,21 +96,6 @@ type Attachment struct {
 	IsApplePlaceholder bool
 }
 
-// DistinctAttachments drops the second copy of a part that enmime lists as
-// both an attachment and an inline; PartKey is the part's identity.
-func DistinctAttachments(parts []Attachment) []Attachment {
-	seen := make(map[string]bool, len(parts))
-	out := make([]Attachment, 0, len(parts))
-	for _, part := range parts {
-		if part.PartKey != "" && seen[part.PartKey] {
-			continue
-		}
-		seen[part.PartKey] = true
-		out = append(out, part)
-	}
-	return out
-}
-
 // Parse parses raw MIME data into textual projections and binary attachments.
 // NUL becomes U+FFFD in display/search text. Identity evidence, original bytes
 // and attachment contents are unchanged; new writes use OmitNULIdentities.
@@ -139,9 +127,15 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyText:        env.Text,
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
+		AutoRespond:     env.GetHeader("X-Autorespond"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
+		HasReactionPart: hasReactionPart(root),
+	}
+
+	if msg.BodyText == "" && msg.BodyHTML != "" {
+		msg.BodyText = HTMLBodyText(msg.BodyHTML)
 	}
 
 	// Parse date
@@ -166,17 +160,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		msg.References = parseReferences(refs)
 	}
 
-	// Process attachments (both explicit attachments and inlines)
-	// Filter out text/plain and text/html parts that are actually body content,
-	// matching Python's behavior: only include parts with a filename OR
-	// explicit Content-Disposition: attachment
-	msg.Attachments = append(msg.Attachments, processParts(env.Attachments, false)...)
-	msg.Attachments = append(msg.Attachments, processParts(env.Inlines, true)...)
-	msg.Attachments = append(msg.Attachments, processMalformedOtherParts(env.OtherParts)...)
-	// enmime can list one inline octet-stream part in both categories.
-	// Preserve physical occurrences so parsed evidence matches keyed storage.
-	msg.Attachments = DistinctAttachments(msg.Attachments)
-
+	msg.Attachments = collectAttachments(env)
 	msg.CalendarParts = calendarParts(root)
 
 	// Collect any parsing errors
@@ -233,6 +217,7 @@ func salvageHeaders(raw []byte) *Message {
 		InReplyTo:       strings.ToValidUTF8(firstHeader(headers, "in-reply-to"), "\uFFFD"),
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
+		AutoRespond:     firstHeader(headers, "x-autorespond"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 	}
@@ -368,7 +353,7 @@ func parseMediaTypeLenient(value string) (
 	invalidParams []string,
 	err error,
 ) {
-	mediaType, params, invalidParams, err = mediatype.Parse(value)
+	mediaType, params, invalidParams, err = parseAttachmentParams(value)
 	if err == nil {
 		// Text is a leaf even with a stray boundary parameter. enmime decodes
 		// it as such but otherwise reports content loss on its parent. Ignore
@@ -394,7 +379,7 @@ func salvageMediaTypeParams(value string) map[string]string {
 		return nil
 	}
 
-	_, params, _, err := mediatype.Parse(fallbackContentType + value[separator:])
+	_, params, _, err := parseAttachmentParams(fallbackContentType + value[separator:])
 	if err != nil {
 		return nil
 	}
@@ -432,20 +417,45 @@ func normalizeMalformedContentTypes(root *enmime.Part) {
 	}
 }
 
-// processMalformedOtherParts recovers malformed binary parts that enmime did
-// not classify from Content-Disposition. A filename identifies an attachment,
-// while a Content-ID identifies an inline resource. Neither changes the
-// sender's original disposition metadata.
-func processMalformedOtherParts(parts []*enmime.Part) []Attachment {
+func collectAttachments(env *enmime.Envelope) []Attachment {
 	var result []Attachment
-	for _, part := range parts {
-		if part.ContentType != malformedContentType {
-			continue
+	// enmime can list an inline octet stream in both categories.
+	seen := make(map[*enmime.Part]bool)
+	add := func(part *enmime.Part, inline bool) {
+		if seen[part] || isBodyPart(part) {
+			return
 		}
-		if part.FileName == "" && part.ContentID == "" {
-			continue
+		seen[part] = true
+		result = append(result, makeAttachment(part, inline))
+	}
+	for _, part := range env.Attachments {
+		add(part, false)
+	}
+	for _, part := range env.Inlines {
+		add(part, true)
+	}
+
+	// Look beyond OtherParts for named text files, but leave the single-part
+	// body to enmime. A malformed part can identify an inline by Content-ID alone.
+	others := env.Root.BreadthMatchAll(func(part *enmime.Part) bool {
+		if part.Parent == nil || seen[part] {
+			return false
 		}
-		result = append(result, makeAttachment(part, part.ContentID != ""))
+		parent := part.Parent
+		if (part.ContentType == "text/plain" || part.ContentType == "text/html") &&
+			(parent.ContentType == "multipart/alternative" || (parent.ContentType == "multipart/related" && parent.FirstChild == part)) {
+			return false
+		}
+		return !strings.HasPrefix(part.ContentType, "multipart/") &&
+			(part.FileName != "" || part.ContentType == "message/rfc822" ||
+				(part.ContentType == malformedContentType && part.ContentID != ""))
+	})
+	for _, part := range others {
+		file := makeAttachment(part, part.ContentID != "")
+		if file.ContentType == "message/rfc822" && file.Filename == "" {
+			file.Filename = "attached-message.eml"
+		}
+		result = append(result, file)
 	}
 	return result
 }
@@ -658,17 +668,6 @@ func isBodyPart(part *enmime.Part) bool {
 	return true
 }
 
-// processParts filters body parts and converts the remaining parts to Attachments.
-func processParts(parts []*enmime.Part, isInline bool) []Attachment {
-	var result []Attachment
-	for _, part := range parts {
-		if !isBodyPart(part) {
-			result = append(result, makeAttachment(part, isInline))
-		}
-	}
-	return result
-}
-
 // makeAttachment creates an Attachment from an enmime Part.
 func makeAttachment(part *enmime.Part, isInline bool) Attachment {
 	content := part.Content
@@ -712,27 +711,24 @@ func parseReferences(refs string) []string {
 
 // dateFormats lists common email date formats for parseDate.
 var dateFormats = []string{
-	time.RFC1123Z,                           // "Mon, 02 Jan 2006 15:04:05 -0700"
-	time.RFC1123,                            // "Mon, 02 Jan 2006 15:04:05 MST"
-	"Mon, 2 Jan 2006 15:04:05 -0700",        // Single-digit day
-	"Mon, 2 Jan 2006 15:04:05 MST",          // Single-digit day with named TZ
-	"2 Jan 2006 15:04:05 -0700",             // No weekday
-	"2 Jan 2006 15:04:05 MST",               // No weekday, named TZ
-	"02 Jan 2006 15:04:05 -0700",            // No weekday, zero-padded
-	"02 Jan 2006 15:04:05 MST",              // No weekday, zero-padded, named TZ
-	time.RFC822Z,                            // "02 Jan 06 15:04 -0700"
-	time.RFC822,                             // "02 Jan 06 15:04 MST"
-	time.RFC850,                             // "Monday, 02-Jan-06 15:04:05 MST"
-	time.ANSIC,                              // "Mon Jan _2 15:04:05 2006"
-	time.UnixDate,                           // "Mon Jan _2 15:04:05 MST 2006"
-	"Mon, 02 Jan 2006 15:04:05 -0700 (MST)", // With parenthesized TZ
-	"Mon, 2 Jan 2006 15:04:05 -0700 (MST)",  // Single-digit day with paren TZ
-	time.RFC3339,                            // "2006-01-02T15:04:05Z07:00" (ISO 8601)
-	"2006-01-02T15:04:05Z",                  // ISO 8601 UTC
-	"2006-01-02T15:04:05-07:00",             // ISO 8601 with offset
-	"2006-01-02 15:04:05 -0700",             // SQL-like format
-	"2006-01-02 15:04:05",                   // SQL-like without TZ
-	"Mon, Jan 2 2006 15:04:05 -0700",        // Weekday, US month-day order, no comma after day
+	// RFC 5322 allows an optional weekday and seconds, plus legacy years and zones.
+	"Mon, 2 Jan 2006 15:04:05 -0700", "Mon, 2 Jan 2006 15:04:05 MST", "Mon, 2 Jan 2006 15:04:05 UT",
+	"2 Jan 2006 15:04:05 -0700", "2 Jan 2006 15:04:05 MST", "2 Jan 2006 15:04:05 UT",
+	"Mon, 2 Jan 2006 15:04 -0700", "Mon, 2 Jan 2006 15:04 MST", "Mon, 2 Jan 2006 15:04 UT",
+	"2 Jan 2006 15:04 -0700", "2 Jan 2006 15:04 MST", "2 Jan 2006 15:04 UT",
+	"Mon, 2 Jan 06 15:04:05 -0700", "Mon, 2 Jan 06 15:04:05 MST", "Mon, 2 Jan 06 15:04:05 UT",
+	"2 Jan 06 15:04:05 -0700", "2 Jan 06 15:04:05 MST", "2 Jan 06 15:04:05 UT",
+	"Mon, 2 Jan 06 15:04 -0700", "Mon, 2 Jan 06 15:04 MST", "Mon, 2 Jan 06 15:04 UT",
+	"2 Jan 06 15:04 -0700", "2 Jan 06 15:04 MST", "2 Jan 06 15:04 UT",
+	time.RFC850,                      // "Monday, 02-Jan-06 15:04:05 MST"
+	time.ANSIC,                       // "Mon Jan _2 15:04:05 2006"
+	time.UnixDate,                    // "Mon Jan _2 15:04:05 MST 2006"
+	time.RFC3339,                     // "2006-01-02T15:04:05Z07:00" (ISO 8601)
+	"2006-01-02T15:04:05Z",           // ISO 8601 UTC
+	"2006-01-02T15:04:05-07:00",      // ISO 8601 with offset
+	"2006-01-02 15:04:05 -0700",      // SQL-like format
+	"2006-01-02 15:04:05",            // SQL-like without TZ
+	"Mon, Jan 2 2006 15:04:05 -0700", // Weekday, US month-day order, no comma after day
 }
 
 // numericOffsetRe matches numeric timezone offsets like +0000, -0700, +00:00, -07:00.
@@ -778,34 +774,23 @@ func parseDate(s string) time.Time {
 	// trailing " ." that no real Date header would ever contain.
 	s = strings.TrimSuffix(s, " .")
 
-	// Strip trailing timezone name in parentheses like "(UTC)" or "(PST)"
-	// but keep the numeric offset for parsing
-	baseStr := s
-	if idx := strings.LastIndex(s, "("); idx > 0 {
-		baseStr = strings.TrimSpace(s[:idx])
+	// A zone can be followed by multiple comments, e.g. "+0000 (UTC) (sender)".
+	s, _, _ = strings.Cut(s, "(")
+	s = strings.TrimSpace(s)
+	// Email zone names are case-insensitive, but Go's layouts expect uppercase.
+	if i := strings.LastIndexByte(s, ' '); i >= 0 {
+		if zone := strings.ToUpper(s[i+1:]); zone != s[i+1:] {
+			s = s[:i+1] + zone
+		}
 	}
-
-	// Check if we have a numeric offset for proper UTC conversion
-	numericOffset := hasNumericOffset(baseStr)
 
 	// Use ParseInLocation with time.UTC so that named timezone abbreviations
 	// (EST, PST, etc.) are treated as offset 0 rather than resolved against
 	// the local system timezone, which is platform-dependent. Numeric offsets
 	// like -0700 are absolute and unaffected by the reference location.
 	for _, format := range dateFormats {
-		if t, err := time.ParseInLocation(format, baseStr, time.UTC); err == nil {
-			return toUTC(t, numericOffset)
-		}
-	}
-
-	// Try original string (some formats expect the parenthesized part)
-	if baseStr != s {
-		for _, format := range dateFormats {
-			if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
-				// Recompute numericOffset for the original string since it may
-				// have a different offset than baseStr (e.g., "+0700 (UTC)")
-				return toUTC(t, hasNumericOffset(s))
-			}
+		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
+			return toUTC(t, hasNumericOffset(s))
 		}
 	}
 
@@ -824,7 +809,7 @@ var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|bl
 var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
-var htmlTagRe = regexp.MustCompile(`<` + tagRest)
+var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.
@@ -833,6 +818,12 @@ var htmlTagRe = regexp.MustCompile(`<` + tagRest)
 // as all runs of spaces are collapsed. This is acceptable for email preview
 // where preserving exact code formatting is less important than readability.
 func StripHTML(rawHTML string) string {
+	return strings.TrimSpace(StripHTMLFragment(rawHTML, false))
+}
+
+// StripHTMLFragment is StripHTML without the final trim. For preformatted
+// fragments it also preserves spaces and blank lines.
+func StripHTMLFragment(rawHTML string, preformatted bool) string {
 	// Remove script, style, and head tags entirely (including their content)
 	text := scriptTagRe.ReplaceAllString(rawHTML, "")
 	text = styleTagRe.ReplaceAllString(text, "")
@@ -856,6 +847,10 @@ func StripHTML(rawHTML string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 
+	if preformatted {
+		return text
+	}
+
 	// Replace non-breaking spaces with regular spaces
 	text = strings.ReplaceAll(text, "\u00A0", " ")
 
@@ -871,14 +866,32 @@ func StripHTML(rawHTML string) string {
 		text = strings.ReplaceAll(text, "\n\n\n", "\n\n")
 	}
 
-	return strings.TrimSpace(text)
+	return text
 }
 
-// HTMLBodyText returns the text Parse and GetBodyText produce for a message
-// whose only body is rawHTML: enmime's html2text conversion, or StripHTML
-// when that conversion fails or yields nothing.
+// PreserveTextLines keeps typed line breaks in chat and card text mixed with markup.
+func PreserveTextLines(s string) string {
+	if !strings.Contains(s, "\n") {
+		return s
+	}
+	z := xhtml.NewTokenizer(strings.NewReader(strings.ReplaceAll(s, "\r\n", "\n")))
+	var out strings.Builder
+	for {
+		kind := z.Next()
+		raw := string(z.Raw())
+		if kind == xhtml.TextToken && (strings.TrimSpace(raw) != "" || strings.Trim(raw, "\r\n") == "") {
+			raw = strings.ReplaceAll(raw, "\n", "<br>")
+		}
+		out.WriteString(raw)
+		if kind == xhtml.ErrorToken {
+			return out.String()
+		}
+	}
+}
+
+// HTMLBodyText converts message HTML to searchable text, including link addresses.
 func HTMLBodyText(rawHTML string) string {
-	if text, err := html2text.FromString(rawHTML); err == nil && text != "" {
+	if text, err := htmltext.Convert(rawHTML, htmltext.Options{KeepLinks: true}); err == nil && text != "" {
 		return text
 	}
 	return StripHTML(rawHTML)
@@ -888,7 +901,7 @@ func HTMLBodyText(rawHTML string) string {
 // Prefers plain text; falls back to stripped HTML when the plain text is blank.
 func (m *Message) GetBodyText() string {
 	if strings.TrimSpace(m.BodyText) == "" && m.BodyHTML != "" {
-		return StripHTML(m.BodyHTML)
+		return HTMLBodyText(m.BodyHTML)
 	}
 	return m.BodyText
 }
