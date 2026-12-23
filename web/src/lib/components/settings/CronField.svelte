@@ -373,9 +373,11 @@
     --typeahead-max-width: none;
     --typeahead-panel-min-width: 18rem;
   }
-  /* Reads as the app's other muted menu lines, on the rows' left edge. */
+  /* Reads as the app's other muted menu lines, on the rows' left edge. The
+     block padding matches the space a row leaves around its text, so the
+     divider sits evenly between the hint and the first row. */
   .cron__zone-hint {
-    padding: var(--space-tight) var(--list-item-pad-x) 0;
+    padding: calc((var(--list-item-h) - var(--type-body-line)) / 2) var(--list-item-pad-x);
     font-size: var(--type-meta-size);
     line-height: var(--type-meta-line);
     color: var(--text-muted);
