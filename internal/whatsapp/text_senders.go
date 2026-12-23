@@ -3,50 +3,45 @@ package whatsapp
 import (
 	"context"
 	"encoding/json/v2"
-	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// The parts of a notice that name participants: who acted, and who was added or removed.
-var textNoticeFields = regexp.MustCompile(`(?s)^\x{200e}*(.+?) (?:(?:added|removed) (.+)|(?:left|joined|changed|created group|cambió la descripción del grupo|hat den Gruppenbetreff geändert)(?:$| .*))$`)
-
-var textNameSeparator = regexp.MustCompile(`, | and `)
-
-func replaceTextNames(field string, names map[string]string) string {
-	if original, ok := names[field]; ok {
-		return original
+func textNameAt(body string, i int, name string) bool {
+	if !strings.HasPrefix(body[i:], name) {
+		return false
 	}
-	var out strings.Builder
-	start := 0
-	for _, sep := range append(textNameSeparator.FindAllStringIndex(field, -1), []int{len(field), len(field)}) {
-		name := field[start:sep[0]]
-		if original, ok := names[name]; ok {
-			name = original
-		}
-		out.WriteString(name)
-		out.WriteString(field[sep[0]:sep[1]])
-		start = sep[1]
-	}
-	return out.String()
+	before, _ := utf8.DecodeLastRuneInString(body[:i])
+	after, _ := utf8.DecodeRuneInString(body[i+len(name):])
+	return !unicode.IsLetter(before) && !unicode.IsDigit(before) &&
+		!unicode.IsLetter(after) && !unicode.IsDigit(after)
 }
 
-// Only participant fields change: a subject or description may repeat a name.
-func textNoticeReplacer(names map[string]string) func(string) string {
-	return func(body string) string {
-		fields := textNoticeFields.FindStringSubmatchIndex(body)
-		if fields == nil {
-			return body
+func originalNoticeBody(body string, names []string, senders map[string]string) string {
+	var out strings.Builder
+	start := 0
+	for i := range body {
+		if i < start {
+			continue
 		}
-		// Replace the later field first so the earlier offsets stay valid.
-		for i := len(fields) - 2; i >= 2; i -= 2 {
-			if start, end := fields[i], fields[i+1]; start >= 0 {
-				body = body[:start] + replaceTextNames(body[start:end], names) + body[end:]
+		for _, name := range names {
+			if textNameAt(body, i, name) {
+				out.WriteString(body[start:i])
+				out.WriteString(senders[name])
+				start = i + len(name)
+				break
 			}
 		}
+	}
+	if start == 0 {
 		return body
 	}
+	out.WriteString(body[start:])
+	return out.String()
 }
 
 func seedTextSenders(senders map[string]string, rows []textRecord, me string) {
@@ -57,14 +52,37 @@ func seedTextSenders(senders map[string]string, rows []textRecord, me string) {
 	}
 }
 
-func textMessageIDs(opts TextOptions, rows []textRecord, senders map[string]string) ([]string, []int) {
+func textMessageIDs(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) ([]string, []int, error) {
 	counts := make(map[string]int)
 	ids := make([]string, len(rows))
 	occurrences := make([]int, len(rows))
-	notices := textNoticeReplacer(senders)
+	var names, literalIDs []string
+	for name, original := range senders {
+		if name != original {
+			names = append(names, name)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
+	if len(names) > 0 {
+		for i, row := range rows {
+			if row.Kind == "notice" {
+				base := textMessageKey(opts.ChatID, row, 0)
+				ids[i] = textMessageKey(opts.ChatID, row, counts[base])
+				literalIDs = append(literalIDs, ids[i])
+				counts[base]++
+			}
+		}
+		clear(counts)
+	}
+	archived, err := st.MessageExistsBatchContext(ctx, sourceID, literalIDs)
+	if err != nil {
+		return nil, nil, err
+	}
 	for i, row := range rows {
 		if row.Kind == "notice" {
-			row.Body = notices(row.Body)
+			if _, exists := archived[ids[i]]; !exists && len(names) > 0 {
+				row.Body = originalNoticeBody(row.Body, names, senders)
+			}
 		} else if row.Sender != "" && row.Sender != opts.Me {
 			row.Sender = senders[row.Sender]
 		}
@@ -73,7 +91,7 @@ func textMessageIDs(opts TextOptions, rows []textRecord, senders map[string]stri
 		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
 		counts[base]++
 	}
-	return ids, occurrences
+	return ids, occurrences, nil
 }
 
 // Blank out keys shared by different senders in either history.
@@ -85,9 +103,12 @@ func recordTextSender(index map[string]string, key, sender string) {
 }
 
 func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) error {
+	var notices []string
 	lines := make(map[string]string)
 	for _, row := range rows {
-		if senders[row.Sender] != "" {
+		if row.Kind == "notice" {
+			notices = append(notices, row.Body)
+		} else if senders[row.Sender] != "" {
 			recordTextSender(lines, textHash(row.WallTime, row.Precision, row.Body), row.Sender)
 		}
 	}
@@ -134,11 +155,19 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 		recordTextSender(claimed, original, label)
 		counts[label]++
 	}
+candidates:
 	for label, original := range matches {
 		if original == "" || senders[original] != "" || claimed[original] != label {
 			continue
 		}
 		if !originals[label] && counts[label] >= 2 {
+			for _, body := range notices {
+				for i := range body {
+					if textNameAt(body, i, original) {
+						continue candidates
+					}
+				}
+			}
 			senders[label] = original
 		}
 	}

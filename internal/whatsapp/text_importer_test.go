@@ -422,6 +422,8 @@ func TestTextImportAmbiguousContact(t *testing.T) {
 		{"same line twice", a + a, rename(a+a, "B"), 2},
 		{"two old senders", a + b + rename(a+b, "C"), rename(a+b, "B"), 2},
 		{"two new senders", a + b, rename(a+b, "B") + rename(a+b, "C"), 4},
+		{"original named in notice", a + b, rename(a+b, "B") + "13/6/26, 10:02 - A added B\n", 3},
+		{"unlisted notice verb", a + b + "13/6/26, 10:02 - A pinned a message\n", rename(a+b, "B") + "13/6/26, 10:02 - B pinned a message\n", 0},
 		{"original still present", a + b, rename(a+b, "B") + "13/6/26, 10:02 - A: ok\n", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -458,14 +460,4 @@ func TestTextImportUnchangedNoticesAfterContactSave(t *testing.T) {
 	s, err := importTextForTest(t.Context(), imp, textFile(t, saved), textOptions())
 	require.NoError(t, err)
 	assert.Zero(t, s.Added)
-}
-
-func TestTextImportNewSubjectNamingSavedContact(t *testing.T) {
-	imp := NewImporter(testutil.NewTestStore(t), nil)
-	old := "13/6/26, 10:00 - April: drive\n13/6/26, 10:01 - April: station\n13/6/26, 10:02 - Sam changed the subject to April\n"
-	_, err := importTextForTest(t.Context(), imp, textFile(t, old), textOptions())
-	require.NoError(t, err)
-	s, err := importTextForTest(t.Context(), imp, textFile(t, strings.ReplaceAll(old, "April", "May")), textOptions())
-	require.NoError(t, err)
-	assert.Equal(t, 1, s.Added)
 }

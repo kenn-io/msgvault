@@ -150,7 +150,10 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err := matchTextOverlap(ctx, st, source.ID, opts, rows, senders); err != nil {
 		return summary, err
 	}
-	ids, occurrences := textMessageIDs(opts, rows, senders)
+	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders)
+	if err != nil {
+		return summary, err
+	}
 	var selfID int64
 	participants := make(map[string]int64)
 	for start := 0; start < len(rows); start += 500 {
