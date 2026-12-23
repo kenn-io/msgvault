@@ -2440,6 +2440,42 @@ func TestSettingsLocalEmbeddingsRejectsProviderCredentials(t *testing.T) {
 	assert.Equal("http://127.0.0.1:11434/v1", loaded.Vector.Embeddings.Endpoint)
 }
 
+func TestSettingsVisualCopySaysSentOutOnlyForHostedProviders(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		config string
+		hosted bool
+	}{
+		"nothing set":     {"", false},
+		"built-in model":  {"[vector.multimodal]\nprovider = \"builtin\"\n", false},
+		"hosted provider": {"[vector.multimodal]\nprovider = \"voyage\"\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			server, _ := newSettingsTestServer(t, tc.config)
+			get := performSettingsRequest(t, server, http.MethodGet, settingsPath, nil, "", "")
+			require.Equal(http.StatusOK, get.Code, get.Body.String())
+			var response SettingsResponse
+			require.NoError(json.Unmarshal(get.Body.Bytes(), &response))
+			var section string
+			for _, group := range response.Groups {
+				for _, candidate := range group.Sections {
+					if candidate.ID == sectionVisual {
+						section = candidate.Description
+					}
+				}
+			}
+			copies := []string{section}
+			settings := settingsByKey(response.Settings)
+			for key := range localVisualDescriptions {
+				copies = append(copies, settings[key].Description)
+			}
+
+			assert.Equal(tc.hosted, strings.Contains(strings.ToLower(strings.Join(copies, " ")), "send"), copies)
+		})
+	}
+}
+
 func TestSettingsPatchPreservesConversationPolicy(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

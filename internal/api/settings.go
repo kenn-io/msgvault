@@ -843,6 +843,9 @@ func (s *Server) buildSettingsResponse(
 		if definition.inherited != nil {
 			setting.Inherited = definition.inherited(cfg)
 		}
+		if local, ok := localVisualDescriptions[definition.key]; ok && !hostedVisualProvider(cfg) {
+			setting.Description = local
+		}
 		if definition.key == "vector.embeddings.endpoint" && cfg.Vector.Embeddings.LocalOnly {
 			setting.Description = "Shared local embedding server selected. Enter a URL to switch providers."
 		}
@@ -881,7 +884,7 @@ func (s *Server) buildSettingsResponse(
 		return SettingsResponse{}, err
 	}
 	return SettingsResponse{
-		Groups: append([]SettingGroup(nil), settingsGroups...), Settings: settings,
+		Groups: settingsGroupsFor(cfg), Settings: settings,
 		PersonEnrichmentProviders: providers, CredentialETag: credentials.ETag,
 		PendingRestart: pendingRestart, InstanceID: s.instanceID,
 	}, nil
