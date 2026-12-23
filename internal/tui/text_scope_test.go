@@ -66,15 +66,10 @@ func TestContactDrillTimelineShowsBothSides(t *testing.T) {
 		t.Run(view.String(), func(t *testing.T) {
 			require := require.New(t)
 			tdb := dbtest.NewTestDB(t, "../store/schema.sql")
+			dbtest.SeedTextTimeline(t, tdb.DB, "imessage")
 			_, err := tdb.DB.Exec(`
-				INSERT INTO sources (id, source_type, identifier) VALUES (7, 'imessage', 'me@example.com');
-				INSERT INTO participants (id, phone_number, display_name) VALUES
-					(1, '+15550100001', 'Ann Example'), (2, '+15550100002', 'Me Example');
-				INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
-					VALUES (701, 7, 'chat-701', 'direct_chat', 'Ann Example');
-				INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, sender_id, is_from_me) VALUES
-					(801, 701, 7, 'message-801', 'imessage', '2026-01-01 10:00:00', 1, 0),
-					(802, 701, 7, 'message-802', 'imessage', '2026-01-01 11:00:00', 2, 1);
+				INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, is_from_me)
+					VALUES (802, 701, 7, 'message-802', 'imessage', '2026-01-01 11:00:00', 1);
 			`)
 			require.NoError(err)
 			model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
@@ -83,7 +78,7 @@ func TestContactDrillTimelineShowsBothSides(t *testing.T) {
 			model.textState.level = textLevelAggregate
 			model = sendMsg(t, model, model.loadTextAggregate()())
 			for i, row := range model.textState.aggregateRows {
-				if row.Key == "+15550100001" || row.Key == "Ann Example" {
+				if row.Key == "sender@example.com" || row.Key == "Original" {
 					model.textState.cursor = i
 				}
 			}
