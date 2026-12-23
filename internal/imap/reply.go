@@ -8,6 +8,7 @@ import (
 	"fmt"
 	stdmime "mime"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -80,7 +81,7 @@ func BuildReplyWithOptions(parentRaw []byte, from, body string, options ReplyOpt
 	if err := validateSingletonHeaders(parent.Header); err != nil {
 		return ReplyDraft{}, err
 	}
-	to, cc, err := replyRecipients(parent.Header, fromAddress, options)
+	to, cc, err := replyRecipients(parentRaw, parent.Header, fromAddress, options)
 	if err != nil {
 		return ReplyDraft{}, err
 	}
@@ -133,12 +134,21 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
-func replyRecipients(header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
-	replyTo := header.Get("Reply-To")
-	if replyTo == "" {
+func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
+	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
+	if absent {
 		replyTo = header.Get("From")
 	}
 	primary, parseErr := parentAddressParser.ParseList(replyTo)
+	if parseErr != nil && absent {
+		// Only recover From, and only to an address the archive reads there.
+		sender, err := parentAddressParser.Parse(replyTo[max(strings.LastIndexByte(replyTo, '<'), 0):])
+		archived, archiveErr := msgmime.Parse(parentRaw)
+		if err != nil || archiveErr != nil || !slices.ContainsFunc(archived.From, func(a msgmime.Address) bool { return strings.EqualFold(a.Email, sender.Address) }) {
+			return nil, nil, errors.New("parent has invalid From or Reply-To")
+		}
+		primary, parseErr = []*mail.Address{sender}, nil
+	}
 	if parseErr != nil || len(primary) == 0 {
 		return nil, nil, errors.New("parent has invalid From or Reply-To")
 	}
