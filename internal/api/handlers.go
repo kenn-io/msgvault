@@ -3336,8 +3336,9 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 		opts.HideDeletedFromSource = true
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		if parsed := search.ParseOR(v); (parsed.HasOR() || len(parsed.UnsupportedOperators) > 0) && parsed.Err() != nil {
-			return opts, newParamError("search_query", parsed.Err().Error())
+		parsed := search.ParseOR(v)
+		if err := parsed.Err(); err != nil && (parsed.HasOR() || len(parsed.UnsupportedOperators) > 0) {
+			return opts, newParamError("search_query", err.Error())
 		}
 		opts.SearchQuery = v
 	}
