@@ -31,6 +31,8 @@ import (
 func newSavedViewRunTestServer(t *testing.T) (*Server, *store.Store) {
 	t.Helper()
 	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.GetOrCreateSource("mbox", "primary@example.com")
+	require.NoError(t, err)
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:          &mockStore{},

@@ -83,7 +83,8 @@ func (s *Server) handleRunSavedView(w http.ResponseWriter, r *http.Request) {
 		s.writeSavedViewError(w, err)
 		return
 	}
-	prepared, err := prepareSavedView(*view)
+	var sources savedViewSources
+	prepared, err := sources.prepare(r.Context(), s.savedViewStore, *view)
 	if err != nil {
 		s.writeSavedViewError(w, err)
 		return

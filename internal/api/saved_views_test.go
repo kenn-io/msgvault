@@ -251,6 +251,8 @@ func (s savedViewSession) mutationHeaders() http.Header {
 func newSavedViewTestServer(t *testing.T) *Server {
 	t.Helper()
 	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.GetOrCreateSource("mbox", "primary@example.com")
+	require.NoError(t, err)
 	srv := NewServerWithOptions(ServerOptions{
 		Config:         &config.Config{Server: config.ServerConfig{APIKey: testSessionAPIKey}},
 		Store:          st,
@@ -491,4 +493,41 @@ func TestSavedViewsReadPreservesIncompatibleDefinitions(t *testing.T) {
 			assertions.Equal(item, library.SavedViews[0])
 		})
 	}
+}
+
+func TestSavedViewRemovedAccount(t *testing.T) {
+	srv, st := newSavedViewRunTestServer(t)
+	work, err := st.GetOrCreateSource("mbox", "work@example.com")
+	require.NoError(t, err)
+	require.Equal(t, int64(2), work.ID)
+	view := createRunTestView(t, st, "Work", `{"filters":[{"field":"source_id","operator":"in","values":["2"]}]}`)
+	both := createRunTestView(t, st, "Both", `{"filters":[{"field":"source","operator":"in","values":["1","2"]}]}`)
+	require.NoError(t, st.RemoveSource(work.ID))
+	_, err = st.GetOrCreateSource("mbox", "new@example.com")
+	require.NoError(t, err)
+
+	const reason = "an account this view uses was removed"
+	path := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)
+	for _, url := range []string{savedViewsPath, path} {
+		response := performSavedViewRequest(t, srv, http.MethodGet, url, nil, nil)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), reason)
+	}
+	response, _ := runSavedView(t, srv, view.ID, "{}")
+	assert.Equal(t, http.StatusBadRequest, response.Code)
+	assert.Contains(t, response.Body.String(), "invalid_saved_view")
+	assert.Contains(t, response.Body.String(), reason)
+	response, _ = runSavedView(t, srv, both.ID, "{}")
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}
+
+func TestSavedViewMergedAccount(t *testing.T) {
+	srv, st := newSavedViewRunTestServer(t)
+	into, err := st.GetOrCreateSource("mbox", "destination@example.com")
+	require.NoError(t, err)
+	view := createRunTestView(t, st, "History", `{"filters":[{"field":"source","operator":"in","values":["1"]}]}`)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: 1, IntoSourceID: into.ID})
+	require.NoError(t, err)
+	response, _ := runSavedView(t, srv, view.ID, "{}")
+	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }

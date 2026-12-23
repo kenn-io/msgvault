@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 const savedViewsPath = "/api/v1/saved-views"
 
 type SavedViewStore interface {
+	ListSourcesContext(ctx context.Context, sourceType string) ([]*store.Source, error)
 	CreateSavedView(ctx context.Context, input store.SavedViewInput) (*store.SavedView, error)
 	ListSavedViews(ctx context.Context) ([]store.SavedView, error)
 	GetSavedView(ctx context.Context, id int64) (*store.SavedView, error)
@@ -141,8 +143,13 @@ func (s *Server) handleListSavedViews(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := SavedViewsResponse{SavedViews: make([]SavedView, 0, len(views))}
+	var sources savedViewSources
 	for i := range views {
-		_, err := prepareSavedView(views[i])
+		_, err := sources.prepare(r.Context(), s.savedViewStore, views[i])
+		if err != nil && !isSavedViewIncompatibility(err) {
+			s.writeSavedViewError(w, err)
+			return
+		}
 		response.SavedViews = append(response.SavedViews, savedViewResponse(&views[i], err))
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -195,7 +202,12 @@ func (s *Server) handleGetSavedView(w http.ResponseWriter, r *http.Request) {
 		s.writeSavedViewError(w, err)
 		return
 	}
-	_, incompatibility := prepareSavedView(*view)
+	var sources savedViewSources
+	_, incompatibility := sources.prepare(r.Context(), s.savedViewStore, *view)
+	if incompatibility != nil && !isSavedViewIncompatibility(incompatibility) {
+		s.writeSavedViewError(w, incompatibility)
+		return
+	}
 	response := savedViewResponse(view, incompatibility)
 	w.Header().Set(etagHeaderName, savedViewETag(*view))
 	w.Header().Set("Cache-Control", "no-store")
@@ -412,10 +424,47 @@ func (s *Server) writeSavedViewError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "saved_view_name_conflict", "A Saved View with that name already exists")
 	case errors.Is(err, store.ErrSavedViewRevisionConflict):
 		writeError(w, http.StatusConflict, "saved_view_revision_conflict", "Saved View changed; reload and retry")
-	case errors.Is(err, store.ErrSavedViewInvalidState),
-		errors.Is(err, store.ErrSavedViewUnsupportedSchemaVersion):
+	case isSavedViewIncompatibility(err):
 		writeError(w, http.StatusBadRequest, "invalid_saved_view", err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "saved_view_failed", "Saved View operation failed")
 	}
+}
+
+var errSavedViewAccountRemoved = errors.New("an account this view uses was removed")
+
+func isSavedViewIncompatibility(err error) bool {
+	return errors.Is(err, store.ErrSavedViewInvalidState) ||
+		errors.Is(err, store.ErrSavedViewUnsupportedSchemaVersion) ||
+		errors.Is(err, errSavedViewAccountRemoved)
+}
+
+// savedViewSources loads the account catalog at most once per request.
+type savedViewSources struct{ ids map[int64]bool }
+
+func (sources *savedViewSources) prepare(ctx context.Context, st SavedViewStore, view store.SavedView) (preparedSavedView, error) {
+	prepared, err := prepareSavedView(view)
+	if err != nil {
+		return prepared, err
+	}
+	for _, filter := range prepared.state.Filters {
+		ids := filter.SourceIDs()
+		if len(ids) == 0 {
+			continue
+		}
+		if sources.ids == nil {
+			all, err := st.ListSourcesContext(ctx, "")
+			if err != nil {
+				return preparedSavedView{}, err
+			}
+			sources.ids = make(map[int64]bool, len(all))
+			for _, source := range all {
+				sources.ids[source.ID] = true
+			}
+		}
+		if !slices.ContainsFunc(ids, func(id int64) bool { return sources.ids[id] }) {
+			return preparedSavedView{}, errSavedViewAccountRemoved
+		}
+	}
+	return prepared, nil
 }

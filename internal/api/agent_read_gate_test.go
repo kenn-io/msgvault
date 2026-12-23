@@ -156,18 +156,16 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 				defer done()
 				_, _, err := st.RemoveSourceSerialized(t.Context(), src.ID)
 				if err == nil {
-					var outside *store.Source
+					override := ""
 					if st.IsPostgreSQL() {
-						_, err = st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?)"), src.ID, "test", "outside@example.test")
-						outside = &store.Source{ID: src.ID}
-					} else {
-						outside, err = st.GetOrCreateSource("test", "outside@example.test")
+						override = "OVERRIDING SYSTEM VALUE "
 					}
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier) "+override+"VALUES (?, ?, ?)"), src.ID, "test", "outside@example.test")
 					if err == nil {
 						var conv int64
-						conv, err = st.EnsureConversation(t.Context(), outside.ID, "thread", "Synthetic")
+						conv, err = st.EnsureConversation(t.Context(), src.ID, "thread", "Synthetic")
 						if err == nil {
-							_, err = st.UpsertMessage(&store.Message{SourceID: outside.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email", Subject: sql.NullString{String: "glacier private", Valid: true}})
+							_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email", Subject: sql.NullString{String: "glacier private", Valid: true}})
 						}
 					}
 				}

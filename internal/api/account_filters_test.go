@@ -189,8 +189,10 @@ func TestAgentAccountCatalogReadsReusedSourceIDFresh(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(removed.ID, "private@example.org", "manual"))
 	require.Contains(accounts("Authorization", "Bearer owner"), "private@example.org", "the owner warms the shared catalog")
 	require.NoError(st.RemoveSource(removed.ID))
+	_, insertErr := st.DB().ExecContext(t.Context(), "INSERT INTO sources (id, source_type, identifier) VALUES (?, 'mbox', ?)", removed.ID, "granted@example.net")
+	require.NoError(insertErr)
 	granted := addSourceWithMail("granted@example.net")
-	require.Equal(removed.ID, granted.ID, "SQLite reuses the removed source's ID")
+	require.Equal(removed.ID, granted.ID)
 
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead},
 		[]agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
@@ -252,8 +254,10 @@ func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 	}()
 	<-paused
 	require.NoError(st.RemoveSource(granted.ID))
+	_, insertErr := st.DB().ExecContext(t.Context(), "INSERT INTO sources (id, source_type, identifier) VALUES (?, 'mbox', ?)", granted.ID, "replacement@example.net")
+	require.NoError(insertErr)
 	replacement := addSourceWithMail("replacement@example.net")
-	require.Equal(granted.ID, replacement.ID, "SQLite reuses the removed source's ID")
+	require.Equal(granted.ID, replacement.ID)
 	require.NoError(st.AddAccountIdentity(replacement.ID, "private@example.org", "manual"))
 	close(resume)
 

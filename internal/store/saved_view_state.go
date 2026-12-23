@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/explorecatalog"
@@ -159,4 +160,31 @@ func validateSavedViewFilter(filter SavedViewFilter) error {
 
 func isJSONNull(value []byte) bool {
 	return bytes.Equal(bytes.TrimSpace(value), []byte("null"))
+}
+
+// SourceIDs returns the physical accounts named by this filter.
+// Plain email addresses don't refer to a particular source ID.
+func (filter SavedViewFilter) SourceIDs() []int64 {
+	var ids []int64
+	dimension := SavedViewFilterDimension(filter.Field)
+	for _, value := range filter.Values {
+		value = strings.TrimSpace(value)
+		var id int64
+		var err error
+		switch dimension {
+		case explorecatalog.FilterSource:
+			id, err = strconv.ParseInt(value, 10, 64)
+		case explorecatalog.FilterAccount:
+			if !IsVirtualAccountKey(value) {
+				continue
+			}
+			id, _, _, err = ParseVirtualAccountKey(value)
+		default:
+			return nil
+		}
+		if err == nil && id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
