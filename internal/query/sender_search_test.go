@@ -115,7 +115,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("reader@example.org")
 	alex := b.AddParticipant("alex@example.com", "example.com", "Alex Kim")
-	bob := b.AddParticipant("jimbob@example.com", "example.com", "James Bob")
+	bob := b.AddParticipant("jimbob@example.com", "example.com", "Jim Bob")
 	decoy := b.AddParticipant("alex@example.company", "example.company", "Decoy")
 	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant")
 	for i, sender := range []int64{alex, bob, decoy, header, header} {

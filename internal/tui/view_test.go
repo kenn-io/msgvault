@@ -81,7 +81,7 @@ func TestApplyHighlightPreservesExistingANSISequences(t *testing.T) {
 }
 
 func TestExtractSearchTermsPipeOR(t *testing.T) {
-	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("alpha | gamma"))
+	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("from:me alpha | gamma to:me"))
 }
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
@@ -103,8 +103,4 @@ func TestMeetingSearchPipeOR(t *testing.T) {
 	require.NoError(loaded.err)
 	require.NotNil(captured)
 	assert.True(t, captured.HasOR())
-}
-
-func TestExtractSearchTermsMe(t *testing.T) {
-	assert.Equal(t, []string{"budget"}, extractSearchTerms("from:me budget | to:me"))
 }

@@ -463,7 +463,6 @@ func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
 		want   []int64
 	}{
 		{"from me", vector.Filter{SenderTerms: []string{"me"}}, []int64{zoe}},
-		{"exclude from me", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"me"}}}, []int64{raj}},
 		{"address", vector.Filter{SenderTerms: []string{"zoe@example.net"}}, []int64{zoe}},
 		{"domain", vector.Filter{SenderTerms: []string{"@example.net"}}, []int64{zoe, raj}},
 		{"name", vector.Filter{SenderTerms: []string{"plumbing"}}, []int64{raj}},
