@@ -2146,6 +2146,8 @@ type attachmentExportFile interface {
 	Close() error
 }
 
+var markUntrusted = export.MarkUntrusted
+
 var createAttachmentExportFile = func(path string, mode os.FileMode) (attachmentExportFile, string, error) {
 	return export.CreateExclusiveFile(path, mode)
 }
@@ -2284,14 +2286,13 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 		_ = os.Remove(outPath)
 		return nil, newInternalError("close attachment export", closeErr)
 	}
-	if err := export.MarkUntrusted(outPath); err != nil {
-		slog.WarnContext(ctx, "mark exported attachment as downloaded", "error", err)
-	}
-
 	resp := exportAttachmentResponse{
 		Path:     outPath,
 		Filename: filepath.Base(outPath),
 		Size:     int64(len(data)),
+	}
+	if err := markUntrusted(outPath); err != nil {
+		resp.Warning = export.UnmarkedWarning(resp.Filename, err)
 	}
 	return jsonResult(resp)
 }

@@ -125,7 +125,7 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 	}
 
 	if err := MarkUntrusted(zipFilename); err != nil {
-		stats.Warnings = append(stats.Warnings, unmarkedWarning(filepath.Base(zipFilename), err))
+		stats.Warnings = append(stats.Warnings, UnmarkedWarning(filepath.Base(zipFilename), err))
 	}
 	stats.ZipPath = zipFilename
 	if absolutePath, err := filepath.Abs(zipFilename); err == nil {
@@ -292,7 +292,8 @@ type DirExportResult struct {
 	Warnings []string
 }
 
-func unmarkedWarning(name string, err error) string {
+// UnmarkedWarning describes a file that was saved but could not be marked as downloaded.
+func UnmarkedWarning(name string, err error) string {
 	return fmt.Sprintf("%s: could not mark the file as downloaded: %v", name, err)
 }
 
@@ -330,7 +331,7 @@ func AttachmentsToDirWithOpener(outputDir string, attachments []query.Attachment
 			continue
 		}
 		if err := MarkUntrusted(exported.Path); err != nil {
-			result.Warnings = append(result.Warnings, unmarkedWarning(filepath.Base(exported.Path), err))
+			result.Warnings = append(result.Warnings, UnmarkedWarning(filepath.Base(exported.Path), err))
 		}
 		result.Files = append(result.Files, exported)
 	}

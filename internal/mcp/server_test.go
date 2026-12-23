@@ -2767,6 +2767,19 @@ func TestExportAttachment(t *testing.T) {
 		assert.Equal(string(content), string(got), "content")
 	})
 
+	t.Run("reports a file it could not mark as downloaded", func(t *testing.T) {
+		previous := markUntrusted
+		markUntrusted = func(string) error { return errors.New("not supported here") }
+		t.Cleanup(func() { markUntrusted = previous })
+		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+			"attachment_id": float64(10),
+			"destination":   t.TempDir(),
+		})
+		assert.FileExists(t, resp.Path)
+		assert.Contains(t, resp.Warning, "report.pdf")
+		assert.Contains(t, resp.Warning, "not supported here")
+	})
+
 	t.Run("filename collision appends suffix", func(t *testing.T) {
 		destDir := t.TempDir()
 		// Create existing file to force collision.
