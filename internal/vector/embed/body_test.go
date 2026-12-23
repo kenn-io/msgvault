@@ -7,6 +7,13 @@ import (
 )
 
 func TestBodyTextForEmbedding(t *testing.T) {
+	t.Run("stored links and legacy fallback", func(t *testing.T) {
+		const markup = `<a href="https://shop.example">Sale</a>`
+		const stored = "Sale (https://shop.example)"
+		assert.Equal(t, stored, BodyTextForEmbedding(stored, markup))
+		assert.Equal(t, "Sale", BodyTextForEmbedding("", markup))
+	})
+
 	t.Run("prefers plain text", func(t *testing.T) {
 		assert.Equal(t, "plain body", BodyTextForEmbedding("plain body", "<p>HTML body</p>"))
 	})

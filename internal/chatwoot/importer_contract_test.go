@@ -319,6 +319,7 @@ func TestImportContractEmailSubjectAndHTMLBody(t *testing.T) {
 		name, content, body string
 		email               map[string]any
 	}{
+		{"link", `<a href="https://example.org">guide</a>`, "guide (https://example.org)", map[string]any{"html_content": map[string]any{"reply": `<a href="https://example.org">guide</a>`}}},
 		{"html", "<div>Hello &amp; goodbye</div>", "Hello & goodbye", map[string]any{"html_content": map[string]any{"reply": "<div>Hello &amp; goodbye</div>"}}},
 		{"plain_text_address", "Contact <support@example.com> for help.", "Contact <support@example.com> for help.", map[string]any{"text_content": map[string]any{"full": "Contact <support@example.com> for help."}, "html_content": map[string]any{"full": "<p>Contact support for help.</p>"}}},
 		{"empty_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": ""}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},

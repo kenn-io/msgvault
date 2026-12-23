@@ -1883,6 +1883,7 @@ func TestGetMessage(t *testing.T) {
 			{"second page", "New\n> Old\n", "email", "", map[string]any{"offset": float64(6)}, []msgsegment.Segment{{Kind: msgsegment.Quoted, Start: 4, End: 10, Depth: 1}}, false},
 			{"chat", "> my markdown\n", "beeper", "", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 14}}, false},
 			{"HTML only", "", "email", "<p>Hello</p>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 5}}, false},
+			{"HTML reply", "", "email", "<div>New</div><blockquote>Old</blockquote>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 4}, {Kind: msgsegment.Quoted, Start: 4, End: 9, Depth: 1}}, false},
 			{"HTML only chat", "", "beeper", "<blockquote>Hi</blockquote>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: len(mime.HTMLBodyText("<blockquote>Hi</blockquote>"))}}, false},
 			{"explicit HTML", "Hello", "email", "<p>Hello</p>", map[string]any{"body_format": "html"}, nil, false},
 			{"empty text", "", "beeper", "", nil, nil, false},
@@ -1915,7 +1916,7 @@ func TestGetMessage(t *testing.T) {
 		parsed, err := mime.Parse([]byte("From: bob@example.com\r\nTo: alice@example.com\r\nSubject: Re: Lunch\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html))
 		require.NoError(t, err)
 		text := parsed.GetBodyText()
-		historyStart := strings.Index(text, "*From:*")
+		historyStart := strings.Index(text, "From:")
 		require.Positive(t, historyStart, text)
 		want := []msgsegment.Segment{
 			{Kind: msgsegment.Authored, Start: 0, End: historyStart},
@@ -1945,8 +1946,8 @@ func TestGetMessage(t *testing.T) {
 			assert.Equal(len(text), got.BodyLength)
 			assert.Equal(want, got.Segments)
 
-			page := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(historyStart), "max_chars": float64(7)})
-			assert.Equal("*From:*", page.BodyText)
+			page := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(historyStart), "max_chars": float64(5)})
+			assert.Equal("From:", page.BodyText)
 			assert.Equal(want[1:], page.Segments)
 
 			raw := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "full_body": true})

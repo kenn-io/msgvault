@@ -45,9 +45,9 @@ require (
 	github.com/gotd/contrib v0.26.0
 	github.com/gotd/td v0.166.1
 	github.com/icholy/digest v1.2.0
-	github.com/inbucket/html2text v1.0.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/jhillyerd/enmime/v2 v2.5.0
+	github.com/kenn-io/kennembed v0.0.0-20261222231105-2252464de241
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-runewidth v0.0.31
 	github.com/mattn/go-sqlite3 v1.14.53
@@ -65,8 +65,7 @@ require (
 	github.com/yuin/goldmark v1.8.6
 	go.kenn.io/docbank v0.21.0
 	go.kenn.io/kata v0.27.0
-	go.kenn.io/kit v0.71.0
-	go.kenn.io/kit/kennembed v0.3.0
+	go.kenn.io/kit v0.71.1-0.20261223131028-943088311154
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
@@ -147,6 +146,7 @@ require (
 	github.com/gotd/neo v0.1.5 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/hhrutter/tiff v1.0.7 // indirect
+	github.com/inbucket/html2text v1.0.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect

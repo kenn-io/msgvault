@@ -34,6 +34,14 @@ func TestBuildSnapshotRendersBodies(t *testing.T) {
 			wantText: "## Changes\n\n- Faster widgetsync for everyone.\n\nhttps://example.com/releases/1.2.0",
 		},
 		{
+			name: "newsletter",
+			edit: func(m *ImportedMessage) {
+				m.BodyMarkdown, m.BodyHTML, m.URL = "", `<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`, ""
+			},
+			wantText: "Sale today: CPU < 5%\n\nPlan\tFree\nShop (https://shop.example) now",
+			wantHTML: `<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`,
+		},
+		{
 			name: "html keeps its markup and gains a text form",
 			edit: func(m *ImportedMessage) {
 				m.BodyMarkdown, m.BodyHTML = "", "<p>Faster <b>widgetsync</b> &amp; more.</p>"

@@ -88,6 +88,11 @@ func TestBodyTextHTML(t *testing.T) {
 		want string
 	}{
 		{
+			"typed lines and a multiline tag", `<a
+ href="https://example.org">one</a>
+two`, "one (https://example.org)\ntwo",
+		},
+		{
 			"matrix formatted message with mention link",
 			`<p><a href="https://matrix.to/#/@bob:beeper.com" rel="noopener noreferrer" target="_blank">@bob</a>, good to know.</p>`,
 			"@bob, good to know.",
