@@ -147,6 +147,13 @@ func NewClient(baseURL, token string) *Client {
 // scope policy can reject unverifiable credentials.
 func (c *Client) Scopes() []string { return slices.Clone(c.scopes) }
 
+// WithoutRateLimits removes the per-tier pacing, for tests that call a local
+// server instead of Slack.
+func (c *Client) WithoutRateLimits() *Client {
+	c.disableRateLimits()
+	return c
+}
+
 // disableRateLimits removes the per-tier pacing (tests only).
 func (c *Client) disableRateLimits() {
 	for tier := range c.limiters {

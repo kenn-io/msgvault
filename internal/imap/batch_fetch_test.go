@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	imapapi "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -1068,6 +1069,7 @@ func TestRecheckReconnectFailureEndsTheBatch(t *testing.T) {
 	require := require.New(t)
 	addr := startOmitThenDieIMAPServer(t, imapapi.UID(2))
 	client := newTestClient(t, addr)
+	client.connectRetryInitialInterval = time.Nanosecond
 
 	_, err := client.GetMessagesRawBatchWithErrors(
 		t.Context(), []string{"INBOX|1", "INBOX|2"})

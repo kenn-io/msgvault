@@ -250,7 +250,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "second", "Two", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync"))
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)
@@ -378,7 +378,7 @@ func TestManagedEmbeddingsRejectsReplacedScopedSourceAfterYield(t *testing.T) {
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "second", "Second", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync"))
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)

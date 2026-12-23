@@ -94,14 +94,15 @@ func (f *discordCLIServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeDiscordCLIJSON(f.testing, w, map[string]any{"threads": []discord.Channel{}, "has_more": false})
 	case "/channels/" + testDiscordChannel + "/messages":
 		writeDiscordCLIJSON(f.testing, w, filterDiscordCLIMessages(f.messages[testDiscordChannel], r))
-	case "/channels/" + testDiscordChannel + "/messages/400000000000000001":
-		messages := f.messages[testDiscordChannel]
-		if len(messages) == 0 {
-			http.NotFound(w, r)
-			return
-		}
-		writeDiscordCLIJSON(f.testing, w, messages[0])
 	default:
+		for channelID, messages := range f.messages {
+			for _, message := range messages {
+				if r.URL.Path == "/channels/"+channelID+"/messages/"+message.ID {
+					writeDiscordCLIJSON(f.testing, w, message)
+					return
+				}
+			}
+		}
 		http.NotFound(w, r)
 	}
 }
