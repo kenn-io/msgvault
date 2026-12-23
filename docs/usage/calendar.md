@@ -323,8 +323,8 @@ without changing Google or your archive. Pass `--read-only` to reject every
 event write, including a dry run. For all-day events, use `--all-day` with
 date-only bounds; `--to` is exclusive. For timed events, pass RFC3339
 timestamps with an offset, or local `YYYY-MM-DDTHH:MM` with an IANA `--tz`.
-Timed recurrences use the target calendar's time zone when the event has no
-explicit zone. See the [CLI contract](../cli-reference.md#calendar) for field
+A repeating timed event uses `--tz` if you pass it, otherwise the event's
+existing time zone, otherwise the calendar's. See the [CLI contract](../cli-reference.md#calendar) for field
 and reminder flags.
 
 Recurring edits default to `--scope single`. Pass `--original-start` when
