@@ -75,12 +75,9 @@ var fields = map[string][]fieldSpec{
 func extractRecord(name string, object map[string]any, context jsonldContext, source, visible guardSource, origin string) Record {
 	record := Record{Type: name, Source: "json_ld", Fields: map[string]Field{}}
 	for _, spec := range fields[name] {
-		raw, exists := atPath(object, spec.paths, context)
+		raw, exists := atPath(object, spec, context)
 		if !exists {
 			continue
-		}
-		if text, ok := raw.(string); ok && spec.kind == "decimal" {
-			raw = strings.TrimPrefix(text, "$")
 		}
 		value, trust, valid := typedValue(raw, spec.kind)
 		field := Field{Trust: trust, Origin: origin}
@@ -103,21 +100,21 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 	return record
 }
 
-func atPath(object map[string]any, paths string, context jsonldContext) (any, bool) {
+func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (any, bool) {
 	var rejected any
 	var present bool
-	for path := range strings.SplitSeq(paths, "|") {
+	for path := range strings.SplitSeq(spec.paths, "|") {
 		value, found := lookupPath(object, path, context)
 		if !found {
 			continue
 		}
-		if path == "provider.name" {
-			if _, _, valid := typedValue(value, fieldText); !valid {
-				rejected, present = value, true
-				continue
-			}
+		if text, ok := value.(string); ok && spec.kind == "decimal" {
+			value = strings.TrimPrefix(text, "$")
 		}
-		return value, true
+		if _, _, valid := typedValue(value, spec.kind); valid {
+			return value, true
+		}
+		rejected, present = value, true
 	}
 	return rejected, present
 }

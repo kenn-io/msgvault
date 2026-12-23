@@ -301,6 +301,16 @@ func TestInvoiceMerchantPrefersProvider(t *testing.T) {
 	}
 }
 
+func TestInvoiceUnusablePrice(t *testing.T) {
+	for _, price := range []string{"null", `"TBD"`} {
+		body := fmt.Sprintf(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":{"price":%s}}`, price)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, jsontext.Value("10"), result.Records[0].Fields["amount"].Value, price)
+		assert.Equal(t, "USD", result.Records[0].Fields["currency"].Value, price)
+	}
+}
+
 func TestInvoiceUnusableProvider(t *testing.T) {
 	for _, name := range []string{`"   "`, "null"} {
 		body := fmt.Sprintf(`{"@context":"https://schema.org","@type":"Invoice","provider":{"name":%s},"broker":{"name":"City Bookings"}}`, name)
