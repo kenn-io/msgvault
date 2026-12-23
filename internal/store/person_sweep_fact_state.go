@@ -62,17 +62,12 @@ func (s *Store) LoadPersonFactState(
 				return errors.New("person sweep current projection exceeds the state limit")
 			}
 			for _, value := range current {
-				// A value the owner entered did not come from an archive source.
-				if !value.Declared {
-					evidence, err := s.loadProjectionEvidenceTx(ctx, tx, personID, value.Ref)
-					if err != nil {
-						return fmt.Errorf("load evidence of person sweep value for target %q: %w", target.Key, err)
-					}
-					// The status sweep retires a value whose evidence is gone, so
-					// only the scope matters here.
-					if !slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool { return scope.Allows(e.Input) }) {
-						continue
-					}
+				allowed, err := s.projectionInScopeTx(ctx, tx, personID, value, scope)
+				if err != nil {
+					return fmt.Errorf("check source of person sweep value for target %q: %w", target.Key, err)
+				}
+				if !allowed {
+					continue
 				}
 				effectiveAt := value.ActiveFrom.UTC()
 				state.Current = append(state.Current, peoplesweep.ProjectedValue{
@@ -183,52 +178,81 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 			return nil, errors.New("unresolved person sweep claim evidence failed identity validation")
 		}
 
-		evidence, err := s.loadSweepEvidenceTx(ctx, tx, `EXISTS (SELECT 1 FROM person_fact_claim_evidence ce
-			WHERE ce.evidence_id = e.id AND ce.claim_id = ?)`, claim.ID)
+		allowed, err := s.claimInScopeTx(ctx, tx, claim.ID, scope)
 		if err != nil {
 			return nil, err
 		}
-		if slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool { return e.Supported && scope.Allows(e.Input) }) {
+		if allowed {
 			eligibleClaims = append(eligibleClaims, *claim)
 		}
 	}
 	return eligibleClaims, nil
 }
 
-// loadProjectionEvidenceTx returns the evidence behind the claims that produced
-// one current value.
-func (s *Store) loadProjectionEvidenceTx(
-	ctx context.Context, tx *loggedTx, personID int64, ref personfacts.ProjectionRef,
-) ([]personfacts.Evidence, error) {
-	return s.loadSweepEvidenceTx(ctx, tx, `e.person_id = ? AND EXISTS (
-		SELECT 1 FROM person_fact_decisions d
-		JOIN person_fact_claim_evidence ce ON ce.claim_id = d.claim_id
-		WHERE d.person_id = e.person_id AND ce.evidence_id = e.id
-		  AND d.projection_kind = ? AND d.projection_row_id = ?)`, personID, ref.Kind, ref.RowID)
+// projectionInScopeTx reports whether a current value may be disclosed. Every
+// archive claim that shaped it needs supported evidence inside scope, because
+// the value does not record which part of it came from which claim.
+func (s *Store) projectionInScopeTx(
+	ctx context.Context, tx *loggedTx, personID int64, value personfacts.CurrentProjection, scope peoplesweep.FactScope,
+) (bool, error) {
+	// An attribute row keeps the value it was created with. A claim can still
+	// change the details of an employment row that someone else created.
+	if value.External && value.Ref.Kind != personFactProjectionKindEmployment {
+		return true, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT claim_id FROM person_fact_decisions
+		WHERE person_id = ? AND projection_kind = ? AND projection_row_id = ?
+		  AND action = 'applied' AND claim_id IS NOT NULL ORDER BY claim_id`,
+		personID, value.Ref.Kind, value.Ref.RowID)
+	if err != nil {
+		return false, fmt.Errorf("load claims behind person fact value: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var claimIDs []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return false, fmt.Errorf("scan claim behind person fact value: %w", err)
+		}
+		claimIDs = append(claimIDs, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, fmt.Errorf("iterate claims behind person fact value: %w", err)
+	}
+	for _, id := range claimIDs {
+		if allowed, err := s.claimInScopeTx(ctx, tx, id, scope); err != nil || !allowed {
+			return false, err
+		}
+	}
+	return len(claimIDs) > 0 || value.External, nil
 }
 
-func (s *Store) loadSweepEvidenceTx(
-	ctx context.Context, tx *loggedTx, predicate string, args ...any,
-) ([]personfacts.Evidence, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE `+predicate, args...)
+// claimInScopeTx reports whether one piece of evidence for a claim is both still
+// supported and inside scope.
+func (s *Store) claimInScopeTx(
+	ctx context.Context, tx *loggedTx, claimID int64, scope peoplesweep.FactScope,
+) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e
+		WHERE EXISTS (SELECT 1 FROM person_fact_claim_evidence ce WHERE ce.evidence_id = e.id AND ce.claim_id = ?)`, claimID)
 	if err != nil {
-		return nil, fmt.Errorf("load person sweep evidence: %w", err)
+		return false, fmt.Errorf("load person sweep evidence: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var evidence []personfacts.Evidence
 	for rows.Next() {
 		e, err := scanPersonFactEvidence(rows)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		evidence = append(evidence, e)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate person sweep evidence: %w", err)
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, fmt.Errorf("iterate person sweep evidence: %w", err)
 	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close person sweep evidence: %w", err)
+	if err := s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
+		return false, err
 	}
-	return evidence, s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence)
+	return slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool {
+		return e.Supported && scope.Allows(e.Input)
+	}), nil
 }
