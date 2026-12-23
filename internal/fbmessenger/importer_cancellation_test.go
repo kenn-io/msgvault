@@ -197,3 +197,55 @@ func TestImportDYI_ResumeRetriesFailedMessage(t *testing.T) {
 	assert.Equal(int64(3), resumed.MessagesAdded)
 	assert.Equal([]string{"hello from 0\n\n[reacted: bad (Alice)]", "hello from 1", "hello from 2"}, storedBodies(t, st))
 }
+
+// Progress saved partway through a thread must not count the messages a resumed
+// import reads again. Counting them would also use up its limit early.
+//
+// Not parallel: it replaces the process-wide slog default and SQL log options.
+func TestImportDYI_ResumeMidThreadCountsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, reaction string
+		stored         []string
+	}{
+		{"interrupted", "ok", []string{"one\n\n[reacted: ok (Alice)]", "two"}},
+		{"interrupted after a failed message", "bad", []string{"two", "three"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, messengerJSON(`
+				{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"one","reactions":[{"reaction":"`+tc.reaction+`","actor":"Alice"}]},
+				{"sender_name":"Alice","timestamp_ms":1600000001000,"content":"two"},
+				{"sender_name":"Alice","timestamp_ms":1600000002000,"content":"three"},
+				{"sender_name":"Alice","timestamp_ms":1600000003000,"content":"four"}`))
+			restore := rejectReaction(t, st, "bad")
+			opts := ImportOptions{
+				Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(),
+				batchSize: 1, CheckpointEvery: 1,
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			queryCtx := context.WithoutCancel(t.Context())
+			canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+				var n int
+				require.NoError(st.DB().QueryRowContext(queryCtx, `SELECT COUNT(*) FROM messages`).Scan(&n))
+				return n == 2
+			})
+			_, err := ImportDYI(ctx, st, opts)
+			require.ErrorIs(err, context.Canceled)
+			require.True(canceled())
+			require.Equal(tc.stored, storedBodies(t, st))
+
+			restore()
+			opts.Limit = 4
+			resumed, err := ImportDYI(t.Context(), st, opts)
+			require.NoError(err)
+			assert.True(resumed.WasResumed)
+			assert.Equal(int64(4), resumed.MessagesProcessed)
+			assert.Equal(int64(4), resumed.MessagesAdded)
+			assert.Equal(4, countMessages(t, st, ""), "the limit must leave room for every message")
+		})
+	}
+}

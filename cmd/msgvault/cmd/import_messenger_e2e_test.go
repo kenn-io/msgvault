@@ -129,7 +129,7 @@ func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
 		{"skipped message", `CREATE TRIGGER reject BEFORE INSERT ON message_bodies
 			WHEN NEW.message_id = (SELECT MIN(id) FROM messages)
 			BEGIN SELECT RAISE(ABORT, 'synthetic body failure'); END`},
-		{"failed conversation", `CREATE TRIGGER reject BEFORE INSERT ON conversations
+		{"failed thread", `CREATE TRIGGER reject BEFORE INSERT ON conversations
 			BEGIN SELECT RAISE(ABORT, 'synthetic conversation failure'); END`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
 				require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
 				return stdout.String()
 			}
-			const hint = "To retry failed conversations and skipped messages, run the import again."
+			const hint = "To retry failed threads and skipped messages, run the import again."
 			assert.Contains(run(), hint)
 
 			st, err = store.Open(dbPath)

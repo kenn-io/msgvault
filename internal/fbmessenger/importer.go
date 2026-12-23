@@ -32,10 +32,9 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 // sync_runs.cursor_before that records progress through a DYI import so
 // a subsequent run can skip already-processed threads. RootDir is
 // recorded to guard against a resume attempt against a different export
-// directory; ThreadIndex and LastMessageIndex describe the most
-// recent committed position. The counts cover only what precedes ThreadIndex
-// when a failed thread holds it back, so a resumed import counts the threads
-// it reads again once.
+// directory. A resumed import reads ThreadIndex again from its first message,
+// so the counts cover only the threads before it. LastMessageIndex records
+// progress within that thread.
 type fbmessengerCheckpoint struct {
 	MessagesProcessed int64  `json:"messages_processed"`
 	MessagesAdded     int64  `json:"messages_added"`
@@ -102,9 +101,9 @@ type ImportSummary struct {
 	HardErrors           bool
 	WasResumed           bool
 
-	// retryFrom is the resume position of the first thread that failed or
-	// skipped a message. Checkpoints stay there so a resumed import retries it.
-	retryFrom *fbmessengerCheckpoint
+	// resumeFrom is where a resumed import starts: the thread being imported,
+	// or the first one that failed or skipped a message.
+	resumeFrom fbmessengerCheckpoint
 }
 
 // ImportDYI imports a Facebook Messenger DYI export into the store.
@@ -208,16 +207,13 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 				summary.WasResumed = true
 				summary.UnreadDates = prior.UnreadDates
 				summary.UnreadDateExample = prior.UnreadDateExample
-				cp.MessagesProcessed = prior.MessagesProcessed
-				cp.MessagesAdded = prior.MessagesAdded
 				cp.MessagesUpdated = prev.MessagesUpdated
-				cp.ErrorsCount = prev.ErrorsCount
 				summary.MessagesProcessed = prior.MessagesProcessed
 				summary.MessagesAdded = prior.MessagesAdded
 				logger.Info("fbmessenger: resuming import",
 					"root", absRoot,
 					"thread_index", startThreadIdx,
-					"processed", cp.MessagesProcessed,
+					"processed", summary.MessagesProcessed,
 				)
 			}
 		}
@@ -283,6 +279,9 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 	}()
 
+	// retry reports whether an earlier thread needs another try, which keeps
+	// the resume position from advancing.
+	retry := false
 	for threadIdx, td := range threads {
 		if threadIdx < startThreadIdx {
 			continue
@@ -307,11 +306,11 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 		summary.ThreadsProcessed++
 		skippedBefore := summary.MessagesSkipped
-		position := checkpointAt(threadIdx, 0, summary)
-		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
-		if summary.retryFrom == nil && (err != nil || summary.MessagesSkipped > skippedBefore) {
-			summary.retryFrom = &position
+		if !retry {
+			summary.resumeFrom = checkpointAt(threadIdx, summary)
 		}
+		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
+		retry = retry || err != nil || summary.MessagesSkipped > skippedBefore
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				syncErr = err
@@ -335,8 +334,11 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 			continue
 		}
 		// Persist per-thread checkpoint so resume can skip fully
-		// committed threads. Pass threadIdx+1 because this thread is
-		// now fully processed.
+		// committed threads. Advance to threadIdx+1 because this thread
+		// is now fully processed.
+		if !retry {
+			summary.resumeFrom = checkpointAt(threadIdx+1, summary)
+		}
 		if !opts.NoResume {
 			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, threadIdx+1, 0, &cp, summary)
 		}
@@ -833,12 +835,11 @@ func writeThreadToStore(
 	return ctx.Err()
 }
 
-func checkpointAt(threadIdx, lastMsgIdx int, summary *ImportSummary) fbmessengerCheckpoint {
+func checkpointAt(threadIdx int, summary *ImportSummary) fbmessengerCheckpoint {
 	return fbmessengerCheckpoint{
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
 		ThreadIndex:       threadIdx,
-		LastMessageIndex:  lastMsgIdx,
 		UnreadDates:       summary.UnreadDates,
 		UnreadDateExample: summary.UnreadDateExample,
 	}
@@ -852,9 +853,9 @@ func saveFbmessengerCheckpoint(
 	absRoot string, threadIdx int, lastMsgIdx int,
 	cp *store.Checkpoint, summary *ImportSummary,
 ) error {
-	position := checkpointAt(threadIdx, lastMsgIdx, summary)
-	if summary.retryFrom != nil {
-		position = *summary.retryFrom
+	position := summary.resumeFrom
+	if position.ThreadIndex == threadIdx {
+		position.LastMessageIndex = lastMsgIdx
 	}
 	position.RootDir = absRoot
 	b, err := json.Marshal(position, json.Deterministic(true))
