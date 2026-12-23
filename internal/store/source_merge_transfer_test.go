@@ -785,8 +785,10 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		fromNetwork, intoNetwork string
 		refusal                  string
 		fromRoutes, intoRoutes   string
+		mergeLegacyFirst         bool
 	}{
 		{name: "Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", intoRoutes: "facebookgo"},
+		{name: "Instagram after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "conflicting bridge type"},
 		{name: "Messenger after ambiguous route", from: "facebookgo", into: "sh-meta", intoRoutes: "meta facebookgo"},
 		{name: "shared opaque slug", from: "facebookgo opaque", into: "sh-meta opaque", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
 		{name: "reverse Messenger", from: "sh-meta", into: "facebookgo", fromRoutes: "facebookgo"},
@@ -837,7 +839,16 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 			}
 			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
 			require.NoError(err)
-			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
+			servicesBySource := map[int64]string{from.ID: tt.from, into.ID: tt.into}
+			var legacyID int64
+			if tt.mergeLegacyFirst {
+				legacy, err := st.GetOrCreateSource("beeper", "legacy-example")
+				require.NoError(err)
+				legacyID = legacy.ID
+				mergeFixtureMessage(t, st, legacyID, "legacy-room", "legacy", "legacy body", 3)
+				servicesBySource[legacyID] = "facebookgo"
+			}
+			for id, services := range servicesBySource {
 				for slug := range strings.FieldsSeq(services) {
 					_, _, err := st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
 						Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
@@ -851,6 +862,10 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 					})
 					require.NoError(err)
 				}
+			}
+			if tt.mergeLegacyFirst {
+				_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: legacyID, IntoSourceID: into.ID})
+				require.NoError(err)
 			}
 			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
 			preview, err := st.MergeSourcesContext(t.Context(), req)
