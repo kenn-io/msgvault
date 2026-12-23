@@ -460,9 +460,10 @@ runners. The `CI gate`, `changes`, `affected`, and `Sibling pins on main` jobs
 take seconds and always run on the Namespace profile `namespace-profile-linux-1cpu`.
 
 In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
-runners cannot hold up a merge. The build and test jobs use
-`namespace-profile-linux-4cpu`, and `checks` uses `namespace-profile-linux-8cpu`
-because golangci-lint needs more than 8 GB of memory. Both are Ubuntu 24.04,
+runners cannot hold up a merge. Most build and test jobs use
+`namespace-profile-linux-4cpu`. `checks` and `release-linux-smoke` use
+`namespace-profile-linux-8cpu` because golangci-lint and the Go compiler
+can exceed 8 GB of memory. Both profiles run Ubuntu 24.04,
 while most of these jobs use `ubuntu-latest` on GitHub-hosted runners. If you add
 a job that runs on `merge_group`, give it the same `runs-on` expression as the
 others in `.github/workflows/ci.yml`. One queue job on a GitHub-hosted runner is
