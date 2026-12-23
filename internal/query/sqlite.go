@@ -2409,7 +2409,7 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	if recipientType == "from" {
 		for _, address := range addresses {
 			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", store.OwnerParticipantIDsSQL, e.senderIndex(ctx), store.SenderEligibility)
-			conditions = append(conditions, "m.id NOT IN ("+matching+")")
+			conditions = append(conditions, "NOT "+search.SenderCondition(address, "m", matching))
 			args = append(args, senderArgs...)
 		}
 		return conditions, args
@@ -2458,7 +2458,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	if recipientType == "from" {
 		for _, address := range addresses {
 			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", store.OwnerParticipantIDsSQL, e.senderIndex(ctx), store.SenderEligibility)
-			conditions = append(conditions, "m.id IN ("+matching+")")
+			conditions = append(conditions, search.SenderCondition(address, "m", matching))
 			args = append(args, senderArgs...)
 		}
 		return conditions, args

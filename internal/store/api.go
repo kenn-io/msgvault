@@ -922,8 +922,14 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
 	var operators []searchOperator
+	var fromMe string
 	for _, address := range q.FromAddrs {
 		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", OwnerParticipantIDsSQL, SenderEligibility)
+		if matching == "" {
+			// Keep lookup operators first so to: can still drive the search.
+			fromMe = condition
+			continue
+		}
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -973,6 +979,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			AND LOWER(l2.name) = LOWER(?)
 		)`)
 		args = append(args, lbl)
+	}
+	if fromMe != "" {
+		conditions = append(conditions, fromMe)
 	}
 
 	// Excluded criteria (-word, -op:value). Placed after positive operators so

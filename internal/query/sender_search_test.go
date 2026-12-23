@@ -15,6 +15,7 @@ import (
 func TestSenderSearch(t *testing.T) {
 	requirements := require.New(t)
 	env := newTestEnv(t)
+	assert.NotContains(t, explainSearchPlan(t, env, search.Parse("from:me")), "SCAN ms")
 	alex := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.com"), DisplayName: new("Alex Kim")})
 	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("James Bob")})
 	for range 4 {
