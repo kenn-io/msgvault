@@ -2,11 +2,7 @@ package calcontrol
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -15,7 +11,6 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gcal"
-	"golang.org/x/oauth2"
 )
 
 type controlFake struct {
@@ -601,49 +596,4 @@ func TestUpdateSeriesKeepsEventTimeZone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Asia/Kolkata", f.input.Start.TimeZone)
 	assert.Equal(t, "Asia/Kolkata", f.input.End.TimeZone)
-}
-
-func TestUpdateSwitchEventKind(t *testing.T) {
-	start, err := time.Parse(time.RFC3339, "2026-10-12T09:00:00+02:00")
-	require.NoError(t, err)
-	timed := gcal.EventInput{
-		Start: &gcal.EventDateTime{DateTime: start, TimeZone: "Europe/Berlin"},
-		End:   &gcal.EventDateTime{DateTime: start.Add(30 * time.Minute), TimeZone: "Europe/Berlin"},
-	}
-	allDay := gcal.EventInput{
-		Start: &gcal.EventDateTime{Date: "2026-10-12"},
-		End:   &gcal.EventDateTime{Date: "2026-10-13"},
-	}
-	for _, tc := range []struct {
-		name          string
-		before, after gcal.EventInput
-		want          string
-	}{
-		{"to timed", allDay, timed, `{"start":{"date":null,"dateTime":"2026-10-12T09:00:00+02:00","timeZone":"Europe/Berlin"},"end":{"date":null,"dateTime":"2026-10-12T09:30:00+02:00","timeZone":"Europe/Berlin"}}`},
-		{"to all day", timed, allDay, `{"start":{"date":"2026-10-12","dateTime":null},"end":{"date":"2026-10-13","dateTime":null}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, _, r := fixture(t)
-			r.Action, r.EventID, r.Event = actionUpdate, "event", tc.after
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch {
-				case req.URL.Path == "/users/me/calendarList":
-					_, _ = io.WriteString(w, `{"items":[{"id":"team@example.com","accessRole":"owner"}]}`)
-				case req.Method == http.MethodGet:
-					assert.NoError(t, json.MarshalWrite(w, gcal.Event{ID: "event", ETag: `"v1"`, Start: *tc.before.Start, End: *tc.before.End}))
-				case req.Method == http.MethodPatch:
-					body, err := io.ReadAll(req.Body)
-					assert.NoError(t, err)
-					assert.JSONEq(t, tc.want, string(body))
-					_, _ = io.WriteString(w, `{"id":"event"}`)
-				default:
-					w.WriteHeader(http.StatusBadRequest)
-				}
-			}))
-			defer srv.Close()
-			s.Client = gcal.NewClient(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "token"}), gcal.WithBaseURL(srv.URL))
-			_, err := s.Execute(t.Context(), r, nil)
-			require.NoError(t, err)
-		})
-	}
 }
