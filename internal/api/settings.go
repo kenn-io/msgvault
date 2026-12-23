@@ -726,7 +726,7 @@ func connectionProblem(ctx context.Context, current config.IntegrationsConfig, e
 		return errors.Is(err, taskclient.ErrAuthenticationRequired)
 	}
 	if tasksEdited && tasks.Enabled && needsKey(taskclient.ClientOptions{Endpoint: tasks.Endpoint, APIKey: tasks.APIKey}) {
-		return taskclient.TaskServiceKeyRequiredMessage
+		return taskclient.KeyRequiredMessage
 	}
 	if !kataEdited || !kata.Enabled {
 		return ""
@@ -738,7 +738,7 @@ func connectionProblem(ctx context.Context, current config.IntegrationsConfig, e
 		return ""
 	}
 	if needsKey(taskclient.ClientOptions{Endpoint: kata.Endpoint, APIKey: kata.APIKey, TrustPrivateNetwork: kata.TrustPrivateNetwork}) {
-		return taskclient.KataKeyRequiredMessage
+		return taskclient.KeyRequiredMessage
 	}
 	return ""
 }

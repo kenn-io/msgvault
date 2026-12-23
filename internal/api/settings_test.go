@@ -2469,10 +2469,10 @@ func TestPatchSettingsConnectionNeedsKey(t *testing.T) {
 	const loopback = "http://127.0.0.1:9106"
 	const savedKata = "[integrations.kata]\nenabled = true\nendpoint = 'http://127.0.0.1:9106'\n"
 	for _, tc := range []struct{ name, config, updates, message string }{
-		{"Kata without key", "", set("kata", loopback), taskclient.KataKeyRequiredMessage},
-		{"tasks without key", "", set("tasks", loopback), taskclient.TaskServiceKeyRequiredMessage},
-		{"Kata key cleared", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.api_key","secret":{"action":"clear"}}`, taskclient.KataKeyRequiredMessage},
-		{"new address drops saved key", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.endpoint","value":{"string":"http://127.0.0.1:9107"}}`, taskclient.KataKeyRequiredMessage},
+		{"Kata without key", "", set("kata", loopback), taskclient.KeyRequiredMessage},
+		{"tasks without key", "", set("tasks", loopback), taskclient.KeyRequiredMessage},
+		{"Kata key cleared", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.api_key","secret":{"action":"clear"}}`, taskclient.KeyRequiredMessage},
+		{"new address drops saved key", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.endpoint","value":{"string":"http://127.0.0.1:9107"}}`, taskclient.KeyRequiredMessage},
 		{"Kata with key", "", set("kata", loopback) + `,{"key":"integrations.kata.api_key","secret":{"action":"set","value":"new"}}`, ""},
 		{"Kata over HTTPS", "", set("kata", "https://kata.example.com"), ""},
 		{"turning off", savedKata, `{"key":"integrations.kata.enabled","value":{"boolean":false}}`, ""},
