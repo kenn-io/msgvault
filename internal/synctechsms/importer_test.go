@@ -529,7 +529,6 @@ func TestImporterKeepsIdenticalMMSRepliesFromDifferentSenders(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, again.MessageIDs)
 	assertMessageCount(t, st, 2)
-
 }
 
 func TestImporterMMSRecipientFallback(t *testing.T) {
