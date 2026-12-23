@@ -12,7 +12,7 @@ import (
 // rejects malformed bracket structure, and replaces invalid UTF-8 bytes.
 // It intentionally validates only bracket structure: historical archives
 // contain useful bare IDs that do not satisfy the full RFC grammar. Legacy
-// SQLite comparison keys can include NUL; new writes use OmitNULIdentities
+// SQLite comparison keys can include NUL; new writes use OmitUnusableIdentities
 // instead of changing their historical extraction and comparison forms.
 func NormalizeMessageID(id string) string {
 	id = strings.TrimSpace(id)

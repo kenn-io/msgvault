@@ -54,7 +54,7 @@ func recordPstMessageHeadersByID(ctx context.Context, st *store.Store, sourceID,
 	// This is another write boundary, including repair of existing rows.
 	// Keep historical extraction exact, then omit unusable new header facts.
 	parsed := mime.Message{MessageID: rfcID, InReplyTo: parent, References: refs}
-	parsed.OmitNULIdentities()
+	parsed.OmitUnusableIdentities()
 	key := parsed.MessageID
 	if parsed.InReplyTo != "" {
 		key = parsed.InReplyTo

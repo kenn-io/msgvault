@@ -1530,8 +1530,20 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	}
 	return imp.store.UpsertReactionWithSourceID(
 		ctx,
-		messageID, participantID, "emoji", relation.Key, evt.ID.String(), time.UnixMilli(evt.Timestamp).UTC(),
+		messageID, participantID, "emoji", reactionValue(relation.Key), evt.ID.String(), time.UnixMilli(evt.Timestamp).UTC(),
 	)
+}
+
+// maxReactionRunes is far above any emoji or bridge shortcode. Reactions are
+// indexed by value, and PostgreSQL refuses an index entry of several kilobytes.
+const maxReactionRunes = 256
+
+func reactionValue(key string) string {
+	runes := []rune(key)
+	if len(runes) > maxReactionRunes {
+		return string(runes[:maxReactionRunes])
+	}
+	return key
 }
 
 func snippet(body string) string {

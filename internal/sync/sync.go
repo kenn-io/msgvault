@@ -2087,7 +2087,7 @@ func (s *Syncer) prepareMessage(
 	}
 
 	originalMessageID := parsed.MessageID
-	parsed.OmitNULIdentities()
+	parsed.OmitUnusableIdentities()
 
 	// For IMAP sources, the API provides no real thread info —
 	// ThreadID is just the composite message ID. Derive a thread

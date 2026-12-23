@@ -374,7 +374,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		closeCleanup:       cleanup,
@@ -524,7 +524,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		readOnly:           true,

@@ -1,0 +1,95 @@
+package store_test
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+)
+
+// unindexableText returns text that is too long for a PostgreSQL index entry
+// and does not compress to fit.
+func unindexableText(seed string) string {
+	var out strings.Builder
+	for i := range 125 {
+		digest := sha256.Sum256([]byte(seed + strconv.Itoa(i)))
+		out.WriteString(hex.EncodeToString(digest[:]))
+	}
+	return out.String()
+}
+
+func TestPersistMessageWithTextPostgresCannotStore(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		t.Run("batch="+strconv.FormatBool(batch), func(t *testing.T) {
+			check, req := assert.New(t), require.New(t)
+			f := storetest.New(t)
+			participant := f.EnsureParticipant("alice@example.test", "Alice", "example.test")
+			message := func(id string) *store.MessagePersistData {
+				odd := func(s string) sql.NullString { return sql.NullString{String: s + "\x00\xff", Valid: true} }
+				return &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: id, MessageType: "matrix",
+						Subject: odd("subject"), Snippet: odd("snippet"),
+					},
+					BodyText: odd("body"), BodyHTML: odd("html"), RawMIME: []byte("raw\x00\xff"), RawFormat: "test",
+					Recipients: []store.RecipientSet{{Type: "to", ParticipantIDs: []int64{participant},
+						DisplayNames: []string{"Alice\x00"}, EmailAddresses: []string{""}}},
+					Reactions:      &[]store.ReactionRef{{ParticipantID: participant, Type: "emoji", Value: "+1\x00"}},
+					FTS:            &store.FTSDoc{Subject: "subject\x00", Body: "body\x00\xff"},
+					PreserveLabels: true,
+				}
+			}
+			ids := []string{"one\x00", "two\xff"}
+			persist := func() []int64 {
+				if batch {
+					saved, err := f.Store.PersistMessagesContext(t.Context(), []*store.MessagePersistData{message(ids[0]), message(ids[1])})
+					req.NoError(err)
+					return saved
+				}
+				saved := make([]int64, len(ids))
+				for i, id := range ids {
+					var err error
+					saved[i], err = f.Store.PersistMessageContext(t.Context(), message(id))
+					req.NoError(err)
+				}
+				return saved
+			}
+			revision := func(id int64) (n int64) {
+				req.NoError(f.Store.DB().QueryRowContext(t.Context(),
+					f.Store.Rebind(`SELECT embedding_revision FROM messages WHERE id = ?`), id).Scan(&n))
+				return n
+			}
+
+			first := persist()
+			before := revision(first[0])
+			check.Equal(first, persist(), "a second sync must find the same messages")
+			check.Equal(before, revision(first[0]), "an unchanged body must not look edited")
+
+			raw, err := f.Store.GetMessageRaw(first[0])
+			req.NoError(err)
+			check.Equal([]byte("raw\x00\xff"), raw, "the raw payload keeps its exact bytes")
+
+			req.NoError(f.Store.SetMessageMetadata(first[0], sql.NullString{String: `{"title":"a\u0000b"}`, Valid: true}))
+		})
+	}
+}
+
+func TestEnsureConversationWithOversizedThreadKey(t *testing.T) {
+	check, req := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	ensure := func(key string) int64 {
+		id, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, key, "Subject")
+		req.NoError(err)
+		return id
+	}
+	first := ensure(unindexableText("a"))
+	check.Equal(first, ensure(unindexableText("a")), "replies must join the same thread")
+	check.NotEqual(first, ensure(unindexableText("b")))
+}

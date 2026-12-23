@@ -139,7 +139,7 @@ func auditGmailEvidence(evidence store.GmailAuditEvidence) (RepairAuditResult, b
 		result.Error = textutil.FirstLine(err.Error())
 		return result, true
 	}
-	parsed.OmitNULIdentities()
+	parsed.OmitUnusableIdentities()
 	result.Fields[AuditFieldRawMIME] = AuditMatch
 	if parsed.Incomplete {
 		result.Fields[AuditFieldRawMIME] = AuditInconclusive

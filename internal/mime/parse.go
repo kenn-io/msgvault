@@ -98,7 +98,7 @@ type Attachment struct {
 
 // Parse parses raw MIME data into textual projections and binary attachments.
 // NUL becomes U+FFFD in display/search text. Identity evidence, original bytes
-// and attachment contents are unchanged; new writes use OmitNULIdentities.
+// and attachment contents are unchanged; new writes use OmitUnusableIdentities.
 func Parse(raw []byte) (*Message, error) {
 	return parse(raw, nil)
 }
