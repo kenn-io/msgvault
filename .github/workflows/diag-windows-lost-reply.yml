@@ -1,0 +1,71 @@
+name: Diagnose lost Windows replies
+
+# Temporary. Runs only on this diagnostic branch, which is never merged.
+on:
+  push:
+    branches: [diag/windows-lost-reply]
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+  GOFLAGS: -trimpath
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Restore Go caches
+        uses: ./.github/actions/go-cache-restore
+        with:
+          group: windows
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - name: Install SQLite development headers
+        shell: bash
+        run: kit-retry 3 5 C:/msys64/usr/bin/pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
+      - name: Build
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
+        run: |
+          mkdir -p out
+          go build -o out/nethttp.exe ./scripts/diag-lost-reply
+          go test -c -tags "fts5 sqlite_vec" -o out/cmd.test.exe ./cmd/msgvault/cmd
+      - name: Stress net/http alone
+        shell: bash
+        run: |
+          for i in 1 2 3 4; do ./out/nethttp.exe -duration 60s -workers 4 > out/nethttp-$i.log 2>&1 & done
+          wait
+          grep -h '^NETHTTP' out/nethttp-*.log | head -40
+      - name: Stress the daemon startup tests
+        shell: bash
+        run: |
+          out=$PWD/out
+          cd cmd/msgvault/cmd
+          for i in 1 2 3 4; do
+            "$out/cmd.test.exe" -test.run '^TestServePingAndHealthRespondWhile' -test.count=100000 -test.timeout=150s -test.v > "$out/daemon-$i.log" 2>&1 &
+          done
+          wait
+          for i in 1 2 3 4; do
+            f="$out/daemon-$i.log"
+            echo "DAEMON shard=$i pass=$(grep -c '^--- PASS' "$f") fail=$(grep -c '^--- FAIL' "$f") lost=$(grep -c 'Client.Timeout exceeded' "$f")"
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: logs-${{ matrix.runner }}
+          path: out/*.log
+          retention-days: 7
