@@ -1151,6 +1151,31 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
 }
 
+func TestSplitPersonMerge_ReversalKeepsEarlierUnlink(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	f := newPersonSplitFixture(t)
+	_, err := f.store.UnlinkParticipants(f.survivorParticipant, f.absorbedParticipants[0])
+	require.NoError(err)
+	later := mustPromotedPerson(ctx, t, f.store, "split-after-unlink@example.com", "Later")
+	current, err := f.store.GetPersonContext(ctx, f.survivor.ID)
+	require.NoError(err)
+	merged, err := f.store.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: current.ID, AbsorbedID: later.ID,
+		ExpectedSurvivorRevision: current.Revision, ExpectedAbsorbedRevision: later.Revision,
+		IdempotencyKey: "merge-after-unlink", Actor: "test",
+	})
+	require.NoError(err)
+	_, err = f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: merged.Merge.ID, ParticipantIDs: later.ParticipantIDs,
+		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "reverse-after-unlink", Actor: "test",
+	})
+	require.NoError(err)
+	members, err := f.store.ClusterMembers(f.survivorParticipant)
+	require.NoError(err)
+	require.Equal([]int64{f.survivorParticipant}, members)
+}
+
 func TestSplitPersonMerge_PartialSplitThenLaterReversal(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

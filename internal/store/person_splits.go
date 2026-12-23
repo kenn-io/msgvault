@@ -796,8 +796,9 @@ func (s *Store) cutPersonSplitLinksTx(
 		var pairs []linkEdge
 		for i, a := range group {
 			for _, b := range group[i+1:] {
-				// Only this merge joined these two, so reversing it separates them.
-				if survivors[a] && survivors[b] && joinedAt(a, b) == 0 {
+				// Survivors joined only through the selected addresses were separate
+				// before this merge, so reversing it separates them again.
+				if survivors[a] && survivors[b] {
 					continue
 				}
 				pairs = append(pairs, linkEdge{a: a, b: b})
