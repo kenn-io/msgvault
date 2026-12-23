@@ -291,11 +291,11 @@ func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int
 			}
 			if r.occurrences.io.batch && i >= retryUntil {
 				saved, err := r.occurrences.saveNew(ctx, chunk, i)
-				if err != nil {
+				if err != nil && ctx.Err() == nil {
 					r.log.Warn("failed to save EMLX batch; retrying individually", "error", err)
 					// Retry each member of the rolled-back transaction just once.
 					retryUntil = i + len(saved)
-				} else if len(saved) > 0 {
+				} else if err == nil && len(saved) > 0 {
 					for _, out := range saved {
 						r.recordFile(mboxIdx, mb.Path, files[i], out, nil)
 						i++

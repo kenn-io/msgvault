@@ -526,8 +526,17 @@ func (r *emlxOccurrenceImporter) saveNew(ctx context.Context, chunk *emlxChunk, 
 	if len(batch) < 2 {
 		return nil, nil
 	}
-	_, err := r.st.PersistMessagesContext(ctx, batch)
-	return saved, err
+	return saved, r.commitNew(ctx, chunk, batch)
+}
+
+func (r *emlxOccurrenceImporter) commitNew(ctx context.Context, chunk *emlxChunk, batch []*store.MessagePersistData) error {
+	if _, err := r.st.PersistMessagesContext(ctx, batch); err != nil {
+		return err
+	}
+	for _, data := range batch {
+		chunk.forget(data.Message.SourceMessageID)
+	}
+	return nil
 }
 
 // readCandidate reads the file and merges its attachments with the archived

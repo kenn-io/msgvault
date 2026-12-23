@@ -259,3 +259,116 @@ func TestImportEMLBatchRejectedMessage(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT group_concat(subject ORDER BY subject) FROM messages").Scan(&subjects))
 	assert.Equal(t, "First,Last", subjects)
 }
+
+func TestDirectoryBatchBoundary(t *testing.T) {
+	for _, boundary := range []string{"duplicate", "oversized"} {
+		t.Run(boundary, func(t *testing.T) {
+			st, root := openTestStore(t)
+			dir := filepath.Join(root, "Inbox.mailbox")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			for i, subject := range []string{"first", "second", "first", "last", "end"} {
+				writeTestEML(t, filepath.Join(dir, fmt.Sprintf("%d.eml", i)), subject)
+			}
+			if boundary == "oversized" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "2.eml"), make([]byte, 4097), 0o600))
+			}
+			counts := countMailCommits(t, st)
+			summary, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.test", MaxMessageBytes: 4096})
+			require.NoError(t, err)
+			assert.Equal(t, int64(4), summary.MessagesAdded)
+			_, commits := counts()
+			assert.Equal(t, 2, commits)
+		})
+	}
+}
+
+func cancelMailWrite(t *testing.T, st *store.Store, afterCommit bool) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	st.DB().SetMaxOpenConns(1)
+	conn, err := st.DB().Conn(ctx)
+	require.NoError(t, err)
+	require.NoError(t, conn.Raw(func(raw any) error {
+		c := raw.(*sqlite3.SQLiteConn)
+		inserted := false
+		c.RegisterUpdateHook(func(op int, _, table string, _ int64) {
+			if op == sqlite3.SQLITE_INSERT && table == "messages" {
+				inserted = true
+				if !afterCommit {
+					cancel()
+				}
+			}
+		})
+		c.RegisterCommitHook(func() int {
+			if inserted {
+				cancel()
+			}
+			return 0
+		})
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	return ctx
+}
+
+func TestPstCancelMixedBatch(t *testing.T) {
+	st, _ := openTestStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "me@example.test", NoResume: true, CheckpointInterval: 1}
+	_, err := ImportPst(cancelMailWrite(t, st, true), st, path, opts)
+	require.NoError(t, err)
+	opts.CheckpointInterval = 200
+	summary, err := ImportPst(cancelMailWrite(t, st, true), st, path, opts)
+	require.NoError(t, err)
+	var messages int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&messages))
+	require.Greater(t, messages, int64(1))
+	assert.Equal(t, messages-1, summary.MessagesAdded)
+	assert.Equal(t, messages-1, summary.MessagesProcessed)
+}
+
+func TestMailBatchCancelWarning(t *testing.T) {
+	for _, kind := range []string{"eml", "emlx", "pst"} {
+		t.Run(kind, func(t *testing.T) {
+			st, root := openTestStore(t)
+			ctx := cancelMailWrite(t, st, false)
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, nil))
+			const owner = "me@example.test"
+			switch kind {
+			case "eml":
+				dir := filepath.Join(root, "Inbox.mailbox")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				writeTestEML(t, filepath.Join(dir, "a.eml"), "first")
+				writeTestEML(t, filepath.Join(dir, "b.eml"), "second")
+				_, _ = ImportEMLDir(ctx, st, root, EMLImportOptions{Identifier: owner, Logger: log})
+			case "emlx":
+				dir := filepath.Join(root, "Inbox.mbox")
+				mkMailboxDir(t, dir, map[string][]byte{"1.emlx": email.NewMessage().Subject("first").Bytes(), "2.emlx": email.NewMessage().Subject("second").Bytes()})
+				_, _ = ImportEmlxDir(ctx, st, dir, EmlxImportOptions{Identifier: owner, Logger: log})
+			case "pst":
+				_, _ = ImportPst(ctx, st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: owner, Logger: log})
+			}
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			assert.NotContains(t, logs.String(), "retrying individually")
+		})
+	}
+}
+
+func TestEmlxBatchRefresh(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	raw := email.NewMessage().Subject("restored").Bytes()
+	mkMailboxDir(t, root, map[string][]byte{"3.emlx": raw})
+	opts := EmlxImportOptions{Identifier: "me@example.test"}
+	_, err := ImportEmlxDir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	// Keep the occurrence receipt so prefetch sees the missing target.
+	_, err = st.DB().ExecContext(t.Context(), "DELETE FROM messages; DELETE FROM source_import_items WHERE provider='emlx-target'")
+	require.NoError(t, err)
+	mkMailboxDir(t, root, map[string][]byte{"1.emlx": raw, "2.emlx": email.NewMessage().Subject("new").Bytes()})
+	summary, err := ImportEmlxDir(t.Context(), st, root, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+}

@@ -515,9 +515,16 @@ func importPstWithBatchSize(
 		}
 		ids, err := st.PersistMessagesContext(ctx, batch)
 		if err != nil {
-			log.Warn("failed to save PST batch; retrying individually", "error", err)
+			if ctx.Err() == nil {
+				log.Warn("failed to save PST batch; retrying individually", "error", err)
+			}
 			return nil
 		}
+		n := int64(len(batch))
+		cp.MessagesProcessed += n
+		summary.MessagesProcessed += n
+		cp.MessagesAdded += n
+		summary.MessagesAdded += n
 		// Later copies in this group must see the newly archived message.
 		for i, data := range batch {
 			withRaw[data.Message.SourceMessageID] = ids[i]
@@ -568,19 +575,13 @@ func importPstWithBatchSize(
 			stopAt(0)
 			return true
 		}
+		before := cp.MessagesProcessed
 		var saved []bool
 		if errAny == nil && errWithRaw == nil {
 			saved = saveNew(existingAny, existingWithRaw)
 		}
 		for i, p := range pending {
 			if saved != nil && saved[i] {
-				cp.MessagesProcessed++
-				summary.MessagesProcessed++
-				cp.MessagesAdded++
-				summary.MessagesAdded++
-				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
-				}
 				continue
 			}
 			if ctx.Err() != nil {
@@ -626,9 +627,6 @@ func importPstWithBatchSize(
 					if err := st.AddMessageLabels(context.WithoutCancel(ctx), existingID, []int64{p.LabelID}); err != nil {
 						log.Warn("add labels to existing message", "error", err)
 					}
-				}
-				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
 				}
 				continue
 			}
@@ -735,10 +733,10 @@ func importPstWithBatchSize(
 				cp.MessagesAdded++
 				summary.MessagesAdded++
 			}
-
-			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
-			}
+		}
+		if interval := int64(opts.CheckpointInterval); before/interval != cp.MessagesProcessed/interval {
+			last := pending[len(pending)-1]
+			saveCp(last.FolderIndex, last.FolderPath, last.MsgIndex)
 		}
 
 		clear(pending)
