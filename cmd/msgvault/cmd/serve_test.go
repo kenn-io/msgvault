@@ -812,6 +812,8 @@ type recordingServeGate struct {
 	events *[]string
 }
 
+func (g recordingServeGate) Holder() (string, time.Time, bool) { return "", time.Time{}, false }
+
 func (g recordingServeGate) StartDrain() {
 	*g.events = append(*g.events, "gate-start-drain")
 }
@@ -867,13 +869,27 @@ func (l *inProcessListener) Close() error {
 func (l *inProcessListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
 func TestShutdownSlowHTTPRequest(t *testing.T) {
-	for _, restarting := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restart=%t", restarting), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		restarting, archiveWork bool
+	}{
+		{"stop during archive work", false, true},
+		{"stop", false, false},
+		{"restart", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				gate := api.NewSerialOperationGate()
 				started := make(chan struct{})
 				release := make(chan struct{})
 				listener := &inProcessListener{connections: make(chan net.Conn), closed: make(chan struct{})}
 				server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.archiveWork {
+						releaseWork, ok := gate.BeginWork()
+						if assert.True(t, ok) {
+							defer releaseWork()
+						}
+					}
 					close(started)
 					<-release
 					w.WriteHeader(http.StatusNoContent)
@@ -904,15 +920,18 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				}()
 				<-started
 				shutdownDone := make(chan error, 1)
-				go func() { shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, nil, nil, restarting) }()
+				go func() {
+					shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, nil, gate, tc.restarting)
+				}()
 				time.Sleep(serveAPIShutdownTimeout + time.Second)
 				synctest.Wait()
 				returned := false
-				if restarting {
+				wait := tc.restarting || tc.archiveWork
+				if wait {
 					select {
 					case err := <-shutdownDone:
 						returned = true
-						assert.Fail(t, "restart returned while request was active", "%v", err)
+						assert.Fail(t, "shutdown returned while request was active", "%v", err)
 					default:
 					}
 				} else {
@@ -925,7 +944,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				}
 				close(release)
 				require.NoError(t, <-requestDone)
-				if restarting && !returned {
+				if wait && !returned {
 					require.NoError(t, <-shutdownDone)
 				}
 				require.ErrorIs(t, <-serveDone, http.ErrServerClosed)

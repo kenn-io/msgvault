@@ -212,6 +212,7 @@ func newServeSchedulers(
 }
 
 type serveRuntimeOperationGate interface {
+	Holder() (string, time.Time, bool)
 	StartDrain()
 	Wait(ctx context.Context) error
 }
@@ -1885,6 +1886,31 @@ func daemonStartupDatabaseLabel(dsn string) string {
 	return dsn
 }
 
+func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
+	var active bool
+	if gate != nil {
+		_, _, active = gate.Holder()
+	}
+	if !active {
+		return context.WithTimeout(ctx, serveAPIShutdownTimeout)
+	}
+
+	// Close the listener now, but give the active operation's HTTP
+	// handler time to send its response after it releases the gate.
+	stopCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		if gate.Wait(stopCtx) != nil {
+			return
+		}
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(serveAPIShutdownTimeout):
+			cancel()
+		}
+	}()
+	return stopCtx, cancel
+}
+
 func shutdownServeRuntime(
 	ctx context.Context,
 	out io.Writer,
@@ -1906,7 +1932,7 @@ func shutdownServeRuntime(
 	shutdownCtx := ctx
 	if !restarting {
 		var shutdownCancel context.CancelFunc
-		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		shutdownCtx, shutdownCancel = serveStopContext(ctx, gate)
 		defer shutdownCancel()
 	}
 	var shutdownErr error
