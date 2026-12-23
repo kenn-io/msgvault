@@ -2425,6 +2425,7 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 		MessageType:     "teams",
 	})
 	require.NoError(err)
+	require.NoError(st.MarkMessageDeletedContext(t.Context(), src.ID, "m1"))
 
 	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err = imp.Import(t.Context(), ImportOptions{
@@ -2443,12 +2444,14 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 	assert.Equal(1, rowCount)
 
 	var gotID int64
+	var deleted bool
 	require.NoError(st.DB().QueryRowContext(
 		t.Context(),
-		st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`),
+		st.Rebind(`SELECT id, deleted_from_source_at IS NOT NULL FROM messages WHERE source_message_id = ?`),
 		chatSourceMessageID("19:x@thread.v2", "m1"),
-	).Scan(&gotID))
+	).Scan(&gotID, &deleted))
 	assert.Equal(legacyID, gotID)
+	assert.False(deleted)
 
 	var rawCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = 'm1'`).Scan(&rawCount))
@@ -4881,4 +4884,30 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamsReplayPreservesDeletionTime(t *testing.T) {
+	f := newTeamsDeletionFixture(t, "chat")
+	f.phase.Store(1)
+	_, err := f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	require.True(t, f.deleted(t))
+
+	first := time.Date(2025, 1, 2, 10, 5, 0, 0, time.UTC)
+	_, err = f.st.DB().ExecContext(t.Context(), f.st.Rebind(
+		`UPDATE messages SET deleted_from_source_at = ? WHERE source_message_id = ?`), first, f.messageID())
+	require.NoError(t, err)
+
+	// Force the same tombstone past the incremental cursor.
+	f.opts.Full = true
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	message, err := f.st.InspectMessage(f.messageID())
+	require.NoError(t, err)
+	assert.Equal(t, first, message.DeletedFromSourceAt.Time.UTC())
+
+	f.phase.Store(0)
+	_, err = f.imp.Import(t.Context(), f.opts)
+	require.NoError(t, err)
+	assert.False(t, f.deleted(t))
 }

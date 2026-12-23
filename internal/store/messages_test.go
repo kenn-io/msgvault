@@ -1941,7 +1941,7 @@ func TestListUnresolvedMessageRepliesAfterUsesBoundedConversationKeysetPages(t *
 	assert.Equal(ids[0], filtered[0].MessageID)
 }
 
-func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
+func TestMigrateSourceMessageIDPreservesTombstone(t *testing.T) {
 	const scopedID = "chat:19:x@thread.v2:m1"
 	for _, tc := range []struct {
 		name   string
@@ -1966,7 +1966,7 @@ func TestMigrateSourceMessageIDClearsTombstone(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.exists, existed)
 			if tc.exists {
-				assertSourceMessageIDNotDeleted(t, st, source.ID, scopedID)
+				assertMessageDeletedFromSource(t, st, source.ID, scopedID, true)
 			}
 		})
 	}
