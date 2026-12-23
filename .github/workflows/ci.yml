@@ -825,7 +825,7 @@ jobs:
   test-windows:
     needs: [changes, affected]
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 47
     steps:
       - uses: actions/checkout@v7.0.1
@@ -992,7 +992,7 @@ jobs:
   lint-windows:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 64
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1042,7 +1042,7 @@ jobs:
   test-windows-slow-packages:
     needs: [changes, affected]
     if: *go-changed-outside-queue
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 21
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1136,7 +1136,7 @@ jobs:
             package: ./internal/vector/sqlitevec
             extra_packages: ./internal/query
             timeout: 9m
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: ${{ matrix.job_timeout }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1209,7 +1209,7 @@ jobs:
 
   test-windows-pack-restore:
     if: github.repository == 'kenn-io/msgvault' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
