@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1425,6 +1426,10 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		app.ServiceAccountKey = expandPath(app.ServiceAccountKey)
 		cfg.OAuth.Apps[name] = app
 	}
+
+	// Unlike the paths below, a relative database path never depends on the
+	// working directory: each directory would silently get its own archive.
+	cfg.Data.DatabaseURL = resolveDatabaseURL(cfg.Data.DatabaseURL, cfg.HomeDir)
 
 	// When --config is used, resolve relative paths against the config file's
 	// directory so behavior doesn't depend on the working directory.
@@ -3175,6 +3180,19 @@ func resolveRelative(path, base string) string {
 		return path
 	}
 	return filepath.Join(base, path)
+}
+
+// postgresKeywordDSN matches the start of a libpq "keyword=value" DSN.
+var postgresKeywordDSN = regexp.MustCompile(`^\s*[a-z_]+\s*=`)
+
+// resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
+// with base. PostgreSQL DSNs, file: URIs, and :memory: are returned unchanged.
+func resolveDatabaseURL(dsn, base string) string {
+	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") ||
+		strings.HasPrefix(dsn, ":memory:") || postgresKeywordDSN.MatchString(dsn) {
+		return dsn
+	}
+	return resolveRelative(expandPath(dsn), base)
 }
 
 // expandPath expands ~ to the user's home directory.

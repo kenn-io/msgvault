@@ -2633,6 +2633,47 @@ repo = "backups"
 	assert.Equal(expected, cfg.Backup.Repo)
 }
 
+func TestLoadResolvesDatabaseURL(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err, "UserHomeDir")
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "config.toml")
+	absolutePath := filepath.Join(t.TempDir(), "m.db")
+	t.Setenv("MSGVAULT_HOME", configDir)
+
+	tests := []struct {
+		name string
+		url  string
+		want string
+	}{
+		{"tilde path", "~/db/m.db", filepath.Join(home, "db", "m.db")},
+		{"relative path", "db/m.db", filepath.Join(configDir, "db", "m.db")},
+		{"bare file name", "m.db", filepath.Join(configDir, "m.db")},
+		{"path with SQLite options", "db/m.db?_busy_timeout=120000", filepath.Join(configDir, "db", "m.db?_busy_timeout=120000")},
+		{"absolute path", absolutePath, absolutePath},
+		{"postgres URL", "postgres://user@host:5432/db?sslmode=require", "postgres://user@host:5432/db?sslmode=require"},
+		{"postgresql URL", "postgresql://user@host/db", "postgresql://user@host/db"},
+		{"PostgreSQL key-value DSN", "host=/var/run/postgresql dbname=msgvault", "host=/var/run/postgresql dbname=msgvault"},
+		{"PostgreSQL key-value DSN with spaces", "host = localhost dbname = msgvault", "host = localhost dbname = msgvault"},
+		{"in-memory database", ":memory:", ":memory:"},
+		{"absolute file URI", "file:/var/lib/m.db?_busy_timeout=120000", "file:/var/lib/m.db?_busy_timeout=120000"},
+		{"relative file URI", "file:m.db", "file:m.db"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := fmt.Sprintf("[data]\ndata_dir = %q\ndatabase_url = %q\n", t.TempDir(), tt.url)
+			require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600), "WriteFile")
+
+			// The default config file and --config must open the same archive.
+			for _, path := range []string{"", configPath} {
+				cfg, err := Load(path, "")
+				require.NoError(t, err, "Load(%q)", path)
+				assert.Equal(t, tt.want, cfg.DatabaseDSN(), "Load(%q)", path)
+			}
+		})
+	}
+}
+
 func TestLoadNormalizesMultimodalCapabilitiesFile(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

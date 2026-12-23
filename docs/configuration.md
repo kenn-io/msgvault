@@ -533,7 +533,7 @@ next step. The values it picks are listed in
 |---|---|---|
 | `data_dir` | `~/.msgvault` | Base directory for all data |
 | `export_dir` | `{data_dir}/exports` | Directory for attachment ZIPs, downloads, and files opened from the TUI |
-| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN |
+| `database_url` | `{data_dir}/msgvault.db` | SQLite database path or PostgreSQL DSN. In a plain path, `~` expands and a relative path resolves against the config directory. `file:` URIs are used as written |
 | `loose_attachments` | `false` | Keep attachments as loose files and reject pack/repack commands instead of creating immutable packs |
 
 msgvault stores attachments in `{data_dir}/attachments/` and OAuth tokens in
