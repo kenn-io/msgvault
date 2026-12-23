@@ -4785,18 +4785,25 @@ func (s *Store) MarkMessagesDeletedBatch(ctx context.Context, sourceID int64, so
 func (s *Store) ReconcileSourceMessageSnapshot(
 	ctx context.Context, sourceID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, nil, present)
+	return s.reconcileMessageSnapshot(ctx, sourceID, nil, present, nil)
 }
 
 // ReconcileConversationMessageSnapshot marks missing messages in one conversation.
 func (s *Store) ReconcileConversationMessageSnapshot(
 	ctx context.Context, sourceID, conversationID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present)
+	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present, nil)
+}
+
+// ReconcileConversationMessageWindow marks only missing IDs covered by the read.
+func (s *Store) ReconcileConversationMessageWindow(
+	ctx context.Context, sourceID, conversationID int64, present map[string]struct{}, covered func(string) bool,
+) (int64, error) {
+	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present, covered)
 }
 
 func (s *Store) reconcileMessageSnapshot(
-	ctx context.Context, sourceID int64, conversationID *int64, present map[string]struct{},
+	ctx context.Context, sourceID int64, conversationID *int64, present map[string]struct{}, covered func(string) bool,
 ) (int64, error) {
 	if present == nil {
 		return 0, errors.New("reconcile source message snapshot: nil snapshot")
@@ -4833,7 +4840,7 @@ func (s *Store) reconcileMessageSnapshot(
 				_ = rows.Close()
 				return fmt.Errorf("reconcile source message snapshot: scan live message: %w", err)
 			}
-			if _, ok := present[sourceMessageID]; !ok {
+			if _, ok := present[sourceMessageID]; !ok && (covered == nil || covered(sourceMessageID)) {
 				missing = append(missing, sourceMessageID)
 			}
 		}

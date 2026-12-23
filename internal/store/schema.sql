@@ -2001,6 +2001,11 @@ CREATE TABLE IF NOT EXISTS visual_publications (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key)
 );
+-- Vector cleanup and publication look rows up by token.
+CREATE INDEX IF NOT EXISTS idx_visual_publications_current_token
+    ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_visual_publications_pending_token
+    ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL;
 
 -- Backend vector tokens the archive no longer references but whose backend
 -- rows still need deleting. Every statement that drops a token from
@@ -2145,6 +2150,9 @@ CREATE TABLE IF NOT EXISTS imap_message_memberships (
 
 CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_source_message
     ON imap_message_memberships(source_id, message_id);
+-- Deleting a message cascades here by message_id alone.
+CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_message
+    ON imap_message_memberships(message_id);
 
 -- Managed outbound drafts retain the exact APPEND receipt and any interrupted
 -- replacement bytes. The receipt is the mutation authority; mailbox sync only
@@ -2374,6 +2382,7 @@ CREATE INDEX IF NOT EXISTS idx_message_recipients_participant ON message_recipie
 
 -- Reactions
 CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_reactions_participant ON reactions(participant_id);
 
 -- Attachments
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);

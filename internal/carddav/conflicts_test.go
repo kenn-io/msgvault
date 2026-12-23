@@ -1861,11 +1861,11 @@ func TestRemoteContactImportPreservesMetadata(t *testing.T) {
 		wantValues                                      []string
 	}{
 		{name: "email", wantValues: []string{"e1@example.test", "$value", "+12025550101"}, first: "TEL;TYPE=cell:+12025550101", before: "e2@example.test", after: "e2b@example.test", next: "e2c@example.test", value: "e2b@example.test", kind: store.ContactAddressEmail},
-		{name: "phone", wantValues: []string{"e1@example.test", "e2@example.test", "$value"}, first: "TEL;TYPE=cell:+12025550101", before: "TEL;TYPE=cell:tel:+12025550101", after: "TEL;TYPE=work:tel:+12025550103", next: "TEL;TYPE=work:tel:+12025550104", value: "+12025550103", kind: store.ContactAddressPhone},
+		{name: "phone", wantValues: []string{"e1@example.test", "e2@example.test", "$value"}, first: "TEL;TYPE=cell:+12025550101", before: "TEL;TYPE=cell:+12025550101", after: "TEL;TYPE=work:tel:+12025550103", next: "TEL;TYPE=work:tel:+12025550104", value: "+12025550103", kind: store.ContactAddressPhone},
 		{name: "metadata-email", first: "EMAIL;TYPE=home,work;X-LABEL=first:a@example.test", second: "EMAIL;TYPE=home,work;X-LABEL=second;PREF=1:b@example.test", value: "b@example.test", kind: store.ContactAddressEmail},
 		{name: "whitespace-pref", first: "EMAIL;TYPE=home,work;X-LABEL=first:a@example.test", second: "EMAIL;TYPE=home,work;X-LABEL=second;PREF=\" 1 \":b@example.test", value: "b@example.test", kind: store.ContactAddressEmail},
 		{name: "pref-01", first: "EMAIL;TYPE=home,work;X-LABEL=first:a@example.test", second: "EMAIL;TYPE=home,work;X-LABEL=second;PREF=01:b@example.test", value: "b@example.test", kind: store.ContactAddressEmail},
-		{name: "phone-extension", first: "TEL;TYPE=home,work;X-LABEL=first:tel:+12025550101", second: "TEL;TYPE=home,work;X-LABEL=second;PREF=1:tel:+12025550102;ext=42", value: "+12025550102", kind: store.ContactAddressPhone},
+		{name: "phone-extension", first: "TEL;TYPE=home,work;X-LABEL=first;VALUE=uri:tel:+12025550101", second: "TEL;TYPE=home,work;X-LABEL=second;PREF=1;VALUE=uri:tel:+12025550102;ext=42", value: "+12025550102", kind: store.ContactAddressPhone},
 		{name: "legacy-phone-extension", before: "EMAIL:e2@example.test", after: "EMAIL:e2b@example.test\r\nTEL:+12025550103\\;ext=42", value: "+12025550103", kind: store.ContactAddressPhone, legacy: true},
 		{name: "local-email", before: "e2@example.test", after: "e2b@example.test", value: "e2b@example.test", kind: store.ContactAddressEmail, localKind: store.ContactAddressEmail, localValue: "alice-local@example.test"},
 		{name: "local-phone", before: "e2@example.test", after: "e2b@example.test", value: "e2b@example.test", kind: store.ContactAddressEmail, localKind: store.ContactAddressPhone, localValue: "+1 (202) 555-0101"},
@@ -2064,10 +2064,18 @@ func publishedImportCard() []byte {
 
 func publishedImportFixture(t *testing.T, bodies ...[]byte) (*mutationFixture, *Service, *store.Store, int64) {
 	t.Helper()
-	fixture := &mutationFixture{body: publishedImportCard(), etag: `"remote-1"`}
+	body := publishedImportCard()
 	if len(bodies) > 0 {
-		fixture.body = bodies[0]
+		body = bodies[0]
 	}
+	fixture, service, st, personID := syncedImportFixture(t, body)
+	require.NoError(t, service.PublishPerson(t.Context(), personID))
+	return fixture, service, st, personID
+}
+
+func syncedImportFixture(t *testing.T, body []byte) (*mutationFixture, *Service, *store.Store, int64) {
+	t.Helper()
+	fixture := &mutationFixture{body: body, etag: `"remote-1"`}
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
 	service, st, book := newPullService(t, server, false)
@@ -2076,7 +2084,6 @@ func publishedImportFixture(t *testing.T, bodies ...[]byte) (*mutationFixture, *
 	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"person.vcf")
 	require.NoError(t, err)
 	require.NotNil(t, mapping.PersonID)
-	require.NoError(t, service.PublishPerson(t.Context(), *mapping.PersonID))
 	return fixture, service, st, *mapping.PersonID
 }
 

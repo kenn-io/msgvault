@@ -775,17 +775,17 @@ func importPstWithBatchSize(
 			}
 
 			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
-			attachmentKind := ""
-			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
-				attachmentKind = "pst_attachments_too_large"
-			} else if err != nil {
-				attachmentKind = "pst_attachments_unreadable"
+			attachmentKind := pstAttachmentFailure(err)
+			if attachmentKind != "" && attachmentKind != "pst_attachments_too_large" {
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
-				// Continue without attachments rather than skipping the message.
-				attachments = nil
 			}
 
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
+			if err == nil && attachmentKind != "" && len(attachments) > 0 && opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
+				// MIME encoding can push a partial read over the limit. Keep the message text.
+				attachments, attachmentKind = nil, strings.Replace(attachmentKind, "_unreadable", "_mixed", 1)
+				raw, err = pstreader.BuildRFC5322(entry, nil)
+			}
 			if err != nil {
 				if !archivedComplete() {
 					omit(sourceMsgID, failureKind("pst_build_failed", attachmentKind), where)
@@ -936,6 +936,19 @@ var readPstAttachments = pstreader.ReadAttachments
 // extractPstMessage lets tests fail message body extraction, which a sound PST fixture can't.
 var extractPstMessage = pstreader.ExtractMessage
 
+func pstAttachmentFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	if !errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
+		return "pst_attachments_unreadable"
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok && len(joined.Unwrap()) > 1 {
+		return "pst_attachments_mixed"
+	}
+	return "pst_attachments_too_large"
+}
+
 // pstOmissionReasons gives the reason the import summary shows for each omission kind.
 var pstOmissionReasons = map[string]string{
 	"pst_ingest":                  "couldn't save the message",
@@ -945,7 +958,8 @@ var pstOmissionReasons = map[string]string{
 	"pst_build_failed":            "couldn't convert the message",
 	"pst_too_large":               "the message is over the size limit",
 	"pst_attachments_too_large":   "some attachments are over the size limit",
-	"pst_attachments_unreadable":  "couldn't read the attachments",
+	"pst_attachments_unreadable":  "couldn't read some attachments",
+	"pst_attachments_mixed":       "couldn't read some attachments; others are over the size limit",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
 	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",

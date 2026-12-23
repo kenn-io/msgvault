@@ -555,7 +555,7 @@ func TestProjectPersonPropertiesMapsEveryContactDateCategoryAndMediaKind(t *test
 		assert.Equal([]string{"home"}, projectedParameterValues(projected.Property, "TYPE"))
 		assert.Equal([]string{strconv.Itoa(index + 1)}, projectedParameterValues(projected.Property, "PREF"))
 	}
-	assert.Equal("tel:+12025550123", projectedByOwner(t, properties, "person_contact_points", 101, "original_value").Property.RawValue)
+	assert.Equal("+12025550123", projectedByOwner(t, properties, "person_contact_points", 101, "original_value").Property.RawValue)
 	assert.Equal("19850412", projectedByOwner(t, properties, "person_dates", 301, "date").Property.RawValue)
 	assert.Equal([]string{"text"}, projectedParameterValues(projectedByOwner(t, properties, "person_dates", 302, "date").Property, "VALUE"))
 	assert.Equal("CATEGORIES", projectedByOwner(t, properties, "person_categories", 401, "value").Property.Name)
@@ -681,7 +681,7 @@ func TestProjectPersonEnvelopeContactPointsReplaceStaleValueParameters(t *testin
 	projected, err := ProjectPersonEnvelope(snapshot, envelope)
 	require.NoError(err)
 	body := string(projected.StoredBody)
-	assert.Contains(body, "TEL:tel:+12025550100\r\n")
+	assert.Contains(body, "TEL:+1 202 555 0100\r\n")
 	assert.Contains(body, "EMAIL:alice@example.com\r\n")
 	assert.Contains(body, "URL:https://new.example/alice\r\n")
 	assert.Contains(body, "item1.EMAIL:mailto:alias@example.com\r\n",
@@ -700,6 +700,9 @@ func TestProjectPersonPropertiesFallBackWhenURIFieldsAreNotURIs(t *testing.T) {
 			Envelope:    store.ValueEnvelope{ID: 100, Source: store.ProvenanceUser},
 			AddressKind: store.ContactAddressPhone, OriginalValue: "(202) 555-0123",
 			NormalizedValue: "+12025550123", URI: new("12:30"),
+		}, {
+			Envelope:    store.ValueEnvelope{ID: 101, Source: store.ProvenanceUser},
+			AddressKind: store.ContactAddressPhone, OriginalValue: "tel:02079460018",
 		}},
 		Addresses: []store.PersonAddress{
 			{
@@ -732,9 +735,11 @@ func TestProjectPersonPropertiesFallBackWhenURIFieldsAreNotURIs(t *testing.T) {
 
 	properties, retained, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
-	assert.Equal("tel:+12025550123",
+	assert.Equal("(202) 555-0123",
 		projectedByOwner(t, properties, "person_contact_points", 100, "original_value").Property.RawValue,
-		"a TEL override that is not a URI falls back to the normalized number")
+		"a TEL override that is not a URI falls back to the original number")
+	typed := projectedByOwner(t, properties, "person_contact_points", 101, "original_value")
+	assert.Equal([]string{"uri"}, projectedParameterValues(typed.Property, "VALUE"))
 	birthplace := projectedByOwner(t, properties, "person_addresses", 200, fieldValue)
 	assert.Equal("Springfield", birthplace.Property.RawValue)
 	assert.Equal([]string{"text"}, projectedParameterValues(birthplace.Property, "VALUE"))
