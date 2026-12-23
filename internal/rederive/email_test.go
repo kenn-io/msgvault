@@ -388,11 +388,11 @@ func TestEmailRederivationRetriesPostCommitInvite(t *testing.T) {
 func TestEmailRederivationExtractsMissingInvites(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st, src, id := archiveEmailSource(t, "gmail", "Invitation")
-	raw := []byte("From: organizer@example.com\r\nContent-Type: multipart/alternative; boundary=invite\r\n\r\n--invite\r\nContent-Type: text/plain\r\n\r\nInvitation\r\n--invite\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:backfill@example.org\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Archived invite\r\nORGANIZER:mailto:organizer@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--invite--\r\n")
-	// Represent retained MIME written before invitation extraction existed.
+	raw := []byte("From: organizer@example.com\r\nContent-Type: multipart/alternative; boundary=invite\r\n\r\n--invite\r\nContent-Type: text/plain\r\n\r\nInvitation\r\n--invite\r\nContent-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:backfill@example.org\r\nDTSTART:20270302\r\nSUMMARY:Archived invite\r\nORGANIZER:mailto:organizer@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--invite--\r\n")
+	// Represent retained MIME written when bare dates were ignored.
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_raw SET raw_data=?, compression=NULL WHERE message_id=?`), raw, id)
 	requirements.NoError(err)
-	requirements.NoError(st.MarkMigrationApplied(LedgerKey(src.SourceType, src.Identifier, "email-v2")))
+	requirements.NoError(st.MarkMigrationApplied(LedgerKey(src.SourceType, src.Identifier, "email-v4")))
 	sum, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
 	requirements.NoError(err)
 	assertions.Zero(sum.Errors)

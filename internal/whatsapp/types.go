@@ -53,6 +53,7 @@ type waMedia struct {
 
 // waReaction represents a reaction from the message_add_on table.
 type waReaction struct {
+	FromMe          int
 	MessageRowID    int64          // FK to message._id
 	SenderJIDRowID  sql.NullInt64  // jid of reactor
 	SenderRawString sql.NullString // jid.raw_string
@@ -64,11 +65,12 @@ type waReaction struct {
 
 // waGroupMember represents a member of a group chat.
 type waGroupMember struct {
-	GroupJID     string // group_participants.gjid (text, raw JID string)
-	MemberJID    string // group_participants.jid (text, raw JID string)
-	MemberUser   string // jid.user (parsed from MemberJID)
-	MemberServer string // jid.server (parsed from MemberJID)
-	Admin        int    // group_participants.admin (0=member, 1=admin, 2=superadmin)
+	MemberJIDRowID sql.NullInt64
+	GroupJID       string // group_participants.gjid (text, raw JID string)
+	MemberJID      string // group_participants.jid (text, raw JID string)
+	MemberUser     string // jid.user (parsed from MemberJID)
+	MemberServer   string // jid.server (parsed from MemberJID)
+	Admin          int    // group_participants.admin (0=member, 1=admin, 2=superadmin)
 }
 
 // waQuoted represents a quoted/replied-to message reference.
@@ -143,6 +145,7 @@ type ImportSummary struct {
 	ReactionsAdded    int64
 	AttachmentsFound  int64
 	MediaCopied       int64
+	MediaMissing      int64
 	Participants      int64
 	Errors            int64
 }

@@ -228,7 +228,10 @@ schedule.
 - Reply links when their target exists. If a target was deleted, excluded by
   `--after`, or lives in another container, the referenced message and channel
   IDs stay in metadata, so the reply can appear as unavailable.
-- Attachment metadata and, within your configured cap, content-addressed bytes.
+- Forwarded text under a `---------- Forwarded message ----------` line, Text
+  Display text, and embed title links in the message body.
+- Attachment metadata and, within your configured cap, content-addressed bytes,
+  including files in forwarded messages.
 
 Discord message metadata stores the complete nonzero message flag integer in
 `messages.metadata.discord_message_flags`. When that value contains `8192`,

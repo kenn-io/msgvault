@@ -14,7 +14,6 @@ import (
 	imap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	gomessage "github.com/emersion/go-message"
-	gomail "github.com/emersion/go-message/mail"
 	gmailapi "go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/mime"
 )
@@ -81,17 +80,11 @@ func rawMIMEMessageID(rawMIME []byte) string {
 	if entity == nil {
 		return ""
 	}
-	header := gomail.Header{Header: entity.Header}
-	msgID, err := header.MessageID()
-	if err != nil {
-		// Historical messages can carry bare IDs or other non-RFC syntax
-		// that the archive's MIME parser preserves. Use that same fallback
-		// for folder membership and deduplication, otherwise an archived
-		// message can become unidentifiable when its headers are refreshed.
-		msgID, _ = mime.ParseMessageIDs(rawMIME)
-	}
+	// Parse the whole field before recovering historical IDs. A successful
+	// read of just the first ID can hide a second one.
+	msgID := mime.NormalizeMessageID(entity.Header.Get("Message-ID"))
 	if msgID == "" {
-		msgID = mime.NormalizeLegacyMessageID(header.Get("Message-ID"))
+		msgID = mime.NormalizeLegacyMessageID(entity.Header.Get("Message-ID"))
 	}
 	return msgID
 }

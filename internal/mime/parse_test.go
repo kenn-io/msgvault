@@ -621,6 +621,7 @@ func TestStripHTML(t *testing.T) {
 		{"paragraph", "<p>Hello</p>", "Hello"},
 		{"nested_span", "<div><span>Nested</span></div>", "Nested"},
 		{"no_tags", "No tags", "No tags"},
+		{"comparisons", "<p>x<5 and y>3</p><div>a <= b > c</div>", "x<5 and y>3\n\na <= b > c"},
 		{"inline_tags", "<b>Bold</b> and <i>italic</i>", "Bold and italic"},
 		{"empty", "", ""},
 

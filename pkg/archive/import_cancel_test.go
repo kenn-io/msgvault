@@ -71,6 +71,8 @@ func TestImportCancellationDuringDatabaseWork(t *testing.T) {
 						body = map[string]any{"ok": true, "team_id": "TEXAMPLE", "user_id": "UEXAMPLE"}
 					case "/users.list":
 						body = map[string]any{"ok": true, "members": []any{}}
+					case "/users.info":
+						body = map[string]any{"ok": true, "user": map[string]any{"id": "UAUTHOR", "name": "example-author"}}
 					case "/conversations.list":
 						channels := []any{}
 						if phase == "message" {

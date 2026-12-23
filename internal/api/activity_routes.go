@@ -54,7 +54,7 @@ type CreateDailyNoteEntryRequest struct {
 	PersonIDs []int64 `json:"person_ids,omitempty"`
 }
 
-func (s *Server) registerActivityRoutes(api huma.API) {
+func registerActivityRoutes(api huma.API) {
 	operations := []struct {
 		id, method, path, summary string
 		handler                   http.HandlerFunc
@@ -63,7 +63,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 	}{
 		{
 			"getPersonContactState", http.MethodGet, "/people/{id}/contact-state",
-			"Get computed contact state for a person", s.handlePersonContactState,
+			"Get computed contact state for a person", withServer((*Server).handlePersonContactState),
 			func(api huma.API) map[string]*huma.Response {
 				return jsonResponsesFor[store.ContactState](api)
 			},
@@ -71,7 +71,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 		},
 		{
 			"listPersonActivityDays", http.MethodGet, "/people/{id}/days",
-			"List calendar days intersecting a person", s.handlePersonDays,
+			"List calendar days intersecting a person", withServer((*Server).handlePersonDays),
 			func(api huma.API) map[string]*huma.Response {
 				return jsonResponsesFor[store.PersonDaysPage](api)
 			},
@@ -79,7 +79,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 		},
 		{
 			"getPersonActivityDay", http.MethodGet, "/people/{id}/days/{date}",
-			"Get one person's activity and notes for a day", s.handlePersonDay,
+			"Get one person's activity and notes for a day", withServer((*Server).handlePersonDay),
 			func(api huma.API) map[string]*huma.Response {
 				return jsonResponsesFor[store.PersonDayPage](api)
 			},
@@ -87,7 +87,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 		},
 		{
 			"getActivityDay", http.MethodGet, "/days/{date}",
-			"Get people, activity, and notes for a day", s.handleDay,
+			"Get people, activity, and notes for a day", withServer((*Server).handleDay),
 			func(api huma.API) map[string]*huma.Response {
 				return jsonResponsesFor[store.DayPage](api)
 			},
@@ -95,7 +95,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 		},
 		{
 			"listDayEntries", http.MethodGet, "/days/{date}/entries",
-			"List authored entries for a day", s.handleDayEntries,
+			"List authored entries for a day", withServer((*Server).handleDayEntries),
 			func(api huma.API) map[string]*huma.Response {
 				return jsonResponsesFor[DailyNoteEntriesResponse](api)
 			},
@@ -119,7 +119,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 	create.Responses = jsonResponsesFor[store.DailyNoteEntry](api, http.StatusCreated)
 	addActivityErrorResponses(api, create.Responses, create.Errors...)
 	create.Parameters = activityRouteParameters(create.OperationID)
-	registerRawHumaRoute(api, create, s.handleCreateDayEntry)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateDayEntry))
 
 	remove := rawAPIV1Operation(
 		"deleteDayEntry", http.MethodDelete, "/days/entries/{id}",
@@ -128,7 +128,7 @@ func (s *Server) registerActivityRoutes(api huma.API) {
 	remove.Responses = rawHumaResponses(http.StatusNoContent)
 	addActivityErrorResponses(api, remove.Responses, remove.Errors...)
 	remove.Parameters = activityRouteParameters(remove.OperationID)
-	registerRawHumaRoute(api, remove, s.handleDeleteDayEntry)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteDayEntry))
 }
 
 func addActivityErrorResponses(

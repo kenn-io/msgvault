@@ -56,7 +56,7 @@ var (
 	_ PersonCardMeetingsStore = (*store.Store)(nil)
 )
 
-func (s *Server) registerPersonCardRoutes(api huma.API) {
+func registerPersonCardRoutes(api huma.API) {
 	op := rawAPIV1Operation("getPersonCard", http.MethodGet, "/people/{ref}/card", "Prepare a bounded person card (owner only)")
 	op.Description = "Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot."
 	minItems := float64(personcard.MinMaxItems)
@@ -91,7 +91,7 @@ func (s *Server) registerPersonCardRoutes(api huma.API) {
 	}
 	op.Responses = jsonResponsesFor[personcard.PersonCardResult](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleGetPersonCard)
+	registerRawHumaRoute(api, op, withServer((*Server).handleGetPersonCard))
 }
 
 func parsePersonCardOptions(q url.Values, now time.Time) (personcard.Options, string) {
