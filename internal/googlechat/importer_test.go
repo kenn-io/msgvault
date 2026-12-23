@@ -400,9 +400,19 @@ func TestGoogleChatDirectUpgrade(t *testing.T) {
 	write(t, root, "Groups/DM outgoing/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
 	write(t, root, "Groups/DM outgoing/messages.json", strings.ReplaceAll(fixtureMessages(t), "group/topic/message", "outgoing"))
 	write(t, root, "Groups/DM sparse/messages.json", strings.ReplaceAll(incoming, "group/topic/message", "other"))
+	write(t, root, "Groups/DM unverified/messages.json", `{"messages":[
+		{"message_id":"unverified/in","creator":{"email":"peer@example.com"},"text":"hello"},
+		{"message_id":"unverified/out","creator":{"email":"owner@example.com"},"text":"hi"}
+	]}`)
 	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
 	_, err := Import(ctx, st, opts)
 	require.NoError(t, err)
+
+	var ownerID int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM participants WHERE email_address = 'owner@example.com'`).Scan(&ownerID))
+	primaryID, err := st.EnsureParticipantContext(ctx, "primary@example.org", "Owner Primary", "example.org")
+	require.NoError(t, err)
+	require.NoError(t, st.MergeParticipantsContext(ctx, ownerID, primaryID))
 
 	// Restore the state left by the previous importer.
 	for _, stmt := range []string{
@@ -416,13 +426,16 @@ func TestGoogleChatDirectUpgrade(t *testing.T) {
 	require.NoError(t, st.InitSchemaContext(ctx))
 	check := func() {
 		t.Helper()
-		var verified, outgoing, sparse string
-		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM verified'`).Scan(&verified))
-		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM sparse'`).Scan(&sparse))
-		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM outgoing'`).Scan(&outgoing))
-		assert.Equal(t, "direct_chat", verified)
-		assert.Equal(t, "direct_chat", outgoing)
-		assert.Equal(t, "chat", sparse)
+		for group, want := range map[string]string{
+			"DM verified":   "direct_chat",
+			"DM outgoing":   "direct_chat",
+			"DM sparse":     "chat",
+			"DM unverified": "chat",
+		} {
+			var kind string
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT conversation_type FROM conversations WHERE source_conversation_id = ?`), group).Scan(&kind))
+			assert.Equal(t, want, kind, group)
+		}
 	}
 	check()
 	replay := t.TempDir()

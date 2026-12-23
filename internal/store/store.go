@@ -3221,8 +3221,15 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 				JOIN participants p ON p.id = cp.participant_id
 				JOIN sources s ON s.id = conversations.source_id
 				WHERE cp.conversation_id = conversations.id
+				  AND NOT EXISTS (
+					SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id AND m.is_from_me = FALSE
+				  )
 				GROUP BY cp.conversation_id
-				HAVING COUNT(*) = 2 AND SUM(CASE WHEN LOWER(p.email_address) = LOWER(s.identifier) THEN 1 ELSE 0 END) = 1
+				HAVING COUNT(*) = 2 AND SUM(CASE WHEN LOWER(p.email_address) = LOWER(s.identifier) OR EXISTS (
+					SELECT 1 FROM participant_identifiers pi
+					WHERE pi.participant_id = p.id AND pi.identifier_type = 'email'
+					  AND LOWER(pi.identifier_value) = LOWER(s.identifier)
+				) THEN 1 ELSE 0 END) = 1
 			  ))`)
 		return err
 	}); err != nil {
