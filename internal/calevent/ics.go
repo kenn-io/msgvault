@@ -213,17 +213,35 @@ func icsMethod(cal *ical.Calendar, method string) (string, error) {
 }
 
 func propText(props ical.Props, name string) (string, error) {
-	text, err := props.Text(name)
+	prop := props.Get(name)
+	if prop == nil {
+		return "", nil
+	}
+	parts, err := prop.TextList()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	text := parts[0]
+	switch name {
+	case "SUMMARY", "LOCATION", "DESCRIPTION":
+		// These fields contain one string, even when the sender left commas unescaped.
+		text = strings.Join(parts, ",")
 	}
 	return textutil.ReplaceNUL(text), nil
 }
 
-// Resolve Windows IDs and libical's prefixed IANA names.
+var icsDates = regexp.MustCompile(`^[0-9]{8}(,[0-9]{8})*$`)
+
+// Normalize bare dates and resolve Windows IDs and libical's prefixed IANA names.
 func normalizeICSParams(props ical.Props) error {
 	for name, values := range props {
 		for i, prop := range values {
+			switch name {
+			case "DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE":
+				if prop.Params.Get("VALUE") == "" && icsDates.MatchString(prop.Value) {
+					prop.Params.Set("VALUE", "DATE")
+				}
+			}
 			zone := normalizeICSZone(prop.Params.Get("TZID"))
 			parsedTime := (name == "DTSTART" || name == "DTEND" || name == "RECURRENCE-ID" || name == "DTSTAMP") && i == 0 && prop.ValueType() != ical.ValueDate && !strings.HasSuffix(prop.Value, "Z")
 			if zone != "" && !parsedTime {
