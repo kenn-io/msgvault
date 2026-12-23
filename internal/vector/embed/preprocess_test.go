@@ -61,6 +61,14 @@ func TestPreprocess(t *testing.T) {
 			want:      "See below.\n-------- Forwarded Message --------\nBudget update.",
 		},
 		{
+			name:      "NestedForwardSignatures",
+			body:      "Cover\n-- \nAlex\n-------- Forwarded Message --------\nUpdate\n-- \nSam\nBegin forwarded message:\nDetails\n-- \nLee",
+			maxChars:  1000,
+			cfg:       PreprocessConfigFor(vector.Config{}),
+			checkWant: true,
+			want:      "Cover\n-------- Forwarded Message --------\nUpdate\nBegin forwarded message:\nDetails",
+		},
+		{
 			name:      "SignatureBeforeGerman",
 			body:      "See below.\r\n-- \r\nAlex\r\n-------- Weitergeleitete Nachricht --------\r\nBudget update.",
 			maxChars:  1000,

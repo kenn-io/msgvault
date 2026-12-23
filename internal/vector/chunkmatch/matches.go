@@ -101,15 +101,9 @@ func Build(
 }
 
 func preprocessConfig(cfg vector.Config) embed.PreprocessConfig {
-	return embed.PreprocessConfig{
-		KeepForwarded:      true,
-		StripQuotes:        cfg.Preprocess.StripQuotesEnabled(),
-		StripSignatures:    cfg.Preprocess.StripSignaturesEnabled(),
-		StripHTML:          cfg.Preprocess.StripHTMLEnabled(),
-		StripBase64:        cfg.Preprocess.StripBase64Enabled(),
-		StripURLTracking:   cfg.Preprocess.StripURLTrackingEnabled(),
-		CollapseWhitespace: cfg.Preprocess.CollapseWhitespaceEnabled(),
-	}
+	settings := embed.PreprocessConfigFor(cfg)
+	settings.MaxBodyRunes = 0
+	return settings
 }
 
 func subjectPrefixRuneCount(subject string) int {

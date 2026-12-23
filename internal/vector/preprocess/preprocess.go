@@ -210,18 +210,7 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 		s = reQuoteLine.ReplaceAllString(s, "")
 	}
 	if cfg.StripSignatures {
-		if loc := reSigDelim.FindStringIndex(s); loc != nil {
-			tail := s[loc[0]:]
-			s = s[:loc[0]]
-			if cfg.KeepForwarded {
-				for _, segment := range msgsegment.Split(tail).Segments {
-					if segment.Kind == msgsegment.Forwarded {
-						s += "\n" + tail[segment.Start:]
-						break
-					}
-				}
-			}
-		}
+		s = stripSignatures(s, cfg.KeepForwarded)
 	}
 	if cfg.CollapseWhitespace {
 		s = reTrailingHWS.ReplaceAllString(s, "")
@@ -300,4 +289,32 @@ func stripTrackingParams(s string) string {
 		u.RawQuery = q.Encode()
 		return u.String() + trailing
 	})
+}
+
+func stripSignatures(s string, keepForwarded bool) string {
+	var kept strings.Builder
+nextMessage:
+	for {
+		loc := reSigDelim.FindStringIndex(s)
+		if loc == nil {
+			if kept.Len() == 0 {
+				return s
+			}
+			kept.WriteString(s)
+			return kept.String()
+		}
+		if !keepForwarded {
+			return s[:loc[0]]
+		}
+		kept.WriteString(s[:loc[0]])
+		tail := s[loc[0]:]
+		for _, segment := range msgsegment.Split(tail).Segments {
+			if segment.Kind == msgsegment.Forwarded {
+				kept.WriteByte('\n')
+				s = tail[segment.Start:]
+				continue nextMessage
+			}
+		}
+		return kept.String()
+	}
 }
