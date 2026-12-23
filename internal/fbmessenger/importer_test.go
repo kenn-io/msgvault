@@ -31,15 +31,15 @@ func importFixture(t *testing.T, st *store.Store, rootDir string) *ImportSummary
 	return summary
 }
 
-func countMessages(t *testing.T, st *store.Store, where string) int {
-	t.Helper()
+func countMessages(tb testing.TB, st *store.Store, where string) int {
+	tb.Helper()
 	var n int
 	q := "SELECT COUNT(*) FROM messages"
 	if where != "" {
 		q += " WHERE " + where
 	}
-	err := st.DB().QueryRowContext(t.Context(), q).Scan(&n)
-	require.NoError(t, err, "count query")
+	err := st.DB().QueryRowContext(tb.Context(), q).Scan(&n)
+	require.NoError(tb, err, "count query")
 	return n
 }
 
@@ -1657,9 +1657,7 @@ func BenchmarkImportDYI(b *testing.B) {
 				require.NoError(b, err)
 				assert.Zero(b, summary.Errors)
 				assert.Equal(b, int64(benchThreads*benchMessagesPerThread), summary.MessagesProcessed)
-				var stored int
-				require.NoError(b, st.DB().QueryRowContext(b.Context(), "SELECT COUNT(*) FROM messages").Scan(&stored))
-				assert.Equal(b, benchThreads*benchMessagesPerThread, stored)
+				assert.Equal(b, benchThreads*benchMessagesPerThread, countMessages(b, st, ""))
 				require.NoError(b, st.Close())
 				b.StartTimer()
 			}

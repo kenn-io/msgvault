@@ -3,6 +3,9 @@ package fbmessenger
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -54,6 +57,11 @@ func TestImportDYI_CancelledWriteDoesNotCheckpointPastThread(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 3)
+	// The importer always links its own user. Listing that user as well would
+	// link them twice, in an order that decides which write is cancelled.
+	writeMessengerFile(t, filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_01_OK"),
+		`{"participants":[{"name":"Friend 1"}],"messages":[
+			{"sender_name":"Friend 1","timestamp_ms":1600000060000,"content":"hello from 1"}],"title":"Friend 1"}`)
 
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
@@ -136,4 +144,54 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&stored))
 	assert.Equal(3, stored)
 	assert.Equal(stored, counted, "conversation message counts must cover every committed message")
+}
+
+// An import interrupted after a message failed must resume at that message's
+// thread, even though later threads were saved, and must count each unread
+// date once.
+//
+// Not parallel: it replaces the process-wide slog default and SQL log options.
+func TestImportDYI_ResumeRetriesFailedMessage(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := writeMultiThreadFixture(t, 3)
+	inbox := filepath.Join(root, "your_activity_across_facebook/messages/inbox")
+	writeMessengerFile(t, filepath.Join(inbox, "thread_00_OK"), messengerJSON(
+		`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello from 0","reactions":[{"reaction":"bad","actor":"Alice"}]}`))
+	htmlThread := filepath.Join(inbox, "thread_01_OK")
+	require.NoError(os.Remove(filepath.Join(htmlThread, "message_1.json")))
+	require.NoError(os.WriteFile(filepath.Join(htmlThread, "message_1.html"), []byte(
+		`<html><head><title>Alice</title></head><body><div>Participants: Alice, Bob</div>`+
+			`<div><div>Alice</div><div>lost</div><div>Jan 06, 2025 10:00:15 am</div></div>`+
+			`<div><div>Alice</div><div>hello from 1</div><div>Sep 13, 2020, 12:27:40 PM</div></div></body></html>`), 0o600))
+	restore := rejectReaction(t, st, "bad")
+
+	var log strings.Builder
+	opts := ImportOptions{
+		Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(),
+		Logger: slog.New(slog.NewTextHandler(&log, nil)),
+	}
+	queryCtx := context.WithoutCancel(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+		var n int
+		require.NoError(st.DB().QueryRowContext(queryCtx, st.Rebind(
+			`SELECT COUNT(*) FROM messages WHERE snippet = ?`), "hello from 2").Scan(&n))
+		return n > 0
+	})
+	interrupted, err := ImportDYI(ctx, st, opts)
+	require.ErrorIs(err, context.Canceled)
+	require.True(canceled())
+	require.Equal([]string{"hello from 1", "hello from 2"}, storedBodies(t, st))
+	assert.Equal(1, interrupted.UnreadDates)
+	assert.Contains(log.String(), "thread=thread_00_OK message=inbox/thread_00_OK", "the warning must identify the message")
+	assert.NotContains(log.String(), "hello from 0", "the warning must not contain message text")
+
+	restore()
+	resumed, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(err)
+	assert.True(resumed.WasResumed)
+	assert.Equal(1, resumed.UnreadDates)
+	assert.Equal([]string{"hello from 0\n\n[reacted: bad (Alice)]", "hello from 1", "hello from 2"}, storedBodies(t, st))
 }

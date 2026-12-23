@@ -97,6 +97,10 @@ type ImportSummary struct {
 	Errors               int
 	HardErrors           bool
 	WasResumed           bool
+
+	// retryFrom is the resume position of the first thread that failed or
+	// skipped a message. Checkpoints stay there so a resumed import retries it.
+	retryFrom *fbmessengerCheckpoint
 }
 
 // ImportDYI imports a Facebook Messenger DYI export into the store.
@@ -298,7 +302,12 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 
 		summary.ThreadsProcessed++
+		skippedBefore := summary.MessagesSkipped
+		position := checkpointAt(threadIdx, 0, summary)
 		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
+		if summary.retryFrom == nil && (err != nil || summary.MessagesSkipped > skippedBefore) {
+			summary.retryFrom = &position
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				syncErr = err
@@ -322,8 +331,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 			continue
 		}
 		// Persist per-thread checkpoint so resume can skip fully
-		// committed threads. Advance ThreadIndex to threadIdx+1
-		// because this thread is now fully processed.
+		// committed threads. Pass threadIdx+1 because this thread is
+		// now fully processed.
 		if !opts.NoResume {
 			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, threadIdx+1, 0, &cp, summary)
 		}
@@ -724,25 +733,28 @@ func writeThreadToStore(
 		if mi == 0 && len(thread.RawBytes) > 0 {
 			data.RawMIME, data.RawFormat = thread.RawBytes, rawFormat
 		}
-		attachments, stored := prepareAttachments(ctx, m.Attachments, opts.AttachmentsDir)
 		return pendingMessage{
-			index: m.Index, fromMe: isFromMe, data: data,
-			attachments: attachments, attachmentsStored: stored, reactions: reactions,
+			index: m.Index, data: data, reactions: reactions,
+			attachments: prepareAttachments(ctx, m.Attachments, opts.AttachmentsDir),
 		}, nil
 	}
 
-	skip := func(err error) {
+	skip := func(sourceMessageID string, err error) {
 		summary.Errors++
 		summary.MessagesSkipped++
-		logger.Warn("fbmessenger: message failed", "err", err)
+		logger.Warn("fbmessenger: message failed", "thread", td.Name, "message", sourceMessageID, "err", err)
 	}
 	count := func(p pendingMessage) {
 		summary.MessagesAdded++
-		if p.fromMe {
+		if p.data.Message.IsFromMe {
 			summary.FromMeCount++
 		}
 		summary.AttachmentsFound += len(p.attachments)
-		summary.AttachmentsStored += p.attachmentsStored
+		for _, att := range p.attachments {
+			if att.stored() {
+				summary.AttachmentsStored++
+			}
+		}
 		summary.ReactionsAdded += len(p.reactions)
 	}
 	pending := make([]pendingMessage, 0, min(opts.batchSize, len(thread.Messages)))
@@ -763,7 +775,7 @@ func writeThreadToStore(
 					return ctx.Err()
 				}
 				if err := writeMessages(ctx, st, sourceID, threadLabelIDs, pending[i:i+1]); err != nil {
-					skip(err)
+					skip(pending[i].data.Message.SourceMessageID, err)
 					continue
 				}
 				count(pending[i])
@@ -804,7 +816,7 @@ func writeThreadToStore(
 		}
 		p, err := prepare(mi)
 		if err != nil {
-			skip(err)
+			skip(assigned[mi], err)
 			continue
 		}
 		pending = append(pending, p)
@@ -817,6 +829,15 @@ func writeThreadToStore(
 	return ctx.Err()
 }
 
+func checkpointAt(threadIdx, lastMsgIdx int, summary *ImportSummary) fbmessengerCheckpoint {
+	return fbmessengerCheckpoint{
+		ThreadIndex:       threadIdx,
+		LastMessageIndex:  lastMsgIdx,
+		UnreadDates:       summary.UnreadDates,
+		UnreadDateExample: summary.UnreadDateExample,
+	}
+}
+
 // saveFbmessengerCheckpoint marshals a fbmessengerCheckpoint JSON blob
 // into sync_runs.cursor_before along with the counter fields. Errors
 // are returned to the caller but ImportDYI logs rather than aborts.
@@ -825,13 +846,12 @@ func saveFbmessengerCheckpoint(
 	absRoot string, threadIdx int, lastMsgIdx int,
 	cp *store.Checkpoint, summary *ImportSummary,
 ) error {
-	b, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:           absRoot,
-		ThreadIndex:       threadIdx,
-		LastMessageIndex:  lastMsgIdx,
-		UnreadDates:       summary.UnreadDates,
-		UnreadDateExample: summary.UnreadDateExample,
-	}, json.Deterministic(true))
+	position := checkpointAt(threadIdx, lastMsgIdx, summary)
+	if summary.retryFrom != nil {
+		position = *summary.retryFrom
+	}
+	position.RootDir = absRoot
+	b, err := json.Marshal(position, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("marshal fbmessenger checkpoint: %w", err)
 	}

@@ -120,6 +120,41 @@ func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
 	assert.Equal("fbmessenger_html", rawFormat, "raw_format")
 }
 
+func TestImportMessenger_SkippedMessagesSuggestRetry(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+
+	require := require.New(t)
+	assert := assert.New(t)
+	tmp := t.TempDir()
+	t.Cleanup(saveMessengerState(t))
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message BEFORE INSERT ON message_bodies
+		WHEN NEW.message_id = (SELECT MIN(id) FROM messages)
+		BEGIN SELECT RAISE(ABORT, 'synthetic body failure'); END`)
+	require.NoError(err)
+	require.NoError(st.Close())
+	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
+	require.NoError(err)
+
+	run := func() string {
+		var stdout bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(io.Discard)
+		rootCmd.SetArgs([]string{"--home", tmp, "import-messenger", "--me", "test.user@facebook.messenger", fixture})
+		require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
+		return stdout.String()
+	}
+	const hint = "To retry skipped messages, run the import again."
+	assert.Contains(run(), hint)
+
+	st, err = store.Open(filepath.Join(tmp, "msgvault.db"))
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_message`)
+	require.NoError(err)
+	require.NoError(st.Close())
+	assert.NotContains(run(), hint)
+}
+
 func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

@@ -14,23 +14,22 @@ const defaultBatchSize = 50
 // pendingMessage is one message ready to write. Its participants are resolved
 // and its attachment files are stored, so writing it touches only the database.
 type pendingMessage struct {
-	index             int
-	fromMe            bool
-	data              *store.MessagePersistData
-	attachments       []pendingAttachment
-	attachmentsStored int
-	reactions         []store.ReactionRef
+	index       int
+	data        *store.MessagePersistData
+	attachments []pendingAttachment
+	reactions   []store.ReactionRef
 }
 
 // pendingAttachment is one attachment row to write. contentHash is set when
 // the file could be hashed, even if storing it failed.
 type pendingAttachment struct {
-	write         store.AttachmentWrite
-	contentHash   string
-	existingHash  string
-	syntheticHash string
-	stored        bool
+	write        store.AttachmentWrite
+	contentHash  string
+	existingHash string
 }
+
+// stored reports whether the attachment's file is in the attachment store.
+func (a pendingAttachment) stored() bool { return a.write.StoragePath != "" }
 
 // writeMessages writes each message with its labels, attachments, and
 // reactions. All of them commit in one transaction or none do.
@@ -67,35 +66,30 @@ func writeMessages(ctx context.Context, st *store.Store, sourceID int64, labelID
 // it replaces. An attachment whose file is not stored now keeps the row an
 // earlier import stored for it.
 func writeAttachment(ctx context.Context, st *store.Store, messageID int64, att pendingAttachment) error {
-	if att.stored {
+	placeholderHash := att.write.SourcePartKey
+	keep := false
+	if att.stored() {
 		if err := st.DeleteUnstoredAttachmentByHashContext(ctx, messageID, att.contentHash); err != nil {
 			return fmt.Errorf("delete failed stored attachment: %w", err)
 		}
 	} else {
-		stored, err := hasStoredAttachment(ctx, st, messageID, att.existingHash, att.syntheticHash)
-		if err != nil {
+		var err error
+		if keep, err = hasStoredAttachment(ctx, st, messageID, att.existingHash, placeholderHash); err != nil {
 			return fmt.Errorf("check stored attachment: %w", err)
 		}
-		if stored {
-			if err := st.DeleteLegacyHashlessAttachmentsContext(ctx, messageID); err != nil {
-				return fmt.Errorf("delete legacy hashless attachment: %w", err)
-			}
-			if err := st.DeleteUnstoredAttachmentByHashContext(ctx, messageID, att.syntheticHash); err != nil {
-				return fmt.Errorf("delete synthetic attachment placeholder: %w", err)
-			}
-			return nil
-		}
 	}
-	if err := st.UpsertAttachmentRecord(ctx, messageID, att.write); err != nil {
-		return fmt.Errorf("upsert attachment: %w", err)
+	if !keep {
+		if err := st.UpsertAttachmentRecord(ctx, messageID, att.write); err != nil {
+			return fmt.Errorf("upsert attachment: %w", err)
+		}
 	}
 	if err := st.DeleteLegacyHashlessAttachmentsContext(ctx, messageID); err != nil {
 		return fmt.Errorf("delete legacy hashless attachment: %w", err)
 	}
 	var err error
 	switch {
-	case att.stored:
-		err = st.DeleteUnstoredAttachmentByHashContext(ctx, messageID, att.syntheticHash)
+	case keep || att.stored():
+		err = st.DeleteUnstoredAttachmentByHashContext(ctx, messageID, placeholderHash)
 	case att.contentHash != "":
 		err = st.DeleteUnstoredAttachmentByHashContext(ctx, messageID, att.contentHash)
 	default:
@@ -108,36 +102,32 @@ func writeAttachment(ctx context.Context, st *store.Store, messageID int64, att 
 }
 
 // prepareAttachments stores the message's attachment files and builds their
-// rows. It returns how many files were stored.
-func prepareAttachments(ctx context.Context, attachments []Attachment, attachmentsDir string) ([]pendingAttachment, int) {
-	prepared := make([]pendingAttachment, 0, len(attachments))
-	storedCount := 0
+// rows.
+func prepareAttachments(ctx context.Context, attachments []Attachment, attachmentsDir string) []pendingAttachment {
+	prepared := make([]pendingAttachment, len(attachments))
 	for i, att := range attachments {
 		storagePath, contentHash, size := handleAttachment(ctx, att, attachmentsDir)
-		p := pendingAttachment{
-			contentHash:   contentHash,
-			existingHash:  contentHash,
-			syntheticHash: fbAttachmentHash(att, i),
-			stored:        storagePath != "" && contentHash != "",
-		}
-		hash := p.syntheticHash
-		if p.stored {
-			hash = contentHash
-			storedCount++
-		} else if contentHash == "" {
-			p.existingHash = hashAttachmentSource(att)
-		}
+		partKey := fbAttachmentHash(att, i)
 		role, roleSource := store.AttachmentRoleStandalone, store.AttachmentRoleSourceImporterSemantics
 		if att.Kind == "sticker" {
 			role, roleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 		}
-		p.write = store.AttachmentWrite{
-			Filename: att.Filename, MIMEType: att.MimeType, StoragePath: storagePath,
-			ContentHash: hash, Size: int64(size), SourceAttachmentID: att.URI,
-			MediaType: att.Kind, Role: role, RoleSource: roleSource,
-			SourcePartKey: p.syntheticHash,
+		p := pendingAttachment{
+			contentHash:  contentHash,
+			existingHash: contentHash,
+			write: store.AttachmentWrite{
+				Filename: att.Filename, MIMEType: att.MimeType, StoragePath: storagePath,
+				ContentHash: partKey, Size: int64(size), SourceAttachmentID: att.URI,
+				MediaType: att.Kind, Role: role, RoleSource: roleSource,
+				SourcePartKey: partKey,
+			},
 		}
-		prepared = append(prepared, p)
+		if p.stored() {
+			p.write.ContentHash = contentHash
+		} else if contentHash == "" {
+			p.existingHash = hashAttachmentSource(att)
+		}
+		prepared[i] = p
 	}
-	return prepared, storedCount
+	return prepared
 }
