@@ -283,7 +283,7 @@ func attachmentFilterModel(t *testing.T) (Model, *querytest.MockEngine) {
 		Messages: []query.MessageSummary{{ID: 1, Subject: "Invoice"}},
 	})
 	engine.GetTotalStatsFunc = func(_ context.Context, opts query.StatsOptions) (*query.TotalStats, error) {
-		if opts.WithAttachmentsOnly {
+		if opts.Filter != nil && opts.Filter.WithAttachmentsOnly {
 			return &query.TotalStats{MessageCount: 1}, nil
 		}
 		return &query.TotalStats{MessageCount: 4}, nil
@@ -387,9 +387,40 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		engine.AggregateRows = []query.AggregateRow{{Key: "a"}, {Key: "b"}}
 		m, cmd = sendKey(t, m, keyEsc())
 		assert.Empty(m.selection.aggregateKeys)
+		assert.Empty(m.rows)
 		m = deliver(t, m, cmd)
 		assert.Equal(1, m.cursor)
 		assert.Equal(0, m.scrollOffset)
+	})
+
+	t.Run("pending and failed list reload", func(t *testing.T) {
+		m, engine := attachmentFilterModel(t)
+		m.messages[0].ConversationID = 7
+		m.selection.messageIDs[1] = true
+		m, cmd := sendKey(t, m, key('g'))
+		m = deliver(t, m, cmd)
+		m, _ = toggleAttachmentsOnly(t, m)
+		engine.ListMessagesFunc = func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
+			return nil, errors.New("list failed")
+		}
+
+		m, cmd = sendKey(t, m, keyEsc())
+		checkEmpty := func(m Model) {
+			t.Helper()
+			assert.Empty(t, m.messages)
+			assert.Empty(t, m.selection.messageIDs)
+			assert.Nil(t, m.contextStats)
+			for _, k := range []tea.KeyPressMsg{keyEnter(), key('T'), key('d')} {
+				next, action := sendKey(t, m, k)
+				assertLevel(t, next, levelMessageList)
+				assertModal(t, next, modalNone)
+				assert.Nil(t, action, "after %s", k)
+			}
+		}
+		checkEmpty(m)
+		m = deliver(t, m, cmd)
+		assert.False(t, m.loading)
+		checkEmpty(m)
 	})
 
 	t.Run("late reply from the child", func(t *testing.T) {
@@ -416,12 +447,9 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 // runs again with the new filter and drops the picks made before it.
 func TestReturnToSearchedListAfterFilterChange(t *testing.T) {
 	assert := assert.New(t)
-	model := NewBuilder().
-		WithMessages(query.MessageSummary{ID: 1, Subject: "Invoice"}).
-		WithLevel(levelMessageList).Build()
-	model.drillViewType = query.ViewSenders
-	model.drillFilter = query.MessageFilter{Sender: "alice@example.com"}
+	model, _ := attachmentFilterModel(t)
 	model.searchQuery = "invoice"
+	model.searchTotalCount = 4
 	model.selection.messageIDs[1] = true
 
 	m := applyMessageListKey(t, model, key('g'))
@@ -435,5 +463,10 @@ func TestReturnToSearchedListAfterFilterChange(t *testing.T) {
 	assert.Empty(m.selection.messageIDs)
 	assert.Empty(m.messages)
 	require.NotNil(t, cmd)
-	assert.IsType(searchResultsMsg{}, cmd())
+	assert.Zero(m.searchTotalCount)
+	result := cmd()
+	require.IsType(t, searchResultsMsg{}, result)
+	m = sendMsg(t, m, result)
+	m, _ = sendKey(t, m, keyEsc())
+	assertLevel(t, m, levelAggregates)
 }

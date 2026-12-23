@@ -210,13 +210,17 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 	if bc.filters != m.filters {
 		// The saved rows and count predate a filter change.
 		pending = true
+		m.rows = nil
+		m.messages = nil
 		m.contextStats = nil
 		m.clearAllSelections() // The new filters may hide picked rows.
 		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
 		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
 		m.syncSearchScope()
 		if m.level == levelMessageList && m.searchQuery != "" {
-			m.invalidatePreSearchSnapshot()
+			if m.preSearchMessages != nil {
+				m.invalidatePreSearchSnapshot()
+			}
 			m.prepareSearchReplacement()
 		}
 	}

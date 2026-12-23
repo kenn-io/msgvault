@@ -752,13 +752,7 @@ type contentFilters struct {
 // drillStats counts the messages a drill filter matches, for the header. It
 // returns nil when they can't be counted.
 func (m Model) drillStats(ctx context.Context, filter query.MessageFilter) *query.TotalStats {
-	stats, err := m.engine.GetTotalStats(ctx, query.StatsOptions{
-		Filter:                &filter,
-		SourceID:              m.sourceScope.accountID,
-		SourceIDs:             copySourceIDs(m.sourceScope.sourceIDs),
-		WithAttachmentsOnly:   m.filters.attachmentsOnly,
-		HideDeletedFromSource: m.filters.hideDeletedFromSource,
-	})
+	stats, err := m.engine.GetTotalStats(ctx, query.StatsOptions{Filter: &filter})
 	if err != nil {
 		slog.Warn("tui drill stats failed", "scope", m.scopeLabelForLog(), "error", err.Error())
 		return nil
