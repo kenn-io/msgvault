@@ -51,6 +51,17 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 	s, err = Open(path)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(s.Close()) })
+	// A recipient filter can also use IN inside its stored-address alternative.
+	// Only a top-level IN drives the message lookup.
+	lookupCount := func(conditions []string) int {
+		count := 0
+		for _, condition := range conditions {
+			if strings.HasPrefix(condition, "m.id IN (SELECT") {
+				count++
+			}
+		}
+		return count
+	}
 	for _, op := range []string{"from", "to", "cc", "bcc", "label"} {
 		for _, value := range []string{"rare", "absent"} {
 			if op == "from" {
@@ -75,12 +86,12 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 			value += "@example.com"
 		}
 		plan := s.buildMessageSearchSQL(t.Context(), search.Parse(op+":"+value), true)
-		checks.NotContains(plan.where, "m.id IN (SELECT", op)
+		checks.Zero(lookupCount(plan.conditions), op)
 	}
 	for _, input := range []string{"to:fanout", "label:fanout"} {
 		t.Run(input, func(t *testing.T) {
 			plan := s.buildMessageSearchSQL(t.Context(), search.Parse(input), true)
-			assert.Contains(t, plan.where, "m.id IN (SELECT")
+			assert.Equal(t, 1, lookupCount(plan.conditions))
 		})
 	}
 	for _, tc := range []struct {
@@ -93,17 +104,17 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 	} {
 		input := tc.input
 		plan := s.buildMessageSearchSQL(t.Context(), search.Parse(input), true)
-		checks.Contains(plan.conditions[1+tc.lookupCondition], "m.id IN (SELECT", input)
-		checks.Equal(1, strings.Count(plan.where, "m.id IN (SELECT"), input)
+		checks.True(strings.HasPrefix(plan.conditions[1+tc.lookupCondition], "m.id IN (SELECT"), input)
+		checks.Equal(1, lookupCount(plan.conditions), input)
 		checks.Contains(plan.where, "EXISTS (", input)
 		explained := explainPlan(t, s, "SELECT COUNT(*) FROM messages m WHERE "+plan.where, plan.args...)
 		checks.NotRegexp(`SCAN m\b`, explained)
 	}
 	for _, input := range []string{"from:rare invoice", "from:rare conversation_id:1", "from:rare after:2020-01-01", "from:rare message_type:email", "from:rare | to:broad"} {
 		plan := s.buildMessageSearchSQL(t.Context(), search.ParseOR(input), true)
-		checks.NotContains(plan.where, "m.id IN (SELECT", input)
+		checks.Zero(lookupCount(plan.conditions), input)
 	}
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{1})
 	plan := s.buildMessageSearchSQL(ctx, search.Parse("from:rare"), true)
-	checks.NotContains(plan.where, "m.id IN (SELECT")
+	checks.Zero(lookupCount(plan.conditions))
 }

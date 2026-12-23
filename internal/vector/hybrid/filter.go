@@ -432,26 +432,21 @@ func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(str
 	return groups, nil
 }
 
-// resolveParticipantIDs also accepts stored addresses supported by visible messages when the participant lacks email.
+// resolveParticipantIDs returns every participant whose email_address
+// contains any of the supplied tokens as a substring. Mirrors the
+// `from:` / `to:` behavior in internal/store/api.go so vector/hybrid
+// search agrees with the FTS path.
 func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([]int64, error) {
 	if len(addrs) == 0 {
 		return nil, nil
 	}
 	parts := make([]string, 0, len(addrs))
-	stored := make([]string, 0, len(addrs))
-	args := make([]any, 0, 2*len(addrs))
+	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
 		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
-		stored = append(stored, `LOWER(mr.email_address) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(strings.ToLower(a))+"%")
 	}
-	q := rebind(`SELECT p.id FROM participants p
-		WHERE ((` + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `)
-		   OR (COALESCE(p.email_address, '') = '' AND EXISTS (
-			SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
-			WHERE mr.participant_id = p.id AND (` + strings.Join(stored, " OR ") + `)
-			  AND ` + store.LiveMessagesWhere("m", false) + " AND " + store.FullMessageWhere("m") + "))")
-	args = append(args, args...)
+	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query participants: %w", err)

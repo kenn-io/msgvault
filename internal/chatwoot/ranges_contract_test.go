@@ -322,7 +322,7 @@ func TestRegisterToleratesDisplayNameAliasConflict(t *testing.T) {
 
 func TestSearchStoredContactAddress(t *testing.T) {
 	ctx := t.Context()
-	contact := map[string]any{"id": int64(7), "type": "contact", "phone_number": "+12025550101", "email": "ann@example.org"}
+	contact := map[string]any{"id": int64(7), "type": "contact", "phone_number": "+12025550101", "email": " ann@example.org "}
 	incoming := chatwootapi.Message(1, 1767225600, contact)
 	outgoing := chatwootapi.Message(2, 1767225601, map[string]any{"id": int64(99), "type": "user", "name": "Example Assignee"})
 	outgoing["message_type"] = 1
@@ -337,8 +337,7 @@ func TestSearchStoredContactAddress(t *testing.T) {
 		{"from:ann@example.org", "1"}, {"to:ann@example.org", "2"}, {"-from:ann@example.org", "2"}, {"-to:ann@example.org", "1"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
-			var want int64
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM messages WHERE source_message_id = ?"), tc.sourceID).Scan(&want))
+			want := contractArchivedMessageID(t, st, tc.sourceID)
 			q := search.Parse(tc.input)
 			rows, err := engine.Search(t.Context(), q, 10, 0)
 			require.NoError(t, err)

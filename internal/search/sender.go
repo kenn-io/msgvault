@@ -143,11 +143,12 @@ func senderDirect(matching string, args []any, messages, recipients, participant
 
 // senderEnvelope compares the address a From row recorded.
 func senderEnvelope(participants, operator string, lower func(string) string) string {
-	guard := "(mr2.is_relayed OR " + MissingEmail(participants, "mr2.participant_id") + ") AND "
 	if operator == "=" {
-		return guard + "LOWER(mr2.email_address) = ?"
+		return "(mr2.is_relayed OR " + MissingEmail(participants, "mr2.participant_id") +
+			") AND mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> '' AND LOWER(TRIM(mr2.email_address)) = ?"
 	}
-	return guard + lower("COALESCE((mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
+	return "(mr2.is_relayed OR " + MissingEmailSet(participants, "mr2.participant_id") +
+		") AND " + lower("COALESCE(TRIM(mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
 }
 
 // senderHeader matches the From name a message recorded or its participant's name.
@@ -159,4 +160,9 @@ func senderHeader(lower func(string) string, eligible SenderEligibility) string 
 // MissingEmail checks whether the participant needs the message's stored address.
 func MissingEmail(participants, id string) string {
 	return `EXISTS (SELECT 1 FROM ` + participants + ` p_missing WHERE p_missing.id = ` + id + ` AND COALESCE(p_missing.email_address, '') = '')`
+}
+
+// MissingEmailSet lets broad searches collect participants without email once.
+func MissingEmailSet(participants, id string) string {
+	return id + ` IN (SELECT id FROM ` + participants + ` WHERE COALESCE(email_address, '') = '')`
 }

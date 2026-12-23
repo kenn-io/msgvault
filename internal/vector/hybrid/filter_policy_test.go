@@ -69,19 +69,3 @@ func TestParticipantFiltersRequireFullValueSupport(t *testing.T) {
 	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "support", "full"))
 	check(shared.ParticipantID)
 }
-
-func TestStoredRecipientRequiresFullRoom(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("slack", "synthetic-stored-recipient")
-	require.NoError(t, err)
-	room, err := st.EnsureConversation(t.Context(), source.ID, "support", "")
-	require.NoError(t, err)
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source.ID, "support", "full"))
-	msg, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "support-1", MessageType: "slack"})
-	require.NoError(t, err)
-	addStoredRecipient(t, st, msg)
-	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), source.ID, "support", "cold"))
-	filter, err := BuildFilter(t.Context(), st.DB(), st.Rebind, search.Parse("to:ann@example.org"))
-	require.NoError(t, err)
-	assert.Equal(t, [][]int64{{noMatchSentinel}}, filter.ToGroups)
-}

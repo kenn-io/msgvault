@@ -955,7 +955,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			AND mr2.recipient_type = '%s'
 			AND %s
 			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address"))+" OR EXISTS ("+storedRows+" AND mr2.message_id = m.id))")
+		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address"))+" OR m.id IN ("+storedRows+"))")
 			args = append(args, arg, arg)
 		}
 	}
@@ -1101,7 +1101,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			AND mr2.recipient_type = '%s'
 			AND %s
 			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address"))+" AND NOT EXISTS ("+storedRows+" AND mr2.message_id = m.id))")
+		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address"))+" AND m.id NOT IN ("+storedRows+"))")
 			args = append(args, arg, arg)
 		}
 	}
@@ -1366,7 +1366,7 @@ func recipientAddressMatch(role, addr string) (string, string, bool, any) {
  AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, address
 	}
 	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(mr2.email_address) LIKE ? ESCAPE '\'
- AND mr2.participant_id IN (SELECT id FROM participants WHERE COALESCE(email_address, '') = '')`, false, "%" + escapeLike(strings.ToLower(addr)) + "%"
+ AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, "%" + escapeLike(strings.ToLower(addr)) + "%"
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

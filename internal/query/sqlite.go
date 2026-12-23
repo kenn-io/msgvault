@@ -2451,8 +2451,8 @@ func appendRecipientLookup(conditions []string, args []any, addresses []string, 
 		switch {
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
-			stored = append(stored, `LOWER(mr_addr.email_address) LIKE ? ESCAPE '\'`)
-			missing = "mr_addr.participant_id IN (SELECT id FROM participants WHERE COALESCE(email_address, '') = '')"
+			stored = append(stored, `LOWER(TRIM(mr_addr.email_address)) LIKE ? ESCAPE '\'`)
+			missing = search.MissingEmailSet("participants", "mr_addr.participant_id")
 			pattern := "%" + escapeSQLiteLike(strings.ToLower(address))
 			storedArgs = append(storedArgs, pattern)
 			matchArgs = append(matchArgs, pattern)

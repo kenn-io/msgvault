@@ -1541,7 +1541,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		       (2, 5, 'cc', 'Phone Recipient'),
 		       (3, 5, 'bcc', 'Phone Recipient'),
  (3, 5, 'from', 'Phone Recipient');
- UPDATE message_recipients SET email_address='phone@stored.test' WHERE participant_id=5;
+ UPDATE message_recipients SET email_address=' phone@stored.test ' WHERE participant_id=5;
 	`)
 	requirements.NoError(err)
 	sqliteEngine := NewSQLiteEngine(tdb.DB)
@@ -1552,10 +1552,10 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	builder.AddTo(1, recipientID, "Test Recipient")
 	builder.AddCc(2, recipientID, "Test Recipient")
 	builder.AddRecipient(3, recipientID, "bcc", "Test Recipient")
-	builder.AddRecipientWithEnvelope(1, phoneRecipientID, "to", "Phone Recipient", "phone@stored.test")
-	builder.AddRecipientWithEnvelope(2, phoneRecipientID, "cc", "Phone Recipient", "phone@stored.test")
-	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "bcc", "Phone Recipient", "phone@stored.test")
-	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "from", "Phone Recipient", "phone@stored.test")
+	builder.AddRecipientWithEnvelope(1, phoneRecipientID, "to", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipientWithEnvelope(2, phoneRecipientID, "cc", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "bcc", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "from", "Phone Recipient", " phone@stored.test ")
 	duckDBEngine := builder.BuildEngine()
 
 	for _, testCase := range []struct {
@@ -1563,6 +1563,8 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		want  []int64
 	}{
 		{query: "to:phone@stored.test", want: []int64{1}},
+		{query: "to:@stored.test", want: []int64{1}},
+		{query: "from:@stored.test", want: []int64{3}},
 		{query: "cc:phone@stored.test", want: []int64{2}},
 		{query: "from:phone@stored.test", want: []int64{3}},
 		{query: "-to:phone@stored.test", want: []int64{2, 3, 4, 5}},

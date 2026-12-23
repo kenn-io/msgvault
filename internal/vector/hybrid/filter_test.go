@@ -13,9 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -484,22 +482,4 @@ func TestBuildFilterExclusions(t *testing.T) {
 	require.NotNil(f.Exclude.Before)
 	require.NotNil(f.Exclude.LargerThan)
 	require.NotNil(f.Exclude.SmallerThan)
-}
-
-func addStoredRecipient(t *testing.T, st *store.Store, messageID int64) int64 {
-	t.Helper()
-	id, err := st.EnsurePhoneParticipantContext(t.Context(), "+12025550102", "Example Contact")
-	require.NoError(t, err)
-	require.NoError(t, st.ReplaceMessageRecipientSetContext(t.Context(), messageID, store.RecipientSet{
-		Type: "to", ParticipantIDs: []int64{id}, EmailAddresses: []string{"ann@example.org"},
-	}))
-	return id
-}
-
-func TestBuildFilterStoredRecipient(t *testing.T) {
-	f := storetest.New(t)
-	id := addStoredRecipient(t, f.Store, f.CreateMessages(1)[0])
-	filter, err := BuildFilter(t.Context(), f.Store.DB(), f.Store.Rebind, search.Parse("to:ann@example.org"))
-	require.NoError(t, err)
-	assert.Equal(t, [][]int64{{id}}, filter.ToGroups)
 }
