@@ -1154,7 +1154,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		conditions, args, "msg.conversation_id", q.ConversationIDs,
 	)
 
-	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
+	conditions, args = e.appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
 	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
 	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
@@ -1280,7 +1280,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 		conditions = append(conditions, "(msg.conversation_id IS NULL OR msg.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
 	}
 
-	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
+	conditions, args = e.appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
 	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
 	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
 	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
@@ -2506,7 +2506,7 @@ func (e *DuckDBEngine) getMessageByQuery(ctx context.Context, whereClause string
 // inline repeated policy CTEs when a source table is empty.
 func scannerPolicySQL(expression string) string {
 	tables := []string{
-		"conversations", "conversation_policy", "sources", "conversation_participants",
+		"conversations", "conversation_policy", "sources", "conversation_participants", "account_identities", "participants",
 		"participant_identifiers", "participant_contact_observations", "messages",
 		"message_recipients", "person_participants", "person_contact_points",
 		"participant_contact_observation_conversations", "communication_services",
@@ -2551,11 +2551,12 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 	conditions = append(conditions, searchMessageVisibilityWhere("m", q), policyWhere)
 
 	// Live scanner reads apply the same value eligibility as the SQLite store.
+	scannerOwners := func() string { return scannerPolicySQL(store.OwnerParticipantIDsSQL()) }
 	scannerEligibility := func(participant, value, kind string) string {
 		return scannerPolicySQL(store.SenderEligibility(participant, value, kind))
 	}
 	for _, address := range q.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerOwners, scannerEligibility)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -2678,7 +2679,7 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 	if !q.Exclude.IsEmpty() {
 		excl := q.Exclude
 		for _, address := range excl.FromAddrs {
-			condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
+			condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerOwners, scannerEligibility)
 			conditions = append(conditions, "NOT ("+condition+")")
 			args = append(args, senderArgs...)
 		}
@@ -3756,7 +3757,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 		args = append(args, termArgs...)
 	}
 
-	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
+	conditions, args = e.appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
 	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
 	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
@@ -3873,7 +3874,7 @@ func (e *DuckDBEngine) appendDuckDBRecipientSearchCondition(
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if recipientType == "to" && address == search.Me {
-			addressParts = append(addressParts, fmt.Sprintf("p_recipient.id IN (SELECT participant_id FROM read_parquet('%s'))", e.parquetPath(datasetOwnerParticipants)))
+			addressParts = append(addressParts, "p_recipient.id IN ("+e.ownerParticipantIDsSQL()+")")
 		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
@@ -3935,7 +3936,7 @@ func (e *DuckDBEngine) appendDuckDBExcludeRecipientSearchCondition(
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if recipientType == "to" && address == search.Me {
-			addressParts = append(addressParts, fmt.Sprintf("p_recipient.id IN (SELECT participant_id FROM read_parquet('%s'))", e.parquetPath(datasetOwnerParticipants)))
+			addressParts = append(addressParts, "p_recipient.id IN ("+e.ownerParticipantIDsSQL()+")")
 		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
@@ -3956,18 +3957,22 @@ func (e *DuckDBEngine) appendDuckDBExcludeRecipientSearchCondition(
 	return conditions, args
 }
 
-func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
+func (e *DuckDBEngine) ownerParticipantIDsSQL() string {
+	return "SELECT participant_id FROM read_parquet('" + quoteIdentitySQLPath(e.parquetPath(datasetOwnerParticipants)) + "')"
+}
+
+func (e *DuckDBEngine) appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", e.ownerParticipantIDsSQL, nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
 
-func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
+func (e *DuckDBEngine) appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", e.ownerParticipantIDsSQL, nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}

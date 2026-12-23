@@ -16,7 +16,7 @@ func TestSenderSearch(t *testing.T) {
 	requirements := require.New(t)
 	env := newTestEnv(t)
 	alex := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.com"), DisplayName: new("Alex Kim")})
-	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("Jim Bob")})
+	bob := env.AddParticipant(dbtest.ParticipantOpts{Email: new("jimbob@example.com"), DisplayName: new("James Bob")})
 	for range 4 {
 		env.AddMessage(dbtest.MessageOpts{FromID: alex})
 	}
@@ -39,11 +39,14 @@ func TestSenderSearch(t *testing.T) {
 		_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, sender, id)
 		requirements.NoError(err)
 	}
+	other := env.AddSource(dbtest.SourceOpts{Identifier: "work@example.org"})
+	_, err = env.DB.ExecContext(t.Context(), "INSERT INTO account_identities(source_id, address) VALUES (?, 'alex@example.com')", other)
+	requirements.NoError(err)
 	cases := []struct {
 		input string
 		want  []int64
 	}{
-		{"from:me", []int64{chatID}},
+		{"from:me", []int64{100, 101, 102, 103, chatID}},
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
 		{"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
@@ -90,6 +93,7 @@ func TestSenderSearch(t *testing.T) {
 			input string
 			want  []int64
 		}{
+			{"from:me", []int64{100, 101, 102, 103, chatID}},
 			{"from:álvaro", []int64{106}},
 			{"from:chat", []int64{109}},
 		} {
@@ -110,7 +114,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	b.AddSource("reader@example.org")
 	alex := b.AddParticipant("alex@example.com", "example.com", "Alex Kim")
-	bob := b.AddParticipant("jimbob@example.com", "example.com", "Jim Bob")
+	bob := b.AddParticipant("jimbob@example.com", "example.com", "James Bob")
 	decoy := b.AddParticipant("alex@example.company", "example.company", "Decoy")
 	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant")
 	for i, sender := range []int64{alex, bob, decoy, header, header} {
@@ -123,6 +127,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
 	b.AddMessage(MessageOpt{SenderID: &chat, IsFromMe: true, Subject: "senderfixture"})
+	b.AddOwnerParticipant(b.AddSource("work@example.org"), alex)
 	engine := b.BuildEngine()
 	for _, tc := range []struct {
 		input string
@@ -131,7 +136,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		{"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
-		{"from:me", []int64{6}},
+		{"from:me", []int64{1, 6}},
 		{"from:bob@example.com", nil},
 		{"from:example.com", []int64{1, 2}},
 	} {
@@ -199,7 +204,7 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		term string
 		want []int64
 	}{{"Relay Author", []int64{first, second, third}}, {"New Name", []int64{second}}} {
-		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", nil)
+		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.OwnerParticipantIDsSQL, nil)
 		for _, query := range []string{"SELECT m.id FROM messages m WHERE " + condition, matching} {
 			func() {
 				rows, err := env.DB.QueryContext(t.Context(), query, args...)

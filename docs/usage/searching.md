@@ -121,7 +121,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 In newer `main` builds, `from:me` finds messages you sent, and `to:me` finds messages with any of your confirmed identities on the To line. `to:me` does not check Cc or Bcc.
 
-- If messages are missing, confirm your address or phone number with `msgvault identity add`. `to:me` checks identities from every account, while `from:me` recognizes an address only on the account where you confirmed it, plus messages the source marked as sent by you.
+- If messages are missing, confirm your address or phone number with `msgvault identity add`. Both filters check identities from every account. `from:me` also includes messages the source marked as sent by you.
 - To find a sender named "Me", use their address or a longer part of their name.
 
 ### Domain search

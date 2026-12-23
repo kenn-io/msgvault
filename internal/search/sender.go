@@ -78,10 +78,10 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // SenderLookup matches one from: value through From rows and direct senders.
 // Both forms bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
-func SenderLookup(value string, lower func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
+func SenderLookup(value string, lower func(string) string, messages, recipients, participants, alias string, owners func() string, eligible SenderEligibility) (condition, matching string, args []any) {
 	if value == Me {
-		matching, args = SenderMatching(value, lower, messages, recipients, participants, nil, eligible)
-		return "COALESCE(" + alias + ".is_from_me, FALSE)", matching, args
+		matching, args = SenderMatching(value, lower, messages, recipients, participants, owners, nil, eligible)
+		return alias + ".id IN (" + matching + ")", matching, args
 	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, eligible)
@@ -92,7 +92,7 @@ func SenderLookup(value string, lower func(string) string, messages, recipients,
 		condition += ` OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + senderHeader(lower, eligible) + `)`
 	}
 	condition += ` OR EXISTS (SELECT 1 FROM ` + participants + ` p2 WHERE p2.id = ` + alias + `.sender_id AND ` + participant + `)` + ` AND ` + identityindex.RelayAbsentExpr(alias+".id", recipients) + `)`
-	matching, args = SenderMatching(value, lower, messages, recipients, participants, nil, eligible)
+	matching, args = SenderMatching(value, lower, messages, recipients, participants, owners, nil, eligible)
 	return condition, matching, args
 }
 
@@ -101,9 +101,12 @@ func SenderLookup(value string, lower func(string) string, messages, recipients,
 // A name fragment otherwise compares every From row's envelope address and
 // header name and every participant; an index that serves the fragment
 // restricts those comparisons to its candidates.
-func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
+func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, owners func() string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
 	if value == Me {
-		return "SELECT ms.id AS message_id FROM " + messages + " ms WHERE COALESCE(ms.is_from_me, FALSE)", nil
+		participant := "p2.id IN (" + owners() + ")"
+		matching = "SELECT ms.id AS message_id FROM " + messages + " ms WHERE COALESCE(ms.is_from_me, FALSE) UNION " +
+			senderParticipantRows(recipients, participants, participant)
+		return senderDirect(matching, nil, messages, recipients, participants, participant, nil)
 	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, eligible)

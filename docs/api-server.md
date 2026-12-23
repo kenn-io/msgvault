@@ -235,6 +235,8 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.88.0**.
 
+Schema 5.119.0 makes `from:me` and `to:me` match confirmed identities across accounts. `from:me` also includes messages marked as sent by the source.
+
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked

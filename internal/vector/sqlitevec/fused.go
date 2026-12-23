@@ -419,7 +419,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	var senderArgs []any
 	var senderSQL strings.Builder
 	for _, term := range req.Filter.SenderTerms {
-		predicate, _, args := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		predicate, _, args := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.OwnerParticipantIDsSQL, b.senderEligibility())
 		for _, arg := range args {
 			name := fmt.Sprintf("sender_term_%d", len(senderArgs))
 			senderArgs = append(senderArgs, sql.Named(name, arg))
