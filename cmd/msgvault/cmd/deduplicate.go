@@ -1153,7 +1153,7 @@ func init() {
 		"Comma-separated source type preference order "+
 			"(default: gmail,imap,msmail,mbox,emlx,hey)")
 	deduplicateCmd.Flags().BoolVar(&dedupContentHash, "content-hash", false,
-		"Also detect duplicates by normalized raw MIME content")
+		"Compare normalized raw MIME content for email only")
 	deduplicateCmd.Flags().StringArrayVar(&dedupUndo, "undo", nil,
 		"Undo a previous dedup run by batch ID "+
 			"(repeat for multiple batches; failures on one batch do not "+

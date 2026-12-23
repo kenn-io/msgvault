@@ -1985,12 +1985,25 @@ func TestEngine_ContentHashSkipsGoogleVoiceExchange(t *testing.T) {
 
 func TestEngine_UndoTruncatedBatchID(t *testing.T) {
 	f := storetest.New(t)
-	engine := dedup.NewEngine(f.Store, dedup.Config{DeletionsDir: t.TempDir()}, nil)
-	_, _, err := engine.Undo(t.Context(), "dedup-20261222-112118-run-534570b")
+	dir := t.TempDir()
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	const prefix = "dedup-20261222-112118-run"
+	for _, batch := range []string{prefix + "-534570ba", prefix + "-534570bb"} {
+		manifest := deletion.NewManifest("Dedup pruned duplicates ("+batch+")", []string{"mail-1"})
+		manifest.ID = batch + "-test-example-com"
+		manifest.CreatedBy = "dedup"
+		require.NoError(t, manifest.Save(filepath.Join(mgr.PendingDir(), manifest.ID+".json")))
+	}
+	engine := dedup.NewEngine(f.Store, dedup.Config{DeletionsDir: dir}, nil)
+	_, _, err = engine.Undo(t.Context(), prefix)
 	require.ErrorContains(t, err, "no such batch")
+	pending, err := mgr.ListPending()
+	require.NoError(t, err)
+	assert.Len(t, pending, 2)
 }
 
-func TestEngine_UndoPendingDeletionOnly(t *testing.T) {
+func TestEngine_UndoDeletionOnly(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
 	mgr, err := deletion.NewManager(dir)
@@ -2007,4 +2020,11 @@ func TestEngine_UndoPendingDeletionOnly(t *testing.T) {
 	pending, err := mgr.ListPending()
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+
+	manifest.Status = deletion.StatusInProgress
+	require.NoError(t, manifest.Save(filepath.Join(mgr.InProgressDir(), manifest.ID+".json")))
+	restored, running, err := engine.Undo(t.Context(), "batch")
+	require.NoError(t, err)
+	assert.Zero(t, restored)
+	assert.Equal(t, []string{manifest.ID}, running)
 }

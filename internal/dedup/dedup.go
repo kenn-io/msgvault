@@ -1415,7 +1415,7 @@ func (e *Engine) stageDeletionManifests(
 			continue
 		}
 
-		description := fmt.Sprintf("Dedup pruned duplicates (%s)", batchID)
+		description := manifestDescription(batchID)
 		manifest := deletion.NewManifestForSource(description, ids, deletion.SourceReference{
 			ID: k.SourceID, Type: k.SourceType, Identifier: k.Account,
 		})
@@ -1460,6 +1460,10 @@ func sortedRemoteKeys(byKey map[remoteKey][]string) []remoteKey {
 		return keys[i].SourceID < keys[j].SourceID
 	})
 	return keys
+}
+
+func manifestDescription(batchID string) string {
+	return fmt.Sprintf("Dedup pruned duplicates (%s)", batchID)
 }
 
 func manifestIDFor(batchID, account string) string {
@@ -1529,9 +1533,6 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 	}
 
 	if e.config.DeletionsDir == "" {
-		if restored == 0 {
-			return 0, nil, ErrNoSuchBatch
-		}
 		e.logger.Info("dedup undo done",
 			"batch", batchID,
 			"restored", restored,
@@ -1558,9 +1559,9 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
-	prefix := batchID + "-"
+	description := manifestDescription(batchID)
 	for _, m := range pending {
-		if !strings.HasPrefix(m.ID, prefix) {
+		if m.Description != description {
 			continue
 		}
 		if err := mgr.CancelManifest(m.ID); err != nil {
@@ -1572,7 +1573,7 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		cancelled++
 	}
 	for _, m := range inProgress {
-		if !strings.HasPrefix(m.ID, prefix) {
+		if m.Description != description {
 			continue
 		}
 		stillExecuting = append(stillExecuting, m.ID)
@@ -1588,7 +1589,7 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 	if len(cancelErrs) > 0 {
 		return restored, stillExecuting, errors.Join(cancelErrs...)
 	}
-	if restored == 0 && cancelled == 0 {
+	if restored == 0 && cancelled == 0 && len(stillExecuting) == 0 {
 		return 0, stillExecuting, ErrNoSuchBatch
 	}
 	return restored, stillExecuting, nil
