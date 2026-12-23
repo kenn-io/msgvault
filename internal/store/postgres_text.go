@@ -129,15 +129,16 @@ func (s *Store) cleanPostgresMessage(data *MessagePersistData) {
 	}
 }
 
-// maxThreadKeyBytes keeps a thread key inside PostgreSQL's limit for one index
-// entry, which is about 2,700 bytes.
-const maxThreadKeyBytes = 1024
+// maxThreadKeyBytes is just inside PostgreSQL's limit of 2,704 bytes for one
+// index entry, which also holds the source ID. A shorter key could always be
+// saved, so its conversation may exist under that key.
+const maxThreadKeyBytes = 2600
 
-// indexableThreadKey replaces a thread key that is too long to index with its
-// digest. A mail thread key comes from headers that a sender can make any
-// length. Every mail of the thread still gets the same key.
-func indexableThreadKey(key string) string {
-	if len(key) <= maxThreadKeyBytes {
+// indexableThreadKey replaces a conversation key that is too long for a
+// PostgreSQL index with its digest. A mail thread key comes from headers that a
+// sender can make any length. Every mail of the thread still gets the same key.
+func (s *Store) indexableThreadKey(key string) string {
+	if !s.IsPostgreSQL() || len(key) <= maxThreadKeyBytes {
 		return key
 	}
 	digest := sha256.Sum256([]byte(cleanPostgresText(key)))

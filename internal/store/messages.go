@@ -572,6 +572,16 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	if err != nil {
 		return nil, err
 	}
+	if s.IsPostgreSQL() {
+		// Callers look a message up by the ID they asked for.
+		for _, requested := range sourceMessageIDs {
+			if stored := cleanPostgresText(requested); stored != requested {
+				if id, ok := result[stored]; ok {
+					result[requested] = id
+				}
+			}
+		}
+	}
 	return result, nil
 }
 
@@ -1665,9 +1675,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 // the whole thread once per synced message — quadratic queue churn on a large
 // thread.
 func (s *Store) EnsureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {
-	if s.IsPostgreSQL() {
-		sourceConversationID = indexableThreadKey(sourceConversationID)
-	}
+	sourceConversationID = s.indexableThreadKey(sourceConversationID)
 	return s.ensureConversationPolicyContext(ctx, sourceID, sourceConversationID, "email_thread", title, true)
 }
 
@@ -3099,7 +3107,7 @@ func (s *Store) persistMessageWith(
 	if data.Conversation != nil {
 		conversationID, err := ensureConversationWithTypePolicy(
 			q, s.dialect, data.Message.SourceID,
-			data.Conversation.SourceConversationID,
+			s.indexableThreadKey(data.Conversation.SourceConversationID),
 			data.Conversation.ConversationType,
 			data.Conversation.Title,
 			data.Conversation.PreserveExistingType,

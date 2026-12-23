@@ -72,6 +72,12 @@ func TestPersistMessageWithTextPostgresCannotStore(t *testing.T) {
 			check.Equal(first, persist(), "a second sync must find the same messages")
 			check.Equal(before, revision(first[0]), "an unchanged body must not look edited")
 
+			existing, err := f.Store.MessageExistsBatch(f.Source.ID, ids)
+			req.NoError(err)
+			for i, id := range ids {
+				check.Equal(first[i], existing[id], "a message is found by the ID its source gave it")
+			}
+
 			raw, err := f.Store.GetMessageRaw(first[0])
 			req.NoError(err)
 			check.Equal([]byte("raw\x00\xff"), raw, "the raw payload keeps its exact bytes")
@@ -92,4 +98,28 @@ func TestEnsureConversationWithOversizedThreadKey(t *testing.T) {
 	first := ensure(unindexableText("a"))
 	check.Equal(first, ensure(unindexableText("a")), "replies must join the same thread")
 	check.NotEqual(first, ensure(unindexableText("b")))
+
+	// A shorter key was always storable, so it must not change.
+	long := unindexableText("c")[:2600]
+	id := ensure(long)
+	var stored string
+	req.NoError(f.Store.DB().QueryRowContext(t.Context(),
+		f.Store.Rebind(`SELECT source_conversation_id FROM conversations WHERE id = ?`), id).Scan(&stored))
+	check.Equal(long, stored)
+}
+
+func TestPersistMessageJoinsConversationWithOversizedThreadKey(t *testing.T) {
+	req := require.New(t)
+	f := storetest.New(t)
+	key := unindexableText("thread")
+	conversation, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, key, "Subject")
+	req.NoError(err)
+	id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message:      &store.Message{SourceID: f.Source.ID, SourceMessageID: "moved", MessageType: "email"},
+		Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "email_thread", Title: "Subject"},
+	})
+	req.NoError(err)
+	target, err := f.Store.GetMessageRelationTarget(t.Context(), id)
+	req.NoError(err)
+	assert.Equal(t, conversation, target.ConversationID)
 }
