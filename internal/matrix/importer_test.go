@@ -1845,7 +1845,7 @@ func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
 func TestImporterRoomAliasAndMemberLimit(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"alias":"#rust:hs.example"}`))
+		_, _ = w.Write([]byte(`{"alt_aliases":"bad","alias":"#rust:hs.example"}`))
 	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}]}},"!other:example.org":{}}}}`))
@@ -1931,7 +1931,7 @@ func TestImporterFormerMemberNamesOnReplay(t *testing.T) {
 			if tc.previous == "" {
 				f.timeline = append(f.timeline, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$rename","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann Latest"}}`))
 			}
-			f.timeline = append(f.timeline, msg, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","sender":"@mod:example.org","content":{"membership":"leave"}`+tc.previous+`}`))
+			f.timeline = append(f.timeline, msg, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","sender":"@mod:example.org","content":{"membership":"leave","displayname":"Moderator supplied"}`+tc.previous+`}`))
 			_, err := f.run(t, false, tc.replay)
 			require.NoError(t, err)
 			var name string
@@ -1966,7 +1966,7 @@ func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
 	f.timeline = []*event.Event{msg}
 	_, err := f.run(t, false, false)
 	require.NoError(t, err)
-	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"displayname":"Ann"}}}`)}
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"membership":"join","displayname":"Ann"}}}`)}
 	_, err = f.run(t, false, false)
 	require.NoError(t, err)
 	var name string
@@ -2011,4 +2011,11 @@ func TestParsedPollReusesMessage(t *testing.T) {
 	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","content":{"org.matrix.msc1767.text":"When?"}}`)
 	require.True(t, parseContent(poll))
 	assert.Same(t, messageContent(poll), messageContent(poll))
+}
+
+func TestIgnoredPreviousInviteName(t *testing.T) {
+	imp := &Importer{memberNames: make(map[id.UserID]string), store: newRecoveryFixture(t).store}
+	leave := matrixTestEvent(t, `{"type":"m.room.member","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"membership":"invite","displayname":"Inviter supplied"}}}`)
+	require.NoError(t, imp.rememberMember(t.Context(), leave))
+	assert.NotContains(t, imp.memberNames, id.UserID("@ann:example.org"))
 }

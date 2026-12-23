@@ -894,28 +894,27 @@ func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
 	return "", aliasChanged
 }
 
-func (imp *Importer) readRoomState(ctx context.Context, roomID id.RoomID, kind event.Type, dst any) error {
-	err := imp.runtime.Client.StateEvent(ctx, roomID, kind, "", dst)
+func (imp *Importer) readRoomState(ctx context.Context, roomID id.RoomID, kind event.Type) (content map[string]any, err error) {
+	err = imp.runtime.Client.StateEvent(ctx, roomID, kind, "", &content)
 	var httpErr mautrix.HTTPError
 	if err == nil || errors.Is(err, mautrix.MNotFound) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound)) {
-		return nil
+		return content, nil
 	}
-	return fmt.Errorf("read Matrix room %s %s: %w", roomID, kind, roomRequestError(err))
+	return nil, fmt.Errorf("read Matrix room %s %s: %w", roomID, kind, roomRequestError(err))
 }
 
 func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, error) {
-	var name event.RoomNameEventContent
-	if err := imp.readRoomState(ctx, roomID, event.StateRoomName, &name); err != nil {
+	content, err := imp.readRoomState(ctx, roomID, event.StateRoomName)
+	if err != nil {
 		return "", err
 	}
-	if title := strings.TrimSpace(textutil.SanitizeTerminal(name.Name)); title != "" {
+	name, _ := content["name"].(string)
+	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
 		return title, nil
 	}
-	var alias event.CanonicalAliasEventContent
-	if err := imp.readRoomState(ctx, roomID, event.StateCanonicalAlias, &alias); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(textutil.SanitizeTerminal(string(alias.Alias))), nil
+	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
+	alias, _ := content["alias"].(string)
+	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -944,15 +943,22 @@ func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.Con
 	return refs, names, nil
 }
 
-// A leave or kick names the former member in state_key, not necessarily sender.
+// Invites and kicks can supply a name chosen by someone else.
+func joinedName(member *event.MemberEventContent) string {
+	if member.Membership != event.MembershipJoin {
+		return ""
+	}
+	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
+}
+
 func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
 	if evt == nil || evt.Type != event.StateMember || evt.StateKey == nil || *evt.StateKey == "" || evt.Unsigned.RedactedBecause != nil || !parseContent(evt) {
 		return nil
 	}
-	name := strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsMember().Displayname))
+	name := joinedName(evt.Content.AsMember())
 	if prev := evt.Unsigned.PrevContent; name == "" && prev != nil {
 		if prev.Parsed != nil || prev.ParseRaw(event.StateMember) == nil {
-			name = strings.TrimSpace(textutil.SanitizeTerminal(prev.AsMember().Displayname))
+			name = joinedName(prev.AsMember())
 		}
 	}
 	userID := id.UserID(*evt.StateKey)
