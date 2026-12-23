@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -267,9 +268,11 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 			w.WriteHeader(http.StatusNotImplemented)
 			_, _ = w.Write([]byte(`{"error":"unsupported_provider","message":"unsupported provider"}`))
 		case "/api/v1/messages/9/tags":
+			assert.Equal(http.MethodPost, r.Method)
 			w.WriteHeader(http.StatusNotImplemented)
 			_, _ = w.Write([]byte(`{"error":"unsupported_keywords","message":"unsupported keywords"}`))
-		case "/api/v1/messages/10/tags":
+		case "/api/v1/messages/10/archive":
+			assert.Equal(http.MethodPost, r.Method)
 			w.WriteHeader(http.StatusNotImplemented)
 			_, _ = w.Write([]byte(`{"error":"archive_unsupported","message":"archive unsupported"}`))
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
@@ -348,8 +351,8 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		{"message tags 9999", 4, "message_not_found"},
 		{"message tags 7", 6, "stale_identity"},
 		{"message tags 8", 7, "unsupported_provider"},
-		{"message tags 9", 7, "unsupported_keywords"},
-		{"message tags 10", 7, "archive_unsupported"},
+		{"message tags 9 --add work", 7, "unsupported_keywords"},
+		{"archive --message 10", 7, "archive_unsupported"},
 		{"message tags 0", 3, "validation"},
 		{"message tags 7 --dry-run", 2, "usage"},
 		{"sender list --limit 0", 2, "usage"},
@@ -359,6 +362,15 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 	} {
 		t.Run(tc.args, func(t *testing.T) {
 			aggLimit, aggAfter, aggBefore = 50, "", ""
+			if tc.code == "unsupported_keywords" {
+				tags, _, err := rootCmd.Find([]string{"message", "tags"})
+				require.NoError(err)
+				add := tags.Flags().Lookup("add")
+				t.Cleanup(func() {
+					assert.NoError(add.Value.(pflag.SliceValue).Replace(nil))
+					add.Changed = false
+				})
+			}
 			stderr, err := run(strings.Fields(tc.args + " --json")...)
 			require.Error(err)
 			assert.Equal(tc.exit, ExitCode(err))
