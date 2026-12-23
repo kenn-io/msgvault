@@ -259,7 +259,7 @@ eta_window = 10                          # progress ETA smoothing window
 
 [vector.preprocess]
 strip_quotes = true                      # drop quoted reply blocks before embedding
-strip_signatures = true                  # drop common `-- ` signature blocks; keep forwards below them
+strip_signatures = true                  # drop common `-- ` signature blocks; keep Gmail and some Thunderbird forwards
 strip_html = true                        # convert HTML-only bodies to text and remove markup
 strip_base64 = true                      # remove base64/data blobs before HTML stripping
 strip_url_tracking = true                # remove common tracking query params from URLs
@@ -954,9 +954,10 @@ Preprocessing includes these steps:
 
 - Optionally strip quoted-reply blocks (`> ...` lines and common
   reply-preamble markers).
-- Optionally strip trailing signatures (lines after `-- `). A Gmail, Apple Mail,
-  or Thunderbird forward below the signature is kept; Outlook `From:`/`Sent:`
-  and "Original Message" blocks there are still dropped.
+- Optionally strip trailing signatures (lines after `-- `). A forward below
+  the signature is kept if it comes from Gmail, or from Thunderbird in English,
+  German, French, Spanish, Italian, or Portuguese. Outlook `From:`/`Sent:` and
+  "Original Message" blocks there are still dropped.
 - Optionally remove base64 and data blobs before HTML cleanup.
 - Optionally remove HTML markup and script or style blocks.
 - Optionally remove common URL tracking parameters such as `utm_*`,
