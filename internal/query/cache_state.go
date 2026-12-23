@@ -64,8 +64,7 @@ import (
 // Version 44 exports participant values only with per-value room support, so
 // older publications must be rebuilt to drop values only a Cold room supported.
 // Version 46 adds cached domain membership.
-// Version 47 groups participants bound to the same saved person in People.
-const CacheSchemaVersion = 47
+const CacheSchemaVersion = 46
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

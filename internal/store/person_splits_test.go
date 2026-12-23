@@ -281,7 +281,7 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert.Equal([]int64{f.survivorParticipant, first, second}, members)
 	edges, err := f.store.ClusterEdges(f.survivorParticipant)
 	require.NoError(err)
-	assert.Equal([]store.LinkEdge{{A: first, B: second}}, edges)
+	assert.ElementsMatch([]store.LinkEdge{{A: first, B: second}, {A: f.survivorParticipant, B: first}}, edges)
 
 	result, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,

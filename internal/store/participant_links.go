@@ -57,33 +57,20 @@ func scanLinkEdges(rows rowsScanner) ([]linkEdge, error) {
 	return edges, rows.Err()
 }
 
-// loadPeopleEdges joins each saved person's participants in a star for
-// directory and detail reads. Only stored links can be unlinked, so keep
-// them separate from the connections implied by person membership.
-func (s *Store) loadPeopleEdges(ctx context.Context) (all, stored []linkEdge, err error) {
-	rows, err := s.db.QueryContext(ctx, `WITH bindings AS (
-		SELECT MIN(participant_id) OVER (PARTITION BY person_id) AS root, participant_id
-		FROM person_participants
-	)
-	SELECT participant_a, participant_b, TRUE FROM participant_links
-	UNION ALL
-	SELECT root, participant_id, FALSE FROM bindings WHERE root <> participant_id`)
+// loadLinkEdges reads every participant_links row outside of a transaction.
+// Used by the read-only cluster resolvers.
+func (s *Store) loadLinkEdges() ([]linkEdge, error) {
+	return s.loadLinkEdgesContext(context.Background())
+}
+
+// loadLinkEdgesContext is the context-aware form of loadLinkEdges.
+func (s *Store) loadLinkEdgesContext(ctx context.Context) ([]linkEdge, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT participant_a, participant_b FROM participant_links`)
 	if err != nil {
-		return nil, nil, fmt.Errorf("query people clusters: %w", err)
+		return nil, fmt.Errorf("query participant links: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var edge linkEdge
-		var linked bool
-		if err := rows.Scan(&edge.a, &edge.b, &linked); err != nil {
-			return nil, nil, fmt.Errorf("scan people cluster: %w", err)
-		}
-		all = append(all, edge)
-		if linked {
-			stored = append(stored, edge)
-		}
-	}
-	return all, stored, rows.Err()
+	return scanLinkEdges(rows)
 }
 
 // loadLinkEdgesTx reads every participant_links row within tx. Used by
@@ -1259,10 +1246,10 @@ func clustersFromEdges(edges []linkEdge) map[int64]int64 {
 }
 
 // ParticipantClusters returns participant_id → canonical cluster ID
-// (the smallest member ID) for participants connected by identity links
-// or a shared saved person. Singleton clusters are omitted.
+// (the smallest member ID) for every participant that appears in a link
+// edge. Unlinked participants are their own cluster and are not returned.
 func (s *Store) ParticipantClusters(ctx context.Context) (map[int64]int64, error) {
-	edges, _, err := s.loadPeopleEdges(ctx)
+	edges, err := s.loadLinkEdgesContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1270,9 +1257,9 @@ func (s *Store) ParticipantClusters(ctx context.Context) (map[int64]int64, error
 }
 
 // ClusterMembers returns all participant IDs in the cluster containing id
-// (including id itself), sorted ascending. Shared person bindings count as links.
+// (including id itself), sorted ascending. Single-element for unlinked ids.
 func (s *Store) ClusterMembers(id int64) ([]int64, error) {
-	edges, _, err := s.loadPeopleEdges(context.Background())
+	edges, err := s.loadLinkEdges()
 	if err != nil {
 		return nil, err
 	}
@@ -1294,16 +1281,17 @@ type LinkEdge struct {
 	B int64 `json:"participant_b"`
 }
 
-// ClusterEdges returns only stored identity links within the People cluster of
-// id, normalized a<b as stored. Order is unspecified.
+// ClusterEdges returns every link edge in the connected component containing
+// id (including id itself), normalized a<b as stored. Empty for an unlinked
+// id. Order is unspecified; callers that need a stable order should sort.
 func (s *Store) ClusterEdges(id int64) ([]LinkEdge, error) {
-	edges, stored, err := s.loadPeopleEdges(context.Background())
+	edges, err := s.loadLinkEdges()
 	if err != nil {
 		return nil, err
 	}
 	component := componentOf(id, edges)
-	result := make([]LinkEdge, 0, len(stored))
-	for _, e := range stored {
+	result := make([]LinkEdge, 0, len(edges))
+	for _, e := range edges {
 		if _, ok := component[e.a]; ok {
 			result = append(result, LinkEdge{A: e.a, B: e.b})
 		}

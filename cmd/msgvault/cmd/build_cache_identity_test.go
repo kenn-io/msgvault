@@ -927,3 +927,72 @@ func TestSourceAttributionChangeRebuildsCachedOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildCache_PeopleAfterMergeAndUnlink(t *testing.T) {
+	for _, action := range []string{"merge and reverse", "save and unlink"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "msgvault.db")
+			dir := t.TempDir()
+			st := testutil.NewSQLiteTestStoreAt(t, path)
+			src, err := st.GetOrCreateSource("gmail", "owner@example.com")
+			require.NoError(err)
+			a, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
+			require.NoError(err)
+			b, err := st.EnsureParticipant("alice@home.example", "Alice Home", "home.example")
+			require.NoError(err)
+			id, err := st.PersistMessage(&store.MessagePersistData{
+				Message: &store.Message{SourceID: src.ID, SourceMessageID: "shared", MessageType: "email",
+					SentAt: sql.NullTime{Time: time.Now(), Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: "thread", ConversationType: "email"},
+			})
+			require.NoError(err)
+			require.NoError(st.ReplaceMessageRecipients(id, "from", []int64{a}, []string{"Alice"}))
+			require.NoError(st.ReplaceMessageRecipients(id, "to", []int64{b}, []string{"Alice Home"}))
+
+			checkRows := func(want int) {
+				t.Helper()
+				_, err := buildCacheAuto(ctx, path, dir)
+				require.NoError(err)
+				engine, err := query.NewArchiveDuckDBEngine(ctx, dir)
+				require.NoError(err)
+				defer func() { _ = engine.Close() }()
+				people, err := engine.SearchPeople(ctx, query.PersonSearchRequest{Query: "alice", Page: query.PageSpec{Limit: 10}})
+				require.NoError(err)
+				require.Len(people.Rows, want)
+				for _, row := range people.Rows {
+					require.Equal(int64(1), row.ActivityCount)
+				}
+			}
+			if action == "save and unlink" {
+				_, err = st.LinkParticipants(a, b)
+				require.NoError(err)
+				_, _, err = st.CreatePersonFromParticipant(a)
+				require.NoError(err)
+				checkRows(1)
+				_, err = st.UnlinkParticipants(a, b)
+				require.NoError(err)
+			} else {
+				first, _, err := st.CreatePersonFromParticipant(a)
+				require.NoError(err)
+				second, _, err := st.CreatePersonFromParticipant(b)
+				require.NoError(err)
+				merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+					SurvivorID: first.ID, AbsorbedID: second.ID,
+					ExpectedSurvivorRevision: first.Revision, ExpectedAbsorbedRevision: second.Revision,
+					IdempotencyKey: "merge", Actor: "test",
+				})
+				require.NoError(err)
+				checkRows(1)
+				_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+					SourcePersonID: first.ID, MergeID: merged.Merge.ID, ParticipantIDs: []int64{b},
+					ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "split", Actor: "test",
+				})
+				require.NoError(err)
+			}
+			checkRows(2)
+		})
+	}
+}
