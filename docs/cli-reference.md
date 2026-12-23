@@ -3212,15 +3212,17 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 
 ## import-whatsapp
 
-Import messages from a decrypted Android `msgstore.db` or Apple
-`ChatStorage.sqlite` WhatsApp database, or one unpacked per-chat TXT file with
-`--format text`. Apple imports include text and URL
-messages, participants, and available names. They link text and URL replies to
-quoted messages archived from the same Apple source, including messages imported
-in the same run. Native Apple attachments are skipped.
+Import messages from an Android `msgstore.db` or Apple `ChatStorage.sqlite`
+WhatsApp database, an encrypted Android `msgstore.db.crypt15` backup with
+`--key-file`, or one unpacked per-chat TXT file with `--format text`. Apple
+imports include text and URL messages, participants, and available names. They
+link text and URL replies to quoted messages archived from the same Apple
+source, including messages imported in the same run. Native Apple attachments
+are skipped.
 
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
+msgvault import-whatsapp <msgstore.db.crypt15> --key-file <key.txt> --phone <your-number>
 ```
 
 You must pass `--phone` in E.164 format, for example `+447700900000`.
@@ -3235,6 +3237,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing; fixed per `--chat-id` |
 | `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
+| `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup; spaces and line breaks are allowed |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
 | `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
 | `--limit` | No | Database only: limit number of messages (for testing) |
@@ -3248,9 +3251,14 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
 
+Pass `--key-file` only with an encrypted backup. A wrong key or damaged backup
+returns an error and adds nothing to the archive. crypt12, crypt14, password,
+and passkey backups are not supported. See
+[Encrypted Android backups](/docs/usage/text-messages/#encrypted-android-backups).
+
 `--format text` requires all flags marked Text and rejects database-only flags
-`--contacts`, `--limit`, `--display-name`, `--full`, `--after`, and `--before`.
-Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
+`--key-file`, `--contacts`, `--limit`, `--display-name`, `--full`, `--after`,
+and `--before`. Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
 for supported grammar, bounds, timestamp assumptions, media, and repeat-import limits.
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.

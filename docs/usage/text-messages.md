@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -15,7 +15,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 
 | Local source | What to provide |
 |---|---|
-| [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db`, Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
+| [WhatsApp](#import-whatsapp) | Android `msgstore.db`, or `msgstore.db.crypt15` with its 64-digit key; Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
 | [Signal](#import-signal) | Signal Android backup decrypted by signalbackup-tools |
 | [Signal readable export](#import-signal-export) | Native version-1 directory (`metadata.json`, `main.jsonl`, optional `files/`) |
 | [iMessage](#import-imessage) | macOS `chat.db` |
@@ -34,9 +34,10 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 
 ## import-whatsapp
 
-Use `import-whatsapp` to import direct and group chats from a decrypted Android
+Use `import-whatsapp` to import direct and group chats from an Android
 `msgstore.db` or an Apple `ChatStorage.sqlite` database. msgvault detects the
-database format automatically:
+database format automatically. For an encrypted `msgstore.db.crypt15`, see
+[Encrypted Android backups](#encrypted-android-backups).
 
 ```bash
 msgvault import-whatsapp <database> --phone <your-number>
@@ -50,6 +51,7 @@ You must pass `--phone` in E.164 format (for example, `+447700900000`).
 |---|---|---|
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
+| `--key-file` | Encrypted backup | File containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple import is text-only |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--display-name` | No | Display name for the phone owner |
@@ -69,6 +71,48 @@ msgvault import-whatsapp msgstore.db --phone +14155551234 \
 msgvault import-whatsapp msgstore.db --phone +14155551234 \
   --contacts contacts.vcf --media-dir ./Media
 ```
+
+### Encrypted Android backups
+
+You can import `msgstore.db.crypt15` directly if you protected the backup with
+a 64-digit encryption key.
+
+1. In WhatsApp, open **Settings → Chats → Chat backup → End-to-end encrypted
+   backup**. If WhatsApp offers a passkey, tap **More options**, then choose the
+   64-digit key.
+2. Save the key in a text file, such as `key.txt`, before you tap **Create**.
+   Spaces and line breaks between the digits are fine. WhatsApp cannot recover
+   a lost key.
+3. In **Chat backup**, tap **Back up** and wait for it to finish.
+4. Copy `msgstore.db.crypt15` from the phone to your computer. It is usually in
+   `Android/media/com.whatsapp/WhatsApp/Databases` on the phone's internal
+   storage.
+5. Import the backup:
+
+```bash
+msgvault import-whatsapp msgstore.db.crypt15 --key-file key.txt \
+  --phone +447700900000
+```
+
+If the backup already uses a password or passkey, turn off end-to-end encrypted
+backup, turn it on again with a 64-digit key, and make a new backup. The new key
+does not open older backups. See
+[WhatsApp's encrypted backup help](https://faq.whatsapp.com/490592613091019/?cms_platform=android)
+for the current steps.
+
+The import gives the same result as importing the decrypted `msgstore.db`, and
+the other Android options work the same way. If the key is wrong or the backup is
+damaged, the command reports an error and adds nothing to your archive.
+
+msgvault decrypts the backup into a temporary directory, so leave enough free
+disk space for the full database, which is larger than the backup. It removes
+the decrypted copy when the import succeeds or fails, and normally when you
+cancel with Ctrl+C. If msgvault is killed before it can clean up, which includes
+canceling on Windows, delete the leftover `msgvault-whatsapp-*` directory from
+your temporary directory. msgvault does not delete your key file.
+
+crypt12 and crypt14 backups, and backups protected by a password or passkey, are
+not supported.
 
 ### Per-chat TXT exports
 
@@ -161,10 +205,10 @@ reject `--after` and `--before`.
 
 ### Format limits
 
-| Format                     | Imported today                                                                                                                                            | Not included                  |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Android `msgstore.db`      | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | Database decryption           |
-| Apple `ChatStorage.sqlite` | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions |
+| Format                                         | Imported today                                                                                                                                            | Not included                                    |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | crypt12, crypt14, password, and passkey backups |
+| Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers. Apple
