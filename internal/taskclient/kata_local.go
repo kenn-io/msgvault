@@ -14,6 +14,9 @@ import (
 
 const NoLocalKataMessage = "msgvault couldn't find Kata on this computer. Start Kata and leave the address blank, or enter its address. An HTTP address also needs an API key."
 
+const KataKeyRequiredMessage = "An HTTP address needs an API key. For Kata on this computer, leave the address blank instead."
+const TaskServiceKeyRequiredMessage = "An HTTP address needs an API key. For Kata on this computer, turn off Link messages to tasks, turn on Kata tasks and agendas, and leave its address blank."
+
 // DiscoverLocalKata finds the Kata for the configured local SQLite database.
 func DiscoverLocalKata(ctx context.Context) (string, error) {
 	home := os.Getenv("KATA_HOME")
