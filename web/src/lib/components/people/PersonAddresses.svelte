@@ -59,6 +59,8 @@
     const listed = new Set(listedInDetails.flatMap(point => [point.normalized_value, point.original_value].filter((value): value is string => !!value).map(value => addressKey(point.address_kind, value))));
     return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
   });
+  /** Unlinking keeps a saved profile's bindings, so say so before the user confirms. */
+  const sharedAfterUnlink = $derived(detail && isPersonDetail(detail) && detail.profile ? ' The two stay one saved profile.' : '');
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
 
   /** Evidence detail lives in the chip tooltip, in human words — internal
@@ -192,7 +194,7 @@
             {/snippet}
             {#if isOtherMember && confirmingParticipantID === identifier.participant_id}
               <span class="chip-confirm" role="group" aria-label={`Confirm unlinking ${chipName}`}>
-                <span>Unlink this address?</span>
+                <span>Unlink this address?{sharedAfterUnlink}</span>
                 <Button label="Unlink" tone="danger" surface="solid" size="sm" disabled={unlinking} onclick={() => void confirmUnlink(identifier.participant_id)} />
                 <Button label="Cancel" size="sm" disabled={unlinking} onclick={cancelUnlink} />
               </span>
@@ -206,7 +208,7 @@
           <DetailRow label="Person"><span aria-label={`Linked ${chipName}`}>{text.title}<small>{text.subtitle}</small></span>
             {#if confirmingParticipantID === memberID}
               <span class="chip-confirm" role="group" aria-label={`Confirm unlinking ${chipName}`}>
-                <span>Not the same person?</span>
+                <span>Not the same person?{sharedAfterUnlink}</span>
                 <Button
                   label="Unlink"
                   tone="danger"

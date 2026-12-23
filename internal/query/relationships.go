@@ -74,6 +74,8 @@ type RelationshipRow struct {
 	PersonID           *int64               `json:"person_id,omitempty"`
 	Cadence            *RelationshipCadence `json:"cadence,omitempty"`
 	LastContactChannel string               `json:"last_contact_channel,omitempty"`
+	// SharedProfile marks a row whose saved person also covers another row.
+	SharedProfile bool `json:"shared_profile,omitempty"`
 }
 
 // RelationshipCadence is the additive, non-sensitive keep-in-touch context

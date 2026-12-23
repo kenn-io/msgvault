@@ -100,6 +100,57 @@ func (s *Store) DirectoryPeopleForParticipantsAtContext(
 	return result, nil
 }
 
+// SharedProfileParticipantsContext returns those participantIDs whose saved
+// person is also bound to a participant outside their identity cluster, so
+// People lists that one profile on more than one row.
+func (s *Store) SharedProfileParticipantsContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64]bool, error) {
+	shared := make(map[int64]bool)
+	ids := uniquePositiveIDs(participantIDs)
+	if len(ids) == 0 {
+		return shared, nil
+	}
+	clusters, err := s.ParticipantClusters(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("load identity clusters: %w", err)
+	}
+	cluster := func(id int64) int64 {
+		if canonical, ok := clusters[id]; ok {
+			return canonical
+		}
+		return id
+	}
+	for idBatch := range slices.Chunk(ids, directoryParticipantLookupBatchSize) {
+		placeholders, args := sortedIDPlaceholders(idBatch)
+		rows, err := s.db.QueryContext(ctx, `SELECT mine.participant_id, other.participant_id
+			FROM person_participants mine
+			JOIN person_participants other ON other.person_id = mine.person_id
+			WHERE mine.participant_id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("find shared saved profiles: %w", err)
+		}
+		for rows.Next() {
+			var mine, other int64
+			if err := rows.Scan(&mine, &other); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan shared saved profile: %w", err)
+			}
+			if cluster(mine) != cluster(other) {
+				shared[mine] = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate shared saved profiles: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, fmt.Errorf("close shared saved profiles: %w", err)
+		}
+	}
+	return shared, nil
+}
+
 func uniquePositiveIDs(values []int64) []int64 {
 	seen := make(map[int64]struct{}, len(values))
 	ids := make([]int64, 0, len(values))

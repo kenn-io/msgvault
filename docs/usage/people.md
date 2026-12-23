@@ -329,7 +329,8 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
 reports a conflict instead of silently merging curated data. Unlinking evidence
-does not move or delete profile bindings.
+does not move or delete profile bindings: the unlinked addresses stay one saved
+profile, and People marks their rows **Shared profile**.
 
 Your display-name override also appears in analytics, search results, and
 exports, while original addresses and message content stay available. To clear

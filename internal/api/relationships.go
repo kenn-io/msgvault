@@ -220,6 +220,14 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ids := make([]int64, len(result.Rows))
+	for index, row := range result.Rows {
+		ids[index] = row.CanonicalID
+	}
+	shared := s.sharedProfiles(r.Context(), ids)
+	for index := range result.Rows {
+		result.Rows[index].SharedProfile = shared[result.Rows[index].CanonicalID]
+	}
 	response := RelationshipsHTTPResponse{
 		Rows: result.Rows, TotalCount: result.TotalCount,
 		CacheRevision: result.CacheRevision, IdentityRevision: result.IdentityRevision,
@@ -244,6 +252,27 @@ type relationshipDirectoryStore interface {
 	DirectoryPeopleForParticipantsAtContext(
 		ctx context.Context, participantIDs []int64, evaluatedAt time.Time,
 	) (map[int64]store.DirectoryPersonSummary, error)
+}
+
+// sharedProfileStore is optional for the same reason as
+// relationshipDirectoryStore.
+type sharedProfileStore interface {
+	SharedProfileParticipantsContext(ctx context.Context, participantIDs []int64) (map[int64]bool, error)
+}
+
+// sharedProfiles returns the listed participants whose saved profile also
+// covers another People row. A lookup failure only drops the row mark.
+func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64) map[int64]bool {
+	lookup, ok := s.store.(sharedProfileStore)
+	if !ok || len(participantIDs) == 0 {
+		return nil
+	}
+	shared, err := lookup.SharedProfileParticipantsContext(ctx, participantIDs)
+	if err != nil {
+		s.logger.Warn("omitting shared profile marks after lookup error", "error", err)
+		return nil
+	}
+	return shared
 }
 
 type relationshipDirectoryError struct{ err error }

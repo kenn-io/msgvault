@@ -255,6 +255,15 @@ describe('PersonAddresses', () => {
     }
   });
 
+  it.each([
+    { profile: { id: 7, revision: 1 }, text: 'Unlink this address? The two stay one saved profile.' },
+    { profile: undefined, text: 'Unlink this address?' },
+  ])('says what stays shared before unlinking: $text', async ({ profile, text }) => {
+    render(PersonAddresses, baseProps({ detail: { ...clusteredPerson(), profile } }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Unlink carol@example.com' }));
+    expect(screen.getByRole('group', { name: 'Confirm unlinking carol@example.com' }).querySelector('span')?.textContent).toBe(text);
+  });
+
   it.each(['second edge fails', 'first edge is pending'])('finishes captured unlinks after navigation when %s', async outcome => {
     let release!: (result: LinkOutcome) => void;
     let calls = 0;

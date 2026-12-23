@@ -2568,6 +2568,12 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
+func (a *storeAPIAdapter) SharedProfileParticipantsContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64]bool, error) {
+	return a.store.SharedProfileParticipantsContext(ctx, participantIDs)
+}
+
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
