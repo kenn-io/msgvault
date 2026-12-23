@@ -80,7 +80,7 @@ func MergeAttachments(
 				observed[part.Key] = true
 				continue
 			}
-			if !bytes.Equal(fresh[i], old[i]) && !cutShort(orig[i], fresh[i], old[i]) {
+			if !bytes.Equal(fresh[i], old[i]) && !cutShort(fresh[i], old[i]) {
 				candidates = append(candidates, i)
 			}
 		case RestorationError:
@@ -130,27 +130,14 @@ func MergeAttachments(
 }
 
 // cutShort reports whether the cached part holds only the start of the
-// archived content. An empty file is complete when the email records size 0.
-func cutShort(original, cached, archived []byte) bool {
+// archived content.
+func cutShort(cached, archived []byte) bool {
 	got, err := partContent(cached)
-	if err != nil {
+	if err != nil || len(got) == 0 {
 		return false
 	}
 	want, err := partContent(archived)
-	if err != nil || len(got) >= len(want) || !bytes.HasPrefix(want, got) {
-		return false
-	}
-	if len(got) > 0 {
-		return true
-	}
-	// original shares archived's headers, so it splits whenever archived does.
-	header, _, _ := readPart(original)
-	for _, line := range header {
-		if value, ok := strings.CutPrefix(line, applePlaceholderHeader); ok {
-			return strings.TrimSpace(value) != "0"
-		}
-	}
-	return true
+	return err == nil && len(got) < len(want) && bytes.HasPrefix(want, got)
 }
 
 // partContent returns a part's base64-decoded body.
@@ -248,30 +235,40 @@ func headerValue(fields, field string) string {
 	return ""
 }
 
+// mimeHeader returns the header lines and the offset of the body.
+func mimeHeader(raw []byte) ([]string, int) {
+	var header []string
+	offset := 0
+	for line := range bytes.SplitSeq(raw, []byte("\n")) {
+		if len(line) == 0 || (len(line) == 1 && line[0] == '\r') {
+			return header, min(len(raw), offset+len(line)+1)
+		}
+		header = append(header, string(line))
+		offset += len(line) + 1
+	}
+	return nil, -1
+}
+
 // splitParts keeps every original byte, including mixed line endings and the
 // preamble/epilogue. Delimiters may carry MIME trailing whitespace;
 // EOF after the final part is retained without inventing a closing delimiter.
 func splitParts(raw []byte) ([][]byte, error) {
-	lines := strings.Split(string(raw), "\n")
-	allLines := lines
-	hdr := indexBlank(lines, 0)
-	if hdr < 0 {
+	header, offset := mimeHeader(raw)
+	if offset < 0 {
 		return nil, errors.New("missing EMLX MIME headers")
 	}
 	// Keep the attached email's envelope in the preamble. Its multipart
 	// children use the enclosing message part's path.
 	childStart := 0
-	if !hasPlaceholder(lines[:hdr]) && isAttachedMessage(lines[:hdr]) {
-		for _, line := range lines[:hdr+1] {
-			childStart += len(line) + 1
-		}
-		lines = lines[hdr+1:]
-		hdr = indexBlank(lines, 0)
-		if hdr < 0 {
+	if !hasPlaceholder(header) && isAttachedMessage(header) {
+		childStart = offset
+		header, offset = mimeHeader(raw[childStart:])
+		if offset < 0 {
 			return nil, errors.New("missing attached message headers")
 		}
+		offset += childStart
 	}
-	boundary := findBoundary(lines[:hdr])
+	boundary := findBoundary(header)
 	if boundary == "" && childStart > 0 {
 		// The blank line before the attached email serves as its delimiter.
 		start := bytes.LastIndexByte(raw[:childStart-1], '\n') + 1
@@ -282,9 +279,8 @@ func splitParts(raw []byte) ([][]byte, error) {
 	}
 	open, closeB := "--"+boundary, "--"+boundary+"--"
 	var starts []int
-	offset := 0
 	closed := false
-	for _, line := range allLines {
+	for line := range strings.SplitSeq(string(raw[offset:]), "\n") {
 		trimmed := delimiterLine(line)
 		closing := trimmed == closeB
 		if !closed && (trimmed == open || closing) {

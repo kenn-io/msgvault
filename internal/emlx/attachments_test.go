@@ -559,6 +559,7 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 	assert := assert.New(t)
 	for _, tc := range []struct{ header, want string }{
 		{`Content-Type: multipart/mixed; boundary="=-b"`, "=-b"},
+		{`Content-Type: multipart/mixed; name="boundary=wrong"; boundary="=-b"`, "=-b"},
 		{`Content-Type: multipart/mixed; boundary=plain`, "plain"},
 		{`Content-Type: multipart/mixed; boundary = "spaced"`, "spaced"},
 		{`Content-Type: multipart/mixed; boundary= tab`, "tab"},
@@ -618,4 +619,20 @@ func TestAttachedMessageSingleAttachment(t *testing.T) {
 	other := strings.Replace(raw, "application/pdf", "image/png", 1)
 	_, err = MergeAttachments([]byte(raw), msg.Raw, []byte(other), msg.RestorationParts, 1<<20, nil, nil)
 	require.ErrorContains(t, err, "incompatible EMLX part")
+}
+
+func TestEmptyCacheKeepsPlaceholder(t *testing.T) {
+	raw := placeholderMIME("\n", "inner", "invoice.pdf", 7)
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2/invoice.pdf": {}})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	assert.Zero(t, msg.RestoredAttachments)
+	assert.Equal(t, []RestorationPart{{Key: "2", State: RestorationMissing}}, msg.RestorationParts)
+	assert.Equal(t, raw, string(msg.Raw))
+}
+
+func TestNestedMessageBoundaryAfterHeaders(t *testing.T) {
+	const wrapper = "Content-Type: message/rfc822\n\n"
+	raw := strings.Repeat(wrapper, 128) + "Content-Type: multipart/mixed; boundary=b\n--b--\n\n--b\nX-Apple-Content-Length: 7\n\n--b--\n"
+	assert.Equal(t, int64(1), CountPlaceholders([]byte(raw)))
 }

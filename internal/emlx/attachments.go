@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jhillyerd/enmime/v2/mediatype"
 )
 
 // applePlaceholderHeader marks an attachment part whose body Apple Mail did
@@ -19,10 +21,7 @@ import (
 // Messages/ directory instead, under Attachments/<msg>/<part-index>/<name>.
 const applePlaceholderHeader = "X-Apple-Content-Length:"
 
-var (
-	boundaryRe = regexp.MustCompile(`(?i)boundary\s*=\s*(?:"([^"]+)"|([^";\s]+))`)
-	filenameRe = regexp.MustCompile(`(?i)filename="?([^";]+)"?`)
-)
+var filenameRe = regexp.MustCompile(`(?i)filename="?([^";]+)"?`)
 
 // attachmentsDir returns Apple Mail's Attachments/<num> directory for the
 // message at path, without checking whether the directory exists. It returns
@@ -109,9 +108,8 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		header := lines[1:end]
 		prefix, cr := attachmentPrefix(lines[0], header)
 		file, size, err := resolveAttachment(attDir, key, findFilename(header))
-		atEOF := i == len(chunks)-1
 		budget := remaining + int64(len(chunks[i])-len(prefix))
-		if atEOF {
+		if i == len(chunks)-1 {
 			budget++
 		}
 		cost := attachmentBodySize(size, cr)
@@ -120,9 +118,10 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 			content, err = readAttachment(file, budget)
 			cost = attachmentBodySize(int64(len(content)), cr)
 		}
-		if err != nil || file == "" || cost > budget {
+		missing := file == "" || (len(content) == 0 && (size == 0 || cost <= budget) && headerValue(unfold(header), "X-Apple-Content-Length") != "0")
+		if err != nil || missing || cost > budget {
 			state := RestorationSourceExcluded
-			if file == "" {
+			if missing {
 				state = RestorationMissing
 			}
 			if err != nil {
@@ -134,7 +133,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		}
 		remaining = budget - cost
 		body := strings.Join(base64Lines(content), cr+"\n") + cr
-		if !atEOF {
+		if i != len(chunks)-1 {
 			body += "\n"
 		}
 		chunks[i] = []byte(prefix + body)
@@ -268,15 +267,8 @@ func unfold(header []string) string {
 }
 
 func findBoundary(header []string) string {
-	for l := range strings.SplitSeq(unfold(header), "\n") {
-		if !strings.HasPrefix(strings.ToLower(l), "content-type:") {
-			continue
-		}
-		if m := boundaryRe.FindStringSubmatch(l); m != nil {
-			return m[1] + m[2]
-		}
-	}
-	return ""
+	_, params, _, _ := mediatype.Parse(headerValue(unfold(header), "Content-Type"))
+	return params["boundary"]
 }
 
 // findFilename returns the attachment's filename from the part header, or ""
