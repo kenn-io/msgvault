@@ -45,6 +45,12 @@ describe('overviewRows', () => {
     expect(row(rows, 'visual_embedding').action).toMatchObject({ kind: 'start', id: 'visual_build', consent: expect.any(String) });
   });
 
+  it('drops the consent line when the built-in model indexes on this computer', () => {
+    const rows = overviewRows(lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })), undefined, { ...visualStatus, local: true });
+
+    expect(row(rows, 'visual_embedding').action).toEqual({ kind: 'start', id: 'visual_build', label: 'Build visual index' });
+  });
+
   it('keeps disabled contacts Off and offers only the advertised sync action', () => {
     const rows = overviewRows(lanes(lane('carddav_sync', { configured: false, latest: { id: 'sync-1', kind: 'carddav_sync', lane: 'contacts', state: 'succeeded', started_at: '2026-01-01T00:00:00Z', counters: [] } })), undefined, undefined);
 

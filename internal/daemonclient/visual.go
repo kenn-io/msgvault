@@ -160,6 +160,21 @@ func (c *Client) VisualStatusWithCoverage(ctx context.Context) (*visual.Status, 
 	return &status, nil
 }
 
+// VisualStatus fetches visual progress without the coverage scan.
+func (c *Client) VisualStatus(ctx context.Context) (*visual.Status, error) {
+	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetVisualAttachmentStatusResp, error) {
+		return client.GetVisualAttachmentStatusWithResponse(ctx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var status visual.Status
+	if err := json.Unmarshal(response.Body, &status); err != nil {
+		return nil, err
+	}
+	return &status, nil
+}
+
 func (c *Client) RunVisualBuildPass(ctx context.Context) (*visual.Status, error) {
 	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.ResumeVisualAttachmentBuildResp, error) {
 		return client.ResumeVisualAttachmentBuildWithResponse(ctx)

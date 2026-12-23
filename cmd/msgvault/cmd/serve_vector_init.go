@@ -228,7 +228,9 @@ func publishVisualVectorFeatures(s *store.Store, apiServer *api.Server, sched *s
 			return vf.Visual.Worker.Run(ctx, result.Work)
 		})
 	}, func(statusCtx context.Context, includeCoverage bool) (visual.Status, error) {
-		return vf.Visual.Reconciler.Status(statusCtx, visual.ProviderUsage{}, false, includeCoverage)
+		status, err := vf.Visual.Reconciler.Status(statusCtx, visual.ProviderUsage{}, false, includeCoverage)
+		_, status.Local = vf.Visual.Provider.(*visual.BuiltinProvider)
+		return status, err
 	}, func(retireCtx context.Context) error {
 		// Retire FIRST: prepare and commit refuse retired
 		// generations, so no publisher can add a token after this

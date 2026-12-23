@@ -917,7 +917,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		if plan.laneOn(lanePersonSearch) && textLaneProvider(plan) == "voyage" {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
-		if plan.laneOn(laneVisualSearch) {
+		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
 			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
@@ -966,8 +966,12 @@ func localSwitchDisclosure(gate string) []string {
 }
 
 func textLaneProvider(plan *setupProvidersPlan) string {
+	return laneProvider(plan, laneTextSearch)
+}
+
+func laneProvider(plan *setupProvidersPlan, lane string) string {
 	for _, item := range plan.Lanes {
-		if item.Lane == laneTextSearch {
+		if item.Lane == lane {
 			return item.Provider
 		}
 	}
