@@ -335,3 +335,36 @@ func TestExport_InvalidScheme(t *testing.T) {
 	require.Error(t, err, "export should reject ftp:// scheme")
 	assert.ErrorContains(t, err, "http or https")
 }
+
+func TestExportTokenToAnotherServerNeedsItsOwnKey(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MSGVAULT_REMOTE_API_KEY", "")
+	t.Setenv("MSGVAULT_REMOTE_API_KEY_FILE", "")
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = "https://archive.example.com"
+	cfg.Remote.APIKey = "archive-key"
+	cfg.Remote.AllowInsecure = true
+	writeTestToken(t, cfg.TokensDir(), `{"access_token":"example-token"}`)
+	previousTo, previousKey := exportTokenTo, exportTokenAPIKey
+	exportTokenTo, exportTokenAPIKey = srv.URL, ""
+	previousContext := exportTokenCmd.Context()
+	t.Cleanup(func() {
+		exportTokenTo, exportTokenAPIKey = previousTo, previousKey
+		exportTokenCmd.SetContext(previousContext)
+	})
+	exportTokenCmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+
+	require.ErrorContains(t, runExportToken(exportTokenCmd, []string{"user@example.com"}), "--to names a different server")
+
+	// allow_insecure was accepted for the configured server only.
+	exportTokenAPIKey = "other-key"
+	require.ErrorContains(t, runExportToken(exportTokenCmd, []string{"user@example.com"}), "HTTPS required")
+	assert.Zero(t, requests)
+}
