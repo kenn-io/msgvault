@@ -154,12 +154,39 @@ type payloadSource struct {
 	fallback string
 }
 
-// payloadSources returns the raw texts of a message's legacy attachments and
-// Block Kit blocks, in body order. Attachment blocks take precedence
-// over the fallback summary, which otherwise replaces all but the fields. Slack defines the
-// fallback and field titles as plain text, and field values as mrkdwn only
-// when mrkdwn_in lists "fields". rich_text blocks are skipped (they duplicate
-// the message text field).
+// richTextLines joins inline runs and keeps sections and list items separate.
+func richTextLines(elements []BlockElement) string {
+	var lines []string
+	var line strings.Builder
+	flush := func() {
+		if line.Len() > 0 {
+			lines = append(lines, line.String())
+			line.Reset()
+		}
+	}
+	for _, e := range elements {
+		switch e.Type {
+		case "text":
+			line.WriteString(e.Text)
+		case "link":
+			if e.Text != "" {
+				line.WriteString(e.Text)
+			} else {
+				line.WriteString(e.URL)
+			}
+		default:
+			if len(e.Elements) > 0 {
+				flush()
+				lines = append(lines, richTextLines(e.Elements))
+			}
+		}
+	}
+	flush()
+	return strings.Join(lines, "\n")
+}
+
+// payloadSources keeps attachment summaries alongside blocks. Top-level
+// rich text duplicates the message body, but attachment rich text can be unique.
 func payloadSources(m *Message) []payloadSource {
 	var src []payloadSource
 	add := func(textType, text string) {
@@ -167,10 +194,18 @@ func payloadSources(m *Message) []payloadSource {
 			src = append(src, payloadSource{Type: textType, Text: text})
 		}
 	}
-	addBlocks := func(blocks []Block) {
+	addBlocks := func(blocks []Block, attachment bool) {
 		for i := range blocks {
 			b := &blocks[i]
 			switch b.Type {
+			case "rich_text":
+				if attachment {
+					add("plain_text", richTextLines(b.Elements))
+				}
+			case "markdown":
+				if attachment && b.Text != nil {
+					add("plain_text", b.Text.Text)
+				}
 			case "section", "header":
 				if b.Text != nil {
 					add(b.Text.Type, b.Text.Text)
@@ -188,14 +223,16 @@ func payloadSources(m *Message) []payloadSource {
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
 		start := len(src)
-		addBlocks(a.Blocks)
+		addBlocks(a.Blocks, true)
 		fallback := a.Fallback
+		placeholder := fallback == "[no preview available]"
+		if placeholder {
+			fallback = ""
+		}
 		if fallback == "" {
 			add("mrkdwn", a.Pretext)
 			add("mrkdwn", a.Title)
 			add("mrkdwn", a.Text)
-		} else if len(src) > start {
-			fallback = ""
 		} else {
 			add("plain_text", fallback)
 		}
@@ -211,11 +248,14 @@ func payloadSources(m *Message) []payloadSource {
 				fallback: fallback,
 			})
 		}
-		if a.Fallback == "" {
+		if fallback == "" {
 			add("mrkdwn", a.Footer)
 		}
+		if placeholder && len(src) == start {
+			add("plain_text", a.Fallback)
+		}
 	}
-	addBlocks(m.Blocks)
+	addBlocks(m.Blocks, false)
 	return src
 }
 

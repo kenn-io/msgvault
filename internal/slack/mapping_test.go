@@ -178,6 +178,28 @@ func TestPayloadTextExtraction(t *testing.T) {
 		assert.Equal(t, "Deploy failed\nRollback started by @U123", payloadText(&m, lookup))
 	})
 
+	t.Run("card summary supplements markdown and covers repeated fields", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"Service: payments","fields":[{"title":"Service","value":"payments"}],
+			"blocks":[{"type":"markdown","text":"**Alert**"}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "**Alert**\nService: payments", payloadText(&m, lookup))
+	})
+
+	t.Run("only attachment rich text contributes literal lines", func(t *testing.T) {
+		const blob = `{"blocks":[{"type":"rich_text","elements":[{"type":"text","text":"duplicate"}]}],
+			"attachments":[{"blocks":[{"type":"rich_text","elements":[
+				{"type":"rich_text_section","elements":[{"type":"text","text":"See <@U123> "},{"type":"link","text":"report","url":"https://example.org"}]},
+				{"type":"rich_text_list","elements":[
+					{"type":"rich_text_section","elements":[{"type":"text","text":"Rollback"}]},
+					{"type":"rich_text_section","elements":[{"type":"link","url":"https://example.org/status"}]}
+				]}
+			]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "See <@U123> report\nRollback\nhttps://example.org/status", payloadText(&m, lookup))
+	})
+
 	t.Run("fallback wins per attachment", func(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{
 			{Fallback: "Build #42 failed", Title: "ignored", Text: "ignored too"},

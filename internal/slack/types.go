@@ -145,10 +145,7 @@ type LegacyAttachment struct {
 	MrkdwnIn []string `json:"mrkdwn_in"`
 }
 
-// Block is a Block Kit layout block, modelled only deeply enough to extract
-// searchable text: section/header text, section fields, and context
-// elements. rich_text blocks are deliberately not extracted — they duplicate
-// the message's own text field.
+// Block holds the searchable parts of a Block Kit layout block.
 type Block struct {
 	Type     string         `json:"type"`
 	Text     *BlockText     `json:"text"`
@@ -162,36 +159,38 @@ type BlockText struct {
 	Text string `json:"text"`
 }
 
-// BlockElement is one entry of a block's elements array. Its text field is
-// shape-shifting across block kinds (observed live): a plain string on
-// context mrkdwn/plain_text elements, a nested text object on actions-block
-// buttons, and absent on rich_text/image elements. All shapes must decode —
-// a strict model here made conversations.history undecodable.
-type BlockElement struct {
-	Type string
-	Text string
+// UnmarshalJSON also accepts the string used by markdown blocks.
+func (t *BlockText) UnmarshalJSON(b []byte) error {
+	if jsontext.Value(b).Kind() == '"' {
+		t.Type = "plain_text"
+		return json.Unmarshal(b, &t.Text)
+	}
+	type object BlockText
+	return json.Unmarshal(b, (*object)(t))
 }
 
-// UnmarshalJSON decodes a BlockElement tolerantly (see type comment).
+// BlockElement holds inline text, links, or nested rich text.
+type BlockElement struct {
+	Type     string
+	Text     string
+	URL      string
+	Elements []BlockElement
+}
+
+// UnmarshalJSON accepts strings, button text objects, and elements without text.
 func (e *BlockElement) UnmarshalJSON(b []byte) error {
 	var probe struct {
-		Type string         `json:"type"`
-		Text jsontext.Value `json:"text"`
+		Type     string         `json:"type"`
+		Text     jsontext.Value `json:"text"`
+		URL      string         `json:"url"`
+		Elements []BlockElement `json:"elements"`
 	}
 	if err := json.Unmarshal(b, &probe); err != nil {
 		return err
 	}
-	e.Type = probe.Type
-	if len(probe.Text) == 0 {
-		return nil
-	}
-	var s string
-	if json.Unmarshal(probe.Text, &s) == nil {
-		e.Text = s
-		return nil
-	}
+	*e = BlockElement{Type: probe.Type, URL: probe.URL, Elements: probe.Elements}
 	var bt BlockText
-	if json.Unmarshal(probe.Text, &bt) == nil {
+	if len(probe.Text) != 0 && json.Unmarshal(probe.Text, &bt) == nil {
 		e.Text = bt.Text
 	}
 	return nil

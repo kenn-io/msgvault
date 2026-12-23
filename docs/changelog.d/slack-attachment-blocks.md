@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Slack sync now saves searchable headings and text from app alerts instead of a preview placeholder. Run `msgvault sync-slack --full` to refresh older messages.
+- Slack sync now makes app alert headings, rich text, and summaries searchable. Run `msgvault sync-slack --full` to refresh older messages.
