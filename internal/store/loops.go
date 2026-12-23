@@ -70,6 +70,7 @@ type LoopMessage struct {
 	Snippet     string
 	// HasFileAttachment is true only when the archive confirms a non-inline file.
 	HasFileAttachment bool
+	Forwarded         bool
 }
 
 // LoopConversation is an email thread or direct chat with its newest messages.
@@ -578,7 +579,8 @@ const loopMessageDetailsSQL = `SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m
 				) ELSE '' END,
 				''),
 			EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-				AND a.attachment_role = 'standalone')
+				AND a.attachment_role = 'standalone'),
+			CASE WHEN m.message_type = 'telegram' THEN CAST(m.metadata AS TEXT) END
 		FROM messages m WHERE m.id IN (%s)`
 
 func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map[int64]LoopMessage, error) {
@@ -588,9 +590,16 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 		func(rows *loggedRows) error {
 			var id int64
 			var m LoopMessage
+			var metadata []byte
 			if err := rows.Scan(&id, &m.Sender.ParticipantID, &m.Subject, &m.Snippet, &m.ListID,
-				&m.FromAddress, &m.HasFileAttachment); err != nil {
+				&m.FromAddress, &m.HasFileAttachment, &metadata); err != nil {
 				return err
+			}
+			if len(metadata) > 0 {
+				var telegram struct {
+					ForwardedFrom string `json:"forwarded_from"`
+				}
+				m.Forwarded = json.Unmarshal(metadata, &telegram) == nil && telegram.ForwardedFrom != ""
 			}
 			out[id] = m
 			return nil
