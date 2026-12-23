@@ -1134,7 +1134,7 @@ func TestParseUnsupportedOperators(t *testing.T) {
 			}
 		})
 	}
-	assert.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
-	assert.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
+	require.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
+	require.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
 	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
 }

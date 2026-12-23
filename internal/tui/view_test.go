@@ -87,7 +87,7 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
 	m := Model{searchMode: searchModeSemantic}
-	assert.NoError(t, m.searchInputValidationError("alpha | gamma"))
+	require.NoError(t, m.searchInputValidationError("alpha | gamma"))
 	assert.ErrorContains(t, m.searchInputValidationError("from:alice trip is:unread"), "see label:")
 }
 
