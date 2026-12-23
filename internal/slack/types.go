@@ -91,15 +91,6 @@ type Conversation struct {
 	Members    []string `json:"members"`
 }
 
-// UnmarshalJSON keeps a conversation whose other fields have unexpected types.
-func (c *Conversation) UnmarshalJSON(b []byte) error {
-	type alias Conversation // avoid recursion into this method
-	if err := decodeMembers(b, (*alias)(c)); err != nil && c.ID == "" {
-		return err
-	}
-	return nil
-}
-
 // User is one workspace member from users.list.
 type User struct {
 	ID      string `json:"id"`
