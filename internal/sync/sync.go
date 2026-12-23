@@ -2435,7 +2435,9 @@ func (s *Syncer) imapDedupCandidate(ctx context.Context, sourceID int64, rfcID s
 		return 0, err
 	}
 	mailbox, _, _ := strings.CutLast(raw.ID, "|")
-	repeats, _ := s.client.(interface{ MailboxRepeatsMessageID(string, string) bool })
+	repeats, _ := s.client.(interface {
+		MailboxRepeatsMessageID(mailbox, rfcID string) bool
+	})
 	repeated := repeats != nil && repeats.MailboxRepeatsMessageID(mailbox, rfcID)
 	matcher, _ := s.client.(sourceMessageMatcher)
 	distinct := false

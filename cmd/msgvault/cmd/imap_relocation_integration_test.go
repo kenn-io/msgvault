@@ -809,9 +809,9 @@ func TestIMAPPreferredAllMailForgedCopyPreservesSnapshot(t *testing.T) {
 	assert.Equal(int64(1), total)
 	require.Len(results, 1)
 	assert.NotEqual(id, results[0].ID)
-	copy, err := st.GetMessage(results[0].ID)
+	forgedCopy, err := st.GetMessage(results[0].ID)
 	require.NoError(err)
-	assert.Equal("All Mail|1", copy.SourceMessageID)
+	assert.Equal("All Mail|1", forgedCopy.SourceMessageID)
 
 	third, _, err := runScriptedRFC7162Sync(t, st, identifier, addr)
 	require.NoError(err)

@@ -1277,7 +1277,7 @@ func (s *Store) GetMessageIDsByRFC822ID(ctx context.Context, sourceID int64, rfc
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []int64
 	for rows.Next() {
 		var id int64
