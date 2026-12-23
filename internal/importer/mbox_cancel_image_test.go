@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net"
@@ -105,4 +106,23 @@ func TestImportMboxCancelDuringInterruptedImageRepair(t *testing.T) {
 	refs, err := st.MessageRemoteImages(messageID)
 	require.NoError(t, err)
 	require.NotEmpty(t, refs)
+}
+
+func TestImportMboxCanceledImageDoesNotWarn(t *testing.T) {
+	st, tmp := openTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	path := filepath.Join(tmp, "export.mbox")
+	body := "From a@example.com Mon Jan 1 00:00:00 2024\nFrom: a@example.com\nContent-Type: text/html\n\n<img src=\"http://images.example/chart\">\n"
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+	var logs bytes.Buffer
+	_, err := ImportMbox(ctx, st, path, MboxImportOptions{
+		Identifier:     "me@example.com",
+		RemoteImages:   cancelingImageFetcher(t, cancel),
+		AttachmentsDir: filepath.Join(tmp, "attachments"),
+		Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NotContains(t, logs.String(), "level=WARN")
 }

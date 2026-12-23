@@ -27,7 +27,7 @@ func (s *Store) deriveEmailCalendarAfterCommit(ctx context.Context, id int64, ra
 	if err == nil {
 		err = s.refreshCommittedEmailCalendar(ctx, id, raw, parsed)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ctx.Err()) {
 		slog.Warn("derive email calendar after commit failed", "message_id", id, "error", err)
 	}
 }

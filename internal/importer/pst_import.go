@@ -198,11 +198,11 @@ func importPstWithBatchSize(
 	// Set display name to the PST filename so it appears in list-accounts / get_stats.
 	pstBase := filepath.Base(absPath)
 	if !src.DisplayName.Valid || src.DisplayName.String == "" {
-		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, pstBase); err != nil {
-			log.Warn("failed to set source display name", "error", err)
-		} else {
+		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, pstBase); err == nil {
 			src.DisplayName.Valid = true
 			src.DisplayName.String = pstBase
+		} else if !errors.Is(err, ctx.Err()) {
+			log.Warn("failed to set source display name", "error", err)
 		}
 	}
 

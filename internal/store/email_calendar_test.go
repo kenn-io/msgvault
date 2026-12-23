@@ -662,3 +662,17 @@ func TestPersistMessagesStoresEmailAsPersistMessageDoes(t *testing.T) {
 	assertions.Len(emailEvents(t, st, singleSource), 1)
 	assertions.Len(emailEvents(t, st, batchSource), 1, "the batched email's invite is derived after commit")
 }
+
+func TestEmailCalendarCanceledAfterCommit(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := inviteEmail(calendarFamilyDocument())
+	id, _ := persistInviteEmail(t, st, "request", raw)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	st.deriveEmailCalendarAfterCommit(ctx, id, raw)
+	assert.NotContains(t, logs.String(), "level=WARN")
+}

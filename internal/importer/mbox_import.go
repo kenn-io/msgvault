@@ -383,13 +383,16 @@ func ImportMbox(
 			ids[i] = p.SourceMsg
 		}
 
+		lookupFailure := func(message string, err error) {
+			if err != nil && !errors.Is(err, ctx.Err()) {
+				cp.ErrorsCount++
+				summary.Errors++
+				log.Warn(message, "error", err)
+			}
+		}
 		existingWithRaw, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
 		batchOK := err == nil
-		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
-			cp.ErrorsCount++
-			summary.Errors++
-			log.Warn("existence check failed", "error", err)
-		}
+		lookupFailure("existence check failed", err)
 		if ctx.Err() != nil {
 			stopCancelled()
 			return true
@@ -397,11 +400,7 @@ func ImportMbox(
 
 		existingAny, err := st.MessageExistsBatchContext(ctx, src.ID, ids)
 		anyOK := err == nil
-		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
-			cp.ErrorsCount++
-			summary.Errors++
-			log.Warn("existence check failed (any)", "error", err)
-		}
+		lookupFailure("existence check failed (any)", err)
 		if ctx.Err() != nil {
 			stopCancelled()
 			return true
@@ -425,7 +424,7 @@ func ImportMbox(
 				messageIDs = append(messageIDs, id)
 			}
 			existingLabels, err = st.MessageLabelIDsBatchContext(ctx, messageIDs)
-			if err != nil {
+			if err != nil && !errors.Is(err, ctx.Err()) {
 				log.Warn("failed to load message labels", "error", err)
 			}
 		}
@@ -522,9 +521,7 @@ func ImportMbox(
 			} else {
 				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
 				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					log.Warn("existence check failed; attempting ingest anyway", "error", err)
+					lookupFailure("existence check failed; attempting ingest anyway", err)
 				} else {
 					lookedUp = true
 					_, exists = one[p.SourceMsg]
@@ -625,9 +622,7 @@ func ImportMbox(
 			} else {
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
 				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					log.Warn("existence check failed (any); counting as added", "error", err)
+					lookupFailure("existence check failed (any); counting as added", err)
 				} else {
 					_, alreadyExists = one[p.SourceMsg]
 				}
