@@ -1012,20 +1012,27 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 	}
 	const oldSignature = "?ex=66000000&is=65ffffff&hm=aaaa&"
 	original := payload("hello", "a.png", oldSignature)
+	withWidth := payload("hello", "a.png", "?width=400&ex=66000000&is=65ffffff&hm=aaaa&")
 
 	for _, tc := range []struct {
 		name     string
+		first    []byte
 		next     []byte
 		format   string
 		versions int
 	}{
-		{"signed again", payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
-		{"shorter without signature", payload("hello", "a.png", ""), "discord_json", 0},
-		{"content edit", payload("hello again", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
-		{"attachment replaced", payload("hello", "b.png", oldSignature), "discord_json", 1},
-		{"link in content", payload("https://cdn.discordapp.com/attachments/1/2/c.png?ex=1", "a.png", oldSignature), "discord_json", 1},
-		{"other site query", bytes.Replace(original, []byte("page?id=1"), []byte("page?id=2"), 1), "discord_json", 1},
-		{"other format", payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "chat_json", 1},
+		{"signed again", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
+		{"shorter without signature", original, payload("hello", "a.png", ""), "discord_json", 0},
+		{"signed again with json-escaped ampersand", original, payload("hello", "a.png", `?ex=67000000\u0026is=66ffffff\u0026hm=bbbb\u0026`), "discord_json", 0},
+		{"signed again with preserved width", withWidth, payload("hello", "a.png", "?width=400&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
+		{"non-signature query param edited", withWidth, payload("hello", "a.png", "?width=800&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
+		{"non-signature query param added", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&width=400"), "discord_json", 1},
+		{"fragment added", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&#section"), "discord_json", 1},
+		{"content edit", original, payload("hello again", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
+		{"attachment replaced", original, payload("hello", "b.png", oldSignature), "discord_json", 1},
+		{"link in content", original, payload("https://cdn.discordapp.com/attachments/1/2/c.png?ex=1", "a.png", oldSignature), "discord_json", 1},
+		{"other site query", original, bytes.Replace(original, []byte("page?id=1"), []byte("page?id=2"), 1), "discord_json", 1},
+		{"other format", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "chat_json", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := storetest.New(t)
@@ -1041,7 +1048,7 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 			}
 
 			single := f.CreateMessage("single")
-			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, single, original, tc.format))
+			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, single, tc.first, tc.format))
 			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, single, tc.next, tc.format))
 			check(single)
 
@@ -1059,7 +1066,7 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 				}
 				return messages
 			}
-			_, err := f.Store.PersistMessagesContext(ctx, batch(original))
+			_, err := f.Store.PersistMessagesContext(ctx, batch(tc.first))
 			require.NoError(t, err)
 			if f.Store.IsPostgreSQL() {
 				require.True(t, f.Store.CanBatchPersistMessages(batch(tc.next)))

@@ -2337,11 +2337,75 @@ const discordRawFormat = "discord_json"
 
 var errRawLonger = errors.New("previous raw payload exceeds comparison limit")
 
-// Discord signs its attachment links again on every fetch, so the query string
-// changes without an edit. These links also appear in embeds, forwarded and
-// quoted messages, and components. Unescaped quotes keep message text out.
+// Discord signs its attachment links again on every fetch, rotating ex, is, and
+// hm query parameters without an edit. These links also appear in embeds,
+// forwarded and quoted messages, and components. Unescaped quotes keep message
+// text out, while non-signature query parameters and fragments are preserved so
+// real URL edits still archive the earlier raw payload.
 var discordSignedLinkRE = regexp.MustCompile(
-	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?\\]+)\?(?:[^"\\]|\\.)*"`)
+	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+
+func stripDiscordSignatureParams(raw []byte) []byte {
+	return discordSignedLinkRE.ReplaceAllFunc(raw, func(match []byte) []byte {
+		parts := discordSignedLinkRE.FindSubmatch(match)
+		if len(parts) != 4 {
+			return match
+		}
+		query := splitDiscordQueryParams(parts[2])
+		kept := make([][]byte, 0, len(query))
+		droppedSig := false
+		for _, param := range query {
+			key, _, _ := bytes.Cut(param, []byte("="))
+			if bytes.Equal(key, []byte("ex")) || bytes.Equal(key, []byte("is")) || bytes.Equal(key, []byte("hm")) {
+				droppedSig = true
+				continue
+			}
+			kept = append(kept, param)
+		}
+		if droppedSig {
+			for len(kept) > 0 && len(kept[len(kept)-1]) == 0 {
+				kept = kept[:len(kept)-1]
+			}
+		}
+		var out bytes.Buffer
+		out.Grow(len(match))
+		out.Write(parts[1])
+		if len(kept) > 0 {
+			out.WriteByte('?')
+			for i, param := range kept {
+				if i > 0 {
+					out.WriteByte('&')
+				}
+				out.Write(param)
+			}
+		}
+		out.Write(parts[3])
+		return out.Bytes()
+	})
+}
+
+// splitDiscordQueryParams splits a raw JSON query string on '&' or JSON-escaped '\u0026'.
+func splitDiscordQueryParams(query []byte) [][]byte {
+	var parts [][]byte
+	start := 0
+	for i := 0; i < len(query); {
+		if query[i] == '&' {
+			parts = append(parts, query[start:i])
+			i++
+			start = i
+			continue
+		}
+		if i+6 <= len(query) && bytes.EqualFold(query[i:i+6], []byte(`\u0026`)) {
+			parts = append(parts, query[start:i])
+			i += 6
+			start = i
+			continue
+		}
+		i++
+	}
+	parts = append(parts, query[start:])
+	return parts
+}
 
 // Different encodings can represent identical bytes. Preserve an unreadable
 // old payload too, since overwriting it would lose the only copy.
@@ -2360,8 +2424,8 @@ func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, 
 		return false
 	}
 	return format != discordRawFormat || !bytes.Equal(
-		discordSignedLinkRE.ReplaceAll(old, []byte(`$1"`)),
-		discordSignedLinkRE.ReplaceAll(plain, []byte(`$1"`)))
+		stripDiscordSignatureParams(old),
+		stripDiscordSignatureParams(plain))
 }
 
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
