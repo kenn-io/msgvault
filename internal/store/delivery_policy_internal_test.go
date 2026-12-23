@@ -13,10 +13,8 @@ import (
 func TestDeliveryAdmissionRefusesInheritedSnapshot(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
-	st, err := OpenForTest(ctx, filepath.Join(t.TempDir(), "delivery-snap.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "delivery-snap.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 
 	p, err := st.CreateStandalonePersonContext(ctx, PersonCreateInput{Name: "Allowed"})
 	require.NoError(err)
@@ -45,10 +43,8 @@ func TestDeliveryAdmissionRefusesInheritedSnapshot(t *testing.T) {
 
 func TestDeliveryPolicyAuditLookupUsesIndexSQLite(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "delivery-plan.db"))
-	require.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "delivery-plan.db"))
 	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
 
 	rows, err := st.DB().QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+st.deliveryApprovalCoversPointsQuery(),
 		"example-person", DeliveryPersonAllRoutes, 1)
