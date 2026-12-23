@@ -703,16 +703,7 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	// open any for this. The pool hands out idle connections first. It opens
 	// more only while a caller holds one, and at its limit waits for that caller.
 	var connections []*sql.Conn
-	reserve := func(ctx context.Context) (*sql.Conn, error) {
-		if len(connections) >= max(1, s.db.Stats().OpenConnections) {
-			return nil, nil
-		}
-		conn, err := s.db.Conn(ctx)
-		if err == nil {
-			connections = append(connections, conn)
-		}
-		return conn, err
-	}
+	unreserved := func() bool { return len(connections) < max(1, s.db.Stats().OpenConnections) }
 	defer func() {
 		for _, conn := range connections {
 			_ = conn.Close()
@@ -732,17 +723,15 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for {
-		conn, err := reserve(ctx)
+	for unreserved() {
+		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			if reloadOnly {
 				return err
 			}
 			return errors.Join(result, fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err))
 		}
-		if conn == nil {
-			break
-		}
+		connections = append(connections, conn)
 		if reloadOnly {
 			logSQLiteOptimizeError("child exit", reloadSQLiteConnection(ctx, conn))
 		}
@@ -762,15 +751,13 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
 	}
 	// A connection opened since the first reservation may hold the old statistics.
-	for {
-		conn, err := reserve(ctx)
+	for unreserved() {
+		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
 			break
 		}
-		if conn == nil {
-			break
-		}
+		connections = append(connections, conn)
 	}
 	for _, conn := range connections {
 		if err := reloadSQLiteConnection(ctx, conn); err != nil {
