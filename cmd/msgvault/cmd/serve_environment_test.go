@@ -155,10 +155,9 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 	assert := assert.New(t)
 	require := require.New(t)
 	home := t.TempDir()
-	port := freeTCPPort(t)
 	t.Setenv("MSGVAULT_HOME", home)
 	t.Setenv("MSGVAULT_BIND_ADDR", "0.0.0.0")
-	t.Setenv("MSGVAULT_API_PORT", strconv.Itoa(port))
+	t.Setenv("MSGVAULT_API_PORT", "0")
 	var firstKey string
 	for start := range 2 {
 		cfg, err := config.Load("", home)
@@ -183,7 +182,7 @@ func TestRunServeEnvironmentOnlyAuthenticatedRestart(t *testing.T) { //nolint:pa
 		}
 		t.Cleanup(stop)
 		go func() { done <- runServe(command, nil) }()
-		waitForServeHealthBounded(t, port, done)
+		port := waitForServeHealth(t, home, done)
 		key, err := providercredentials.ReadSecretFile(cfg.ServerKeyFilePath())
 		require.NoError(err)
 		if start == 0 {
