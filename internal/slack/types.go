@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"strconv"
@@ -19,6 +20,49 @@ type apiResponse struct {
 	Metadata struct {
 		NextCursor string `json:"next_cursor"`
 	} `json:"response_metadata"`
+}
+
+// repairJSONText replaces invalid UTF-8 and unpaired surrogate escapes, such as
+// half an emoji, which would make every other value in the text unreadable.
+// Valid text is returned unchanged.
+func repairJSONText(data []byte) []byte {
+	if jsontext.Value(data).IsValid() {
+		return data
+	}
+	repaired := jsontext.Value(bytes.Clone(data))
+	if err := repaired.Format(jsontext.AllowInvalidUTF8(true)); err != nil {
+		return data // not JSON; the caller reports the decoding error
+	}
+	return repaired
+}
+
+// decodeMembers decodes a JSON object into out. When a member does not have the
+// type out expects, it decodes the other members and returns the error, so the
+// caller can keep a record that still has its identity.
+func decodeMembers[T any](b []byte, out *T) error {
+	var decoded T
+	decodeErr := json.Unmarshal(b, &decoded)
+	if decodeErr == nil {
+		*out = decoded
+		return nil
+	}
+	var members map[string]jsontext.Value
+	if err := json.Unmarshal(b, &members); err != nil {
+		return err
+	}
+	decoded = *new(T)
+	for name, value := range members {
+		member, err := json.Marshal(map[string]jsontext.Value{name: value})
+		if err != nil {
+			return err
+		}
+		next := decoded
+		if json.Unmarshal(member, &next) == nil {
+			decoded = next
+		}
+	}
+	*out = decoded
+	return decodeErr
 }
 
 // AuthTestResult identifies the token's workspace and user.
@@ -45,6 +89,15 @@ type Conversation struct {
 	User       string   `json:"user"` // IM peer user ID (im only)
 	NumMembers int      `json:"num_members"`
 	Members    []string `json:"members"`
+}
+
+// UnmarshalJSON keeps a conversation whose other fields have unexpected types.
+func (c *Conversation) UnmarshalJSON(b []byte) error {
+	type alias Conversation // avoid recursion into this method
+	if err := decodeMembers(b, (*alias)(c)); err != nil && c.ID == "" {
+		return err
+	}
+	return nil
 }
 
 // User is one workspace member from users.list.
@@ -81,7 +134,7 @@ func (u *User) UnmarshalJSON(b []byte) error {
 
 		Profile UserProfile `json:"profile"`
 	}
-	if err := json.Unmarshal(b, &a); err != nil {
+	if err := decodeMembers(b, &a); err != nil && a.ID == "" {
 		return err
 	}
 	*u = User(a.alias)
@@ -121,6 +174,15 @@ type File struct {
 	IsExternal         bool   `json:"is_external"`
 }
 
+// UnmarshalJSON keeps a file whose other fields have unexpected types.
+func (f *File) UnmarshalJSON(b []byte) error {
+	type alias File // avoid recursion into this method
+	if err := decodeMembers(b, (*alias)(f)); err != nil && f.ID == "" {
+		return err
+	}
+	return nil
+}
+
 // Edited marks a message as edited.
 type Edited struct {
 	User string `json:"user"`
@@ -145,6 +207,13 @@ type LegacyAttachment struct {
 	MrkdwnIn []string `json:"mrkdwn_in"`
 }
 
+// UnmarshalJSON keeps the text of an attachment that has unexpected fields.
+func (a *LegacyAttachment) UnmarshalJSON(b []byte) error {
+	type alias LegacyAttachment // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(a))
+	return nil
+}
+
 // Block holds the searchable parts of a Block Kit layout block.
 type Block struct {
 	Type     string         `json:"type"`
@@ -154,6 +223,13 @@ type Block struct {
 	Elements []BlockElement `json:"elements"`
 
 	Rows [][]BlockElement `json:"rows"` // table
+}
+
+// UnmarshalJSON keeps the text of a block that has unexpected fields.
+func (k *Block) UnmarshalJSON(b []byte) error {
+	type alias Block // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(k))
+	return nil
 }
 
 // BlockText is a Block Kit text object (plain_text or mrkdwn).
@@ -236,7 +312,8 @@ type Message struct {
 func (m *Message) UnmarshalJSON(b []byte) error {
 	type alias Message // avoid recursion into this method
 	var a alias
-	if err := json.Unmarshal(b, &a); err != nil {
+	// Raw keeps any member the types here cannot hold.
+	if err := decodeMembers(b, &a); err != nil && a.TS == "" {
 		return err
 	}
 	*m = Message(a)
