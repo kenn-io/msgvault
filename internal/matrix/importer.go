@@ -1095,6 +1095,12 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	var label string
 	switch content.MsgType {
+	case event.MsgLocation:
+		label = content.Body
+		if uri := strings.TrimSpace(content.GeoURI); uri != "" && !slices.Contains(strings.Fields(label), uri) {
+			label = strings.TrimSpace(label + " " + uri)
+		}
+		return textutil.SanitizeTerminalMultiline(label)
 	case event.MsgImage:
 		label = "[image]"
 	case event.MsgVideo:

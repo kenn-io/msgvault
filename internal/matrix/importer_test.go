@@ -1863,6 +1863,18 @@ func TestImporterPollStart(t *testing.T) {
 	assert.Equal(t, "Friday or Saturday?\n1. Friday\n2. Saturday", f.body(t, "$poll"))
 }
 
+func TestImporterLocationEdit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.message","event_id":"$pin","sender":"@member:example.org","origin_server_ts":10,"content":{"msgtype":"m.location","body":"Pickup","geo_uri":"geo:40.70001,-74.00001"}}`)}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Pickup geo:40.70001,-74.00001", f.body(t, "$pin"))
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"msgtype":"m.location","body":"* Pickup","m.new_content":{"msgtype":"m.location","body":"Pickup","geo_uri":"geo:40.75002,-74.00001"},"m.relates_to":{"rel_type":"m.replace","event_id":"$pin"}}}`)}
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Pickup geo:40.75002,-74.00001", f.body(t, "$pin"))
+}
+
 func TestImporterAliasChangeKeepsCurrentName(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
@@ -1926,6 +1938,13 @@ func TestImporterPollEdit(t *testing.T) {
 	_, err := f.run(t, false, false)
 	require.NoError(t, err)
 	assert.Equal(t, "Saturday or Sunday?", f.body(t, "$poll"))
+}
+
+func TestMessageBodyLocationPrefix(t *testing.T) {
+	pin := &event.MessageEventContent{MsgType: event.MsgLocation, Body: "Pickup geo:1,23", GeoURI: "geo:1,2"}
+	assert.Equal(t, "Pickup geo:1,23 geo:1,2", messageBody(pin))
+	pin.Body = "Pickup geo:1,2 today"
+	assert.Equal(t, pin.Body, messageBody(pin))
 }
 
 func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
