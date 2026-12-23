@@ -264,15 +264,18 @@ func OrganizationComponents(name, department string) []string {
 	return components
 }
 
-// PropertyValue decodes text values and retains URI values.
-func PropertyValue(version Version, property Property) (string, error) {
-	valueType := ""
+func declaredValueType(property Property) string {
 	for _, parameter := range property.ParametersNamed("VALUE") {
 		if len(parameter.Values) > 0 {
-			valueType = strings.ToLower(strings.TrimSpace(parameter.Values[0].Decoded))
-			break
+			return strings.ToLower(strings.TrimSpace(parameter.Values[0].Decoded))
 		}
 	}
+	return ""
+}
+
+// PropertyValue decodes text values and retains URI values.
+func PropertyValue(version Version, property Property) (string, error) {
+	valueType := declaredValueType(property)
 	name := strings.ToUpper(property.Name)
 	isText := valueType == "text" || valueType == "" &&
 		(name != "TEL" || version != Version40)
@@ -295,6 +298,9 @@ func ContactPointValue(version Version, property Property) (value, uri string, e
 			value = strings.TrimSpace(value[7:])
 		}
 	case "TEL":
+		if declaredValueType(property) == valueTypeText {
+			break
+		}
 		if version != Version40 && !IsURIValue(value) && strings.Contains(value, ";") {
 			if converted, ok := telURIFromLegacyNumber(value); ok {
 				value = converted

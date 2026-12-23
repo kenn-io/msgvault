@@ -44,8 +44,11 @@ func (p PersonContactPoint) VCardValue() string {
 		return ""
 	}
 	value := strings.TrimSpace(p.OriginalValue)
-	if p.URI != nil && strings.TrimSpace(*p.URI) != "" {
-		value = strings.TrimSpace(*p.URI)
+	if p.URI != nil {
+		uri := strings.TrimSpace(*p.URI)
+		if uri != "" && (p.AddressKind != ContactAddressPhone || vcard.IsURIValue(uri)) {
+			value = uri
+		}
 	}
 	if value == "" {
 		return ""
@@ -59,14 +62,6 @@ func (p PersonContactPoint) VCardValue() string {
 		ContactAddressCalendar, ContactAddressContactURI, ContactAddressOrgDirectory:
 		if !vcard.IsURIValue(value) {
 			return ""
-		}
-	case ContactAddressPhone:
-		if !vcard.IsURIValue(value) {
-			phone := strings.TrimSpace(p.NormalizedValue)
-			if phone == "" {
-				phone = strings.ReplaceAll(value, " ", "")
-			}
-			return "tel:" + phone
 		}
 	}
 	return value
@@ -83,6 +78,12 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
 	case ContactAddressPhone:
 		projection.Property = "TEL"
+		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) {
+			projection.ValueType = new("uri")
+		} else {
+			projection.ValueType = new("text")
+			projection.Value = vcard.EscapeText(value)
+		}
 	case ContactAddressUsername, ContactAddressIMPP:
 		projection.Property = "IMPP"
 	case ContactAddressURL:

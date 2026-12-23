@@ -286,7 +286,7 @@ func (r *propertyRender) telephoneForV4() {
 		value = decoded
 	}
 	uri, ok := telURIFromLegacyNumber(value)
-	if !ok {
+	if !ok || uri != "tel:"+value {
 		r.valueType = valueTypeText
 		return
 	}

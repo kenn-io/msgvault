@@ -129,7 +129,7 @@ func TestV4RenderKeepsFreeFormTelephoneAsText(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(string(v4), "TEL;VALUE=text:call the front desk\r\n")
 	assert.Contains(string(v4), "TEL;VALUE=text:+49/30/123\r\n")
-	assert.Contains(string(v4), "TEL:tel:+1(202)555-0123\r\n")
+	assert.Contains(string(v4), "TEL;VALUE=text:+1 (202) 555-0123\r\n")
 
 	canonical, err := envelope.PrepareCanonicalRender()
 	require.NoError(err)
