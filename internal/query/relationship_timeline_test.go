@@ -18,7 +18,7 @@ import (
 // engine, the canonical (cluster) ID, and the three notable message IDs.
 func buildTimelineFixture(t *testing.T) (engine *DuckDBEngine, canonicalID, emailID, meetingID int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
