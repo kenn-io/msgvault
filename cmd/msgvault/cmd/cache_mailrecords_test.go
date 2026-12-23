@@ -450,6 +450,18 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 
 	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
 
+	// Check edits against the last published facts. The staging hook
+	// distinguishes a fresh extraction from blindly retaining a prior row.
+	stageIDs := func() []int64 {
+		t.Helper()
+		state, err := query.ReadCacheSyncState(analytics)
+		require.NoError(t, err)
+		shard := exportRecordShard(t, dbPath, analytics, t.TempDir(), mailRecordsRefresh{
+			KeepThrough: state.LastMessageID, Since: state.LastSyncAt, JournalAfter: state.LastRelatedChangeSeq,
+		})
+		return parquetRecordIDs(t, duck, shard, "")
+	}
+
 	// 1. Attachment added to a non-email chat message (related-drift-only path):
 	// zero email bodies are re-extracted.
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path) VALUES (?, 'photo.jpg', 'aa/photo')`, chat1)
@@ -458,10 +470,9 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	require.True(t, staleness.HasRelatedRowDrift)
 	require.False(t, staleness.FullRebuild)
 	resetExtracted()
-	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
-	require.NoError(t, err)
+	staged := stageIDs()
 	assert.Empty(t, extracted, "non-email attachment change must not re-extract email bodies")
-	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
+	assert.Equal(t, []int64{email1, email2}, staged)
 
 	// 2. Attachment added to an existing chat message alongside a new chat message
 	// (incremental buildCacheLockedAttempt path with relatedKinds.attachments):
@@ -524,18 +535,6 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	assert.Empty(t, extracted, "account identity full rebuild must retain committed message_records")
 	assert.Equal(t, []int64{email1, email2, email3}, readParquetRecordIDs())
 
-	// Check each edit against the same published facts. The staging hook
-	// distinguishes a fresh extraction from blindly retaining a prior row.
-	state, err := query.ReadCacheSyncState(analytics)
-	require.NoError(t, err)
-	stageIDs := func() []int64 {
-		t.Helper()
-		shard := exportRecordShard(t, dbPath, analytics, t.TempDir(), mailRecordsRefresh{
-			KeepThrough: state.LastMessageID, Since: state.LastSyncAt, JournalAfter: state.LastRelatedChangeSeq,
-		})
-		return parquetRecordIDs(t, duck, shard, "")
-	}
-
 	// A subject update written with an older last_modified timestamp
 	// (simulating a transaction that began before the previous cache snapshot
 	// and committed afterward) is still caught via the message_facts journal
@@ -546,7 +545,7 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET account_address = 'reader@example.test', last_modified = '2026-10-01 12:00:01' WHERE id = ?`, email1)
 	require.NoError(t, err)
 	resetExtracted()
-	staged := stageIDs()
+	staged = stageIDs()
 	assert.Empty(t, extracted, "unrelated message_facts metadata change must not re-extract email bodies")
 	assert.Equal(t, []int64{email1, email2, email3}, staged)
 
@@ -597,9 +596,9 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('attachments', 0)`)
 	require.NoError(t, err)
 	resetExtracted()
-	_, err = buildCacheScheduled(ctx, dbPath, analytics, 0, now)
-	require.NoError(t, err)
+	staged = stageIDs()
 	assert.Equal(t, []int64{email1}, extracted)
+	assert.Equal(t, []int64{email1}, staged)
 	assert.Contains(t, logBuf.String(), "re-extracting all message_records")
 	assert.Contains(t, logBuf.String(), "journal requested full message_records refresh")
 

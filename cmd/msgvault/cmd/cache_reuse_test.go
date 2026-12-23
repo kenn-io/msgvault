@@ -122,11 +122,17 @@ func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
 			require.True(cacheNeedsBuild(dbPath, dir).NeedsBuild)
 			_, err = buildCacheAuto(t.Context(), dbPath, dir)
 			require.NoError(err)
-			checkCacheAgainstFull(t, dbPath, dir)
-			_, err = buildCache(t.Context(), dbPath, dir, true)
-			require.NoError(err)
+			// Keep the automatic publication for comparison. The explicit
+			// rebuild must replace its files and produce the same rows.
+			automatic := t.TempDir()
+			require.NoError(os.CopyFS(automatic, os.DirFS(dir)))
 			path := "messages/year=2021/data_0.parquet"
-			assert.False(os.SameFile(original[path], cacheParquetFiles(t, dir)[path]), "explicit rebuild must recreate files")
+			before, err := os.Stat(filepath.Join(dir, path))
+			require.NoError(err)
+			compareCacheWithRebuild(t, dbPath, automatic, dir)
+			after, err := os.Stat(filepath.Join(dir, path))
+			require.NoError(err)
+			assert.False(os.SameFile(before, after), "explicit rebuild must recreate files")
 		})
 	}
 }
@@ -163,16 +169,21 @@ func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
 func checkCacheAgainstFull(t *testing.T, dbPath, dir string) string {
 	t.Helper()
 	fresh := filepath.Join(t.TempDir(), "fresh")
+	compareCacheWithRebuild(t, dbPath, dir, fresh)
+	return fresh
+}
+
+func compareCacheWithRebuild(t *testing.T, dbPath, dir, target string) {
+	t.Helper()
 	got, err := query.ReadCacheSyncState(dir)
 	require.NoError(t, err)
 	// Compare every column, including time-dependent scores, at one cutoff.
 	now := cacheExportNow
 	cacheExportNow = func() time.Time { return got.LastSyncAt }
 	defer func() { cacheExportNow = now }()
-	_, err = buildCache(t.Context(), dbPath, fresh, true)
+	_, err = buildCache(t.Context(), dbPath, target, true)
 	require.NoError(t, err)
-	assertSameCacheDatasets(t, dir, fresh)
-	return fresh
+	assertSameCacheDatasets(t, dir, target)
 }
 
 func assertSameCacheDatasets(t *testing.T, dir, fresh string) {
