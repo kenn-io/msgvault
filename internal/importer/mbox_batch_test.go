@@ -233,3 +233,29 @@ func TestMailImportBatchCommits(t *testing.T) {
 		})
 	}
 }
+
+func TestImportEMLBatchRejectedMessage(t *testing.T) {
+	st, root := openTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'Reject' BEGIN SELECT RAISE(ABORT, 'rejected'); END`)
+	require.NoError(t, err)
+	dir := filepath.Join(root, "Inbox.mailbox")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for i, subject := range []string{"First", "Reject", "Last"} {
+		writeTestEML(t, filepath.Join(dir, fmt.Sprintf("%d.eml", i)), subject)
+	}
+	var logs bytes.Buffer
+	summary, err := ImportEMLDir(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.com", Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "retrying individually")
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	assert.Equal(t, int64(1), summary.Errors)
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	require.NotEmpty(t, items)
+	for _, item := range items {
+		assert.Equal(t, filepath.Join(dir, "1.eml"), strings.TrimSuffix(item.SourceMessageID, "#saving"))
+	}
+	var subjects string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT group_concat(subject ORDER BY subject) FROM messages").Scan(&subjects))
+	assert.Equal(t, "First,Last", subjects)
+}

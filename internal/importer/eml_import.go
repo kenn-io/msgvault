@@ -303,15 +303,14 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 			return labelIDs, nil
 		}
 		var group []directoryFile
-		var committed bool
 		for index, filename := range mailbox.Files {
 			if len(group) == 0 {
 				if ctx.Err() != nil {
 					break
 				}
-				group, committed = saver.readGroup(ctx, mailbox.Files[index:], layout, labelsFor)
+				group = saver.readGroup(ctx, mailbox.Files[index:], layout, labelsFor)
 			}
-			if !committed && ctx.Err() != nil {
+			if !group[0].committed && ctx.Err() != nil {
 				break
 			}
 			file := group[0]
@@ -332,7 +331,7 @@ func importRawDirectory(ctx context.Context, st *store.Store, root string,
 
 			var outcome directoryOutcome
 			var fileErr error
-			if !committed {
+			if !file.committed {
 				if file.labelErr != nil {
 					failSync(file.labelErr.Error())
 					return nil, file.labelErr
@@ -421,6 +420,7 @@ type directorySaver struct {
 }
 
 type directoryFile struct {
+	committed         bool
 	raw               []byte
 	labels            []int64
 	readErr, labelErr error
@@ -428,7 +428,7 @@ type directoryFile struct {
 
 // readGroup keeps the input for individual retries if a batch fails.
 // Existing messages and interrupted files use the original repair path.
-func (d *directorySaver) readGroup(ctx context.Context, names []string, layout rawDirectoryLayout, labelsFor func(string) ([]int64, error)) ([]directoryFile, bool) {
+func (d *directorySaver) readGroup(ctx context.Context, names []string, layout rawDirectoryLayout, labelsFor func(string) ([]int64, error)) []directoryFile {
 	n := min(len(names), mailBatchSize, d.opts.CheckpointInterval)
 	if d.opts.IngestFunc != nil || d.opts.RemoteImages != nil {
 		n = 1
@@ -445,13 +445,9 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 		}
 		files = append(files, file)
 		if file.readErr != nil || file.labelErr != nil || ctx.Err() != nil || d.pending[name] != "" || d.pending[name+"#saving"] != "" || n == 1 {
-			return files, false
+			return files
 		}
 		id := fmt.Sprintf("%s-%x", d.sourceType, sha256.Sum256(file.raw))
-		if seen[id] {
-			return files, false
-		}
-		seen[id] = true
 		ids = append(ids, id)
 		size += len(file.raw)
 		if size >= mailBatchBytes {
@@ -459,19 +455,35 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 		}
 	}
 	existing, err := d.st.MessageExistsBatchContext(ctx, d.sourceID, ids)
-	if err != nil || len(existing) != 0 {
-		return files, false
+	if err != nil {
+		return files
 	}
 	var batch []*store.MessagePersistData
+	var selected []int
 	for i, file := range files {
-		data, err := prepareMailSnapshot(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, file.labels, ids[i], strings.TrimPrefix(ids[i], d.sourceType+"-"), file.raw, time.Time{}, d.log, "", d.opts.RelayedSenders)
-		if err != nil {
-			return files, false
+		id := ids[i]
+		if _, archived := existing[id]; archived || seen[id] {
+			continue
 		}
+		seen[id] = true
+		data, err := prepareMailSnapshot(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, file.labels, id, strings.TrimPrefix(id, d.sourceType+"-"), file.raw, time.Time{}, d.log, "", d.opts.RelayedSenders)
+		if err != nil {
+			continue
+		}
+		selected = append(selected, i)
 		batch = append(batch, data)
 	}
-	_, err = d.st.PersistMessagesContext(ctx, batch)
-	return files, err == nil
+	if len(batch) == 0 {
+		return files
+	}
+	if _, err := d.st.PersistMessagesContext(ctx, batch); err != nil {
+		d.log.Warn("failed to save directory batch; retrying individually", "error", err)
+		return files
+	}
+	for _, i := range selected {
+		files[i].committed = true
+	}
+	return files
 }
 
 // save returns a failure of this file as fileErr and a fatal one as err.

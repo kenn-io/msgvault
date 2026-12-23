@@ -438,6 +438,9 @@ func (r *emlxOccurrenceImporter) importCold(
 	if c != nil && emlx.IsPartial(filepath.Base(v.file)) {
 		out.partial = 1
 	}
+	if err == nil && c.empty {
+		r.log.Warn("skipping EMLX file without message content", "file", v.file)
+	}
 	if err != nil || c.empty || c.target.Deleted {
 		if err == nil {
 			out.kind = emlxOutcomeSkipped
@@ -486,9 +489,6 @@ func (r *emlxOccurrenceImporter) importCold(
 // saveNew commits a contiguous run of new targets with their receipts.
 // Stop before a repeated target: its merge must see the previous write.
 func (r *emlxOccurrenceImporter) saveNew(ctx context.Context, chunk *emlxChunk, start int) ([]emlxOutcome, error) {
-	if len(chunk.visits)-start < 2 {
-		return nil, nil
-	}
 	var batch []*store.MessagePersistData
 	var saved []emlxOutcome
 	seen := make(map[string]bool)
@@ -550,7 +550,6 @@ func (r *emlxOccurrenceImporter) readCandidate(
 		// A file with no message content, such as one Apple Mail has not
 		// finished writing, has nothing to archive. A later rewrite changes
 		// its fingerprint, so the next import reads it again.
-		r.log.Warn("skipping EMLX file without message content", "file", v.file)
 		return &emlxCandidate{msg: msg, empty: true}, nil
 	}
 	c := &emlxCandidate{msg: msg, size: info.Size(), targetID: "emlx-" + msg.SourceHash}

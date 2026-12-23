@@ -470,40 +470,59 @@ func importPstWithBatchSize(
 
 	// A clean batch commits the threading facts with the messages. Repairs,
 	// incomplete reads, and downloads still need per-message saving markers.
-	saveNew := func() bool {
+	saveNew := func(existing, withRaw map[string]int64) []bool {
 		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
-			return false
+			return nil
 		}
 		batch := make([]*store.MessagePersistData, 0, len(pending))
 		seen := make(map[string]bool)
-		for _, p := range pending {
-			if ctx.Err() != nil || p.AttachmentKind != "" || seen[p.SourceMsgID] {
-				return false
+		saved := make([]bool, len(pending))
+		for i, p := range pending {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] {
+				continue
 			}
 			seen[p.SourceMsgID] = true
+			if p.AttachmentKind != "" {
+				continue
+			}
 			var labels []int64
 			if p.LabelID != 0 {
 				labels = []int64{p.LabelID}
 			}
 			data, err := prepareMailSnapshot(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, labels, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log, "", opts.RelayedSenders)
 			if err != nil {
-				return false
+				continue
 			}
 			headers, key := pstThreadHeaders(p.Raw)
 			if headers.MessageID != data.Message.RFC822MessageID.String {
-				return false
+				continue
 			}
 			metadata, err := store.EmailThreadMetadata(headers.InReplyTo, key)
 			if err != nil {
-				return false
+				continue
 			}
 			if metadata.Valid {
 				data.Metadata = &metadata
 			}
 			batch = append(batch, data)
+			saved[i] = true
 		}
-		_, err := st.PersistMessagesContext(ctx, batch)
-		return err == nil
+		if len(batch) == 0 {
+			return nil
+		}
+		ids, err := st.PersistMessagesContext(ctx, batch)
+		if err != nil {
+			log.Warn("failed to save PST batch; retrying individually", "error", err)
+			return nil
+		}
+		// Later copies in this group must see the newly archived message.
+		for i, data := range batch {
+			withRaw[data.Message.SourceMessageID] = ids[i]
+		}
+		return saved
 	}
 
 	flushPending := func() (stop bool) {
@@ -549,9 +568,12 @@ func importPstWithBatchSize(
 			stopAt(0)
 			return true
 		}
-		saved := errAny == nil && errWithRaw == nil && len(existingAny) == 0 && len(existingWithRaw) == 0 && saveNew()
+		var saved []bool
+		if errAny == nil && errWithRaw == nil {
+			saved = saveNew(existingAny, existingWithRaw)
+		}
 		for i, p := range pending {
-			if saved {
+			if saved != nil && saved[i] {
 				cp.MessagesProcessed++
 				summary.MessagesProcessed++
 				cp.MessagesAdded++
