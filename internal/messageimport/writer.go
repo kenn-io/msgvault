@@ -18,6 +18,7 @@ type Writer struct {
 	sourceType           string
 	sourceIdentifier     string
 	senderIdentifierType string
+	allowMissingSentAt   bool
 }
 
 // WriterOption configures a connector's message writer.
@@ -26,6 +27,11 @@ type WriterOption func(*Writer)
 // WithSenderIdentifierType uses sender IDs as identifiers of the given type.
 func WithSenderIdentifierType(identifierType string) WriterOption {
 	return func(w *Writer) { w.senderIdentifierType = identifierType }
+}
+
+// WithOptionalSentAt lets a connector archive messages with an unknown send time.
+func WithOptionalSentAt() WriterOption {
+	return func(w *Writer) { w.allowMissingSentAt = true }
 }
 
 // NewWriter writes into source through st, which the caller scopes to its
@@ -49,7 +55,7 @@ func (w *Writer) Write(ctx context.Context, message ImportedMessage) (apiimport.
 	if w == nil || w.store == nil {
 		return apiimport.Write{}, errors.New("message writer is unavailable")
 	}
-	normalized, err := normalizeMessage(message)
+	normalized, err := normalizeMessageWithOptions(message, w.allowMissingSentAt)
 	if err != nil {
 		return apiimport.Write{}, err
 	}

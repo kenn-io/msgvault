@@ -597,18 +597,28 @@ func TestParseDate(t *testing.T) {
 	}
 }
 
-func TestHTMLBodyTextMatchesParse(t *testing.T) {
-	for name, html := range map[string]string{
-		"Gmail reply":   `<div dir="ltr">Sounds good.</div><div class="gmail_quote"><div class="gmail_attr">On Mon, Jan 5, 2026 at 9:00 AM Alice &lt;alice@example.com&gt; wrote:<br></div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`,
-		"Outlook reply": `<div>Sounds good.</div><hr><div id="divRplyFwdMsg"><b>From:</b> Alice &lt;alice@example.com&gt;<br><b>Sent:</b> Monday, January 5, 2026 9:00 AM<br><b>Subject:</b> Lunch</div><div>Lunch at noon?</div>`,
-		"no text":       `<img src="cid:logo@example.com">`,
+func TestParseHTMLBodyText(t *testing.T) {
+	for _, tc := range []struct{ html, want string }{
+		{`<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`, "Sale today: CPU < 5%\n\nPlan\tFree\nShop (https://shop.example) now"},
+		{`<img src="cid:logo@example.com">`, ""},
+		{"<template>draft</template>", "draft"},
+		{strings.Repeat("<div>", 520) + "deep", "deep"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			parsed, err := Parse([]byte("Content-Type: text/html; charset=utf-8\r\n\r\n" + html))
-			require.NoError(t, err)
-			assert.Equal(t, parsed.GetBodyText(), HTMLBodyText(html))
-		})
+		msg := mustParse(t, []byte("Content-Type: text/html; charset=utf-8\r\n\r\n"+tc.html))
+		assert.Equal(t, tc.want, msg.BodyText)
+		assert.Equal(t, tc.want, (&Message{BodyHTML: tc.html}).GetBodyText())
+		assert.Equal(t, tc.want, HTMLBodyText(tc.html))
 	}
+}
+
+func TestPreserveTextLines(t *testing.T) {
+	assert.Equal(t, "<pre>one<br>two</pre>", PreserveTextLines("<pre>one\r\ntwo</pre>"))
+	assert.Equal(t, "<b>one</b><br><i>two</i>", PreserveTextLines("<b>one</b>\n<i>two</i>"))
+	const link = `<a
+ href="https://example.org">one</a>`
+	assert.Equal(t, link+"<br>two", PreserveTextLines(link+"\ntwo"))
+	const indented = "<b>one</b>\n  <i>two</i>"
+	assert.Equal(t, indented, PreserveTextLines(indented))
 }
 
 func TestStripHTML(t *testing.T) {
@@ -621,6 +631,7 @@ func TestStripHTML(t *testing.T) {
 		{"paragraph", "<p>Hello</p>", "Hello"},
 		{"nested_span", "<div><span>Nested</span></div>", "Nested"},
 		{"no_tags", "No tags", "No tags"},
+		{"comparisons", "<p>x<5 and y>3</p><div>a <= b > c</div>", "x<5 and y>3\n\na <= b > c"},
 		{"inline_tags", "<b>Bold</b> and <i>italic</i>", "Bold and italic"},
 		{"empty", "", ""},
 
@@ -906,6 +917,45 @@ func TestReferencesAdjacentBracketedIDs(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, want, msg.References)
 			assert.Equal(t, want, ExtractEmailLinkage(raw).References)
+		})
+	}
+}
+
+func TestParse_ExtendedAttachmentName(t *testing.T) {
+	for _, tc := range []struct{ contentType, disposition, want string }{
+		{"application/pdf", "attachment; filename*=UTF-8''caf%C3%A9.pdf; filename*=ISO-8859-1''Fa%E7ade.pdf", "café.pdf"},
+		{"application/pdf", "attachment; filename*=ISO-8859-1''Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*=windows-1252'en'%80.pdf", "attachment", "€.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*0*=gb2312''%D6; filename*1*=%D0.pdf", "中.pdf"},
+		{"application/pdf; name*0*=koi8-r''%D1; name*1=.pdf", "attachment", "я.pdf"},
+		{"application/pdf", "attachment; filename*0*=iso-2022-jp''%1B%24B; filename*1*=%24%22%1B%28B.pdf", "あ.pdf"},
+		{"application/pdf", "attachment; filename*=cp850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename*=cp-850''a%3DFa%87ade.pdf", "a=Façade.pdf"},
+		{"application/pdf", "attachment; filename*=ibm850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-kr''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-cn''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=hz-gb-2312''~%7BVP~%7D.pdf", "中.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*=UTF-16BE''bad%ZZ.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="=?UTF-8?B?Y2Fmw6kucGRm?="; filename*=ISO-8859-1''bad%ZZ.pdf`, "café.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=gb2312''%D6.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=gb2312''%D6.pdf", "\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*0*=ISO-8859-1''; filename*1*=Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*0*=ISO-8859-1''; name*1*=Fa%E7ade.pdf", "attachment", "Façade.pdf"},
+		{"application/pdf", `attachment; filename="~{VP~}.pdf"; filename*=hz-gb-2312''~%7BVP~%7D.pdf`, "中.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf", "中\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf; filename=report.pdf", "report.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="a; filename*1=b.pdf"; filename*0*=unknown-8bit''%E7; filename*1=".pdf"`, "a; filename*1=b.pdf"},
+		{"application/pdf", "attachment; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", ".pdf"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			raw := "From: sender@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: " + tc.contentType + "\r\nContent-Disposition: " + tc.disposition + "\r\n\r\nPDF\r\n--b--\r\n"
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].Filename)
 		})
 	}
 }

@@ -1375,7 +1375,8 @@ func draftLifecyclePersistData(
 		}
 		data := &store.MessagePersistData{
 			Message: message, BodyText: sql.NullString{String: parsed.BodyText, Valid: true},
-			RawMIME: replacement.Raw, RawFormat: "mime",
+			BodyHTML: sql.NullString{String: parsed.BodyHTML, Valid: parsed.BodyHTML != ""},
+			RawMIME:  replacement.Raw, RawFormat: "mime",
 			Recipients: []store.RecipientSet{
 				{Type: "from", ParticipantIDs: fromIDs, EmailAddresses: fromAddresses},
 				{Type: "to", ParticipantIDs: toIDs, EmailAddresses: toAddresses},

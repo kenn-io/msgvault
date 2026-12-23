@@ -203,10 +203,13 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 // CheckSourceRemovalAllowedContext provides a read-only removal preflight.
 // Removal still checks under its identity lock before changing archive state.
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
-	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
+	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
+	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+	})
 }
 
-func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatementQuerier, sourceID int64) error {
+func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdentityQuerier, sourceID int64) error {
 	var merged bool
 	if err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT EXISTS (
  SELECT 1 FROM source_merges WHERE from_source_id = ? OR into_source_id = ?
@@ -216,7 +219,24 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 	if merged {
 		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
 	}
-	return nil
+
+	batches, err := s.hiddenDuplicateBatches(ctx, q, sourceID)
+	if err != nil {
+		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	// Name every batch so one undo clears the way for the removal.
+	slices.Sort(batches)
+	batches = slices.Compact(batches)
+	return fmt.Errorf(
+		"deduplicate hid copies of this account's messages in other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo %s\n"+
+			"Then remove this account again",
+		strings.Join(batches, " --undo "),
+	)
 }
 
 // AcquireSourceRemovalLockContext fences source merges while the caller checks
@@ -370,7 +390,7 @@ func (s *Store) removeSourceSerialized(
 		return false, 0, err
 	}
 
-	if err := s.requireSourceRemovalAllowed(ctx, conn, sourceID); err != nil {
+	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
 		return false, 0, err
 	}
 

@@ -375,7 +375,9 @@ func TestPublicationRemoteFullNameRemovalRequiresConflict(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		replacement string
+		want        *string
 	}{
+		{name: "structured", replacement: "N:Diaz;Ann\r\n", want: new("Ann Diaz")},
 		{name: "blank", replacement: "FN: \r\n"},
 		{name: "removed"},
 	} {
@@ -404,7 +406,7 @@ func TestPublicationRemoteFullNameRemovalRequiresConflict(t *testing.T) {
 			require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepRemote))
 			person, err = st.GetPersonContext(t.Context(), personID)
 			require.NoError(err)
-			assert.Nil(person.DisplayName, "keep-remote accepts the removal")
+			assert.Equal(tc.want, person.DisplayName)
 			assert.NotContains(publicationFullNames(t, fixture.body), "Alice Example")
 		})
 	}

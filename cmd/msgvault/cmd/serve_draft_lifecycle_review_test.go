@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+
 	emersionimap "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -1059,7 +1061,7 @@ func TestDraftLifecycleSyncProjection(t *testing.T) {
 			if err := fixture.store.BackupDatabase(cacheDB); err != nil {
 				return err
 			}
-			_, err := buildCache(t.Context(), cacheDB, analyticsDir, true)
+			_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
 			return err
 		}
 		requirements.NoError(refreshCache())
