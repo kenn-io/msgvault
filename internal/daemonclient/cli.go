@@ -653,17 +653,9 @@ func (c *Client) RunCLICommand(
 		id := rand.Text()
 		body.RunID = &id
 		stop := context.AfterFunc(ctx, func() {
-			defer cancel()
-			// Bound both the cancel request and the wait for the summary.
-			timer := time.AfterFunc(5*time.Minute, cancel)
-			defer timer.Stop()
-			_, err := apiClient.CancelCLIRun(stream, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}})
-			if err != nil {
-				// The run may have finished before DELETE reached the daemon.
-				// Give its final events time to arrive.
-				timer.Reset(time.Second)
+			if _, err := apiClient.CancelCLIRun(stream, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
+				cancel()
 			}
-			<-stream.Done()
 		})
 		defer stop()
 		c, ctx = &client, stream

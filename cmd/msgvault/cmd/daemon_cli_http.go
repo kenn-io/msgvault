@@ -81,7 +81,7 @@ func runDaemonCLICommandHTTPWithEnv(
 	}
 
 	var draftFailureReported, paused, interrupted bool
-	var summary mailImportOutput
+	var wroteStdout bool
 	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
@@ -93,9 +93,7 @@ func runDaemonCLICommandHTTPWithEnv(
 			paused = paused || data == "paused"
 			interrupted = interrupted || data == "interrupted"
 		case cliStreamStdout:
-			if mailImport {
-				summary.observe(data)
-			}
+			wroteStdout = wroteStdout || data != ""
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write CLI stdout: %w", err)
 			}
@@ -108,7 +106,7 @@ func runDaemonCLICommandHTTPWithEnv(
 		return nil
 	})
 	if mailImport && (interrupted || errors.Is(runErr, context.Canceled)) {
-		return reportMailImportInterrupt(cmd, summary.reported)
+		return reportMailImportInterrupt(cmd, wroteStdout)
 	}
 	if runErr != nil && draftFailureReported {
 		// Draft stderr already contains the structured failure result or fixed code.
@@ -125,21 +123,6 @@ func runDaemonCLICommandHTTPWithEnv(
 		reportCLISyncFinished(cmd, st)
 	}
 	return runErr
-}
-
-type mailImportOutput struct {
-	tail     string
-	reported bool
-}
-
-func (s *mailImportOutput) observe(data string) {
-	if s.reported {
-		return
-	}
-	// A pipe read can split the message across events.
-	s.tail += data
-	s.reported = strings.Contains(s.tail, mailImportInterruptedMessage)
-	s.tail = s.tail[max(0, len(s.tail)-len(mailImportInterruptedMessage)+1):]
 }
 
 func reportMailImportInterrupt(cmd *cobra.Command, reported bool) error {
