@@ -840,7 +840,7 @@ func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 	t.Run("clean indexed state", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newUnsentCacheFixture(t)
+		f := newUnsentSourceFixture(t)
 		require.NoError(f.store.ReplaceMessageLabels(f.draftID, nil))
 		_, err := buildCacheAuto(t.Context(), f.dbPath, f.analytics)
 		require.NoError(err)

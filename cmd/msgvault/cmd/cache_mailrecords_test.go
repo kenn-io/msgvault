@@ -208,9 +208,7 @@ func TestImportedRecordsCacheWithoutBody(t *testing.T) {
 func TestMailRecordsCache(t *testing.T) {
 	for _, mode := range []string{"platform", "csv"} {
 		t.Run(mode, func(t *testing.T) {
-			if mode == "csv" {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, mode == "csv")
 			testMailRecordsCache(t)
 		})
 	}
@@ -241,14 +239,18 @@ func testMailRecordsCache(t *testing.T) {
 	insert("chat", "sms", "Order", "Order B-42, 19.95 USD", order)
 	oversized := `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Order","orderNumber":"TOO-LARGE"}</script>`
 	insert("oversized", "email", "Large order", "", oversized+strings.Repeat(" ", mailrecords.MaxHTMLBytes))
+	// A damaged attachment filename still goes through the verification check.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
+		VALUES (?, CAST(X'FF2E706466' AS TEXT), 'ab/fixture')`, first)
+	require.NoError(t, err)
 	_, err = buildCache(ctx, dbPath, analytics, true)
 	require.NoError(t, err)
 
+	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	read := func(statement string) [][]any {
 		t.Helper()
-		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
-		require.NoError(t, err)
-		defer func() { assert.NoError(t, engine.Close()) }()
 		result, err := engine.QuerySQL(ctx, statement)
 		require.NoError(t, err)
 		return result.Rows
@@ -278,26 +280,16 @@ func testMailRecordsCache(t *testing.T) {
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{second}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
+
+	// Append the independent extraction cases in one generation after repair.
 	third := insert("third", "email", "Order", "Order B-42, 19.95 USD", order)
-	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	// Email rows with an empty message type count as email too.
+	untyped := insert("untyped", "email", "Order", "Order B-42, 19.95 USD", order)
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET message_type = '' WHERE id = ?`, untyped)
 	require.NoError(t, err)
-	assert.Equal(t, [][]any{{second}, {third}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
-
-	// A damaged attachment filename still goes through the verification check.
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
-		VALUES (?, CAST(X'FF2E706466' AS TEXT), 'ab/fixture')`, second)
-	require.NoError(t, err)
-	_, err = buildCache(ctx, dbPath, analytics, true)
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{second}, {third}}, read("SELECT message_id FROM message_records ORDER BY message_id"))
-
 	// Only start and end dates become instants; a date-shaped order number
 	// stays text.
 	dated := insert("dated", "email", "Order", "Order 2026-09-30", strings.ReplaceAll(order, `"orderNumber":"B-42"`, `"orderNumber":"2026-09-30"`))
-	_, err = buildCacheAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{"2026-09-30"}}, read(fmt.Sprintf("SELECT order_number FROM message_records WHERE message_id = %d", dated)))
-
 	// A refresh that republishes conversations re-reads records of messages
 	// whose conversation title now marks them as sign-in code mail.
 	codes, err := st.EnsureConversation(ctx, source.ID, "codes", "Shipping")
@@ -309,7 +301,10 @@ func testMailRecordsCache(t *testing.T) {
 	require.NoError(t, st.UpsertMessageBody(coded, sql.NullString{String: "Order 654321 shipped", Valid: true}, sql.NullString{String: order, Valid: true}))
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
-	require.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
+	require.Equal(t, [][]any{{second}, {third}, {untyped}, {dated}, {coded}},
+		read("SELECT message_id FROM message_records ORDER BY message_id"))
+	assert.Equal(t, [][]any{{"2026-09-30"}}, read(fmt.Sprintf("SELECT order_number FROM message_records WHERE message_id = %d", dated)))
+
 	// The rename keeps an old timestamp; the title comparison still finds it.
 	_, err = st.DB().ExecContext(ctx, `UPDATE conversations SET title = 'Your sign-in code', updated_at = '2000-01-01 00:00:00' WHERE id = ?`, codes)
 	require.NoError(t, err)
@@ -317,22 +312,12 @@ func testMailRecordsCache(t *testing.T) {
 	_, err = buildCacheAuto(ctx, dbPath, analytics)
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{int64(0)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", coded)))
-
-	// Email rows with an empty message type count as email too.
-	untyped := insert("untyped", "email", "Order", "Order B-42, 19.95 USD", order)
-	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET message_type = '' WHERE id = ?`, untyped)
-	require.NoError(t, err)
-	_, err = buildCacheAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	assert.Equal(t, [][]any{{int64(1)}}, read(fmt.Sprintf("SELECT count(*) FROM message_records WHERE message_id = %d", untyped)))
 }
 
 func TestMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	for _, mode := range []string{"platform", "csv"} {
 		t.Run(mode, func(t *testing.T) {
-			if mode == "csv" {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, mode == "csv")
 			testMailRecordsCacheRetainsCommittedRecords(t)
 		})
 	}
@@ -387,11 +372,24 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: text, Valid: true}, sql.NullString{String: html, Valid: true}))
 		return id
 	}
+	email1 := insertMsg(source.ID, conv, "email-1", "email", "Order 1", "Order B-42, 19.95 USD", order)
+	email2 := insertMsg(source.ID, conv, "email-2", "email", "Order 2", "Order B-42, 19.95 USD", order)
+	chat1 := insertMsg(chatSource.ID, chatConv, "chat-1", "beeper", "", "hello", "")
+	backdate(email1, email2, chat1)
+
+	// Initial explicit build extracts both emails.
+	resetExtracted()
+	_, err = buildCache(ctx, dbPath, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email1, email2}, extracted)
+	engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
+	duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, duck.Close()) })
 	readRecordIDs := func() []int64 {
 		t.Helper()
-		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
-		require.NoError(t, err)
-		defer func() { assert.NoError(t, engine.Close()) }()
 		res, err := engine.QuerySQL(ctx, "SELECT message_id FROM message_records ORDER BY message_id")
 		require.NoError(t, err)
 		ids := make([]int64, 0, len(res.Rows))
@@ -405,9 +403,6 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 
 	readParquetRecordIDs := func() []int64 {
 		t.Helper()
-		duck, err := sql.Open("duckdb", "")
-		require.NoError(t, err)
-		defer func() { assert.NoError(t, duck.Close()) }()
 		pattern := quoteCacheSQL(filepath.ToSlash(filepath.Join(analytics, tableMessageRecords, "*.parquet")))
 		rows, err := duck.QueryContext(ctx, fmt.Sprintf("SELECT message_id FROM read_parquet('%s') ORDER BY message_id", pattern))
 		require.NoError(t, err)
@@ -422,16 +417,6 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 		return ids
 	}
 
-	email1 := insertMsg(source.ID, conv, "email-1", "email", "Order 1", "Order B-42, 19.95 USD", order)
-	email2 := insertMsg(source.ID, conv, "email-2", "email", "Order 2", "Order B-42, 19.95 USD", order)
-	chat1 := insertMsg(chatSource.ID, chatConv, "chat-1", "beeper", "", "hello", "")
-	backdate(email1, email2, chat1)
-
-	// Initial explicit build extracts both emails.
-	resetExtracted()
-	_, err = buildCache(ctx, dbPath, analytics, true)
-	require.NoError(t, err)
-	assert.Equal(t, []int64{email1, email2}, extracted)
 	assert.Equal(t, []int64{email1, email2}, readRecordIDs())
 
 	// 1. Attachment added to a non-email chat message (related-drift-only path):

@@ -14,9 +14,7 @@ func TestBuildCacheMessageIDAcrossExports(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			if mode == "csv" {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, mode == "csv")
 			dir := setupTestSQLite(t)
 			dbPath := filepath.Join(dir, "test.db")
 			analytics := filepath.Join(dir, "analytics")
