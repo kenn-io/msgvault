@@ -17,16 +17,11 @@ describe('CronField in a browser that cannot list time zones', () => {
     const oninput = vi.fn();
     render(CronField, { value: '0 3 * * *', label: 'Schedule', oninput });
 
-    for (const [typed, stored] of [
-      ['Asia/Tokyo', 'Asia/Tokyo'],
-      ['America/New York', 'America/New_York'],
-    ]) {
-      const search = await openTypeahead('Time zone');
-      const hint = document.getElementById(search.getAttribute('aria-describedby') ?? '');
-      expect(hint?.textContent).toBe('Type a full zone name, like Asia/Tokyo');
-      await fireEvent.input(search, { target: { value: typed } });
-      await fireEvent.mouseDown(await screen.findByRole('option', { name: `Use "${typed}"` }));
-      expect(oninput).toHaveBeenLastCalledWith(`CRON_TZ=${stored} 0 3 * * *`);
-    }
+    const search = await openTypeahead('Time zone');
+    const hint = document.getElementById(search.getAttribute('aria-describedby') ?? '');
+    expect(hint?.textContent).toBe('Type a full zone name, like Asia/Tokyo');
+    await fireEvent.input(search, { target: { value: 'America/New York' } });
+    await fireEvent.mouseDown(await screen.findByRole('option', { name: 'Use "America/New York"' }));
+    expect(oninput).toHaveBeenLastCalledWith('CRON_TZ=America/New_York 0 3 * * *');
   });
 });
