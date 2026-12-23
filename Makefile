@@ -71,7 +71,7 @@ SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKG
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
 # .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
 # supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.2
+FASTGCL_VERSION := v0.0.3
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
