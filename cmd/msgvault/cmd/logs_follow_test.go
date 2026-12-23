@@ -51,7 +51,7 @@ func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 		require.NoError(t, <-done)
 		var messages []string
 		for line := range bytes.Lines(out.Bytes()) {
-			for _, field := range bytes.Fields(line) {
+			for field := range bytes.FieldsSeq(line) {
 				if bytes.ContainsRune(field, '-') {
 					messages = append(messages, string(field))
 				}
