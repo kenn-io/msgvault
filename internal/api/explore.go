@@ -425,6 +425,10 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	if err := s.hydrateExploreAllDayDates(r.Context(), result.Rows); err != nil {
+		s.writeExploreError(r.Context(), w, err)
+		return
+	}
 	identitiesStarted := time.Now()
 	err = s.hydrateExploreIdentityMatches(r.Context(), result.Rows)
 	addExploreTiming(w, "identities", time.Since(identitiesStarted))
@@ -491,6 +495,34 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		})
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) hydrateExploreAllDayDates(ctx context.Context, rows []query.EntryRow) error {
+	reader, ok := s.store.(interface {
+		AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error)
+	})
+	if !ok {
+		return nil
+	}
+	var ids []int64
+	for _, row := range rows {
+		if row.MessageType == "calendar_event" && row.AnchorMessageID != nil {
+			ids = append(ids, *row.AnchorMessageID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	dates, err := reader.AllDayDates(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if id := rows[i].AnchorMessageID; id != nil {
+			rows[i].AllDayDate = dates[*id]
+		}
+	}
+	return nil
 }
 
 // addExploreTiming reports milliseconds in the browser's request timing panel.

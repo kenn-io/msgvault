@@ -47,6 +47,38 @@ func rediscoverChatBook(t *testing.T, st *store.Store, book store.CardDAVAddress
 	require.NoError(t, err)
 }
 
+func TestPublishChatHandlesAfterPersonMerge(t *testing.T) {
+	ctx := t.Context()
+	fixture := &mutationFixture{exactGet: true}
+	service, st, personID, book := seededMutationService(t, fixture)
+	linkTelegramHandle(t, st, personID)
+	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", "alice-bridge", "Alice Example")
+	require.NoError(t, err)
+	absorbed, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(t, err)
+	for slug, value := range map[string]string{"telegram": "@ALICE", "discord": "alice.01"} {
+		_, err = st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+			AddressKind: store.ContactAddressUsername, ServiceSlug: &slug, OriginalValue: value,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+		})
+		require.NoError(t, err)
+	}
+	survivor, err := st.GetPersonContext(ctx, personID)
+	require.NoError(t, err)
+	_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: personID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "chat-handle-merge", Actor: "test",
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}))
+	require.NoError(t, service.PublishPerson(ctx, personID))
+	body := string(fixture.body)
+	assert.Equal(t, 2, strings.Count(body, "X-SOCIALPROFILE"))
+	assert.Contains(t, body, "type=telegram;x-user=alice:x-apple:alice")
+	assert.Contains(t, body, "type=discord;x-user=alice.01:x-apple:alice.01")
+}
+
 func TestPublishChatHandles(t *testing.T) {
 	ctx := t.Context()
 	fixture := &mutationFixture{exactGet: true}

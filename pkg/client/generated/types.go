@@ -4939,6 +4939,8 @@ func (e EndEmploymentBody) Validate() error {
 }
 
 type EntryRow struct {
+	// AllDayDate Calendar start date (YYYY-MM-DD) for an all-day event.
+	AllDayDate               *string `json:"all_day_date,omitzero"`
 	AnchorMessageID          *int64  `json:"anchor_message_id,omitempty"`
 	AttachmentCount          int64   `json:"attachment_count"`
 	AttachmentSize           int64   `json:"attachment_size"`
@@ -4964,12 +4966,15 @@ type EntryRow struct {
 	Preview                    string              `json:"preview" validate:"required"`
 
 	// ReadState Provider read status last observed by sync; separate from msgvault local read state.
-	ReadState        *EntryRowReadState `json:"read_state,omitempty"`
-	SenderLabel      *string            `json:"sender_label,omitzero"`
-	SourceID         int64              `json:"source_id"`
-	SourceIdentifier string             `json:"source_identifier" validate:"required"`
-	SourceType       string             `json:"source_type" validate:"required"`
-	Title            string             `json:"title" validate:"required"`
+	ReadState   *EntryRowReadState `json:"read_state,omitempty"`
+	SenderLabel *string            `json:"sender_label,omitzero"`
+
+	// SenderParticipantID Participant who sent the anchor message, when known.
+	SenderParticipantID *int64 `json:"sender_participant_id,omitempty"`
+	SourceID            int64  `json:"source_id"`
+	SourceIdentifier    string `json:"source_identifier" validate:"required"`
+	SourceType          string `json:"source_type" validate:"required"`
+	Title               string `json:"title" validate:"required"`
 }
 
 func (e EntryRow) Validate() error {

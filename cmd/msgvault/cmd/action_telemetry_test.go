@@ -157,8 +157,9 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 				t.Cleanup(resetSearchFlags)
 				cmd := &cobra.Command{Use: action}
 				cmd.SetContext(configureRemoteSyncTest(t, server.URL))
-				if strings.HasPrefix(action, "sync") {
-					cmd.SetOut(&bytes.Buffer{})
+				var stdout bytes.Buffer
+				if strings.HasPrefix(action, "sync") || action == "visual" {
+					cmd.SetOut(&stdout)
 				} else {
 					cmd.SetOut(os.Stdout)
 				}
@@ -189,9 +190,10 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 				}
 				kind := map[string]string{"search": "text", "media": "text", "show-message": "", "visual": "semantic", "vector": "semantic", "hybrid": "hybrid"}[action]
 				if action == "sync-omi" && !fails {
-					output, ok := cmd.OutOrStdout().(*bytes.Buffer)
-					require.True(ok)
-					assert.Equal("Omi sync output", output.String())
+					assert.Equal("Omi sync output", stdout.String())
+				}
+				if action == "visual" && outcome.nonempty {
+					assert.Contains(stdout.String(), "unknown")
 				}
 				if action == "muesli-hook" || fails || outputFails || outcome.paused {
 					assert.Empty(events)

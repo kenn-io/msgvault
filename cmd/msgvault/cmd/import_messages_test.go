@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -89,7 +90,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 			return ctx.Err()
 		}
 		running.Do(func() { close(buildRunning) })
-		_, err := buildCacheAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		return err
 	})
 

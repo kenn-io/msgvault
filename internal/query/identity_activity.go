@@ -714,18 +714,7 @@ SELECT p.person_id,
 	       WHERE try_cast(raw.id AS BIGINT) = p.person_id
        ), '') AS display_name,
        p.partial_label,
-       coalesce(CAST((
-	       SELECT to_json(list(struct_pack(
-		       type := pi.identifier_type,
-		       value := pi.identifier_value,
-		       display_value := pi.display_value,
-		       is_primary := pi.is_primary,
-		       provenance := 'participant_identifiers',
-		       participant_id := try_cast(pi.participant_id AS BIGINT)
-	       ) ORDER BY pi.is_primary DESC, pi.identifier_type, pi.identifier_value))
-	       FROM read_parquet('` + identifiers + `') pi
-	       WHERE list_contains(p.member_ids, try_cast(pi.participant_id AS BIGINT))
-       ) AS VARCHAR), '[]') AS identifiers,
+       ` + observedIdentifiersJSONSQL("read_parquet('"+participants+"')", "read_parquet('"+identifiers+"')", "list_contains(p.member_ids, obs.participant_id)") + ` AS identifiers,
 	       p.activity_count,
 	       p.meeting_count,
 	       p.file_count,

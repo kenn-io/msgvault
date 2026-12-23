@@ -274,15 +274,15 @@ func TestImportContractSelfAgentOwnershipFollowsIdentities(t *testing.T) {
 
 func TestImportContractPrivateExclusionKeepsActivityAndResumes(t *testing.T) {
 	t.Parallel()
-	for _, cap := range []int{1, 20} {
-		t.Run(strconv.Itoa(cap), func(t *testing.T) {
+	for _, pageSize := range []int{1, 20} {
+		t.Run(strconv.Itoa(pageSize), func(t *testing.T) {
 			t.Parallel()
 			assert, require := assert.New(t), require.New(t)
 			messages := []map[string]any{chatwootapi.Message(101, 1767225600, nil), chatwootapi.Message(102, 1767225601, nil), chatwootapi.Message(103, 1767225602, nil)}
 			messages[0]["private"] = true
 			messages[0]["content"] = "excluded-private-message"
 			messages[2]["message_type"] = 2
-			api := newContractAPI(t, cap, messages)
+			api := newContractAPI(t, pageSize, messages)
 			st := testutil.NewTestStore(t)
 			imp, _ := contractRegister(t, st, api)
 			sum, err := imp.Import(t.Context(), ImportOptions{InboxID: 7, Limit: 1})
@@ -319,6 +319,7 @@ func TestImportContractEmailSubjectAndHTMLBody(t *testing.T) {
 		name, content, body string
 		email               map[string]any
 	}{
+		{"link", `<a href="https://example.org">guide</a>`, "guide (https://example.org)", map[string]any{"html_content": map[string]any{"reply": `<a href="https://example.org">guide</a>`}}},
 		{"html", "<div>Hello &amp; goodbye</div>", "Hello & goodbye", map[string]any{"html_content": map[string]any{"reply": "<div>Hello &amp; goodbye</div>"}}},
 		{"plain_text_address", "Contact <support@example.com> for help.", "Contact <support@example.com> for help.", map[string]any{"text_content": map[string]any{"full": "Contact <support@example.com> for help."}, "html_content": map[string]any{"full": "<p>Contact support for help.</p>"}}},
 		{"empty_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": ""}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
