@@ -39,7 +39,7 @@ var fields = map[string][]fieldSpec{
 	},
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},
-		{"merchant", "broker.name|provider.name", fieldText},
+		{"merchant", "provider.name|broker.name", fieldText},
 		{"amount", "totalPaymentDue.value|price", "decimal"},
 		{"currency", "totalPaymentDue.currency|priceCurrency", "currency"},
 		{"payment_due_date", "paymentDueDate", fieldDate},
