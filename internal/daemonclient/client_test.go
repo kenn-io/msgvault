@@ -1100,3 +1100,27 @@ func (r *boundaryErrorReader) Read(p []byte) (int, error) {
 }
 
 func (r *boundaryErrorReader) Close() error { return nil }
+
+func TestRunCLICommandBoundsStalledCancelRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodPost {
+				cancel()
+			}
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(6 * time.Minute):
+				return nil, errors.New("daemon stalled")
+			}
+		})
+		c, err := New(Config{URL: "http://127.0.0.1:8080", APIKey: "key", AllowInsecure: true, Timeout: 10 * time.Minute, HTTPClient: &http.Client{Transport: transport}})
+		require.NoError(t, err)
+		start := time.Now()
+		err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"import-mbox"}, DrainOnCancel: true}, nil)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 5*time.Minute, time.Since(start))
+	})
+}

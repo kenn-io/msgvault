@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -98,7 +99,10 @@ func runDaemonCLICommandHTTPWithEnv(
 		}
 		return nil
 	})
-	if interrupted && isMailImportCommand(args) {
+	if isMailImportCommand(args) && (interrupted || errors.Is(runErr, context.Canceled)) {
+		if !interrupted {
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+		}
 		return &mailImportInterruptedError{}
 	}
 	if runErr != nil && draftFailureReported {

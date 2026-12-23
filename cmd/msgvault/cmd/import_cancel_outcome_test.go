@@ -34,11 +34,13 @@ func TestMailImportCancellationOutcomes(t *testing.T) {
 				cancel()
 				command := &cobra.Command{Use: "import-" + tc.name}
 				command.SetContext(ctx)
-				command.SetOut(io.Discard)
+				var out bytes.Buffer
+				command.SetOut(&out)
 				command.SetErr(io.Discard)
 				err := tc.command.RunE(command, []string{"archive@example.com", filepath.Join(t.TempDir(), "archive."+tc.name)})
 				var interrupted *mailImportInterruptedError
 				require.ErrorAs(t, err, &interrupted)
+				require.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
 			})
 			tmp := t.TempDir()
 			cfg := lifecycleTestConfig(tmp)

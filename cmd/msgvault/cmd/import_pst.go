@@ -62,7 +62,10 @@ Examples:
 		defer cancel()
 		defer func() {
 			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
-				runErr = &mailImportInterruptedError{}
+				if _, reported := errors.AsType[*mailImportInterruptedError](runErr); !reported {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+					runErr = &mailImportInterruptedError{}
+				}
 			}
 		}()
 
@@ -163,7 +166,7 @@ func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary
 	case failed:
 		_, _ = fmt.Fprintln(out, "Import failed.")
 	case ctx.Err() != nil:
-		_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+		_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 	case withErrors:
 		_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 	default:

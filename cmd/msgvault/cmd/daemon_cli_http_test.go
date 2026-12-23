@@ -523,3 +523,15 @@ func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestDaemonMailImportInterruptedBeforeSend(t *testing.T) {
+	ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, "http://127.0.0.1:1"))
+	cancel()
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-mbox", "me@example.com", "archive"}, nil, false, false)
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
+}

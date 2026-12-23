@@ -19,6 +19,8 @@ import (
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
 
+const mailImportInterruptedMessage = "Import interrupted. Run again to resume."
+
 type mailImportInterruptedError struct{}
 
 func (*mailImportInterruptedError) Error() string { return context.Canceled.Error() }
@@ -80,7 +82,10 @@ Examples:
 		defer cancel()
 		defer func() {
 			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
-				runErr = &mailImportInterruptedError{}
+				if _, reported := errors.AsType[*mailImportInterruptedError](runErr); !reported {
+					_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+					runErr = &mailImportInterruptedError{}
+				}
 			}
 		}()
 		sigChan := make(chan os.Signal, 2)
@@ -251,7 +256,7 @@ Examples:
 
 		out := cmd.OutOrStdout()
 		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+			_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 		} else if totalErrors > 0 {
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 		} else {

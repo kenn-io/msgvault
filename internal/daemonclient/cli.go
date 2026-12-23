@@ -654,13 +654,12 @@ func (c *Client) RunCLICommand(
 		body.RunID = &id
 		stop := context.AfterFunc(ctx, func() {
 			defer cancel()
+			// Bound both the cancel request and the wait for the summary.
+			timer := time.AfterFunc(5*time.Minute, cancel)
+			defer timer.Stop()
 			_, err := apiClient.CancelCLIRun(stream, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}})
 			if err == nil {
-				// Match the daemon's grace period for mail imports.
-				select {
-				case <-stream.Done():
-				case <-time.After(5 * time.Minute):
-				}
+				<-stream.Done()
 			}
 		})
 		defer stop()
