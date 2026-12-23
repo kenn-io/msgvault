@@ -29,8 +29,18 @@ import (
 )
 
 func TestDocbankAttachmentJobReportsUploadFailure(t *testing.T) {
-	for _, fault := range []int{0, http.StatusServiceUnavailable} {
-		t.Run(strconv.Itoa(fault), func(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fault  int
+		folder bool
+		stop   bool
+	}{
+		{name: "success"},
+		{name: "upload failure", fault: http.StatusServiceUnavailable},
+		{name: "folder rejected", folder: true, fault: http.StatusUnauthorized},
+		{name: "shutdown", stop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			f := storetest.New(t)
@@ -47,29 +57,52 @@ func TestDocbankAttachmentJobReportsUploadFailure(t *testing.T) {
 				require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(os.WriteFile(path, data, 0o600))
 				require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), f.CreateMessage(strconv.Itoa(i)), store.AttachmentWrite{ContentHash: hash, StoragePath: hash[:2] + "/" + hash, State: "stored"}))
-				if i == 0 && fault != 0 {
-					uploads.UploadFaults.Store(hash, fault)
+				if i == 0 && !tc.folder && tc.fault != 0 {
+					uploads.UploadFaults.Store(hash, tc.fault)
 				}
 			}
+			sched := scheduler.New(nil)
+			t.Cleanup(func() { <-sched.Stop().Done() })
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/path" {
+					if tc.stop {
+						sched.Stop()
+						<-r.Context().Done()
+						return
+					}
+					if tc.folder {
+						w.WriteHeader(tc.fault)
+						return
+					}
 					_, _ = io.WriteString(w, `{"id":7,"kind":"dir"}`)
 					return
 				}
 				uploads.ServeHTTP(w, r)
 			}))
 			t.Cleanup(server.Close)
-			sched := scheduler.New(nil)
-			t.Cleanup(func() { <-sched.Stop().Done() })
 			cfg := config.DocbankIntegrationConfig{Enabled: true, AttachmentUploadConsent: true, URL: server.URL, APIKeyEnv: beeperMediaTestKeyEnv}
-			require.NoError(configureDocbankAttachmentJob(t.Context(), sched, nil, f.Store, blobs, dir, cfg, nil))
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, nil))
+			require.NoError(configureDocbankAttachmentJob(t.Context(), sched, nil, f.Store, blobs, dir, cfg, logger))
 			err = sched.TriggerJob(api.DocbankAttachmentMirrorJob)
-			assert.Equal(int32(2), uploads.Uploads.Load(), "one failed upload does not stop the next file")
-			if fault != 0 {
+			if tc.stop {
+				require.ErrorIs(err, context.Canceled)
+				assert.NotContains(logs.String(), "Docbank attachment mirror failed")
+				return
+			}
+			if !tc.folder {
+				assert.Equal(int32(2), uploads.Uploads.Load(), "one failed upload does not stop the next file")
+			}
+			if tc.fault != 0 {
 				var httpErr *docbankmedia.HTTPError
 				require.ErrorAs(err, &httpErr)
-				assert.Equal(http.StatusServiceUnavailable, httpErr.Status)
+				assert.Equal(tc.fault, httpErr.Status)
 				assert.Equal(err.Error(), sched.JobStatus()[0].LastError)
+				assert.Contains(logs.String(), err.Error())
+				if tc.folder {
+					assert.Zero(uploads.Uploads.Load())
+					return
+				}
 				uploads.UploadFaults.Clear()
 				_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE docbank_attachment_deliveries SET next_action_at=NULL WHERE state='sending'`)
 				require.NoError(err)

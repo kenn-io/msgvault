@@ -1974,13 +1974,17 @@ requires attachment upload consent and the attachment mirror job.
 The daemon discovers newly stored attachments and restored messages
 automatically, queueing each new file as `sending` without contacting Docbank
 so discovery finishes even while Docbank is unreachable. Uploads then drain the
-queue, retrying folder errors automatically. Temporary I/O or upload errors
-wait at least five minutes before retrying and stay under `sending` in status
-output with their failure reason, while attempts interrupted before recording a
-result show `retrying`. Missing or corrupt bytes fail only that file, and
-restoring a message or updating its attachment makes unavailable files eligible
-again. HTTP 400, 413, 415, or 422 responses and invalid receipts need a
-backfill after you fix the underlying cause.
+queue, retrying folder errors automatically. If Docbank rejects the API key or
+the mirror cannot reach the folder, check `Last error` in status output or the
+daemon log. Both report the error even without a document profile.
+
+Temporary I/O or upload errors wait at least five minutes before retrying and
+stay under `sending` in status output with their failure reason, while
+attempts interrupted before recording a result show `retrying`. Missing or
+corrupt bytes fail only that file, and restoring a message or updating its
+attachment makes unavailable files eligible again. HTTP 400, 413, 415, or 422
+responses and invalid receipts need a backfill after you fix the
+underlying cause.
 
 Purging messages from msgvault leaves mirrored copies and delivery receipts in
 place. To start fresh against a rebuilt Docbank at the same URL, change

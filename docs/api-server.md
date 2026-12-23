@@ -2368,10 +2368,11 @@ When `document_profile` is configured and the worker is running, the status
 response adds `processing` with `profile`, `waiting`, `requested`, `extracted`,
 and `outcomes` counts keyed by Docbank failure or refusal code. Counts reflect
 the profile fingerprint last read by the worker, and `waiting` counts files
-covered by attachment search. For a running worker, `last_error` shows its most
-recent blocking error, including missing consent or a missing profile. Because
-status reads saved job outcomes from the archive, it makes no live Docbank
-request.
+covered by attachment search.
+
+For a running worker, `last_error` reports the latest blocking error, such as
+a rejected API key or missing processing consent. Folder errors appear even
+without a document profile. Checking status makes no live Docbank request.
 
 Call `POST /api/v1/integrations/docbank/attachments/backfill` to reset
 discovery and requeue failed deliveries as sending intents with attempts reset
