@@ -1,0 +1,72 @@
+package scripts
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestInstallPowerShell(t *testing.T) {
+	shell := "powershell.exe"
+	if runtime.GOOS != "windows" {
+		shell = "pwsh"
+		if _, err := exec.LookPath(shell); err != nil {
+			t.Skip("PowerShell not installed")
+		}
+	}
+	_, err := os.ReadFile("install.ps1") // Track the script in Go's test cache.
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "msgvault.exe")
+	if runtime.GOOS == "windows" {
+		// Keep the installed executable mapped throughout the upgrade.
+		data, err := os.ReadFile(os.Getenv("ComSpec"))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(dest, data, 0o755))
+		cmd := exec.CommandContext(ctx, dest, "/d", "/q")
+		stdin, err := cmd.StdinPipe()
+		require.NoError(t, err)
+		require.NoError(t, cmd.Start())
+		defer func() {
+			_, err := fmt.Fprintln(stdin, "exit 0")
+			assert.NoError(t, err)
+			_ = stdin.Close()
+			assert.NoError(t, cmd.Wait())
+		}()
+	} else {
+		require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
+	}
+
+	const install = `
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'Continue'
+function Invoke-WebRequest($Uri, $Method, $OutFile, [switch]$UseBasicParsing) {
+    if ($ProgressPreference -ne 'SilentlyContinue') { throw 'progress enabled' }
+    if ($Method -eq 'Head') {
+        return @{StatusCode=200; BaseResponse=@{ResponseUri=[uri]'https://github.com/kenn-io/msgvault/releases/tag/v1.0.0'}}
+    }
+    $source = Join-Path $env:TEMP 'msgvault.exe'
+    [IO.File]::WriteAllText($source, 'new')
+    Compress-Archive -Path $source -DestinationPath $OutFile
+}
+Get-Content -Raw ./install.ps1 | Invoke-Expression
+if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue') { exit 2 }
+`
+	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", install)
+	cmd.Env = append(os.Environ(), "TEMP="+t.TempDir(), "MSGVAULT_INSTALL_DIR="+dir, "MSGVAULT_NO_MODIFY_PATH=1", "MSGVAULT_SKIP_CHECKSUM=1")
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(output))
+	data, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Equal(t, "new", string(data))
+}
