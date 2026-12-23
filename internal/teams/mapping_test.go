@@ -195,6 +195,7 @@ func TestTeamsCardText(t *testing.T) {
 		{"card.hero", `{"text":"<i>Done</i>"}`, "Done"},
 		{"card.hero", `{"text":"CPU < 5% and memory > 90%"}`, "CPU < 5% and memory > 90%"},
 		{"teams.card.o365connector", `{"text":"<b>Update</b>","sections":[{"activityText":"<i>Ready</i>","text":"A &amp; B"}]}`, "Update\nReady\nA & B"},
+		{"teams.card.o365connector", `{"text":"See <https://example.org/IncidentGuide?a=1&copy=2>","sections":[{"activityText":"<b>Page</b> <mailto:oncall@example.org>","text":"Contact <oncall@example.org> or <a href=\"https://example.org\">the <i>guide</i></a>"}]}`, "See https://example.org/IncidentGuide?a=1&copy=2\nPage mailto:oncall@example.org\nContact oncall@example.org or the guide"},
 		{"card.thumbnail", `{"title":"Build failed","text":"Nightly broke"}`, "Build failed\nNightly broke"},
 		{"card.hero", `{"title":"Deploy","subtitle":"Release","text":"Done"}`, "Deploy\nRelease\nDone"},
 		{"teams.card.o365connector", `{"title":"Issue","text":"Updated","sections":[{"activityTitle":"Review","text":"Ready","facts":[{"name":"Owner","value":"Sam"}]}]}`, "Issue\nUpdated\nReview\nReady\nOwner: Sam"},

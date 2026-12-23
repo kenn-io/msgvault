@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"html"
 	"net/url"
+	"regexp"
 	"strings"
 
 	xhtml "golang.org/x/net/html"
@@ -19,6 +20,9 @@ import (
 // Teams stores the displayed character in the emoji tag's alt attribute.
 // Preserve the rest of the markup, including hosted image references.
 func expandEmoji(content string) string {
+	if !strings.Contains(strings.ToLower(content), "<emoji") {
+		return content
+	}
 	z := xhtml.NewTokenizer(strings.NewReader(content))
 	var b strings.Builder
 	start, end := 0, 0
@@ -96,6 +100,17 @@ type cardElement struct {
 	Columns          []cardElement    `json:"columns"`
 }
 
+// Markdown writes a bare link as <https://...> or <name@host>.
+var autolinkRe = regexp.MustCompile(`(?i)<((?:https?://|mailto:|tel:)[^\s<>]+|[^\s<>@"'=/]+@[^\s<>"'=/]+)>`)
+
+// connectorText converts a connector card's mixed Markdown and HTML to text,
+// keeping links that would otherwise be stripped as tags.
+func connectorText(content string) string {
+	return htmlToText(autolinkRe.ReplaceAllStringFunc(content, func(link string) string {
+		return html.EscapeString(link[1 : len(link)-1])
+	}))
+}
+
 // cardText extracts visible text from embedded Teams cards.
 func cardText(att Attachment) string {
 	const connector = "application/vnd.microsoft.teams.card.o365connector"
@@ -138,10 +153,14 @@ func cardText(att Attachment) string {
 		}
 	}
 	if att.ContentType != adaptiveCardContentType {
-		add(card.Title, card.Subtitle, htmlToText(card.Text))
+		toText := htmlToText
+		if att.ContentType == connector {
+			toText = connectorText
+		}
+		add(card.Title, card.Subtitle, toText(card.Text))
 		if att.ContentType == connector {
 			for _, section := range card.Sections {
-				add(section.Title, section.ActivityTitle, section.ActivitySubtitle, htmlToText(section.ActivityText), htmlToText(section.Text))
+				add(section.Title, section.ActivityTitle, section.ActivitySubtitle, toText(section.ActivityText), toText(section.Text))
 				addFacts(section.Facts)
 			}
 		}
