@@ -51,7 +51,7 @@ func TestCoverageSplit_EmbeddedBlankMissing(t *testing.T) {
 	// Open a sqlitevec backend over the SAME main DB handle. MainPath is
 	// only needed for FusedSearch (ATTACH); EmbeddedMessageCount/Upsert work
 	// off MainDB + vectors.db alone.
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension: 8,
 		MainDB:    st.DB(),
@@ -146,7 +146,7 @@ func TestCoverageSplit_NonLiveEmbeddedHoldsInvariant(t *testing.T) {
 	// See TestCoverageSplit_EmbeddedBlankMissing: a sqlitevec test must use a
 	// SQLite main store regardless of MSGVAULT_TEST_DB.
 	st := testutil.NewSQLiteTestStore(t)
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension: 8,
 		MainDB:    st.DB(),
@@ -229,7 +229,7 @@ func TestCoverageSplit_ScopedEmbeddedHoldsInvariant(t *testing.T) {
 	ctx := t.Context()
 
 	st := testutil.NewSQLiteTestStore(t)
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:       filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension:  8,
 		MainDB:     st.DB(),
@@ -289,7 +289,7 @@ func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewSQLiteTestStore(t)
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 8, MainDB: st.DB(),
 	})
 	require.NoError(err)
@@ -356,7 +356,7 @@ func TestCoverageSplit_SourceScopedEmbeddedHoldsInvariant(t *testing.T) {
 	srcB, err := st.GetOrCreateSource("gmail", "b@example.com")
 	require.NoError(err, "GetOrCreateSource b")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:       filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension:  8,
 		MainDB:     st.DB(),
@@ -440,7 +440,7 @@ func TestActivateGeneration_RefusesEmptySourceScope(t *testing.T) {
 	})
 	require.NoError(err, "UpsertMessage")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:       filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension:  8,
 		MainDB:     st.DB(),
@@ -477,7 +477,7 @@ func TestSnapshotCoverageCountsSuppliedIDsWithinBatchLimit(t *testing.T) {
 	// only the supplied-ID filter keeps its vector out of the count.
 	_, err := mainDB.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (2), (3)`)
 	require.NoError(err)
-	b, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 4, MainDB: mainDB})
+	b, err := openFixtureBackend(ctx, Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 4, MainDB: mainDB})
 	require.NoError(err)
 	t.Cleanup(func() { _ = b.Close() })
 	gen, err := b.CreateGeneration(ctx, "test-model", 4, "fp")

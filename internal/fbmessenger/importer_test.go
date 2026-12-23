@@ -958,19 +958,42 @@ func TestImportDYI_LabelTaxonomy(t *testing.T) {
 	assert.Equal(1, n, "archived labels on zoe msgs")
 }
 
+func TestImportDYI_WrongRoot(t *testing.T) {
+	path := filepath.Join(writeMultiThreadFixture(t, 1), "your_activity_across_facebook", "messages")
+	for _, tc := range []struct {
+		name, root, format, want string
+	}{
+		{"wrong root", path, "", "no Messenger threads found in " + path},
+		{"json", "testdata/html_simple", "json", "match format"},
+		{"html", "testdata/json_simple", "html", "match format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: tc.root, Format: tc.format})
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, filepath.Base(tc.root))
+			sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
+			require.NoError(t, err)
+			assert.Empty(t, sources)
+		})
+	}
+}
+
 func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	tmp := t.TempDir()
-	// Empty DYI tree with just messages/inbox/.
-	require.NoError(os.MkdirAll(filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox"), 0755))
+	dir := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "ann_1")
+	require.NoError(os.MkdirAll(dir, 0755))
+	require.NoError(os.WriteFile(filepath.Join(dir, "message_1.json"), []byte("{"), 0600))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        tmp,
 		AttachmentsDir: t.TempDir(),
 	})
 	require.NoError(err)
+	assert.Equal(int64(1), summary.ThreadsSkipped)
 	assert.Equal(int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(summary.HardErrors, "HardErrors")
 	var n int
@@ -1102,6 +1125,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 		RootDir:          absRoot,
 		ThreadIndex:      2,
 		LastMessageIndex: 0,
+		UnreadDates:      3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
 	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
@@ -1117,6 +1141,8 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	second := importFixture(t, st, root)
 	after := snapshotRowCounts(t, st)
 
+	assert.Equal(3, second.UnreadDates)
+	assert.Equal("Jan 06, 2025 10:00:15 am", second.UnreadDateExample)
 	assert.True(second.WasResumed, "second run WasResumed")
 	assert.Equal(1, second.ThreadsProcessed, "second run ThreadsProcessed (only last thread)")
 	// Idempotence: row counts must not change (source_message_id

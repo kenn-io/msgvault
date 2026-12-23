@@ -12,10 +12,10 @@ type cardDAVParticipantBindingStore interface {
 	ReconcileCardDAVParticipantBindingsContext(ctx context.Context, options store.CardDAVParticipantBindingOptions) (*store.CardDAVParticipantBindingResult, error)
 }
 
-func (s *Server) registerCardDAVParticipantBindingRoutes(api huma.API) {
+func registerCardDAVParticipantBindingRoutes(api huma.API) {
 	registerCardDAVJSONRouteWithRequest[store.CardDAVParticipantBindingOptions, store.CardDAVParticipantBindingResult](api,
 		"reconcileCardDAVParticipantBindings", http.MethodPost, "/carddav/participant-bindings",
-		"Preview, reconcile, or undo automatic CardDAV participant memberships", s.handleCardDAVParticipantBindings,
+		"Preview, reconcile, or undo automatic CardDAV participant memberships", withServer((*Server).handleCardDAVParticipantBindings),
 		http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable)
 }
 

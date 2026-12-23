@@ -33,7 +33,7 @@ func TestMapMessageSizeEstimate(t *testing.T) {
 
 func TestRenderText(t *testing.T) {
 	t.Parallel()
-	names := map[string]string{"UALICE": "Alice"}
+	names := map[string]string{"@UALICE": "Alice"}
 	lookup := func(id string) string { return names[id] }
 	tests := []struct {
 		name, in, want string
@@ -167,6 +167,7 @@ func TestThreadPredicates(t *testing.T) {
 func TestPayloadTextExtraction(t *testing.T) {
 	t.Parallel()
 	lookup := func(string) string { return "" }
+	bob := func(id string) string { return map[string]string{"@U123": "Bob"}[id] }
 
 	t.Run("attachment blocks replace the preview fallback", func(t *testing.T) {
 		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
@@ -212,7 +213,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
 		assert.Equal(t, "@Bob in #C1 @here @subteam^S1 :fire: July 11 <UTC> <@U999> &amp; <@U998> (https://example.org/?a=1&b=2)",
-			payloadText(&m, func(string) string { return "Bob" }))
+			payloadText(&m, bob))
 		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
 	})
 
@@ -292,7 +293,6 @@ func TestPayloadTextExtraction(t *testing.T) {
 	})
 
 	t.Run("fields the fallback does not state are kept", func(t *testing.T) {
-		bob := func(id string) string { return map[string]string{"U123": "Bob"}[id] }
 		tests := []struct {
 			name, attachment, want string
 		}{

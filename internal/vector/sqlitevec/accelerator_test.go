@@ -15,7 +15,7 @@ import (
 func TestReadyAcceleratorFailsClosedAfterLegacyWrite(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	ctx := t.Context()
-	backend, err := Open(ctx, Options{
+	backend, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension: 4,
 	})

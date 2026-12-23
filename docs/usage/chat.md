@@ -58,6 +58,8 @@ With daemon API schema 3.1.0 or newer, you get seven calendar tools:
 requires `account`, and event mutations also require `calendar_id`.
 Availability checks require `time_min` and `time_max`, and accept
 `calendar_ids`; `calendar_id` applies only when `calendar_ids` is empty.
+`calendar_conflicts` requires at least two different calendars in
+`calendar_ids`.
 Mutation tools appear only when you pass `--allow-calendar-writes`, and HTTP
 also requires `--http-allow-writes` and protocol `2026-07-28` or newer.
 
