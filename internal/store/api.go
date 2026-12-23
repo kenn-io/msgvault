@@ -327,7 +327,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
 		FROM messages m
 		LEFT JOIN message_recipients mr ON mr.id = (
 			SELECT mr2.id FROM message_recipients mr2
@@ -346,7 +346,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	// keeps the API consistent and tolerant of either driver.
 	var sentAt, deletedAt nullableTimestamp
 	var isFromMe sql.NullBool
-	var metadata sql.NullString
+	var metadata, originalDate sql.NullString
 	err := s.db.QueryRowContext(ctx, query, append([]any{id}, scopeArgs...)...).Scan(
 		&m.ID,
 		&m.SourceID,
@@ -368,7 +368,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata,
+		&metadata, &originalDate,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -379,7 +379,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {
-		m.Calendar = ParseCalendarProjection(metadata.String)
+		m.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
 	}
 	messages := []APIMessage{m}
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {

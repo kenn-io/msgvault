@@ -927,9 +927,20 @@ options.
 - `--json` outputs one JSON result.
 
 In a draft created with `draft-forward`, `draft-edit --body` replaces your note
-and keeps the quoted text and attachments. Other drafts must be `text/plain`;
-any other multipart draft returns `invalid_draft` before changing the provider
-draft.
+and keeps the quoted text and attachments. A draft saved by a mail client with
+plain-text and HTML alternatives can also be edited; the edit updates
+both alternatives and preserves unrelated formatting, inline images, and
+attachments. Plain-only decorations such as link URLs and quote prefixes can be
+retained when the edit can be located safely in the HTML. Supported structures
+include a two-part `multipart/alternative` with plain text and HTML (including a `multipart/related` HTML part), optionally as the primary
+part of `multipart/mixed` or `multipart/related`. An alternative containing a
+`multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
+located safely, and unsupported MIME structures return `invalid_draft` before changing the provider draft.
+Editing a displayed link address that matches its destination is rejected, as are
+insertions immediately at its boundaries, including separate words; update those
+in the mail client instead. An edit is also rejected if a nonempty
+attachment lacks a retained archive reference or was not stored, for example
+because it exceeded an attachment limit. The provider draft remains unchanged.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP
@@ -3214,15 +3225,17 @@ See [Importing Local Email](/docs/usage/importing/) for usage examples.
 
 ## import-whatsapp
 
-Import messages from a decrypted Android `msgstore.db` or Apple
-`ChatStorage.sqlite` WhatsApp database, or one unpacked per-chat TXT file with
-`--format text`. Apple imports include text and URL
-messages, participants, and available names. They link text and URL replies to
-quoted messages archived from the same Apple source, including messages imported
-in the same run. Native Apple attachments are skipped.
+Import messages from an Android `msgstore.db` or Apple `ChatStorage.sqlite`
+WhatsApp database, an encrypted Android `msgstore.db.crypt15` backup with
+`--key-file`, or one unpacked per-chat TXT file with `--format text`. Apple
+imports include text and URL messages, participants, and available names. They
+link text and URL replies to quoted messages archived from the same Apple
+source, including messages imported in the same run. Native Apple attachments
+are skipped.
 
 ```bash
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
+msgvault import-whatsapp <msgstore.db.crypt15> --key-file <key.txt> --phone <your-number>
 ```
 
 You must pass `--phone` in E.164 format, for example `+447700900000`.
@@ -3237,6 +3250,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing; fixed per `--chat-id` |
 | `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
+| `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
 | `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
 | `--limit` | No | Database only: limit number of messages (for testing) |
@@ -3250,9 +3264,13 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
 
+Pass `--key-file` only with an encrypted backup. See
+[Encrypted Android backups](/docs/usage/text-messages/#encrypted-android-backups)
+for supported backups, errors, and disk space.
+
 `--format text` requires all flags marked Text and rejects database-only flags
-`--contacts`, `--limit`, `--display-name`, `--full`, `--after`, and `--before`.
-Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
+`--key-file`, `--contacts`, `--limit`, `--display-name`, `--full`, `--after`,
+and `--before`. Text-specific flags require `--format text`. See [per-chat TXT exports](/docs/usage/text-messages/#per-chat-txt-exports)
 for supported grammar, bounds, timestamp assumptions, media, and repeat-import limits.
 
 See [Text Messages](/docs/usage/text-messages/) for usage examples.
@@ -3476,14 +3494,16 @@ for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
 
 ## sync-telegram
 
-Download new text messages from every
-Telegram account added with `add-telegram`. To sync on a schedule, set
+Download new messages from every Telegram account added with
+`add-telegram`. Media download (`[telegram] media`) is not in the latest
+release yet. To sync on a schedule, set
 [`[telegram]`](configuration.md#telegram) `enabled` and `schedule`.
 
 ```bash
 msgvault sync-telegram
 msgvault sync-telegram --after 2026-11-01
 msgvault sync-telegram --account user123456 --limit 1000
+msgvault sync-telegram --no-media
 ```
 
 | Flag | Default | Description |
@@ -3491,10 +3511,13 @@ msgvault sync-telegram --account user123456 --limit 1000
 | `--account` | all accounts | Sync only this account (`user<id>`) |
 | `--after` | whole history | For chats with no stored messages, start after this time (`YYYY-MM-DD` or RFC3339) |
 | `--limit` | `0` | Store at most this many new messages per account, then pause; `0` means no limit |
+| `--no-media` | `false` | Do not download media of the new messages in this run |
 
 Later runs continue from the last stored message of each chat. Chat selection
-comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
-interrupted runs and skipped chats.
+comes from `[telegram]`. With `[telegram] media = true`, each run also
+downloads the media of new messages; `max_media_mb` caps the size. See
+[Telegram](usage/telegram.md#sync-messages) for interrupted runs and skipped
+chats.
 
 ---
 
@@ -3972,6 +3995,7 @@ msgvault search <query> [flags]
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
+| `--source-id N` | Limit results to one source ID from `msgvault account list`; cannot be combined with `--account` or `--collection` (newer `main` builds) |
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
 | `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
@@ -4634,6 +4658,10 @@ Print archive totals for messages, threads, attachments, labels, accounts, and
 database size. The message total includes both active and source-deleted
 messages; when source-deleted messages exist, their count appears separately.
 The analytics cache also keeps source-deleted messages.
+
+On newer `main` builds, `msgvault stats --source-id 3` counts only source 3. Get
+the ID from `msgvault account list`. You can't combine `--source-id` with
+`--account` or `--collection`.
 
 Text output is the default. Pass `--json` to print one JSON object:
 
@@ -5375,9 +5403,11 @@ candidates first.
 
 Human-readable output prints `ID`, `DISPLAY NAME`, `LIST`, `LAST CONTACT`,
 `DUE`, and `STATUS` in daemon order. The `LIST` column shows a preset letter or
-a custom day interval. Timestamps print in UTC RFC3339 at whole-second
-precision, while JSON keeps fractional seconds. Missing display names and
-timestamps print as `-`. When more results exist, the output prints
+a custom day interval. `STATUS` shows `ok` until the due date passes, then
+`overdue`. People without a contact list show `no_list`, and people with a list
+but no due date yet show `unknown`. Timestamps print in UTC RFC3339 at
+whole-second precision, while JSON keeps fractional seconds. Missing display
+names and timestamps print as `-`. When more results exist, the output prints
 `Next cursor`; pass that value unchanged to `--cursor` with the same query,
 address, bounds, and sort to read the next page.
 
@@ -5616,11 +5646,22 @@ opt in to cross-source deduplication.
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
 | `--content-hash` | Also detect duplicates by normalized raw MIME content |
+| `--across-conversations` | Preview or hide reviewed archive-only Beeper chat duplicates within one account |
+| `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
 | `--undo <batch-id>` | Restore rows hidden by a previous dedup run; repeatable |
 | `--delete-dups-from-source-server` | Stage same-source pruned duplicates for remote deletion |
 | `--no-backup` | Skip the database backup before merging |
 | `-y`, `--yes` | Skip confirmation prompt |
+
+Chat mode requires one Beeper `--account` and `--dry-run` or `--yes`. Apply requires
+at least one token from a dry run. Tokens bind the rows to hide and their match
+evidence; changes to either fail the batch atomically. Renames and new unmatched
+messages do not invalidate a token. Possible overlaps needing review are not
+necessarily duplicates. Ambiguous copies and unique historical evidence remain
+visible. Undo restores visibility;
+`deletion purge-deduped` permanently purges selected hidden rows. See
+[Deduplication](usage/deduplication.md) for details.
 
 ---
 

@@ -350,6 +350,7 @@ func sanitizeArgs(args []string) []string {
 	redactNext := false
 	sensitive := map[string]bool{
 		"--password":       true,
+		"--key-file":       true,
 		"--token":          true,
 		"--client-secret":  true,
 		"--access-token":   true,

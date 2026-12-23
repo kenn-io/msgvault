@@ -74,24 +74,28 @@ func runMailCheckpointHelper() {
 
 func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
 	t.Setenv("GO_IMPORT_COMPLETE", "1")
-	stdout, err := cancelMailImport(t)
+	stdout, err := cancelImport(t, "import-mbox")
 	require.Contains(t, stdout, "Import complete.")
 	require.NoError(t, err)
 }
 
 func TestDaemonCLIImportCancellation(t *testing.T) {
-	stdout, err := cancelMailImport(t)
-	require.EqualError(t, err, cliSubprocessExitSentinel)
-	require.Contains(t, stdout, "checkpoint saved")
+	for _, command := range []string{"import-mbox", "import-whatsapp"} {
+		t.Run(command, func(t *testing.T) {
+			stdout, err := cancelImport(t, command)
+			require.EqualError(t, err, cliSubprocessExitSentinel)
+			require.Contains(t, stdout, "checkpoint saved")
+		})
+	}
 }
 
-func cancelMailImport(t *testing.T) (string, error) {
+func cancelImport(t *testing.T, command string) (string, error) {
 	t.Helper()
 	useTestCLIExecutable(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var stdout strings.Builder
-	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
+	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{command}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
 		if stream != "stdout" {
 			return nil
 		}

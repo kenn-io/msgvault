@@ -89,6 +89,7 @@ export const LABELS: Readonly<Record<string, string>> = {
   'slack.max_media_mb': 'Slack maximum size (MiB)',
   'discord.max_media_mb': 'Discord maximum size (MiB)',
   'teams.max_media_mb': 'Teams maximum size (MiB)',
+  'telegram.max_media_mb': 'Telegram maximum size (MiB)',
   'vector.embeddings.endpoint': 'Endpoint',
   'vector.embeddings.model': 'Model',
   'vector.embeddings.api_key': 'API key',
