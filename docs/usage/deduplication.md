@@ -38,7 +38,7 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 11. Earlier archive timestamp.
 12. A stable row ID, as the final tie-breaker.
 
-Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–5 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–5 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message or if an earlier rule picks the survivor. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
+Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–5 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–5 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
