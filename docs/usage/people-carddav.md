@@ -347,9 +347,11 @@ A display name or provider ID alone does not qualify. If a pending create
 has no remote card and a handle loses its last Full room, msgvault discards
 the stale request. The next reconciliation uses current evidence.
 
-On vCard 3 books such as iCloud, generated handles use
-`X-SOCIALPROFILE;type=signal:alice.01` or the corresponding service name.
-Apple Contacts display of plain usernames is unverified. vCard 4 books use
+On vCard 3 books such as iCloud, usernames use Apple's form, for example
+`X-SOCIALPROFILE;type=signal;x-user=alice.01:x-apple:alice.01`.
+Profile URLs stay intact, for example
+`X-SOCIALPROFILE;type=linkedin:https://profiles.example/alice`.
+Display in Apple Contacts is untested. vCard 4 books use
 `SOCIALPROFILE` with `SERVICE-TYPE`. Outlook hides these fields. Curated
 profiles and `IMPP` entries keep their existing behavior. A matching curated
 contact point suppresses a generated handle only if the card shows it.

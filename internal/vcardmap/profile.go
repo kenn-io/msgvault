@@ -360,7 +360,7 @@ func (opts ProjectOptions) projectContactPoints(
 		}
 		properties = append(properties, projectedProperty{
 			Owner: ownerChatHandle.row(handle.ObservationID), Property: property,
-			OwnedParameters: []string{"VALUE", strings.ToUpper(serviceParam)},
+			OwnedParameters: []string{"VALUE", strings.ToUpper(serviceParam), "X-USER"},
 		})
 	}
 	return properties, retained, nil
@@ -372,6 +372,9 @@ func contactProperty(projection store.PersonContactPointVCardProjection, service
 		return vcard.Property{}, err
 	}
 	if err := appendOptionalParameter(&property, serviceParam, projection.ServiceType); err != nil {
+		return vcard.Property{}, err
+	}
+	if err := appendOptionalParameter(&property, "x-user", projection.XUser); err != nil {
 		return vcard.Property{}, err
 	}
 	if err := appendOptionalParameter(&property, "VALUE", projection.ValueType); err != nil {

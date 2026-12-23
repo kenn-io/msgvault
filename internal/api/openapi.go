@@ -508,6 +508,7 @@ import (
 // 5.115.0 adds attachment counts to message summaries.
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
+// 5.129.0 adds optional chat handle publication for the CardDAV write target.
 const APISchemaVersion = "5.129.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

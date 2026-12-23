@@ -35,6 +35,7 @@ type PersonContactPointVCardProjection struct {
 	Value       string  `json:"value"`
 	ServiceType *string `json:"service_type"`
 	ValueType   *string `json:"value_type"`
+	XUser       *string `json:"-"`
 }
 
 // VCardValue returns the unescaped export value, or empty when the contact

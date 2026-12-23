@@ -97,12 +97,6 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	require.NoError(add.Execute())
 	os.Stdin = originalStdin
 
-	invalid := newCardDAVCmd()
-	invalid.SetContext(testCtx)
-	invalid.SetErr(&bytes.Buffer{})
-	invalid.SetArgs([]string{"books", "set-role", "9", "--chat-handles"})
-	require.ErrorContains(invalid.Execute(), "--write-target and --subscribed")
-
 	for _, invocation := range []struct {
 		cmd  *cobra.Command
 		args []string

@@ -55,7 +55,7 @@ func TestPublishChatHandles(t *testing.T) {
 	roles := BookRoles{WriteTarget: true, Subscribed: true, LookupSource: true, ChatHandles: new(true)}
 	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
 	require.NoError(t, service.PublishPerson(ctx, personID))
-	const line = "x-socialprofile;type=telegram:alice"
+	const line = "x-socialprofile;type=telegram;x-user=alice:x-apple:alice"
 	require.Contains(t, strings.ToLower(string(fixture.body)), line)
 	syncCard := func() {
 		t.Helper()
@@ -91,7 +91,10 @@ func TestPublishChatHandles(t *testing.T) {
 	require.NoError(t, telegram.RecordUsername(ctx, st, sourceID, "user12345", "renamed"))
 	require.NoError(t, service.ReconcilePublications(ctx))
 	assert.Equal(t, 1, strings.Count(string(fixture.body), "X-SOCIALPROFILE"))
-	assert.Contains(t, string(fixture.body), ":renamed")
+	assert.Contains(t, string(fixture.body), ";x-user=renamed:x-apple:renamed")
+	syncCard()
+	require.NoError(t, service.PublishPerson(ctx, personID))
+	assert.Equal(t, 1, strings.Count(string(fixture.body), "X-SOCIALPROFILE"))
 	roles.ChatHandles = new(false)
 	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
 	require.NoError(t, service.ReconcilePublications(ctx))
@@ -151,7 +154,8 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
 	preview, err := service.PreviewPublication(ctx, personID)
 	require.NoError(t, err)
-	assert.Contains(t, preview.VCard, "X-SOCIALPROFILE;type=signal:alice.01")
+	assert.Contains(t, preview.VCard, "X-SOCIALPROFILE;type=signal;x-user=alice.01:x-apple:alice.01")
+	assert.Contains(t, preview.VCard, "X-SOCIALPROFILE;type=linkedin:https://profiles.example/alice")
 	rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{"4.0"}})
 	preview, err = service.PreviewPublication(ctx, personID)
 	require.NoError(t, err)
@@ -182,7 +186,7 @@ func TestChatHandlePendingCreateRetry(t *testing.T) {
 			require.Error(t, service.PublishPerson(ctx, personID))
 			pending, err := st.GetCardDAVPublicationContext(ctx, personID)
 			require.NoError(t, err)
-			require.Contains(t, string(pending.OutgoingBody), "type=signal:alice.01")
+			require.Contains(t, string(pending.OutgoingBody), "type=signal;x-user=alice.01:x-apple:alice.01")
 			addProjectedEmail(t, st, personID)
 			if change == "unrelated" {
 				require.NoError(t, service.ReconcilePublications(ctx))
@@ -207,13 +211,13 @@ func TestChatHandlePendingCreateRetry(t *testing.T) {
 			assert.Empty(t, current.OutgoingBody)
 			require.NoError(t, service.ReconcilePublications(ctx))
 			assert.Equal(t, 2, fixture.puts)
-			assert.NotContains(t, string(fixture.body), "type=signal:alice.01")
+			assert.NotContains(t, string(fixture.body), "type=signal;x-user=alice.01:x-apple:alice.01")
 			if change == "demote" {
 				assert.NotContains(t, string(fixture.body), "alice.01")
 			} else {
-				assert.Contains(t, string(fixture.body), "type=discord:alice.01")
+				assert.Contains(t, string(fixture.body), "type=discord;x-user=alice.01:x-apple:alice.01")
 			}
-			assert.Contains(t, string(fixture.body), "type=telegram:alice")
+			assert.Contains(t, string(fixture.body), "type=telegram;x-user=alice:x-apple:alice")
 		})
 	}
 }
@@ -239,7 +243,7 @@ func TestChatHandlePublishedConflictCreateRetry(t *testing.T) {
 	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
 	require.NoError(t, err)
 	require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
-	require.Contains(t, string(pending.OutgoingBody), "type=telegram:alice")
+	require.Contains(t, string(pending.OutgoingBody), "type=telegram;x-user=alice:x-apple:alice")
 
 	observations, err := st.ListFullParticipantObservationsContext(ctx, pid)
 	require.NoError(t, err)
@@ -269,7 +273,7 @@ func TestChatHandleKeepRemoteAfterUnpublishAcceptsNextRemoteEdit(t *testing.T) {
 	first := strings.Replace(string(fixture.body), "END:VCARD", "NOTE:first\r\nEND:VCARD", 1)
 	fixture.body, fixture.etag = []byte(first), `"first"`
 	fixture.mu.Unlock()
-	require.Contains(t, first, "type=telegram:alice")
+	require.Contains(t, first, "type=telegram;x-user=alice:x-apple:alice")
 	var conflict *ConflictError
 	require.ErrorAs(t, service.UnpublishPerson(ctx, personID), &conflict)
 	require.NoError(t, service.ResolveConflict(ctx, conflict.ID, ResolutionKeepRemote))
@@ -290,7 +294,7 @@ func TestChatHandleKeepRemoteAfterUnpublishAcceptsNextRemoteEdit(t *testing.T) {
 	resource, err := st.GetCardDAVResourceContext(ctx, book.ID, pub.Href)
 	require.NoError(t, err)
 	assert.Contains(t, string(resource.RemoteBody), "NOTE:second")
-	assert.Contains(t, string(resource.RemoteBody), "type=telegram:alice")
+	assert.Contains(t, string(resource.RemoteBody), "type=telegram;x-user=alice:x-apple:alice")
 }
 
 func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
@@ -335,7 +339,7 @@ func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 		if tc.target != book.ID {
 			preview, err := service.PreviewPublication(ctx, personID)
 			require.NoError(t, err)
-			require.Contains(t, preview.VCard, "type=telegram:alice")
+			require.Contains(t, preview.VCard, "type=telegram;x-user=alice:x-apple:alice")
 		}
 		fixture.setRemote(conflictCard("alice", tc.name), tc.etag)
 		_, err = service.Sync(ctx, SyncOptions{Full: true})

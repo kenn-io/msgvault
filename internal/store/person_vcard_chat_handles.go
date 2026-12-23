@@ -33,15 +33,34 @@ func (h PersonVCardChatHandle) identityKey() string {
 // publication and validation of a frozen create retry.
 func (h PersonVCardChatHandle) VCardProjection(version vcard.Version) (PersonContactPointVCardProjection, string) {
 	if version == vcard.Version30 {
-		return PersonContactPointVCardProjection{
-			Property: "X-SOCIALPROFILE", Value: vcard.EscapeText(h.Value), ServiceType: &h.Service,
-		}, "type"
+		projection := PersonContactPointVCardProjection{
+			Property: "X-SOCIALPROFILE", Value: h.Value, ServiceType: &h.Service,
+		}
+		if !vcard.IsURIValue(h.Value) {
+			projection.XUser = &h.Value
+			projection.Value = "x-apple:" + url.QueryEscape(h.Value)
+		}
+		return projection, "type"
 	}
 	projection, _ := (PersonContactPoint{
 		AddressKind: ContactAddressSocial, ServiceSlug: &h.Service, OriginalValue: h.Value,
 	}).VCardProjection()
 	return projection, "SERVICE-TYPE"
 }
+
+// CROSS JOIN keeps SQLite from scanning observations across the archive.
+var personVCardChatHandlesSQL = `
+		SELECT o.id, o.address_kind, s.slug, o.original_value, o.normalized_value, o.normalization
+		FROM person_participants p
+		CROSS JOIN participant_contact_observations o
+		LEFT JOIN participant_identifiers i ON o.service_id IS NULL AND o.address_kind = 'username'
+		  AND i.participant_id = o.participant_id AND i.identifier_type = 'beeper'
+		  AND i.identifier_value = o.provider_user_id AND i.scope_kind IS NULL AND i.scope_value IS NULL
+		JOIN communication_services s ON s.id = COALESCE(o.service_id, i.service_id)
+		WHERE p.person_id = ? AND o.participant_id = p.participant_id
+		  AND o.active_until IS NULL AND o.superseded_at IS NULL
+		  AND o.address_kind IN ('username','url') AND o.scope_kind IS NULL AND o.scope_value IS NULL
+		  AND ` + FullObservationWhere("o") + ` ORDER BY o.id`
 
 func loadPersonVCardChatHandlesTx(
 	ctx context.Context, tx *loggedTx, personID, bookID int64, href string, points []PersonContactPoint,
@@ -61,17 +80,7 @@ func loadPersonVCardChatHandlesTx(
 	// Beeper can retain a username without a service when the service
 	// normalizes phone numbers. Only an exact, classified anchor on the
 	// same participant can supply the label. Provider keys stay opaque.
-	rows, err := tx.QueryContext(ctx, `
-		SELECT o.id, o.address_kind, s.slug, o.original_value, o.normalized_value, o.normalization
-		FROM person_participants p
-		JOIN participant_contact_observations o ON o.participant_id = p.participant_id
-		LEFT JOIN participant_identifiers i ON o.service_id IS NULL AND o.address_kind = 'username'
-		  AND i.participant_id = o.participant_id AND i.identifier_type = 'beeper'
-		  AND i.identifier_value = o.provider_user_id AND i.scope_kind IS NULL AND i.scope_value IS NULL
-		JOIN communication_services s ON s.id = COALESCE(o.service_id, i.service_id)
-		WHERE p.person_id = ? AND o.active_until IS NULL AND o.superseded_at IS NULL
-		  AND o.address_kind IN ('username','url') AND o.scope_kind IS NULL AND o.scope_value IS NULL
-		  AND `+FullObservationWhere("o")+` ORDER BY o.id`, personID)
+	rows, err := tx.QueryContext(ctx, personVCardChatHandlesSQL, personID)
 	if err != nil {
 		return nil, fmt.Errorf("load public chat handles: %w", err)
 	}
@@ -188,8 +197,7 @@ func publicChatHandle(kind ContactAddressKind, service, value string) bool {
 	if name == "" || (service == "telegram" && strings.Trim(name, "0123456789") == "") {
 		return false
 	}
-	_, err := uuid.Parse(name)
-	return err != nil
+	return len(name) != 36 || uuid.Validate(name) != nil
 }
 
 // A retry sends frozen bytes. Only the observations behind generated lines
@@ -223,6 +231,10 @@ func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandl
 			continue
 		}
 		projection, serviceParam := handle.VCardProjection(envelope.RenderMetadata.StoredVersion)
+		user := occurrence.Property.ParametersNamed("X-USER")
+		if projection.XUser != nil && (len(user) != 1 || len(user[0].Values) != 1 || user[0].Values[0].Decoded != *projection.XUser) {
+			return ErrCardDAVReviewStale
+		}
 		service := occurrence.Property.ParametersNamed(serviceParam)
 		if occurrence.Property.Name != projection.Property || occurrence.Property.RawValue != projection.Value ||
 			len(service) != 1 || len(service[0].Values) != 1 || !strings.EqualFold(service[0].Values[0].Decoded, handle.Service) {
