@@ -618,8 +618,7 @@ func (c *Client) importMessage(
 		c.logger.Log(ctx, level, warning,
 			"rowid", msg.ROWID, "archived_text_kept", exists)
 	}
-	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
-	bodyText := textutil.ReplaceNUL(body)
+	bodyText := storedMessageBody(body)
 	message := &store.Message{
 		SourceID:        sourceID,
 		SourceMessageID: sourceMessageID,
@@ -818,12 +817,22 @@ func (c *Client) getChatParticipantIDs(
 	return pids, emails, nil
 }
 
-// Recover NULs only when the raw body still matches the archived text.
+func storedMessageBody(body string) string {
+	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
+	bodyText := textutil.ReplaceNUL(body)
+	// Keep inline attachment positions only when there is text to read.
+	if strings.ContainsRune(bodyText, '\uFFFC') && strings.TrimSpace(strings.ReplaceAll(bodyText, "\uFFFC", "")) == "" {
+		bodyText = ""
+	}
+	return bodyText
+}
+
+// Recover the original body only when its stored form matches the archive.
 func archivedMessageBody(raw []byte, storedText string) string {
 	var payload struct {
 		Body string `json:"body"`
 	}
-	if json.Unmarshal(raw, &payload) == nil && textutil.ReplaceNUL(payload.Body) == storedText {
+	if json.Unmarshal(raw, &payload) == nil && storedMessageBody(payload.Body) == storedText {
 		return payload.Body
 	}
 	return storedText
