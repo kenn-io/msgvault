@@ -116,12 +116,13 @@ func newStyles(hasDarkBackground bool) tuiStyles {
 
 var (
 	highlightStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#000000")).
-			Background(lipgloss.Color("#e8d44d")).
-			Bold(true)
-	// currentMatchStyle tells the find match that n/N is on from the others.
-	currentMatchStyle = highlightStyle.Background(lipgloss.Color("#ff8c1a"))
+		Foreground(lipgloss.Color("#000000")).
+		Background(lipgloss.Color("#e8d44d")).
+		Bold(true)
 )
+
+// currentMatchStyle tells the find match that n/N is on from the others.
+var currentMatchStyle = highlightStyle.Background(lipgloss.Color("#ff8c1a"))
 
 // viewTypeAbbrev returns view type name for column headers and top-level breadcrumb.
 func viewTypeAbbrev(vt query.ViewType) string {
