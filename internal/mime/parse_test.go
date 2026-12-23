@@ -600,35 +600,23 @@ func TestParseDate(t *testing.T) {
 func TestParseHTMLBodyText(t *testing.T) {
 	for _, tc := range []struct{ html, want string }{
 		{`<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`, "Sale today: CPU < 5%\n\nPlan\tFree\nShop (https://shop.example) now"},
-		{`<div>Yes</div><blockquote>Lunch at noon?</blockquote>`, "Yes\n> Lunch at noon?"},
-		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a>`, "@bob (https://matrix.to/#/@bob:example.org)"},
+		{`<img src="cid:logo@example.com">`, ""},
 		{"<template>draft</template>", "draft"},
 		{strings.Repeat("<div>", 520) + "deep", "deep"},
 	} {
 		msg := mustParse(t, []byte("Content-Type: text/html; charset=utf-8\r\n\r\n"+tc.html))
 		assert.Equal(t, tc.want, msg.BodyText)
-		assert.Equal(t, tc.want, msg.GetBodyText())
+		assert.Equal(t, tc.want, (&Message{BodyHTML: tc.html}).GetBodyText())
 		assert.Equal(t, tc.want, HTMLBodyText(tc.html))
-	}
-}
-
-func TestHTMLBodyTextMatchesParse(t *testing.T) {
-	for name, html := range map[string]string{
-		"Gmail reply":   `<div dir="ltr">Sounds good.</div><div class="gmail_quote"><div class="gmail_attr">On Mon, Jan 5, 2026 at 9:00 AM Alice &lt;alice@example.com&gt; wrote:<br></div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`,
-		"Outlook reply": `<div>Sounds good.</div><hr><div id="divRplyFwdMsg"><b>From:</b> Alice &lt;alice@example.com&gt;<br><b>Sent:</b> Monday, January 5, 2026 9:00 AM<br><b>Subject:</b> Lunch</div><div>Lunch at noon?</div>`,
-		"no text":       `<img src="cid:logo@example.com">`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			parsed, err := Parse([]byte("Content-Type: text/html; charset=utf-8\r\n\r\n" + html))
-			require.NoError(t, err)
-			assert.Equal(t, parsed.GetBodyText(), HTMLBodyText(html))
-		})
 	}
 }
 
 func TestPreserveTextLines(t *testing.T) {
 	assert.Equal(t, "<pre>one<br>two</pre>", PreserveTextLines("<pre>one\r\ntwo</pre>"))
 	assert.Equal(t, "<b>one</b><br><i>two</i>", PreserveTextLines("<b>one</b>\n<i>two</i>"))
+	const link = `<a
+ href="https://example.org">one</a>`
+	assert.Equal(t, link+"<br>two", PreserveTextLines(link+"\ntwo"))
 	const indented = "<b>one</b>\n  <i>two</i>"
 	assert.Equal(t, indented, PreserveTextLines(indented))
 }

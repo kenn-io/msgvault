@@ -88,12 +88,7 @@ func TestBodyTextHTML(t *testing.T) {
 		want string
 	}{
 		{
-			"typed lines and a multiline tag", `<a
- href="https://example.org">one</a>
-two`, "one (https://example.org)\ntwo",
-		},
-		{
-			"indentation between inline tags", "<b>one</b>\n  <i>two</i>", "one two",
+			"typed lines", "<b>one</b>\ntwo", "one\ntwo",
 		},
 		{
 			"matrix formatted message with mention link",

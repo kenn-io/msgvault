@@ -206,6 +206,7 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		wantNames                []string
 	}{
 		{name: "unchanged", sourceType: "mbox", runs: 1},
+		{name: "stored HTML text", sourceType: "mbox", change: "stored text", runs: 1},
 		{name: "appended", sourceType: "mbox", change: "append", runs: 2},
 		// An archive imported before the header was read gains its labels.
 		{name: "header labels deleted", sourceType: "mbox", change: "delete labels", runs: 2, updated: 1, wantNames: []string{"work", "home"}},
@@ -222,6 +223,10 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "archive.mbox")
 			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work,home\nSubject: One\n\nHello.\n"
 			opts := MboxImportOptions{SourceType: tc.sourceType, Identifier: "me@example.com", Labels: tc.labels, CheckpointInterval: 1}
+			if tc.change == "stored text" {
+				data = strings.Replace(data, "\n\nHello.", "\nContent-Type: text/html\n\n<b>Hello.</b>", 1)
+				opts.NoResume = true
+			}
 			if tc.change == "reader error" {
 				data = "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" + data
 				opts.MaxMessageBytes = 128
@@ -230,6 +235,11 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			_, err := ImportMbox(t.Context(), st, path, opts)
 			require.NoError(t, err)
 			switch tc.change {
+			case "stored text":
+				_, err = st.DB().ExecContext(t.Context(), "UPDATE message_bodies SET body_text = '*Hello.*'")
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = 7, embedding_revision = 3")
+				require.NoError(t, err)
 			case "append":
 				require.NoError(t, os.WriteFile(path, []byte(data+"From other@example.com Mon Jan 1 00:00:01 2024\nSubject: Two\n\nSecond\n"), 0600))
 			case "delete labels":
@@ -244,6 +254,17 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			var runs int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 			assert.Equal(t, tc.runs, runs)
+			if tc.change == "stored text" {
+				var body string
+				var count, gen, revision int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
+				assert.Equal(t, 1, count)
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies").Scan(&body))
+				assert.Equal(t, "*Hello.*", body)
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT embed_gen, embedding_revision FROM messages").Scan(&gen, &revision))
+				assert.Equal(t, 7, gen)
+				assert.Equal(t, 3, revision)
+			}
 			if tc.wantNames != nil {
 				rows, err := st.DB().QueryContext(t.Context(), `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id`)
 				require.NoError(t, err)
@@ -328,44 +349,6 @@ func TestImportMbox_NoResumeSupersedesCheckpoint(t *testing.T) {
 	var runs int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 	assert.Equal(t, 3, runs)
-}
-
-func TestImportMbox_ReimportKeepsStoredHTMLText(t *testing.T) {
-	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	st := testutil.NewSQLiteTestStore(t)
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "export.mbox")
-	const data = `From alice@example.com Mon Jan 1 12:00:00 2024
-From: alice@example.com
-To: bob@example.com
-Date: Mon, 01 Jan 2024 12:00:00 +0000
-Message-ID: <sale@example.com>
-Content-Type: text/html
-
-<b>Sale</b>
-`
-	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-	opts := MboxImportOptions{SourceType: "mbox", Identifier: "bob@example.com", NoResume: true}
-	_, err := ImportMbox(ctx, st, path, opts)
-	require.NoError(t, err)
-	db := st.DB()
-	var body string
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT body_text FROM message_bodies").Scan(&body))
-	require.Equal(t, "Sale", body)
-	_, err = db.ExecContext(ctx, "UPDATE message_bodies SET body_text = '*Sale*'")
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, "UPDATE messages SET embed_gen = 7, embedding_revision = 3")
-	require.NoError(t, err)
-	_, err = ImportMbox(ctx, st, path, opts)
-	require.NoError(t, err)
-	var count, gen, revision int
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages").Scan(&count))
-	assert.Equal(t, 1, count)
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT body_text FROM message_bodies").Scan(&body))
-	assert.Equal(t, "*Sale*", body)
-	require.NoError(t, db.QueryRowContext(ctx, "SELECT embed_gen, embedding_revision FROM messages").Scan(&gen, &revision))
-	assert.Equal(t, 7, gen)
-	assert.Equal(t, 3, revision)
 }
 
 func TestImportMbox_IsIdempotentAcrossPathChanges(t *testing.T) {

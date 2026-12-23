@@ -532,12 +532,6 @@ func matrixTestEvent(t *testing.T, raw string) *event.Event {
 	return &evt
 }
 
-func TestMessageBodyLinks(t *testing.T) {
-	content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML,
-		FormattedBody: `<a href="https://matrix.to/#/@bob:example.org">@bob</a> see <a href="https://example.org">this</a>`}
-	assert.Equal(t, "@bob (https://matrix.to/#/@bob:example.org) see this (https://example.org)", messageBody(content))
-}
-
 func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 	assert := assert.New(t)
 	t.Parallel()
@@ -545,7 +539,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 		MsgType:       event.MsgText,
 		Body:          "> <@other:example.org> quoted text\n>\nreply text",
 		Format:        event.FormatHTML,
-		FormattedBody: "<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply text</p>",
+		FormattedBody: `<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply <a href="https://example.org">text</a></p>`,
 		RelatesTo:     &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: "$target"}},
 	}
 	originalBody := content.Body
@@ -553,7 +547,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 
 	body := messageBody(content)
 
-	assert.Equal("reply text", body)
+	assert.Equal("reply text (https://example.org)", body)
 	assert.NotContains(body, "quoted text")
 	assert.Equal(originalBody, content.Body, "raw event content must remain unchanged")
 	assert.Equal(originalFormattedBody, content.FormattedBody,

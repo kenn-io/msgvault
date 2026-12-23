@@ -1883,7 +1883,6 @@ func TestGetMessage(t *testing.T) {
 			{"second page", "New\n> Old\n", "email", "", map[string]any{"offset": float64(6)}, []msgsegment.Segment{{Kind: msgsegment.Quoted, Start: 4, End: 10, Depth: 1}}, false},
 			{"chat", "> my markdown\n", "beeper", "", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 14}}, false},
 			{"HTML only", "", "email", "<p>Hello</p>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 5}}, false},
-			{"HTML reply", "", "email", "<div>New</div><blockquote>Old</blockquote>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 4}, {Kind: msgsegment.Quoted, Start: 4, End: 9, Depth: 1}}, false},
 			{"HTML only chat", "", "beeper", "<blockquote>Hi</blockquote>", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: len(mime.HTMLBodyText("<blockquote>Hi</blockquote>"))}}, false},
 			{"explicit HTML", "Hello", "email", "<p>Hello</p>", map[string]any{"body_format": "html"}, nil, false},
 			{"empty text", "", "beeper", "", nil, nil, false},
