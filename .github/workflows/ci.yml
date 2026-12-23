@@ -99,10 +99,11 @@ jobs:
             -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE" \
             -v "$(command -v kit-retry):/usr/local/bin/kit-retry:ro" \
             -e GITHUB_WORKSPACE -e GITHUB_SHA -e GOPROXY -e GOTRACEBACK -e GOFLAGS \
-            -e GOOS=linux -e GOARCH="${{ matrix.goarch }}" -e CGO_ENABLED=1 \
+            -e HOME=/tmp -e GOOS=linux -e GOARCH="${{ matrix.goarch }}" -e CGO_ENABLED=1 \
             -e POSTHOG_PROJECT_KEY=phc_AzHd9YvuHR7M5poKzC6eW654d3SgKyBdoQPuwkWhimUf \
             -e DISTRIBUTION= "$DEBIAN_IMAGE" sleep infinity
 
+      # Only the package and Go installs run as root. The rest runs as the runner.
       - name: Install build tools
         run: |
           docker exec -i -e DEBIAN_FRONTEND=noninteractive release-build bash -e <<'EOF'
@@ -119,12 +120,11 @@ jobs:
             "https://go.dev/dl/go${GO_VERSION}.linux-${{ matrix.goarch }}.tar.gz" -o go.tar.gz
           tar -C /usr/local -xzf go.tar.gz
           rm go.tar.gz
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           EOF
 
       - name: Build Linux release binary
         run: |
-          docker exec -i release-build bash -e <<'EOF'
+          docker exec -i --user "$(id -u):$(id -g)" release-build bash -e <<'EOF'
           export PATH="/usr/local/go/bin:$HOME/go/bin:$PATH"
           COMMIT="$GITHUB_SHA"
           VERSION="ci-$(printf '%s' "$GITHUB_SHA" | cut -c1-8)"
@@ -153,12 +153,12 @@ jobs:
           EOF
 
       - name: Test built CLI on a synthetic archive
-        run: docker exec -e PATH="/usr/local/go/bin:/root/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" release-build bash -e -c 'make test-cli-e2e TEST_TIMEOUT=5m MSGVAULT_E2E_BINARY="$PWD/dist/msgvault"'
+        run: docker exec --user "$(id -u):$(id -g)" -e PATH="/usr/local/go/bin:/tmp/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" release-build bash -e -c 'make test-cli-e2e TEST_TIMEOUT=5m MSGVAULT_E2E_BINARY="$PWD/dist/msgvault"'
 
       # Keep modes inside a tar: artifact downloads do not preserve +x.
       # This payload tests the direct executable, independently of the image build.
       - name: Package standalone smoke input
-        run: docker exec release-build bash -e -c 'tar -cf dist/standalone.tar -C dist msgvault -C "$GITHUB_WORKSPACE" scripts/smoke-standalone.sh'
+        run: docker exec --user "$(id -u):$(id -g)" release-build bash -e -c 'tar -cf dist/standalone.tar -C dist msgvault -C "$GITHUB_WORKSPACE" scripts/smoke-standalone.sh'
 
       - name: Upload standalone smoke input
         uses: actions/upload-artifact@v7.0.2
@@ -215,7 +215,7 @@ jobs:
 
       - name: Exercise the executable in a stock runtime
         run: |
-          docker run --rm -i -v "$GITHUB_WORKSPACE/runtime:/runtime" -w /runtime "$DEBIAN_IMAGE" sh -e <<'EOF'
+          docker run --rm -i --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE/runtime:/runtime" -w /runtime "$DEBIAN_IMAGE" sh -e <<'EOF'
           # Do not install build tools or DuckDB in this job.
           for tool in go gcc g++ cc duckdb; do
             if command -v "$tool" >/dev/null 2>&1; then
@@ -241,7 +241,8 @@ jobs:
     timeout-minutes: 10
     container:
       image: debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
-      # Registering a binfmt_misc handler needs a privileged container.
+      # Installing QEMU and registering a binfmt_misc handler need root in a
+      # privileged container. msgvault itself runs as an ordinary user.
       options: --privileged
     steps:
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
@@ -257,9 +258,10 @@ jobs:
           kit-retry 3 5 apt-get -o APT::Update::Error-Mode=any update
           kit-retry 3 5 apt-get install -y --no-install-recommends qemu-user
           tar -xf standalone.tar
+          user='setpriv --reuid=1000 --regid=1000 --clear-groups'
           check() {
             code=0
-            qemu-x86_64 -cpu "$1" ./msgvault --help > out.txt 2> err.txt || code=$?
+            $user qemu-x86_64 -cpu "$1" ./msgvault --help > out.txt 2> err.txt || code=$?
             # QEMU warns about model features its emulator cannot provide.
             got="$(grep -v '^qemu-x86_64: warning:' err.txt || true)"
             if [ "$code" -ne 1 ] || [ "$got" != "$2" ]; then
@@ -281,7 +283,7 @@ jobs:
           [ -e /proc/sys/fs/binfmt_misc/register ] || mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
           printf '%s' ':msgvault-haswell:M::\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x48::/usr/local/bin/qemu-haswell:' > /proc/sys/fs/binfmt_misc/register
           trap 'echo -1 > /proc/sys/fs/binfmt_misc/msgvault-haswell' EXIT
-          sh scripts/smoke-standalone.sh "$PWD/msgvault-haswell"
+          $user sh scripts/smoke-standalone.sh "$PWD/msgvault-haswell"
 
   checks:
     env:
@@ -658,7 +660,7 @@ jobs:
           image="mcr.microsoft.com/playwright:v$version-noble"
           cli=$(node -p "require.resolve('@playwright/test/cli')")
           kit-retry 3 5 docker pull "$image"
-          container_id=$(docker run --detach --interactive --init --network host --ipc host \
+          container_id=$(docker run --detach --interactive --init --user pwuser --network host --ipc host \
             --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE:ro" \
             --workdir "$GITHUB_WORKSPACE/web" \
             "$image" node "$cli" run-server --host 127.0.0.1 --port 3000)
@@ -1271,7 +1273,7 @@ jobs:
       # renovate: datasource=docker
       PG_IMAGE: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
       PG_PASSWORD: testpw
-      PG_TMPFS: "/var/lib/postgresql/data:rw,size=4g"
+      PG_TMPFS: "/var/lib/postgresql/data:rw,size=4g,uid=999,gid=999,mode=0700"
       MSGVAULT_TEST_DB: postgres://msgvault_test:testpw@localhost:5432/msgvault_test
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1298,7 +1300,7 @@ jobs:
           if [ -n "$PG_TMPFS" ]; then
             tmpfs=(--tmpfs "$PG_TMPFS")
           fi
-          docker run -d --name postgres -p 5432:5432 \
+          docker run -d --name postgres --user postgres -p 5432:5432 \
             -e POSTGRES_USER=msgvault_test \
             -e POSTGRES_PASSWORD="$PG_PASSWORD" \
             -e POSTGRES_DB=msgvault_test \
@@ -1386,7 +1388,7 @@ jobs:
       # renovate: datasource=docker
       PG_IMAGE: postgres:18
       PG_PASSWORD: msgvault_test
-      PG_TMPFS: "/var/lib/postgresql:rw,size=4g"
+      PG_TMPFS: "/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1478,7 +1480,7 @@ jobs:
       PG_IMAGE: postgres:18
       PG_PASSWORD: msgvault_test
       # Store stays on disk: tmpfs slowed its tests in paired CI runs.
-      PG_TMPFS: "${{ matrix.name != 'store' && '/var/lib/postgresql:rw,size=4g' || '' }}"
+      PG_TMPFS: "${{ matrix.name != 'store' && '/var/lib/postgresql:rw,size=4g,uid=999,gid=999,mode=0700' || '' }}"
       MSGVAULT_TEST_DB: postgres://msgvault_test:msgvault_test@localhost:5432/msgvault_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7.0.1
