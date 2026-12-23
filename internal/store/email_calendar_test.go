@@ -662,3 +662,85 @@ func TestPersistMessagesStoresEmailAsPersistMessageDoes(t *testing.T) {
 	assertions.Len(emailEvents(t, st, singleSource), 1)
 	assertions.Len(emailEvents(t, st, batchSource), 1, "the batched email's invite is derived after commit")
 }
+
+func emailSeries(prefix string, count int, props string) []byte {
+	var b strings.Builder
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nMETHOD:REQUEST\r\n")
+	for i := range count {
+		fmt.Fprintf(&b, "BEGIN:VEVENT\r\nUID:%s-%d@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nDTEND:20270302T130000Z\r\nORGANIZER:mailto:organizer@example.com\r\n%sEND:VEVENT\r\n", prefix, i, props)
+	}
+	b.WriteString("END:VCALENDAR\r\n")
+	return []byte(b.String())
+}
+
+func TestEmailCalendarOverflowingIntervalKeepsEmail(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := inviteEmail(emailSeries("overflow", 1, "RRULE:FREQ=MONTHLY;INTERVAL=9223372036854775807;COUNT=5\r\n"))
+	id, source := persistInviteEmail(t, st, "overflow", raw)
+	require.NoError(t, st.RetryPendingEmailCalendarsContext(t.Context(), source))
+	stored, err := st.GetMessageRaw(id)
+	require.NoError(t, err)
+	assert.Equal(t, raw, stored)
+	events := emailEvents(t, st, source)
+	require.Len(t, events, 1)
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	assert.Equal(t, []CalendarUnexpandable{{MessageID: events[0], Reason: "unsupported recurrence"}}, page.Unexpandable)
+}
+
+func TestEmailCalendarLimitsEventsAndAttendees(t *testing.T) {
+	previousEvents, previousAttendees := maxEmailCalendarEvents, maxEmailCalendarAttendees
+	maxEmailCalendarEvents, maxEmailCalendarAttendees = 2, 3
+	t.Cleanup(func() { maxEmailCalendarEvents, maxEmailCalendarAttendees = previousEvents, previousAttendees })
+	attendees := func(count int) string {
+		var b strings.Builder
+		for i := range count {
+			fmt.Fprintf(&b, "ATTENDEE:mailto:guest%d@example.org\r\n", i)
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name     string
+		calendar []byte
+		events   int
+	}{
+		{"events at the limit", emailSeries("fits", 2, ""), 2},
+		{"too many events", emailSeries("many", 3, ""), 0},
+		// The organizer counts as an attendee.
+		{"attendees at the limit", emailSeries("guests", 1, attendees(2)), 1},
+		{"too many attendees", emailSeries("crowd", 1, attendees(3)), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			raw := inviteEmail(tc.calendar)
+			id, source := persistInviteEmail(t, st, "limits", raw)
+			assert.Len(t, emailEvents(t, st, source), tc.events)
+			stored, err := st.GetMessageRaw(id)
+			require.NoError(t, err)
+			assert.Equal(t, raw, stored)
+		})
+	}
+}
+
+func TestEmailedSeriesDoNotCrowdOutCalendarSeries(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	previous := maxCalendarSeries
+	maxCalendarSeries = 3
+	t.Cleanup(func() { maxCalendarSeries = previous })
+	st := newRFC822IDBackfillBackendStore(t)
+	_, source := persistInviteEmail(t, st, "crowd", inviteEmail(emailSeries("crowd", 4, "RRULE:FREQ=DAILY\r\n")))
+	emailed := emailEvents(t, st, source)
+	requirements.Len(emailed, 4)
+	_, synced := calendarFixture(t, st, "synced", `{"id":"synced","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY"]}`)
+
+	from := time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	requirements.NoError(err)
+	var shown []int64
+	for _, occurrence := range page.Occurrences {
+		shown = append(shown, occurrence.MessageID)
+	}
+	assertions.ElementsMatch([]int64{synced, emailed[2], emailed[3]}, shown)
+	assertions.Equal([]CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
+}

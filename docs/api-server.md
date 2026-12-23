@@ -128,7 +128,9 @@ contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
 or exceptions overlapping the window) return `400 query_too_broad`. When
 recurrence expansion hits its per-series or request step limits, the endpoint
 returns HTTP `200` with completed occurrences and lists incomplete series under
-`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+`unexpandable`; inspect `unexpandable` to confirm completeness. It also
+names events whose attendees or emailed series were left out of a very large
+listing. Requires owner
 authentication or a delegated agent token with `calendar.event.read`, which
 limits results to the grant's calendar sources (with optional delegated
 `account`, `collection`, `source_id`, or `source_ids` narrowing) and masks

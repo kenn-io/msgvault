@@ -601,7 +601,7 @@ func TestListCalendarOccurrencesCancelledSinglesWithoutBounds(t *testing.T) {
 		calendarFixture(t, st, fmt.Sprintf("cancelled-%d", i), fmt.Sprintf(`{"id":"cancelled-%d","status":"cancelled"}`, i))
 	}
 	from := time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC)
-	rows, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 0, 1))
+	rows, _, err := calendarEventRowsInWindow(t.Context(), st.meetingSQLReader(t.Context()), st.dialect, from, from.AddDate(0, 0, 1))
 	requirements.NoError(err)
 	assertions.Empty(rows, "tombstones must consume no request budget")
 	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
@@ -715,11 +715,29 @@ func TestListCalendarOccurrencesDeletedSeriesKeepsOnlyExceptions(t *testing.T) {
 	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
 	require.NoError(err)
 	defer release()
-	rows, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, later, later.AddDate(0, 0, 14))
+	rows, _, err := calendarEventRowsInWindow(ctx, st.meetingSQLReader(ctx), st.dialect, later, later.AddDate(0, 0, 14))
 	require.NoError(err)
 	assert.Empty(rows)
 	page, err = st.ListCalendarOccurrencesContext(t.Context(), later, later.AddDate(0, 0, 14))
 	require.NoError(err)
 	assert.Empty(page.Occurrences)
 	assert.Empty(page.Unexpandable)
+}
+
+func TestListCalendarOccurrencesLimitsRepeatedDetails(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	previous := maxCalendarPageDetailBytes
+	maxCalendarPageDetailBytes = 700
+	t.Cleanup(func() { maxCalendarPageDetailBytes = previous })
+	st := newRFC822IDBackfillBackendStore(t)
+	_, id := calendarFixture(t, st, "crowded", `{"id":"crowded","start":{"dateTime":"2027-03-02T17:00:00Z"},"end":{"dateTime":"2027-03-02T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=5"],"attendees":[{"email":"one@example.com"},{"email":"two@example.com"}]}`)
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 10))
+	requirements.NoError(err)
+	requirements.Len(page.Occurrences, 5)
+	assertions.NotEmpty(page.Occurrences[0].Attendees)
+	assertions.Empty(page.Occurrences[4].Attendees)
+	assertions.NotNil(page.Occurrences[4].Attendees)
+	assertions.Equal("Example event", page.Occurrences[4].Subject)
+	assertions.Equal([]CalendarUnexpandable{{MessageID: id, Reason: "some occurrences omit attendees; the window repeats too much event detail"}}, page.Unexpandable)
 }
