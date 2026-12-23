@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	charsets "github.com/emersion/go-message/charset"
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
@@ -287,7 +288,7 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 	entry := &MessageEntry{
 		EntryID:           fmt.Sprintf("%d", msg.Identifier),
 		FolderPath:        folderPath,
-		Subject:           subject,
+		Subject:           cleanSubject(subject),
 		TransportHeaders:  props.GetTransportMessageHeaders(),
 		BodyText:          props.GetBody(),
 		SenderName:        props.GetSenderName(),
@@ -431,4 +432,13 @@ func extractCN(dn string) string {
 		}
 	}
 	return dn
+}
+
+// Outlook prefixes some subjects with U+0001 and the reply prefix length.
+func cleanSubject(subject string) string {
+	if rest, ok := strings.CutPrefix(subject, "\x01"); ok {
+		_, size := utf8.DecodeRuneInString(rest)
+		return rest[size:]
+	}
+	return subject
 }

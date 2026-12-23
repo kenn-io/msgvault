@@ -108,3 +108,9 @@ func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
 		t.Fatalf("folders = %+v, want Inbox and Sent Items", folders)
 	}
 }
+
+func TestCleanSubject(t *testing.T) {
+	assert.Equal(t, "FW: First email", cleanSubject("\x01\x05FW: First email"))
+	assert.Empty(t, cleanSubject("\x01"))
+	assert.Equal(t, "RE: Hello", cleanSubject("RE: Hello"))
+}
