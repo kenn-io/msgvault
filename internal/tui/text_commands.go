@@ -78,6 +78,13 @@ func (m *Model) loadTextConversations() tea.Cmd {
 	return m.loadTextConversationPages(m.textState.cursor + 1)
 }
 
+func (m *Model) conversationPageSize() int {
+	if limit := m.textState.filter.Pagination.Limit; limit > 0 {
+		return limit
+	}
+	return messageListPageSize
+}
+
 // maybeLoadMoreTextConversations loads the next page when the cursor nears the
 // end of the loaded conversations.
 func (m *Model) maybeLoadMoreTextConversations() tea.Cmd {
@@ -92,7 +99,7 @@ func (m *Model) maybeLoadMoreTextConversations() tea.Cmd {
 	}
 	// Chats reorder as messages arrive, so reread the list from the top
 	// instead of appending a page to it.
-	cmd := m.loadTextConversationPages(loaded + messageListPageSize)
+	cmd := m.loadTextConversationPages(loaded + m.conversationPageSize())
 	m.textState.conversationsLoadingMore = true
 	return cmd
 }
@@ -103,7 +110,7 @@ func (m *Model) loadTextConversationPages(through int) tea.Cmd {
 	te := m.textEngine
 	filter := m.textState.filter
 	filter.SourceID = m.textState.sourceID
-	filter.Pagination.Limit = messageListPageSize
+	filter.Pagination.Limit = m.conversationPageSize()
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
 	var load tea.Cmd
@@ -125,7 +132,7 @@ func (m *Model) loadTextConversationPages(through int) tea.Cmd {
 				}
 				fetched += len(page)
 				convs = appendUniqueConversations(convs, page)
-				complete = len(page) < messageListPageSize
+				complete = len(page) < filter.Pagination.Limit
 			}
 			// A repeat means chats moved between pages and one was missed,
 			// so leave the list open for the next load-more to reread.

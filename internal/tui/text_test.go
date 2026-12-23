@@ -421,13 +421,16 @@ func (e *pagedConversationTextEngine) ListConversations(
 	return rows, nil
 }
 
+const testConversationPageSize = 24
+
 func newPagedConversationModel(t *testing.T, engine *pagedConversationTextEngine) Model {
 	t.Helper()
 	model := New(&querytest.MockEngine{}, Options{TextEngine: engine})
 	model.mode = modeTexts
 	model.width, model.height, model.pageSize = 100, 24, 10
+	model.textState.filter.Pagination.Limit = testConversationPageSize
 	model = sendMsg(t, model, model.loadTextConversations()())
-	require.Len(t, model.textState.conversations, messageListPageSize)
+	require.Len(t, model.textState.conversations, testConversationPageSize)
 	return model
 }
 
@@ -442,11 +445,11 @@ func conversationIDs(rows []query.ConversationRow) []int64 {
 func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	total := 2*messageListPageSize + 21
+	total := 2*testConversationPageSize + 21
 	model := newPagedConversationModel(t, newPagedConversationTextEngine(total))
 
 	end := tea.KeyPressMsg{Code: tea.KeyEnd}
-	for _, want := range []int{2 * messageListPageSize, total} {
+	for _, want := range []int{2 * testConversationPageSize, total} {
 		var cmd, again tea.Cmd
 		model, cmd = sendKey(t, model, end)
 		require.NotNil(cmd)
@@ -469,7 +472,7 @@ func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
 
 func TestTextConversationsLoadMoreAfterReorder(t *testing.T) {
 	require := require.New(t)
-	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	engine := newPagedConversationTextEngine(testConversationPageSize + 21)
 	model := newPagedConversationModel(t, engine)
 
 	// A chat on the second page gets a new message and moves to the top.
@@ -485,7 +488,7 @@ func TestTextConversationsLoadMoreAfterReorder(t *testing.T) {
 func TestTextConversationsLoadMoreKeepsHighlightedChat(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	engine := newPagedConversationTextEngine(testConversationPageSize + 21)
 	model := newPagedConversationModel(t, engine)
 	model, cmd := sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
 	require.NotNil(cmd)
@@ -505,7 +508,7 @@ func TestTextConversationsLoadMoreKeepsHighlightedChat(t *testing.T) {
 func TestTextConversationsLoadMoreAfterReorderBetweenPages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	engine := newPagedConversationTextEngine(testConversationPageSize + 21)
 	model := newPagedConversationModel(t, engine)
 
 	// A chat on the second page moves to the top after the first page is read.
@@ -517,7 +520,7 @@ func TestTextConversationsLoadMoreAfterReorderBetweenPages(t *testing.T) {
 	model, cmd := sendKey(t, model, end)
 	require.NotNil(cmd)
 	model = sendMsg(t, model, cmd())
-	assert.Len(model.textState.conversations, messageListPageSize+20, "no chat is listed twice")
+	assert.Len(model.textState.conversations, testConversationPageSize+20, "no chat is listed twice")
 
 	model, cmd = sendKey(t, model, end)
 	require.NotNil(cmd, "the missed chat can still be loaded")
@@ -527,7 +530,7 @@ func TestTextConversationsLoadMoreAfterReorderBetweenPages(t *testing.T) {
 
 func TestTextConversationsLoadMoreAfterFailedReload(t *testing.T) {
 	require := require.New(t)
-	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	engine := newPagedConversationTextEngine(testConversationPageSize + 21)
 	model := newPagedConversationModel(t, engine)
 
 	engine.err = errors.New("synthetic list failure")
@@ -571,7 +574,7 @@ func TestTextBackReloadsListLeftWhileReloading(t *testing.T) {
 
 func TestTextConversationsReloadKeepsPlacePastFirstPage(t *testing.T) {
 	require := require.New(t)
-	total := messageListPageSize + 21
+	total := testConversationPageSize + 21
 	model := newPagedConversationModel(t, newPagedConversationTextEngine(total))
 	end := tea.KeyPressMsg{Code: tea.KeyEnd}
 	model, cmd := sendKey(t, model, end)
