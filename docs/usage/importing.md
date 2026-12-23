@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-23"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -157,8 +157,13 @@ until you compact the folder. `import-mbox` does not import those messages. When
 it finds any, the completion summary counts them:
 
 ```
-  Deleted in Thunderbird: 3 messages (not imported)
+  Deleted or moved in Thunderbird: 3 messages (not imported)
 ```
+
+Only the two status lines that Thunderbird writes at the very top of a message
+count. Thunderbird puts other lines above them in mail it downloaded over POP,
+so deleted POP mail is still imported. Compact the folder before you import it
+to leave that mail out.
 
 Thunderbird also marks the old copy of a message you moved to another folder.
 To archive moved mail, import the folder it moved to. Delete usually moves a

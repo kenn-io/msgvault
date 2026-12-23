@@ -3038,7 +3038,7 @@ containing one or more `.mbox` or `.mbx` files.
 Resuming rereads the entire MBOX or every ZIP member and skips mail already archived.
 If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
 
-Messages marked deleted in Thunderbird, including the old copies of moved mail, are not imported; the summary counts them when there are any.
+Mail you deleted in Thunderbird and the old copies of mail you moved are not imported, except mail downloaded over POP. The summary counts what it left out. See [Mail deleted in Thunderbird](usage/importing.md#mail-deleted-in-thunderbird).
 
 | Flag | Default | Description |
 |---|---|---|

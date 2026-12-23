@@ -1467,9 +1467,11 @@ func TestImportMbox_InterruptedImagesStayPending(t *testing.T) {
 func TestImportMbox_SkipsMailDeletedInThunderbird(t *testing.T) {
 	st, tmp := testutil.NewTestStore(t), t.TempDir()
 	path := filepath.Join(tmp, "export.mbox")
-	const envelope = "From alice@example.com Mon Jan 1 12:00:00 2024\nFrom: alice@example.com\n"
-	data := envelope + "Subject: Deleted\nX-Mozilla-Status: 0009\nX-Gmail-Labels: Removed\n\nBye\n" +
-		envelope + "Subject: Live\nX-Mozilla-Status: 0001\n\nHello\n"
+	const envelope = "From alice@example.com Mon Jan 1 12:00:00 2024\n"
+	const deletedMark = "X-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\n"
+	data := envelope + deletedMark + "From: alice@example.com\nSubject: Deleted\nX-Gmail-Labels: Removed\n\nBye\n" +
+		envelope + "X-Mozilla-Status: 0001\nX-Mozilla-Status2: 00000000\nFrom: alice@example.com\nSubject: Live\n\nHello\n" +
+		envelope + "From: alice@example.com\n" + deletedMark + "Subject: Mark sent by someone else\n\nHello\n"
 	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
 	opts := MboxImportOptions{
 		SourceType: "mbox", Identifier: "alice@example.com", NoResume: true, AttachmentsDir: filepath.Join(tmp, "attachments"),
@@ -1491,19 +1493,41 @@ func TestImportMbox_SkipsMailDeletedInThunderbird(t *testing.T) {
 
 	summary, err := ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), summary.MessagesProcessed)
+	assert.Equal(t, int64(3), summary.MessagesProcessed)
 	assert.Zero(t, summary.MessagesSkipped)
 	assert.Equal(t, int64(1), summary.MessagesDeleted)
-	assert.Equal(t, int64(1), summary.MessagesAdded)
+	assert.Equal(t, int64(2), summary.MessagesAdded)
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels WHERE name = 'Removed'").Scan(&count))
 	assert.Zero(t, count)
 	var subject string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*), MIN(subject) FROM messages").Scan(&count, &subject))
-	assert.Equal(t, 1, count)
+	assert.Equal(t, 2, count)
 	assert.Equal(t, "Live", subject)
 
 	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
 	require.NoError(t, err)
 	assert.Empty(t, items)
+}
+
+func TestImportMbox_FailedLookupDoesNotSkipDeletedMail(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	path := filepath.Join(t.TempDir(), "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 12:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: One\n\nBody\n"), 0600))
+	_, err := st.DB().ExecContext(t.Context(), `ALTER TABLE message_raw RENAME TO hidden_message_raw`)
+	require.NoError(t, err)
+
+	ingested := 0
+	summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{
+		Identifier: "me@example.com",
+		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
+			ingested++
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.Errors, "the batch and single lookups both fail")
+	assert.Zero(t, summary.MessagesDeleted)
+	assert.Equal(t, 1, ingested)
 }

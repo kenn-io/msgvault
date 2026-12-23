@@ -272,7 +272,7 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", totalUpdated)
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", totalSkipped)
 		if totalDeleted > 0 {
-			_, _ = fmt.Fprintf(out, "  Deleted in Thunderbird: %d messages (not imported)\n", totalDeleted)
+			_, _ = fmt.Fprintf(out, "  Deleted or moved in Thunderbird: %d messages (not imported)\n", totalDeleted)
 		}
 		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)

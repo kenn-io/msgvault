@@ -256,7 +256,8 @@ func ImportMbox(
 	// imported again, so a clean read proves the file complete.
 	// unresolvedHere maps each failure in this file to its kind.
 	unresolvedHere := make(map[string]string)
-	savingHere := make(map[string]mboxSavingMarker)
+	type savingMarker struct{ id, kind string }
+	savingHere := make(map[string]savingMarker)
 	for _, item := range unresolvedBefore {
 		if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(item.SourceMessageID, "#saving") {
 			part := strings.TrimSuffix(item.SourceMessageID, "#saving")
@@ -264,7 +265,7 @@ func ImportMbox(
 			hash := part[index+1:]
 			decoded, hashErr := hex.DecodeString(hash)
 			if index >= 0 && hashErr == nil && len(decoded) == sha256.Size {
-				savingHere[hash] = mboxSavingMarker{item.SourceMessageID, item.ErrorKind}
+				savingHere[hash] = savingMarker{item.SourceMessageID, item.ErrorKind}
 			}
 		}
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
@@ -515,7 +516,7 @@ func ImportMbox(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
-			exists, markerHash := false, p.RawHash
+			exists, lookedUp := false, batchOK
 			if batchOK {
 				_, exists = existingWithRaw[p.SourceMsg]
 			} else {
@@ -524,8 +525,8 @@ func ImportMbox(
 					cp.ErrorsCount++
 					summary.Errors++
 					log.Warn("existence check failed; attempting ingest anyway", "error", err)
-					markerHash = "" // It may be archived, so a skip leaves its marker.
 				} else {
+					lookedUp = true
 					_, exists = one[p.SourceMsg]
 					// Merge into existingWithRaw so label update can find the message ID.
 					if existingWithRaw == nil {
@@ -535,10 +536,15 @@ func ImportMbox(
 				}
 			}
 
-			if !exists && mime.DeletedInThunderbird(p.Msg.Raw) {
+			if lookedUp && !exists && mime.DeletedInThunderbird(p.Msg.Raw) {
 				summary.MessagesDeleted++
-				if runErr = resolveMboxSaving(savingHere, markerHash, savingHere[markerHash].id, p.Seq, recordItem, failSync); runErr != nil {
-					return true
+				if marker, ok := savingHere[p.RawHash]; ok {
+					if err := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); err != nil {
+						runErr = fmt.Errorf("resolve mbox saving item: %w", err)
+						failSync(runErr.Error())
+						return true
+					}
+					delete(savingHere, p.RawHash)
 				}
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
@@ -671,9 +677,12 @@ func ImportMbox(
 			}
 			_, missingImages := errors.AsType[*remoteImageCompletionError](err)
 			if markSaving && (err == nil || !needsRepair && OnlyErrorsOf(err, context.Canceled) && !missingImages) && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
-				if runErr = resolveMboxSaving(savingHere, p.RawHash, marker.id, p.Seq, recordItem, failSync); runErr != nil {
+				if recordErr := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); recordErr != nil {
+					runErr = fmt.Errorf("resolve mbox saving item: %w", recordErr)
+					failSync(runErr.Error())
 					return true
 				}
+				delete(savingHere, p.RawHash)
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
@@ -872,27 +881,6 @@ func ImportMbox(
 	}
 
 	return summary, nil
-}
-
-// mboxSavingMarker is an unresolved item left by an interrupted save.
-type mboxSavingMarker struct{ id, kind string }
-
-// resolveMboxSaving records the saving item id resolved and drops the marker for
-// hash, failing the sync if it cannot. An empty id does nothing.
-func resolveMboxSaving(
-	markers map[string]mboxSavingMarker, hash, id string, seq int64,
-	record func(id, status, kind string, seq int64) error, failSync func(string),
-) error {
-	if id == "" {
-		return nil
-	}
-	if err := record(id, store.SyncRunItemStatusResolved, "", seq); err != nil {
-		err = fmt.Errorf("resolve mbox saving item: %w", err)
-		failSync(err.Error())
-		return err
-	}
-	delete(markers, hash)
-	return nil
 }
 
 // mboxItemInFile reports whether an item ID names a message position in the file with prefix.
