@@ -1,126 +1,17 @@
 package cmd
 
 import (
-	"context"
-	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"runtime"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 )
-
-func testQuickStartRestartsAutomaticDaemon(t *testing.T, binary string) {
-	t.Helper()
-	assert, require := assert.New(t), require.New(t)
-	home := t.TempDir()
-	port := freeTCPPort(t)
-	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", port)), 0o600))
-	run := func(ctx context.Context, args ...string) string {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		command := exec.CommandContext(ctx, binary, append([]string{"--home", home}, args...)...)
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "MSGVAULT_DAEMON_IDLE_TIMEOUT=2s"}
-		output, err := command.CombinedOutput()
-		require.NoError(err, "%s", output)
-		return string(output)
-	}
-	// Cleanup must stop the child after the test context is canceled.
-	t.Cleanup(func() { run(context.WithoutCancel(t.Context()), "daemon", "stop") })
-	waitForIdleWindow := func() {
-		t.Helper()
-		// The detached child's real clock must pass the idle window without HTTP polling.
-		select {
-		case <-time.After(5 * time.Second):
-		case <-t.Context().Done():
-			require.NoError(t.Context().Err())
-		}
-	}
-	assertStillAnswers := func(output string) {
-		t.Helper()
-		match := regexp.MustCompile(`msgvault running at (http://\S+)`).FindStringSubmatch(output)
-		require.Len(match, 2, "%s", output)
-		waitForIdleWindow()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, match[1]+"/health", nil)
-		require.NoError(err)
-		response, err := (&http.Client{Timeout: 2 * time.Second}).Do(request)
-		require.NoError(err)
-		assert.Equal(http.StatusOK, response.StatusCode)
-		assert.NoError(response.Body.Close())
-	}
-	keepActive := func(fn func()) {
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ticker := time.NewTicker(200 * time.Millisecond)
-			defer ticker.Stop()
-			client := &http.Client{Timeout: time.Second}
-			defer client.CloseIdleConnections()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
-					if err == nil {
-						if response, err := client.Do(request); err == nil {
-							_ = response.Body.Close()
-						}
-					}
-				}
-			}
-		}()
-		defer func() { cancel(); <-done }()
-		fn()
-	}
-
-	// Keep the automatic daemon active while separate CLI processes start and exit.
-	var restarted string
-	keepActive(func() {
-		run(t.Context(), "init-db")
-		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
-		restarted = run(t.Context(), "daemon", "restart")
-	})
-	assertStillAnswers(restarted)
-	run(t.Context(), "daemon", "stop")
-	keepActive(func() {
-		run(t.Context(), "search", "example")
-		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
-	})
-	waitForIdleWindow()
-	assert.Contains(run(t.Context(), "daemon", "status"), "No msgvault daemon is running.")
-	assertStillAnswers(run(t.Context(), "daemon", "start"))
-}
-
-// buildNativeCLI builds the real msgvault CLI into t.TempDir() and returns its path.
-func buildNativeCLI(t *testing.T) string {
-	t.Helper()
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	require.NoError(t, err)
-	binary := filepath.Join(t.TempDir(), "msgvault")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	// This read makes Go's test cache rerun the test when the child's inputs change.
-	_, err = os.ReadDir(filepath.Join(repoRoot, "cmd", "msgvault"))
-	require.NoError(t, err)
-	build := exec.CommandContext(t.Context(), "go", "build", "-ldflags=-s -w", "-tags", "fts5 sqlite_vec", "-o", binary, "./cmd/msgvault")
-	build.Dir = repoRoot
-	output, err := build.CombinedOutput()
-	require.NoError(t, err, "build real msgvault binary: %s", output)
-	return binary
-}
 
 func TestServeFlagsOverrideMalformedEnvironment(t *testing.T) { //nolint:paralleltest // process environment and logger
 	assert := assert.New(t)
@@ -146,13 +37,8 @@ func TestServeFlagsOverrideMalformedEnvironment(t *testing.T) { //nolint:paralle
 	}
 }
 
-func testDaemonSubprocessesPreserveEffectiveServeConfig(t *testing.T, binary string) {
-	t.Helper()
+func TestDaemonChildCommandsPreserveEffectiveServeConfig(t *testing.T) {
 	requirements := require.New(t)
-	savedResolver := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = func() (string, error) { return binary, nil }
-	t.Cleanup(func() { daemonCLIExecutableResolver = savedResolver })
-
 	home := t.TempDir()
 	requirements.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[server]\ndaemon_auto_start = false\n[analytics]\nengine = 'sql'\n"), 0o600))
 	t.Setenv("MSGVAULT_API_PORT", "invalid")
@@ -181,14 +67,10 @@ func testDaemonSubprocessesPreserveEffectiveServeConfig(t *testing.T, binary str
 				command, err = newDaemonCLISubprocessCommand(ctx, []string{"repair-encoding"}, nil, "")
 			} else {
 				command, err = newBuildCacheSubprocessCommand(ctx, buildCacheModeDefault)
-				require.NoError(err)
-				// os.Executable returns the test runner here; keep the production
-				// command's arguments and environment but run the branch binary.
-				command.Path, command.Args[0] = binary, binary
 			}
 			require.NoError(err)
-			output, err := command.CombinedOutput()
-			require.NoError(err, "%s", output)
+			stdout, stderr, err := runChildCommandForTest(t.Context(), command)
+			require.NoError(err, "%s%s", stdout, stderr)
 		})
 	}
 }

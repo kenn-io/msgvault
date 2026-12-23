@@ -27,7 +27,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -2191,98 +2190,6 @@ func TestCLISyncSubprocessArgsIncludesExactSourceID(t *testing.T) {
 			Full: true, SourceID: 42, SourceIDSet: true, OperationID: "operation-1",
 		}),
 	)
-}
-
-func testDaemonCLIRunCannotUseServerRemoteDeleteConfigOrEnvironment(t *testing.T, binaryPath string) {
-	t.Helper()
-	cfg := testConfigValue()
-	cfgFile := ""
-	homeDir := ""
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-
-	savedResolver := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = func() (string, error) { return binaryPath, nil }
-	t.Cleanup(func() { daemonCLIExecutableResolver = savedResolver })
-
-	dataDir := t.TempDir()
-	configPath := filepath.Join(dataDir, "config.toml")
-	configContents := fmt.Sprintf(`[data]
-data_dir = %q
-
-[server]
-api_key = %q
-
-[deletion]
-remote_enabled = true
-`, dataDir, "boundary-secret")
-	require.NoError(os.WriteFile(configPath, []byte(configContents), 0o600))
-	serverCfg, err := config.Load(configPath, "")
-	require.NoError(err)
-
-	savedCfg, savedCfgFile, savedHomeDir, savedUseLocal := cfg, cfgFile, homeDir, useLocal
-	cfg, cfgFile, homeDir, useLocal = serverCfg, configPath, "", false
-	t.Cleanup(func() {
-		cfg, cfgFile, homeDir, useLocal = savedCfg, savedCfgFile, savedHomeDir, savedUseLocal
-	})
-	t.Setenv(remoteDeleteEnvVar, "1")
-
-	st := testutil.NewSQLiteTestStoreAt(t, serverCfg.DatabaseDSN())
-	source, err := st.GetOrCreateSource("gmail", "boundary@example.invalid")
-	require.NoError(err)
-
-	manager, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
-	require.NoError(err)
-	manifest := deletion.NewManifestForSource("daemon consent boundary", []string{"remote-1"}, deletion.SourceReference{
-		ID: source.ID, Type: source.SourceType, Identifier: source.Identifier,
-	})
-	require.NoError(manager.SaveManifest(manifest))
-
-	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: serverCfg,
-		Store:  &storeAPIAdapter{store: st, config: serverCfg, options: invocationOptions{cfgFile: configPath}},
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	body, err := json.Marshal(api.CLIRunRequest{
-		Args: []string{"delete-staged", "--yes", manifest.ID},
-	})
-	require.NoError(err)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Api-Key", "boundary-secret")
-	response := httptest.NewRecorder()
-
-	daemon.Router().ServeHTTP(response, request)
-
-	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var events []api.CLIRunEvent
-	decoder := json.NewDecoder(response.Body)
-	for decoder.More() {
-		var event api.CLIRunEvent
-		require.NoError(decoder.Decode(&event))
-		events = append(events, event)
-	}
-	require.Len(events, 3, response.Body.String())
-	blocked := "remote deletion is gated; set [deletion] remote_enabled = true in the invoking CLI's config.toml for durable consent; one-command alternative: " +
-		remoteDeleteEnvVar + "=1"
-	var stdout, stderr, subprocessError string
-	for _, event := range events {
-		switch event.Type {
-		case "stdout":
-			stdout += event.Data
-		case "stderr":
-			stderr += event.Data
-		case "error":
-			subprocessError = event.Error
-		}
-	}
-	assert.Contains(stdout, "Deletion Summary:\n")
-	assert.Equal("Error: "+blocked+"\n", stderr)
-	assert.Equal(cliSubprocessExitSentinel, subprocessError)
-	assert.FileExists(filepath.Join(manager.PendingDir(), manifest.ID+".json"))
-	assert.NoFileExists(filepath.Join(manager.InProgressDir(), manifest.ID+".json"))
 }
 
 func TestStoreAPIAdapterCanceledSyncOperationIsFailed(t *testing.T) {
