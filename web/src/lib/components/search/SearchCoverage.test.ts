@@ -47,6 +47,19 @@ describe('SearchCoverage', () => {
     expect(onaction).toHaveBeenCalledWith('retry');
   });
 
+  it('says finished work is kept before building an unavailable index', async () => {
+    const onaction = vi.fn();
+    render(SearchCoverage, {
+      props: { coverage: { ...base, status: 'unavailable', actions: ['build_index'] }, onaction }
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
+    expect(screen.getByText("Build the semantic index? Finished work is kept if your embedding settings haven't changed.")).toBeDefined();
+    expect(screen.queryByText(/full rebuild/i)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+    expect(onaction).toHaveBeenCalledExactlyOnceWith('build_index');
+  });
+
   it('requires explicit confirmation before requesting a full rebuild', async () => {
     const onaction = vi.fn();
     render(SearchCoverage, {

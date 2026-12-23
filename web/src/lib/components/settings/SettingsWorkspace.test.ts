@@ -1355,7 +1355,7 @@ it('refreshes a pending message rebuild and keeps Contacts available', async () 
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
   try {
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
     await waitFor(() => expect(seen.some(request => request.path === '/api/v1/cli/run')).toBe(true));
     const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
     await waitFor(() => {
@@ -1501,7 +1501,7 @@ it('builds the index after a failed local status read without turning on local s
   });
   render(SettingsWorkspace, { client, operationsController });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveProperty('disabled', false));
   expect(localPosts(seen)).toEqual([]);
@@ -1525,7 +1525,7 @@ it.each([
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).queryByRole('button', { name: 'Build index, Search by meaning' })).toBeNull());
   const retry = await within(row()).findByRole('button', { name: 'Retry, Search by meaning' });
   // Matches the Retry a failed build shows while Build index is still offered.
@@ -1553,11 +1553,11 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   render(SettingsWorkspace, { client, operationsController });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined());
   expect(screen.getByRole('alert').textContent).toContain('disk full');
   await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
-  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm build' }));
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);

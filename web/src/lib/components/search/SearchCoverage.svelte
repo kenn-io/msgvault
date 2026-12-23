@@ -40,7 +40,7 @@
     <Button label="Retry" tone="info" surface="outline" onclick={() => onaction?.('retry')} />
   {/if}
   {#if actions.includes('build_index')}
-    <BuildIndexAction onconfirm={() => onaction?.('build_index')} />
+    <BuildIndexAction resumable={coverage.status === 'unavailable'} onconfirm={() => onaction?.('build_index')} />
   {/if}
 </div>
 
