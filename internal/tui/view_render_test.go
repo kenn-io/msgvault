@@ -1227,7 +1227,6 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
 		{"first filter only", levelMessageList, threeDeep, query.ViewTime, 50, "S: bob@b.example > …"},
 		{"two long values", levelMessageList, long, query.ViewTime, 50, "S: a-very-long-... > …"},
-		{"no room", levelMessageList, long, query.ViewTime, 36, "…"},
 		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, 50, "S: a-very-long-addr..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -261,12 +261,7 @@ func (m Model) drillPath(loneWidth, width int) string {
 		}
 	}
 	const rest = " > …"
-	room := width - lipgloss.Width(rest)
-	// A cut first part needs room for some of its value, not just "S: ...".
-	if lipgloss.Width(parts[0]) > room && room <= lipgloss.Width(viewTypePrefix(views[0])+": ...") {
-		return "…"
-	}
-	return truncateRunes(parts[0], room) + rest
+	return truncateRunes(parts[0], max(width-lipgloss.Width(rest), 0)) + rest
 }
 
 // breadcrumbWidth is the room header line 2 leaves beside the stats.
