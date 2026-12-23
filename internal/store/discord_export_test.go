@@ -31,7 +31,7 @@ func TestDiscordExportReturnsBoundedStableHistory(t *testing.T) {
 
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 	end := start.Add(24 * time.Hour)
-	insertDiscordExportMessage(t, st, source.ID, firstConversation, "1001", start, "Second body", "bob", true, false)
+	insertDiscordExportMessage(t, st, source.ID, firstConversation, "1001", start, "https://x.test/Title_(film) [link](https://x.test/A_(book)) (see https://x.test) [https://a.test](https://b.test)", "bob", true, false)
 	insertDiscordExportMessage(t, st, source.ID, firstConversation, "1000", start, "Full rendered body https://example.test/a", "alice", false, false)
 	insertDiscordExportMessage(t, st, source.ID, firstConversation, "0999", start.Add(-time.Nanosecond), "before", "alice", false, false)
 	insertDiscordExportMessage(t, st, source.ID, firstConversation, "1002", end, "at end", "alice", false, false)
@@ -47,6 +47,7 @@ func TestDiscordExportReturnsBoundedStableHistory(t *testing.T) {
 	assert.Equal("Full rendered body https://example.test/a", got[0].Messages[0].Content)
 	assert.Equal("alice", got[0].Messages[0].AuthorHandle)
 	assert.Equal([]string{"https://example.test/a"}, got[0].Messages[0].URLs)
+	assert.Equal([]string{"https://x.test/Title_(film)", "https://x.test/A_(book)", "https://x.test", "https://a.test", "https://b.test"}, got[0].Messages[1].URLs)
 	assert.True(got[0].Messages[1].Deleted)
 	assert.Equal("channel", got[0].Kind)
 	assert.False(got[0].Archived)

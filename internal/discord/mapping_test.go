@@ -426,3 +426,9 @@ func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
 		assert.Equal(t, "@casey please document `<@401>`", got.Message.Snippet.String)
 	})
 }
+
+func TestSnapshotUsesItsOwnMentions(t *testing.T) {
+	var message Message
+	require.NoError(t, json.Unmarshal([]byte(`{"content":"See below","message_snapshots":[{"message":{"content":"Hello <@401>","mentions":[{"id":"401","username":"casey"}]}}]}`), &message))
+	assert.Equal(t, "See below\n---------- Forwarded message ----------\nHello @casey", renderMessageBody(&message))
+}

@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 )
 
 const (
@@ -320,7 +321,7 @@ func writeBase64MIME(dst io.Writer, content []byte) error {
 }
 
 func quotedTextWithHeader(headerSummary, text string) string {
-	const separator = "---------- Forwarded message ----------"
+	const separator = msgsegment.ForwardedSeparator
 	if headerSummary = strings.TrimSpace(headerSummary); headerSummary == "" {
 		headerSummary = separator
 	} else {

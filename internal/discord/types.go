@@ -171,10 +171,13 @@ type Message struct {
 	ReferencedMessage *Message          `json:"referenced_message"`
 	Interaction       jsontext.Value    `json:"interaction"`
 	Thread            *Channel          `json:"thread"`
-	Components        jsontext.Value    `json:"components"`
-	StickerItems      []StickerItem     `json:"sticker_items"`
-	Poll              *Poll             `json:"poll"`
-	Raw               jsontext.Value    `json:"-"`
+	MessageSnapshots  []struct {
+		Message Message `json:"message"`
+	} `json:"message_snapshots"`
+	Components   jsontext.Value `json:"components"`
+	StickerItems []StickerItem  `json:"sticker_items"`
+	Poll         *Poll          `json:"poll"`
+	Raw          jsontext.Value `json:"-"`
 }
 
 // UnmarshalJSON retains the complete API object while decoding the fields the
