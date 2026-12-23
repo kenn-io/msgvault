@@ -783,3 +783,31 @@ func TestCancelDeletionRejectsTraversalID(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid_manifest_id")
 	assert.Empty(t, st.cancelled)
 }
+
+func TestStageDeletionReportsSkippedMessageIDs(t *testing.T) {
+	t.Parallel()
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsByMessageIDsFunc: func(_ context.Context, ids []int64) ([]query.DeletionTarget, error) {
+			if len(ids) > 0 && ids[0] == 2 {
+				return nil, nil
+			}
+			assert.Equal(t, []int64{1, 2, 3}, ids)
+			return []query.DeletionTarget{
+				{MessageID: 1, SourceID: 9, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"},
+			}, nil
+		},
+	}
+	srv := newDeletionTestServer(t, &deletionMockStore{}, engine)
+	for _, dryRun := range []bool{true, false} {
+		w := postDeletions(t, srv, fmt.Sprintf(`{"message_ids":[1,2,3],"dry_run":%t}`, dryRun))
+		require.Less(t, w.Code, http.StatusBadRequest, w.Body.String())
+		var response StageDeletionResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		assert.Equal(t, 1, response.MessageCount)
+		assert.Equal(t, 3, response.MatchedCount)
+		assert.Equal(t, 2, response.SkippedCount)
+	}
+	w := postDeletions(t, srv, `{"message_ids":[2,3,3]}`)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "Skipped 2:")
+}
