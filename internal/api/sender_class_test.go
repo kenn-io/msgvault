@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -80,6 +82,7 @@ func TestSenderClassRows(t *testing.T) {
 		Config: cfg, Store: f.Store, Engine: engine, Logger: testLogger(),
 		VectorCfg: vc, Backend: backend, HybridEngine: search,
 	})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	type row struct {
 		ID   int64           `json:"id"`
 		Auth json.RawMessage `json:"sender_auth"`
@@ -134,12 +137,7 @@ func TestSenderClassRows(t *testing.T) {
 		var page struct{ Messages, Results []row }
 		get(t, path, &page)
 		rows := append(page.Messages, page.Results...)
-		require.Len(t, rows, len(want), path)
-		for _, got := range rows {
-			expected := want[got.ID]
-			assert.Equal(t, expected.Auth, got.Auth, path)
-			assert.Equal(t, expected.Readout, got.Readout, path)
-		}
+		assert.ElementsMatch(t, slices.Collect(maps.Values(want)), rows, path)
 	}
 	for _, path := range []string{
 		"messages", "messages/filter", "search?q=glacier&mode=vector", "search?q=glacier", "search/fast?q=glacier",

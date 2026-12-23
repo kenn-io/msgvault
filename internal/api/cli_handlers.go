@@ -3607,10 +3607,7 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	from := ""
-	if len(msg.From) == 1 {
-		from = msg.From[0].Email
-	}
+	from := soleFromEmail(msg.From)
 	s.fillSenders(r.Context(), []senderRow{{msg.ID, msg.SourceID, msg.MessageType, from, &msg.SenderAuth, &msg.Readout}})
 	s.maskMessageDetail(r, msg)
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))

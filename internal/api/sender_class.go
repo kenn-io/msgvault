@@ -15,6 +15,13 @@ type messageSenderEvidenceReader interface {
 	MessageSenderEvidenceContext(ctx context.Context, messageIDs []int64, sourceIDs []int64) (map[int64]store.MessageSenderEvidence, error)
 }
 
+func soleFromEmail(from []query.Address) string {
+	if len(from) != 1 {
+		return ""
+	}
+	return from[0].Email
+}
+
 type senderRow struct {
 	id, sourceID      int64
 	messageType, from string
