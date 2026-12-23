@@ -63,8 +63,8 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/teambition/rrule-go v1.8.2
 	github.com/yuin/goldmark v1.8.6
-	go.kenn.io/docbank v0.21.0
-	go.kenn.io/kata v0.27.0
+	go.kenn.io/docbank v0.22.1-0.20261223124919-8d67e6762161
+	go.kenn.io/kata v0.28.0
 	go.kenn.io/kit v0.71.1-0.20261223131717-71e20c364eb0
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
@@ -230,9 +230,9 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	gotest.tools/gotestsum v1.13.0 // indirect
-	modernc.org/libc v1.80.1 // indirect
+	modernc.org/libc v1.83.0 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
-	modernc.org/memory v1.12.1 // indirect
+	modernc.org/memory v1.13.1 // indirect
 	modernc.org/sqlite v1.64.0 // indirect
 	mvdan.cc/sh/v3 v3.15.0 // indirect
 )
