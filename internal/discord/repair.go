@@ -88,8 +88,8 @@ func (imp *Importer) repairMessage(ctx context.Context,
 	}
 
 	attachmentMetadata := make(map[string]string, len(mapped.Attachments))
-	if message.Flags&discordVoiceMessageFlag != 0 {
-		for _, attachment := range mapped.Attachments {
+	for _, attachment := range mapped.Attachments {
+		if attachment.Metadata != "" {
 			attachmentMetadata[attachment.SourceAttachmentID] = attachment.Metadata
 		}
 	}

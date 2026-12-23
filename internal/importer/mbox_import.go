@@ -335,7 +335,7 @@ func ImportMbox(
 	}
 
 	const (
-		existsCheckBatchSize  = 200
+		existsCheckBatchSize  = 50
 		existsCheckBatchBytes = 32 << 20 // 32 MiB
 	)
 
@@ -429,16 +429,7 @@ func ImportMbox(
 			}
 		}
 
-		for i, p := range pending {
-			if ctx.Err() != nil {
-				stopCancelled()
-				return true
-			}
-
-			cp.MessagesProcessed++
-			summary.MessagesProcessed++
-			summary.BytesProcessed += int64(len(p.Msg.Raw))
-
+		resolveLabels := func(i int) ([]int64, error) {
 			messageLabelIDs := append([]int64(nil), labelIDs...)
 			var labelErr error
 			for _, name := range batchHeaderLabels[i] {
@@ -454,6 +445,78 @@ func ImportMbox(
 					messageLabelIDs = append(messageLabelIDs, id)
 				}
 			}
+			return messageLabelIDs, labelErr
+		}
+
+		// A batch commits all completion writes together, so it needs no saving
+		// markers. Leave repairs and downloads on the resumable per-message path.
+		var saved []bool
+		if batchOK && anyOK && opts.IngestFunc == nil && opts.RemoteImages == nil {
+			var batch []*store.MessagePersistData
+			saved = make([]bool, len(pending))
+			for i, p := range pending {
+				if ctx.Err() != nil {
+					break
+				}
+				_, exists := existingAny[p.SourceMsg]
+				_, repair := savingHere[p.RawHash]
+				if exists || repair {
+					continue
+				}
+				labels, err := resolveLabels(i)
+				if err != nil {
+					continue
+				}
+				if runErr = startRun(); runErr != nil {
+					return true
+				}
+				// Finish the current message and commit its files and thread before stopping.
+				data, err := prepareMboxMessage(ownershipCtx, st, src.ID, opts, groupFallback, labels, p.SourceMsg, p.RawHash, p.Msg, log)
+				if err != nil {
+					continue
+				}
+				batch = append(batch, data)
+				saved[i] = true
+			}
+			if len(batch) > 0 {
+				if _, err := st.PersistMessagesContext(ownershipCtx, batch); err != nil {
+					log.Warn("failed to save mbox batch; retrying individually", "error", err)
+					clear(saved)
+				} else {
+					// Account for the whole commit even if cancellation raced it.
+					n := int64(len(batch))
+					cp.MessagesProcessed += n
+					cp.MessagesAdded += n
+					summary.MessagesProcessed += n
+					summary.MessagesAdded += n
+					for _, data := range batch {
+						summary.BytesProcessed += int64(len(data.RawMIME))
+					}
+					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+						cp.ErrorsCount++
+						summary.Errors++
+						log.Warn("failed to save checkpoint", "error", err)
+					}
+				}
+			}
+		}
+
+		for i, p := range pending {
+			if saved != nil && saved[i] {
+				if !checkpointBlocked {
+					lastCheckpointOffset = p.NextOffset
+				}
+				continue
+			}
+			if ctx.Err() != nil {
+				stopCancelled()
+				return true
+			}
+			cp.MessagesProcessed++
+			summary.MessagesProcessed++
+			summary.BytesProcessed += int64(len(p.Msg.Raw))
+
+			messageLabelIDs, labelErr := resolveLabels(i)
 			if labelErr != nil {
 				if errors.Is(labelErr, context.Canceled) && ctx.Err() != nil {
 					stopCancelled()
@@ -732,7 +795,7 @@ func ImportMbox(
 		})
 		pendingBytes += int64(len(msg.Raw))
 
-		if len(pending) >= existsCheckBatchSize || pendingBytes >= existsCheckBatchBytes {
+		if len(pending) >= min(existsCheckBatchSize, opts.CheckpointInterval) || pendingBytes >= existsCheckBatchBytes {
 			if flushPending() {
 				return summary, runErr
 			}
@@ -875,23 +938,55 @@ func ingestRawEmail(
 
 func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rules []mime.RelayedSenderRule) func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
 	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		threadID := ""
-		if groupFallback != "" {
-			metadata := mime.ParseGoogleGroupsHeaders(msg.Raw, groupFallback)
-			if metadata.ThreadID != "" {
-				hash := sha256.Sum256([]byte(metadata.Group + "\x00" + metadata.ThreadID))
-				threadID = "google-groups:" + hex.EncodeToString(hash[:])
-			}
-			identifier = ""
-		}
-		var fallbackDate time.Time
-		if t, ok := parseFromLineDate(msg.FromLine); ok {
-			fallbackDate = t
-		}
+		identifier, threadID, fallbackDate := mboxMessageFields(msg, identifier, groupFallback)
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
 			msg.Raw, fallbackDate, log, images, threadID, true, true, rules,
 		)
 	}
+}
+
+func mboxMessageFields(msg *mbox.Message, identifier, groupFallback string) (string, string, time.Time) {
+	threadID := ""
+	if groupFallback != "" {
+		metadata := mime.ParseGoogleGroupsHeaders(msg.Raw, groupFallback)
+		if metadata.ThreadID != "" {
+			hash := sha256.Sum256([]byte(metadata.Group + "\x00" + metadata.ThreadID))
+			threadID = "google-groups:" + hex.EncodeToString(hash[:])
+		}
+		identifier = ""
+	}
+	fallbackDate, _ := parseFromLineDate(msg.FromLine)
+	return identifier, threadID, fallbackDate
+}
+
+func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, opts MboxImportOptions, groupFallback string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) (*store.MessagePersistData, error) {
+	identifier, threadID, fallbackDate := mboxMessageFields(msg, opts.Identifier, groupFallback)
+	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, msg.Raw, fallbackDate, log, threadID, true, opts.RelayedSenders)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := store.EmailReplyMetadata(parsed.InReplyTo)
+	if err != nil {
+		return nil, err
+	}
+	if metadata.Valid {
+		data.Metadata = &metadata
+	}
+	data.FTS = emailFTSDoc(parsed, data.Message.Subject.String, data.BodyText.String)
+	for i := range parsed.Attachments {
+		row, err := prepareAttachment(opts.AttachmentsDir, &parsed.Attachments[i], true)
+		if err != nil {
+			return nil, err
+		}
+		if row != nil {
+			data.Attachments = append(data.Attachments, *row)
+		}
+	}
+	if opts.AttachmentsDir != "" && len(parsed.Attachments) > 0 && len(data.Attachments) == 0 {
+		data.Message.HasAttachments = false
+		data.Message.AttachmentCount = 0
+	}
+	return data, nil
 }

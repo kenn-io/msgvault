@@ -57,6 +57,7 @@ type fakeGraph struct {
 	attachDir      string               // attachments directory; a fresh one when empty
 	throttle       bool                 // answer the next $value with 429 once
 	denied         bool                 // answer move and permanentDelete with 403
+	moveInDelta    bool
 	pageSize       int
 	stopAt         int    // fail the delta page at this skip offset, when non-zero
 	stopStatus     int    // HTTP status returned by stopAt
@@ -305,6 +306,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 		seen := map[string]bool{}
 		var out []map[string]any
 		for _, c := range f.log[start:stop] {
+			if f.moveInDelta && folder == "archive" {
+				continue
+			}
 			id := c.id
 			if seen[id] || (c.from != folder && f.folder[id] != folder) {
 				continue
@@ -320,6 +324,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 				}
 				out = append(out, item)
 			} else {
+				if f.moveInDelta {
+					out = append(out, map[string]any{"id": id})
+				}
 				out = append(out, map[string]any{"id": id, "@removed": map[string]any{"reason": "deleted"}})
 			}
 		}
@@ -1557,6 +1564,27 @@ func TestImportGenuinePermission403FailsSync(t *testing.T) {
 			got := state(t, st)
 			assert.Equal("Inbox", got["m2"], "message must not be marked deleted on a permission failure")
 			assert.NotContains(got, "s1", "sync must abort before advancing to later folders")
+		})
+	}
+}
+
+func TestImportMoveOnFirstDelta(t *testing.T) {
+	for _, size := range []int{1, 2} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.pageSize = size
+			f.moveInDelta = true
+			_, err := f.sync(t, st)
+			require.NoError(t, err)
+			// Archive has already returned an empty delta when Inbox reports the move.
+			f.mu.Lock()
+			f.folder["pickup"] = "archive"
+			f.log = append(f.log, change{"pickup", "inbox"})
+			f.mu.Unlock()
+			_, err = f.sync(t, st)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]string{"pickup": "Archive"}, state(t, st))
 		})
 	}
 }
