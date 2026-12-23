@@ -465,6 +465,9 @@ func TestChatReaction(t *testing.T) {
 	}{
 		{"Loved “Friday” Can you send “the deck”", false},
 		{"Loved “Dune”. Can you get tickets for “Arrival”", false},
+		{"Removed a note. Can you restore it from “Trash”", false},
+		{"? to “Friday”", false},
+		{"Removed a 👍 from “Friday?”", true},
 		{"😮 to “Friday?”", true},
 		{"Reacted 😢 to “Friday?”", true},
 		{"Removed a heart from “Friday?”", true},
