@@ -134,6 +134,17 @@ func (s *Store) ListPersonRecentMeetingsContext(
 	from, to time.Time,
 	limit int,
 ) (PersonRecentMeetings, error) {
+	return s.listPersonRecentMeetings(ctx, participantIDs, emails, from, to, limit, maxTimelineBurstLimit, s.coalescePersonMeetings)
+}
+
+func (s *Store) listPersonRecentMeetings(
+	ctx context.Context,
+	participantIDs []int64,
+	emails []string,
+	from, to time.Time,
+	limit, candidateLimit int,
+	coalesce func(context.Context, []PersonMeetingSummary) ([]PersonMeetingSummary, bool, error),
+) (PersonRecentMeetings, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 50
 	}
@@ -230,11 +241,11 @@ func (s *Store) ListPersonRecentMeetingsContext(
 	slices.SortStableFunc(out, func(a, b PersonMeetingSummary) int {
 		return b.Start.Compare(a.Start)
 	})
-	if len(out) > maxTimelineBurstLimit {
-		out = out[:maxTimelineBurstLimit]
+	if len(out) > candidateLimit {
+		out = out[:candidateLimit]
 		truncated = true
 	}
-	coalesced, coalesceTruncated, err := s.coalescePersonMeetings(ctx, out)
+	coalesced, coalesceTruncated, err := coalesce(ctx, out)
 	if err != nil {
 		return PersonRecentMeetings{}, err
 	}

@@ -513,12 +513,19 @@ func TestPersonRecentMeetingsBoundLinkCandidates(t *testing.T) {
 	f := newMeetingQueryFixture(t)
 	start := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
 	old := f.persistMeeting(t, f.sourceOne, "old", "Old transcript", &start, "{}")
-	calendarFixture(t, f.store, "daily", fmt.Sprintf(`{"id":"daily","start":{"dateTime":"2027-01-02T10:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2027-01-02T11:00:00Z","timeZone":"UTC"},"recurrence":["RRULE:FREQ=DAILY;COUNT=%d"],"attendees":[{"email":"guest@example.org"}]}`, maxTimelineBurstLimit-1))
+	calendarFixture(t, f.store, "daily", `{"id":"daily","start":{"dateTime":"2027-01-02T10:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2027-01-02T11:00:00Z","timeZone":"UTC"},"recurrence":["RRULE:FREQ=DAILY;COUNT=2"],"attendees":[{"email":"guest@example.org"}]}`)
 	_, latest := calendarFixture(t, f.store, "latest", `{"id":"latest","start":{"dateTime":"2027-12-01T10:00:00Z"},"end":{"dateTime":"2027-12-01T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
 	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: old}, MeetingLinkRef{Kind: "evt", MessageID: latest}, "link")
 	require.NoError(t, err)
-	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(1, 0, 0), 1)
+	const candidateLimit = 3
+	candidates := 0
+	coalesce := func(ctx context.Context, meetings []PersonMeetingSummary) ([]PersonMeetingSummary, bool, error) {
+		candidates += len(meetings)
+		return f.store.coalescePersonMeetings(ctx, meetings)
+	}
+	page, err := f.store.listPersonRecentMeetings(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(1, 0, 0), 1, candidateLimit, coalesce)
 	require.NoError(t, err)
+	assert.Equal(t, candidateLimit, candidates)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, start.AddDate(0, 11, 0), page.Items[0].Start)
 	assert.Equal(t, &start, page.LastMetAt)
