@@ -48,7 +48,7 @@ func normalizeTracking(tracking string) string {
 }
 
 func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Source, run int64, state *resumeState, summary *Summary) error {
-	writer := messageimport.NewWriter(st, source)
+	writer := messageimport.NewWriter(st, source, messageimport.WithOptionalSentAt())
 	var collected error
 	for ; state.Next < len(state.Deliveries); state.Next++ {
 		if err := stopError(ctx); err != nil {
@@ -323,7 +323,7 @@ func scanID(key string, scan event) string {
 
 func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.Location) messageimport.ImportedMessage {
 	fields := current.Records[0].Fields
-	sentAt := current.SentAt
+	var sentAt string
 	if when, err := parseParcelTime(scan.Date, loc); err == nil {
 		sentAt = when.UTC().Format(time.RFC3339Nano)
 	}
@@ -352,16 +352,29 @@ func parseParcelTime(value string, loc *time.Location) (time.Time, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	for _, layout := range []string{"January 2, 2006 15:04", "January 2, 2006 3:04 PM", "Jan 2, 2006 15:04", "2006-01-02 15:04", "2006-01-02T15:04:05", "January 2, 2006", time.DateOnly} {
+	for _, layout := range []string{"January 2, 2006 15:04", "January 2, 2006 3:04 PM", "Jan 2, 2006 15:04", time.DateTime, "2006-01-02 15:04", "2006-01-02T15:04:05"} {
+		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
+			return t, nil
+		}
+	}
+	return parseParcelDate(value, loc)
+}
+
+func parseParcelDate(value string, loc *time.Location) (time.Time, error) {
+	for _, layout := range []string{time.DateOnly, "January 2, 2006"} {
 		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
 			return t, nil
 		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognized Parcel date %q", value)
 }
+
 func parcelExpected(timestamp int64, local string, loc *time.Location) string {
 	if timestamp != 0 {
 		return time.Unix(timestamp, 0).UTC().Format(time.RFC3339)
+	}
+	if date, err := parseParcelDate(local, time.UTC); err == nil {
+		return date.Format(time.DateOnly)
 	}
 	if t, err := parseParcelTime(local, loc); err == nil {
 		return t.UTC().Format(time.RFC3339)
