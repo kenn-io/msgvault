@@ -514,8 +514,9 @@ import (
 // 5.122.0 lets Explore entry pages change size between requests and return up to 5,000 rows.
 // 5.123.0 includes task owner emails and written deadlines on person cards.
 // 5.124.0 exposes observed participant addresses in people summaries.
-// 5.125.0 adds the telegram.media and telegram.max_media_mb settings.
-const APISchemaVersion = "5.125.0"
+// 5.125.0 includes all-day dates in Explore and calendar metadata in conversations.
+// 5.126.0 adds the telegram.media and telegram.max_media_mb settings.
+const APISchemaVersion = "5.126.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

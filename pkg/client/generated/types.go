@@ -4936,6 +4936,8 @@ func (e EndEmploymentBody) Validate() error {
 }
 
 type EntryRow struct {
+	// AllDayDate Calendar start date (YYYY-MM-DD) for an all-day event.
+	AllDayDate               *string `json:"all_day_date,omitzero"`
 	AnchorMessageID          *int64  `json:"anchor_message_id,omitempty"`
 	AttachmentCount          int64   `json:"attachment_count"`
 	AttachmentSize           int64   `json:"attachment_size"`
