@@ -528,3 +528,39 @@ func prepareAttachment(attachmentsDir string, att *mime.Attachment, includeEmpty
 		ContentID:     att.ContentID,
 	}, nil
 }
+
+const (
+	mailBatchSize  = 50
+	mailBatchBytes = 32 << 20
+)
+
+// prepareMailSnapshot stages the files and includes all local completion
+// writes in the message transaction. Only use it for new mail without downloads.
+func prepareMailSnapshot(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time, log *slog.Logger, threadID string, rules []mime.RelayedSenderRule) (*store.MessagePersistData, error) {
+	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, threadID, true, rules)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := store.EmailReplyMetadata(parsed.InReplyTo)
+	if err != nil {
+		return nil, err
+	}
+	if metadata.Valid {
+		data.Metadata = &metadata
+	}
+	data.FTS = emailFTSDoc(parsed, data.Message.Subject.String, data.BodyText.String)
+	for i := range parsed.Attachments {
+		row, err := prepareAttachment(attachmentsDir, &parsed.Attachments[i], true)
+		if err != nil {
+			return nil, err
+		}
+		if row != nil {
+			data.Attachments = append(data.Attachments, *row)
+		}
+	}
+	if attachmentsDir != "" && len(parsed.Attachments) > 0 && len(data.Attachments) == 0 {
+		data.Message.HasAttachments = false
+		data.Message.AttachmentCount = 0
+	}
+	return data, nil
+}

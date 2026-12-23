@@ -122,7 +122,7 @@ const defaultMaxPstMessageBytes int64 = 128 << 20 // 128 MiB
 func ImportPst(
 	ctx context.Context, st *store.Store, pstPath string, opts PstImportOptions,
 ) (retSummary *PstImportSummary, retErr error) {
-	return importPstWithBatchSize(ctx, st, pstPath, opts, 200)
+	return importPstWithBatchSize(ctx, st, pstPath, opts, mailBatchSize)
 }
 
 func importPstWithBatchSize(
@@ -434,7 +434,7 @@ func importPstWithBatchSize(
 	}
 
 	// Batching constants (same as MBOX/EMLX importers).
-	const batchBytes = 32 << 20 // 32 MiB
+	batchSize = min(batchSize, opts.CheckpointInterval)
 
 	type pendingPstMessage struct {
 		Raw         []byte
@@ -466,6 +466,44 @@ func importPstWithBatchSize(
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
 		}
+	}
+
+	// A clean batch commits the threading facts with the messages. Repairs,
+	// incomplete reads, and downloads still need per-message saving markers.
+	saveNew := func() bool {
+		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
+			return false
+		}
+		batch := make([]*store.MessagePersistData, 0, len(pending))
+		seen := make(map[string]bool)
+		for _, p := range pending {
+			if ctx.Err() != nil || p.AttachmentKind != "" || seen[p.SourceMsgID] {
+				return false
+			}
+			seen[p.SourceMsgID] = true
+			var labels []int64
+			if p.LabelID != 0 {
+				labels = []int64{p.LabelID}
+			}
+			data, err := prepareMailSnapshot(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, labels, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log, "", opts.RelayedSenders)
+			if err != nil {
+				return false
+			}
+			headers, key := pstThreadHeaders(p.Raw)
+			if headers.MessageID != data.Message.RFC822MessageID.String {
+				return false
+			}
+			metadata, err := store.EmailThreadMetadata(headers.InReplyTo, key)
+			if err != nil {
+				return false
+			}
+			if metadata.Valid {
+				data.Metadata = &metadata
+			}
+			batch = append(batch, data)
+		}
+		_, err := st.PersistMessagesContext(ctx, batch)
+		return err == nil
 	}
 
 	flushPending := func() (stop bool) {
@@ -511,7 +549,18 @@ func importPstWithBatchSize(
 			stopAt(0)
 			return true
 		}
+		saved := errAny == nil && errWithRaw == nil && len(existingAny) == 0 && len(existingWithRaw) == 0 && saveNew()
 		for i, p := range pending {
+			if saved {
+				cp.MessagesProcessed++
+				summary.MessagesProcessed++
+				cp.MessagesAdded++
+				summary.MessagesAdded++
+				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
+					saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
+				}
+				continue
+			}
 			if ctx.Err() != nil {
 				stopAt(i)
 				return true
@@ -832,7 +881,7 @@ func importPstWithBatchSize(
 			})
 			pendingBytes += int64(len(raw))
 
-			if len(pending) >= batchSize || pendingBytes >= batchBytes {
+			if len(pending) >= batchSize || pendingBytes >= mailBatchBytes {
 				if stop := flushPending(); stop {
 					summary.HardErrors = hardErrors
 					return summary, nil

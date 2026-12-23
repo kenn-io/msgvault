@@ -23,6 +23,7 @@ const emlxChunkSize = 200
 // These boundaries bind real I/O in production and let tests count actual
 // parser/raw/ingestion calls while still executing those real functions.
 type emlxImportIO struct {
+	batch  bool
 	parse  func(string, int64) (*emlx.Message, error)
 	raw    func(context.Context, *store.Store, int64) ([]byte, error)
 	ingest rawMessageIngestFunc
@@ -433,7 +434,7 @@ func (r *emlxOccurrenceImporter) importCold(
 			return out, err
 		}
 	}
-	c, err := r.readCandidate(ctx, chunk, v)
+	c, err := r.readCandidate(ctx, chunk, v, false)
 	if c != nil && emlx.IsPartial(filepath.Base(v.file)) {
 		out.partial = 1
 	}
@@ -482,10 +483,57 @@ func (r *emlxOccurrenceImporter) importCold(
 	return out, r.publishReceipt(ctx, v, c)
 }
 
+// saveNew commits a contiguous run of new targets with their receipts.
+// Stop before a repeated target: its merge must see the previous write.
+func (r *emlxOccurrenceImporter) saveNew(ctx context.Context, chunk *emlxChunk, start int) ([]emlxOutcome, error) {
+	if len(chunk.visits)-start < 2 {
+		return nil, nil
+	}
+	var batch []*store.MessagePersistData
+	var saved []emlxOutcome
+	seen := make(map[string]bool)
+	size := 0
+	for _, v := range chunk.visits[start:] {
+		if ctx.Err() != nil || v.item != nil || v.pathErr != nil || len(batch) >= mailBatchSize || size >= mailBatchBytes {
+			break
+		}
+		c, err := r.readCandidate(ctx, chunk, v, true)
+		if err != nil || c.empty || c.target.Deleted || c.target.MessageID != 0 || c.target.Item != nil || seen[c.targetID] {
+			break
+		}
+		receipt, err := r.readyReceipt(ctx, v, c)
+		if err != nil {
+			break
+		}
+		completed, err := emlxTargetItem(r.sourceID, emlxCompletion{Target: c.targetID, Policy: r.policy, Run: r.syncID}, "imported")
+		if err != nil {
+			break
+		}
+		data, err := prepareMailSnapshot(ctx, r.st, r.sourceID, r.opts.Identifier, r.opts.AttachmentsDir, []int64{chunk.labelID}, c.targetID, c.msg.SourceHash, c.merged.Raw, c.fallbackDate, r.log, "", r.opts.RelayedSenders)
+		if err != nil {
+			break
+		}
+		data.EmlxLedger = []store.SourceImportItem{completed, receipt}
+		batch = append(batch, data)
+		seen[c.targetID] = true
+		size += len(c.merged.Raw)
+		out := emlxOutcome{kind: emlxOutcomeAdded, restored: int64(c.merged.ChangedParts)}
+		if emlx.IsPartial(filepath.Base(v.file)) {
+			out.partial = 1
+		}
+		saved = append(saved, out)
+	}
+	if len(batch) < 2 {
+		return nil, nil
+	}
+	_, err := r.st.PersistMessagesContext(ctx, batch)
+	return saved, err
+}
+
 // readCandidate reads the file and merges its attachments with the archived
 // target. Problems with the file itself are retryable.
 func (r *emlxOccurrenceImporter) readCandidate(
-	ctx context.Context, chunk *emlxChunk, v *emlxVisit,
+	ctx context.Context, chunk *emlxChunk, v *emlxVisit, newOnly bool,
 ) (*emlxCandidate, error) {
 	info, err := os.Stat(v.file)
 	if err != nil {
@@ -507,7 +555,7 @@ func (r *emlxOccurrenceImporter) readCandidate(
 	}
 	c := &emlxCandidate{msg: msg, size: info.Size(), targetID: "emlx-" + msg.SourceHash}
 	c.target, err = r.target(ctx, chunk, c.targetID)
-	if err != nil || c.target.Deleted {
+	if err != nil || c.target.Deleted || newOnly && (c.target.MessageID != 0 || c.target.Item != nil) {
 		return c, err
 	}
 	c.legacy = emlxLegacyTarget(c.target, c.targetID)

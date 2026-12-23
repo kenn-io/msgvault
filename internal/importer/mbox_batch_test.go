@@ -37,8 +37,8 @@ func batchMboxFile(t *testing.T, messages ...[]byte) string {
 	return path
 }
 
-func TestImportMboxBatchCommit(t *testing.T) {
-	st, _ := openTestStore(t)
+func countMailCommits(t *testing.T, st *store.Store) func() (int, int) {
+	t.Helper()
 	st.DB().SetMaxOpenConns(1)
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
@@ -73,6 +73,12 @@ func TestImportMboxBatchCommit(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, conn.Close())
+	return func() (int, int) { return commits, messageCommits }
+}
+
+func TestImportMboxBatchCommit(t *testing.T) {
+	st, _ := openTestStore(t)
+	counts := countMailCommits(t, st)
 	// Cross the 50-message transaction limit and flush the remainder at EOF.
 	messages := make([][]byte, 51)
 	for i := range messages {
@@ -81,6 +87,7 @@ func TestImportMboxBatchCommit(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, batchMboxFile(t, messages...), MboxImportOptions{Identifier: "me@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, int64(len(messages)), summary.MessagesAdded)
+	commits, messageCommits := counts()
 	assert.Equal(t, 2, messageCommits)
 	// Each new thread still commits separately. Allow fixed source and sync writes.
 	assert.Less(t, commits, len(messages)+20)
@@ -186,4 +193,43 @@ func TestImportMboxBatchStartFailure(t *testing.T) {
 	var threads int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&threads))
 	assert.Zero(t, threads)
+}
+
+func TestMailImportBatchCommits(t *testing.T) {
+	for _, kind := range []string{"emlx", "pst", "maildir", "eml"} {
+		t.Run(kind, func(t *testing.T) {
+			st, tmp := openTestStore(t)
+			counts := countMailCommits(t, st)
+			const owner = "owner@example.test"
+			var err error
+			switch kind {
+			case "pst":
+				_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: owner})
+			case "emlx":
+				root := filepath.Join(tmp, "Inbox.mbox")
+				mkMailboxDir(t, root, map[string][]byte{"1.emlx": email.NewMessage().Subject("first").Bytes(), "2.emlx": email.NewMessage().Subject("second").Bytes()})
+				_, err = ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: owner})
+			case "eml":
+				root := filepath.Join(tmp, "Mail")
+				dir := filepath.Join(root, "Inbox.mailbox")
+				require.NoError(t, os.MkdirAll(dir, 0o700))
+				writeTestEML(t, filepath.Join(dir, "a.eml"), "first")
+				writeTestEML(t, filepath.Join(dir, "b.eml"), "second")
+				_, err = ImportEMLDir(t.Context(), st, root, EMLImportOptions{Identifier: owner})
+			case "maildir":
+				root := filepath.Join(tmp, "Mail")
+				email.Maildir(t, root)
+				writeTestEML(t, filepath.Join(root, "new", "a"), "first")
+				writeTestEML(t, filepath.Join(root, "new", "b"), "second")
+				_, err = ImportMaildir(t.Context(), st, root, MaildirImportOptions{Identifier: owner})
+			}
+			require.NoError(t, err)
+			_, commits := counts()
+			var messages int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&messages))
+			require.Greater(t, messages, 1)
+			assert.Positive(t, commits)
+			assert.Less(t, commits, messages)
+		})
+	}
 }

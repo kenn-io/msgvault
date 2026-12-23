@@ -103,7 +103,7 @@ func canBatchPersistMessagesPG(batch []*MessagePersistData) bool {
 			return false
 		}
 		seen[m.SourceMessageID] = struct{}{}
-		if d.Conversation != nil || d.Delivery != nil || d.Metadata != nil ||
+		if len(d.EmlxLedger) != 0 || d.Conversation != nil || d.Delivery != nil || d.Metadata != nil ||
 			d.SyncRunItem != nil || d.MIMEAttachmentReplacement != nil ||
 			len(d.Attachments) > 0 || !d.PreserveLabels || d.IndexStoredFTS ||
 			m.DeletedAt.Valid || m.IdentityDerivedIsFromMe ||
