@@ -147,6 +147,14 @@
     oninput?.(next);
   }
 
+  // The picker hands over typed text as written. A listed zone typed in
+  // another case means that zone.
+  function selectZone(typed: string) {
+    const name = typed.replaceAll(' ', '_');
+    const listed = zoneMenu.find((option) => option.name.toLowerCase() === name.toLowerCase());
+    update(listed?.name ?? name, parts.expression);
+  }
+
   function applyPreset(next: string) {
     if (next === 'custom') {
       customMode = true;
@@ -229,7 +237,7 @@
           allowCustom={zonesUnlisted}
           header={zonesUnlisted ? zoneHint : undefined}
           ariaDescribedby={zonesUnlisted ? zoneHintID : undefined}
-          onselect={(zone) => update(zone.replaceAll(' ', '_'), parts.expression)}
+          onselect={selectZone}
         />
       </div>
     {/if}
