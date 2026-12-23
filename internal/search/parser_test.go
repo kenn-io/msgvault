@@ -1119,6 +1119,7 @@ func TestParseUnsupportedOperators(t *testing.T) {
 		{"size:10", ", see larger:"},
 		{"deliveredto:alice", ", see received:"},
 		{"rfc822msgid:abc", ""},
+		{"header:x", ""},
 		{"IS:unread", ", see label:"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {

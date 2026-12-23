@@ -234,6 +234,7 @@ var unsupportedHints = map[string]string{
 	"size":        ", see larger:",
 	"deliveredto": ", see received:",
 	"rfc822msgid": "",
+	"header":      "",
 }
 
 func (q *Query) recordUnsupported(op, value, token string) {

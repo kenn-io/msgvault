@@ -92,7 +92,7 @@ Newer `main` builds refuse these Gmail operators instead of searching for them a
 | `older:`, `newer:` | `before:`, `after:` with a date, or `older_than:`, `newer_than:` with an age such as `1y` |
 | `size:` | `larger:` |
 | `deliveredto:` | [`received:`](#find-mail-by-the-address-that-received-it) with a confirmed address |
-| `rfc822msgid:` | No equivalent |
+| `rfc822msgid:`, `header:` | No equivalent |
 
 To search for the literal text, quote it, as in `"is:unread"` or `-"in:spam"`. In a shell, add single quotes around the query, and put `--` before a leading `-`: `msgvault search '"is:unread"'` or `msgvault search -- '-"in:spam"'`. If the text contains an apostrophe, escape that too. In bash or zsh, write it as `'\''`: `msgvault search '"deliveredto:o'\''neil@example.com"'`.
 
