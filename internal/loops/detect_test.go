@@ -501,3 +501,16 @@ func TestForwardDoesNotAnswerOrRefreshChatQuestion(t *testing.T) {
 		assert.Equal(t, conv.Messages[1].OccurredAt, result.Loops[0].LastActivity)
 	}
 }
+
+func TestForwardedFileAnswersWithoutOpeningChatQuestion(t *testing.T) {
+	for _, outgoing := range []bool{false, true} {
+		conv, reader := script{chat: true, msgs: []msg{
+			{out: outgoing, ago: 5 * day, body: "Can you send the contract?"},
+			{out: !outgoing, ago: day, body: "Can you sign this?", file: true},
+		}}.conversation()
+		conv.Messages[0].Forwarded = true
+		result, err := Detect(conv, reader)
+		require.NoError(t, err)
+		assert.Empty(t, result.Loops)
+	}
+}
