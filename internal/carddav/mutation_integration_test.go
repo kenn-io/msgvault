@@ -1381,7 +1381,7 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		{"4.0", []string{
 			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
 			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
-			"TEL;VALUE=text:office:1234",
+			"TEL;VALUE=text:office:1234", `TEL;VALUE=text:1800557\\\,123`,
 			`TEL;VALUE=text:tel:020 7946 0018\;ext=5`,
 		}, []string{
 			"TEL;VALUE=text:tel:+16045550111",

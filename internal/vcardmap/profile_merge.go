@@ -330,7 +330,7 @@ func projectedEdits(
 				return nil, err
 			}
 			original := occurrences[binding.identity.Key()].Property
-			property = withCarriedParameters(identified, original, binding.property.CarriedParameters)
+			property = binding.property.withCarriedParameters(identified, original)
 		}
 		edits = append(edits, vcard.PropertyEdit{
 			Identity: binding.identity, Property: property,
@@ -370,12 +370,28 @@ func withoutUsedPropID(property vcard.Property, used map[string]struct{}) vcard.
 	return property
 }
 
-func withCarriedParameters(property, original vcard.Property, names []string) vcard.Property {
-	for _, name := range names {
+func (p projectedProperty) withCarriedParameters(property, original vcard.Property) vcard.Property {
+	for _, name := range p.CarriedParameters {
 		if len(property.ParametersNamed(name)) > 0 {
 			continue
 		}
 		property.Parameters = append(property.Parameters, original.ParametersNamed(name)...)
+	}
+	return p.preservePhoneText(property, original)
+}
+
+func (p projectedProperty) preservePhoneText(property, original vcard.Property) vcard.Property {
+	if p.ImportedPhoneText == "" {
+		return property
+	}
+	// Explicit text was decoded on import. Legacy escape cleanup would
+	// remove a literal backslash before a comma or semicolon.
+	for _, param := range original.ParametersNamed("VALUE") {
+		if len(param.Values) > 0 && strings.EqualFold(param.Values[0].Decoded, "text") {
+			if value, err := vcard.UnescapeText(original.RawValue); err == nil && value == p.ImportedPhoneText {
+				property.RawValue = original.RawValue
+			}
+		}
 	}
 	return property
 }
