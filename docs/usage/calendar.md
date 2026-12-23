@@ -381,12 +381,14 @@ You can query availability without event-write consent:
 msgvault calendar freebusy team --account person@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 msgvault calendar conflicts team --account person@example.com \
-  --calendars team,other@example.com \
+  --calendars other@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 ```
 
-Conflicts are overlapping busy periods across the selected calendars. If a
-provider returns an error, msgvault reports it instead of treating an
+Conflicts are overlapping busy periods between the first calendar and those in
+`--calendars`, or between any two of them. Name at least two different
+calendars: Google merges overlapping events in one calendar into a single busy
+period, so msgvault refuses to check one calendar alone. If a provider returns an error, msgvault reports it instead of treating an
 unavailable calendar as free time.
 
 The [HTTP API](../api-server.md#calendar-control) and

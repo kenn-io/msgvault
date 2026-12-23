@@ -1272,7 +1272,7 @@ func (s *Store) releaseRejectedCardDAVRenameTx(
 			renamed = true
 			continue
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, envelope.PropertyTree[index].Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, envelope.PropertyTree[index].Property)
 		if err != nil {
 			return fmt.Errorf("decode retained CardDAV FN: %w", err)
 		}
