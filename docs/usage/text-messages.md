@@ -696,9 +696,7 @@ You must pass `--owner-phone` in E.164 format. The importer can bring in SMS,
 MMS, call logs, and MMS attachments from local XML or ZIP backup files.
 
 An MMS among three or more people, including you, is archived as a group chat.
-If a received MMS does not say who sent it, msgvault uses the backup's address
-for that message when it is one address other than yours. Otherwise the message
-shows no sender.
+If a received MMS does not say who sent it, msgvault shows no sender.
 
 If the backup lists your own number in national form, such as `07700900000` for
 `+447700900000`, msgvault counts it as another person. A one-to-one picture

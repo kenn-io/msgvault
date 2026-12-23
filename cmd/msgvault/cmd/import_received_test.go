@@ -61,27 +61,3 @@ Alice,2024-06-01 12:00:00,,,iMessage,Incoming,+15550000002,Alice,,,,hello,,
 		})
 	}
 }
-
-func TestImportReceivedOnFailure(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	const phone = "+15550000001"
-
-	xml := filepath.Join(t.TempDir(), "partial.xml")
-	require.NoError(t, os.WriteFile(xml, []byte(`<smses><sms address="+15550000002" date="1717214400000" type="1" body="hello"/><sms`), 0600))
-	cfg, st := openTestDaemonAnalyticsStore(t)
-	source, err := st.GetOrCreateSource("synctech_sms", phone)
-	require.NoError(t, err)
-	cmd := newTestRootCmd()
-	cmd.AddCommand(newImportSynctechSMSCmd())
-	cmd.SetArgs([]string{"import-synctech-sms", xml, "--owner-phone", phone})
-	cmd.SetOut(io.Discard)
-	cmd.SetErr(io.Discard)
-	require.Error(t, cmd.ExecuteContext(withStoreResolverConfig(t, cfg)))
-	written, err := st.HasMessagesForSource(t.Context(), source.ID)
-	require.NoError(t, err)
-	assert.True(t, written)
-	ids, err := st.ListAccountIdentities(source.ID)
-	require.NoError(t, err)
-	require.Len(t, ids, 1)
-	assert.Equal(t, phone, ids[0].Address)
-}

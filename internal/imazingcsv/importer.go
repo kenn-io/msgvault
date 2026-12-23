@@ -169,8 +169,6 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		return Summary{}, err
 	}
 	retainedConversations := retainedArchivedConversations(plans, existingMessages)
-	// Partial writes survive an error, even when the counts are discarded.
-	defer func() { summary.SourceID = source.ID }()
 	messagesAdded, messagesUpdated, err := persistMessages(
 		ctx, syncStore, source.ID, plans, existingMessages,
 		retainedConversations,
@@ -229,6 +227,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 
 	return Summary{
+		SourceID:           source.ID,
 		Files:              len(layout.CSVFiles),
 		Conversations:      len(chats),
 		Messages:           len(plans),

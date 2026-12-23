@@ -96,16 +96,16 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 
 	summary, err := fbmessenger.ImportDYI(ctx, s, opts)
-	var postErr error
-	if summary != nil {
-		postErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, importMessengerNoDefaultIdentity, state)
-	}
 	if err != nil {
 		if ctx.Err() != nil {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
-			return errors.Join(postErr, rebuildCacheAfterWrite(ctx, dbPath, state))
+			return rebuildCacheAfterWrite(ctx, dbPath, state)
 		}
-		return errors.Join(fmt.Errorf("import failed: %w", err), postErr)
+		return fmt.Errorf("import failed: %w", err)
+	}
+
+	if err := runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, importMessengerNoDefaultIdentity, state); err != nil {
+		return err
 	}
 
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
@@ -138,7 +138,7 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 			importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
-	return errors.Join(postErr, rebuildCacheAfterWrite(ctx, dbPath, state))
+	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
 func init() {

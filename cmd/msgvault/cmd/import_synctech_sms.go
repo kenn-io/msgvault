@@ -54,13 +54,12 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			}
 			defer cleanup()
 			summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
-			if summary.SourceID != 0 && !noDefaultIdentity {
-				// Even after cancellation, match committed participants by normalized phone, not the legacy source key.
-				identityops.ConfirmDefaultIdentity(context.WithoutCancel(cmd.Context()), cmd.OutOrStdout(), st, summary.SourceID, opts.OwnerPhone, textimport.NormalizeAddress(opts.OwnerPhone).Value, "phone-e164", state.logger)
-			}
-			err = errors.Join(err, runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, true, state))
 			if err != nil {
 				return err
+			}
+			if summary.SourceID != 0 && !noDefaultIdentity {
+				// Finish saving the normalized identity even if cancellation arrives after commit.
+				identityops.ConfirmDefaultIdentity(context.WithoutCancel(cmd.Context()), cmd.OutOrStdout(), st, summary.SourceID, opts.OwnerPhone, textimport.NormalizeAddress(opts.OwnerPhone).Value, "phone-e164", state.logger)
 			}
 			cmd.Printf("Imported %d SMS, %d MMS, %d calls, %d attachments from %d files\n",
 				summary.SMSImported, summary.MMSImported, summary.CallsImported,

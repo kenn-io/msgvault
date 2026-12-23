@@ -120,12 +120,6 @@ func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
 
 	st, err := store.OpenForTest(t.Context(), cfg.DatabaseDSN())
 	require.NoError(err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), "imazing_csv", "+15550000001")
-	require.NoError(err)
-	identities, err := st.ListAccountIdentities(source.ID)
-	require.NoError(err)
-	require.Len(identities, 1)
-	assert.Equal("+15550000001", identities[0].Address)
 	var messages int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 	revision, err := st.DerivedDataRevision()
