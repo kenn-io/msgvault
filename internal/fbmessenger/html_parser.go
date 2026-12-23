@@ -83,7 +83,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		}
 		lines, images := collectHTMLLines(doc)
 		absThreadDir, _ := filepath.Abs(threadDir)
-		participants, msgs := parseHTMLLines(lines, images, absRoot, absThreadDir)
+		participants, msgs := parseHTMLLines(lines, images, absRoot, absThreadDir, &thread)
 		if len(thread.Participants) == 0 {
 			thread.Participants = participants
 		}
@@ -286,7 +286,7 @@ func collapseWhitespace(s string) string {
 // extracts the participants header, and walks the remaining lines
 // collecting (sender, body, timestamp) triples. Images are assigned to
 // the message block whose line range contains the image's DOM position.
-func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir string) ([]Participant, []Message) {
+func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
 	var participants []Participant
 	participantNames := make(map[string]bool)
 	// remainingStart is the offset into lines where message blocks begin
@@ -354,6 +354,22 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			}
 		}
 		if end == -1 {
+			// Only a sender or EOF ends a block. A name just before
+			// a readable date can itself be the message text.
+			stop := len(remaining)
+			nameBeforeDate := false
+			if nextSender != -1 {
+				stop = nextSender
+				if stop+1 < len(remaining) {
+					_, nameBeforeDate = parseHTMLTimestamp(remaining[stop+1])
+				}
+			}
+			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp && !nameBeforeDate {
+				if thread.UnreadDates == 0 {
+					thread.UnreadDateExample = remaining[stop-1]
+				}
+				thread.UnreadDates++
+			}
 			if nextSender > i {
 				i = nextSender
 			} else {

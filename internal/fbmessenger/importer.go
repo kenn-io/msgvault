@@ -77,6 +77,8 @@ type ImportSummary struct {
 	// message_final.json) that were skipped without aborting the
 	// surrounding thread.
 	FilesSkipped         int64
+	UnreadDates          int
+	UnreadDateExample    string
 	MessagesProcessed    int64
 	MessagesAdded        int64
 	MessagesSkipped      int64
@@ -442,6 +444,10 @@ func importThread(
 	}
 
 	for _, pair := range toImport {
+		if summary.UnreadDates == 0 && pair.thread.UnreadDates > 0 {
+			summary.UnreadDateExample = buildSnippet(pair.thread.UnreadDateExample)
+		}
+		summary.UnreadDates += pair.thread.UnreadDates
 		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
 			return err
 		}

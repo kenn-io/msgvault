@@ -104,3 +104,28 @@ func TestParseHTMLThread_StructuralParsing(t *testing.T) {
 	require.Len(th.Messages, 3)
 	assert.Len(t, th.Participants, 2)
 }
+
+func TestParseHTMLUnreadDates(t *testing.T) {
+	const good = "Sep 13, 2020, 12:26:40 PM"
+	const bad = "Jan 06, 2025 10:00:15 am"
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		count int
+	}{
+		{"all", []string{"Alice", "hello", bad, "Bob", "bye", "another date"}, 2},
+		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
+		{"name", []string{"Alice", "Bob", good}, 0},
+		{"second line", []string{"Alice", "hi", "Bob", good}, 0},
+		{"long", append([]string{"Alice"}, make([]string, maxBodyLinesBeforeTimestamp+1)...), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var thread Thread
+			parseHTMLLines(append([]string{"Participants: Alice, Bob"}, tc.lines...), nil, "", "", &thread)
+			assert.Equal(t, tc.count, thread.UnreadDates)
+			if tc.count > 0 {
+				assert.Equal(t, bad, thread.UnreadDateExample)
+			}
+		})
+	}
+}
