@@ -89,7 +89,7 @@ func itemMessage(
 		Title:    truncate(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
-		Metadata: itemMetadata(item, documentURL),
+		Metadata: itemMetadata(item, documentURL, linkRoom),
 	}
 	body, plain := itemBody(item)
 	if message.Title == "" && body == "" {
@@ -184,7 +184,7 @@ func firstAuthor(authors []*gofeed.Person) *gofeed.Person {
 	return nil
 }
 
-func itemMetadata(item *gofeed.Item, base string) map[string]any {
+func itemMetadata(item *gofeed.Item, base string, linkRoom *int) map[string]any {
 	metadata := map[string]any{}
 	if len(item.Categories) > 0 {
 		metadata["categories"] = item.Categories
@@ -195,6 +195,11 @@ func itemMetadata(item *gofeed.Item, base string) map[string]any {
 			continue
 		}
 		if href := resolveURL(base, enclosure.URL); href != "" {
+			if grown := len(href) - len(enclosure.URL); grown > *linkRoom {
+				href = enclosure.URL
+			} else {
+				*linkRoom -= max(0, grown)
+			}
 			entry := map[string]any{"url": href}
 			if enclosure.Type != "" {
 				entry["type"] = enclosure.Type

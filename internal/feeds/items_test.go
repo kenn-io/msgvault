@@ -71,13 +71,34 @@ func TestSeptemberDates(t *testing.T) {
 }
 
 func TestItemLinksShareOneFeedAllowance(t *testing.T) {
-	feed := &gofeed.Feed{}
-	item := &gofeed.Item{Content: `<a href="x">read</a>`}
-	const want = `<a href="https://example.org/feed/x">read</a>`
-	room := len(want) - len(item.Content)
-	first := itemMessage("https://example.org/feed/", "", feed, item, time.Time{}, &room)
-	assert.Equal(t, want, first.BodyHTML)
-	assert.Zero(t, room)
-	second := itemMessage("https://example.org/feed/", "", feed, item, time.Time{}, &room)
-	assert.Equal(t, item.Content, second.BodyHTML, "the allowance is used up")
+	const (
+		base        = "https://example.org/feed/"
+		published   = `<a href="x">read</a> and some text after it`
+		absolute    = `<a href="` + base + `x">read</a> and some text after it`
+		enclosure   = "clip.mp3"
+		resolvedMP3 = base + enclosure
+	)
+	build := func(room *int) (string, any) {
+		item := &gofeed.Item{Content: published, Enclosures: []*gofeed.Enclosure{{URL: enclosure}}}
+		message := itemMessage(base, "", &gofeed.Feed{}, item, time.Time{}, room)
+		return message.BodyHTML, message.Metadata["enclosures"].([]map[string]any)[0]["url"]
+	}
+	for _, tc := range []struct {
+		name               string
+		room, left         int
+		wantHTML, wantFile string
+	}{
+		{"room for both", 100, 100 - 2*len(base), absolute, resolvedMP3},
+		{"room for one", len(base), 0, published, resolvedMP3},
+		{"one byte short", len(base) - 1, len(base) - 1, published, enclosure},
+		{"used up", 0, 0, published, enclosure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			room := tc.room
+			html, file := build(&room)
+			assert.Equal(t, tc.wantHTML, html)
+			assert.Equal(t, tc.wantFile, file)
+			assert.Equal(t, tc.left, room)
+		})
+	}
 }
