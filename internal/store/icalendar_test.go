@@ -539,7 +539,9 @@ func TestICalendarMovedOccurrenceWithGuestKeepsSeriesLink(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
 	raw := strings.Replace(string(calendarFamilyDocument()), "RECURRENCE-ID:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRECURRENCE-ID:", 1)
-	header, edit := raw[:strings.Index(raw, "BEGIN:VEVENT")], raw[strings.LastIndex(raw, "BEGIN:VEVENT"):]
+	header, _, found := strings.Cut(raw, "BEGIN:VEVENT")
+	requirements.True(found)
+	edit := raw[strings.LastIndex(raw, "BEGIN:VEVENT"):]
 	later := header + strings.NewReplacer("RECURRENCE-ID:", "SEQUENCE:2\r\nRECURRENCE-ID:", "T140000Z", "T150000Z").Replace(edit)
 	from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
 	for _, step := range []struct {
