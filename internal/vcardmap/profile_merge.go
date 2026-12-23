@@ -372,14 +372,10 @@ func withoutUsedPropID(property vcard.Property, used map[string]struct{}) vcard.
 
 func withCarriedParameters(property, original vcard.Property, names []string) vcard.Property {
 	for _, name := range names {
-		carried := original.ParametersNamed(name)
-		if len(carried) == 0 {
-			continue
-		}
 		if len(property.ParametersNamed(name)) > 0 {
 			continue
 		}
-		property.Parameters = append(property.Parameters, carried...)
+		property.Parameters = append(property.Parameters, original.ParametersNamed(name)...)
 	}
 	return property
 }

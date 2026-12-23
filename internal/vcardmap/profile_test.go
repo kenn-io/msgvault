@@ -686,6 +686,7 @@ func TestProjectPersonEnvelopeContactPointsReplaceStaleValueParameters(t *testin
 	assert.Contains(body, "URL:https://new.example/alice\r\n")
 	assert.Contains(body, "item1.EMAIL:mailto:alias@example.com\r\n",
 		"EMAIL is text-only (RFC 6350 section 6.4.2) and never carries VALUE=uri")
+	assert.NotContains(body, "TEL;VALUE=text")
 	assert.NotContains(body, "VALUE=uri")
 	assert.NotContains(body, "URL;VALUE=text")
 }

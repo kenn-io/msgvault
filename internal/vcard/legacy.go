@@ -318,10 +318,7 @@ func fallbackComponents(property Property) []string {
 func (e ResourceEnvelope) FallbackFullName() string {
 	var card Card
 	for _, occurrence := range e.PropertyTree {
-		p := occurrence.Property
-		if strings.EqualFold(p.Name, "N") || strings.EqualFold(p.Name, "ORG") {
-			card.Properties = append(card.Properties, p)
-		}
+		card.Properties = append(card.Properties, occurrence.Property)
 	}
 	if name := card.structuredName(); name != "" {
 		return name
