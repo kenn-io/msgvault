@@ -207,11 +207,13 @@ func marshalPatchBound(bound EventDateTime) ([]byte, error) {
 	if bound.IsAllDay() {
 		return json.Marshal(struct {
 			EventDateTime
+
 			Clear *time.Time `json:"dateTime"`
 		}{EventDateTime: bound})
 	}
 	return json.Marshal(struct {
 		EventDateTime
+
 		Clear *string `json:"date"`
 	}{EventDateTime: bound})
 }
