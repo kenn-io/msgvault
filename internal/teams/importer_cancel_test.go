@@ -64,7 +64,7 @@ func TestBackfillInlineMediaCancelAfterReplaceRefreshesFlags(t *testing.T) {
 		return rows > 0
 	})
 
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	sum, _ := NewImporter(st, client).BackfillInlineMedia(ctx, ImportOptions{
 		Email: "me@example.com", AttachmentsDir: t.TempDir(),
 	})
@@ -117,7 +117,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 	serverURL = srv.URL
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 
 	_, err := NewImporter(st, client).Import(ctx, ImportOptions{
 		Email: "me@example.com", IncludeChannels: true, AttachmentsDir: t.TempDir(),
@@ -171,7 +171,7 @@ func TestImportCancelAfterInlineImageCommitRefreshesFlags(t *testing.T) {
 	serverURL = srv.URL
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())

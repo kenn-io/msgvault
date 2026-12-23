@@ -114,6 +114,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox")
 	require.Contains(stdout.String(), "Result: added=2 with_errors=false file=export.mbox\n")
+	require.NotContains(stdout.String(), "in Thunderbird:")
 
 	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(err, "open store")
@@ -480,4 +481,24 @@ func TestImportMboxCmd_CancelDuringCacheRefresh(t *testing.T) {
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 	assert.Contains(t, out.String(), "Import complete.")
 	assert.NoError(t, err)
+}
+
+func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	t.Cleanup(func() { rootCmd.SetOut(prevOut); rootCmd.SetErr(prevErr); rootCmd.SetArgs(nil) })
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "export.zip")
+	const deleted = "From a@example.com Mon Jan 1 00:00:00 2024\nX-Mozilla-Status: 0009\nX-Mozilla-Status2: 00000000\nSubject: Deleted\n\nBody\n"
+	writeZipFile(t, path, map[string]string{
+		"a.mbox": deleted,
+		"b.mbox": deleted,
+	})
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(io.Discard)
+	rootCmd.SetArgs([]string{"--home", tmp, "import-mbox", "me@example.com", path, "--no-attachments"})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.Contains(t, stdout.String(), "  Deleted or moved in Thunderbird: 2 messages (not imported)\n")
 }

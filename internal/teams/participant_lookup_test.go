@@ -57,7 +57,7 @@ func TestTeamsColdLookupMemoPreservesAdmission(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"lookup-object","mail":"lookup@example.test"}`))
 	}))
 	defer srv.Close()
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, unlimited))
 	for _, id := range []string{"lookup-1", "lookup-2"} {
 		_, persisted, err := imp.persistMessage(t.Context(), room, source, id, lookupMessage(id), ImportOptions{}, &ImportSummary{}, nil)
 		requirements.NoError(err)
@@ -110,7 +110,7 @@ func TestTeamsColdRosterSeedsRawLookup(t *testing.T) {
 		_, _ = w.Write([]byte(`{"id":"lookup-object","mail":"unexpected@example.test"}`))
 	}))
 	defer srv.Close()
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, unlimited))
 	roster := imp.resolveTeamRoster(t.Context(), "synthetic")
 	requirements.NoError(roster.err)
 	assertions.Empty(imp.res.mail)
@@ -158,7 +158,7 @@ func TestTeamsNegativeLookupMemoExpiresWithResolver(t *testing.T) {
 				_, _ = w.Write([]byte(`{"id":"lookup-object","userPrincipalName":"guest#EXT#@example.test"}`))
 			}))
 			defer srv.Close()
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, 1000))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, unlimited))
 			for _, id := range []string{"negative-1", "negative-2"} {
 				_, persisted, err := imp.persistMessage(t.Context(), room, source, id, lookupMessage(id), ImportOptions{}, &ImportSummary{}, nil)
 				requirements.NoError(err)
