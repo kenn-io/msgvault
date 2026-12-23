@@ -2992,7 +2992,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
 			message := ErrSQLQueryEngineUnavailable.Error()
 			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
-				message = "msgvault query is unavailable with PostgreSQL"
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
 			}
 			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return

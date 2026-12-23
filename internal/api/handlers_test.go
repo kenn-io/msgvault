@@ -8497,7 +8497,7 @@ func TestHandleQuery_PostgresEngine503(t *testing.T) {
 	var resp ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
 	assert.Equal(t, "engine_unavailable", resp.Error)
-	assert.Equal(t, "msgvault query is unavailable with PostgreSQL", resp.Message)
+	assert.Equal(t, "SQL queries require a SQLite archive; this archive uses PostgreSQL", resp.Message)
 }
 
 func TestHandleQuery_SQLiteEngine503(t *testing.T) {
