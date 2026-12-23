@@ -303,6 +303,12 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		return stderr.String(), err
 	}
 
+	t.Run("archive without a message ID exits 2", func(t *testing.T) {
+		stderr, err := run("archive")
+		assert.Equal(2, ExitCode(err))
+		assert.Contains(stderr, `required flag(s) "message" not set`)
+	})
+
 	t.Run("invalid message id exits 3 with JSON diagnostic", func(t *testing.T) {
 		stderr, err := run("show", "42.5", "--json")
 		require.Error(err)
@@ -354,6 +360,8 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		{"message tags 8", 7, "unsupported_provider", "msgvault account list"},
 		{"message tags 9 --add work", 7, "unsupported_keywords", "msgvault message tags <id> --json"},
 		{"archive --message 10", 7, "archive_unsupported", "msgvault account list"},
+		{"archive --message 0", 3, "validation", "--help"},
+		{"unarchive --message -1", 3, "validation", "--help"},
 		{"message tags 0", 3, "validation", "--help"},
 		{"message tags 7 --dry-run", 2, "usage", "--help"},
 		{"sender list --limit 0", 2, "usage", "--help"},
