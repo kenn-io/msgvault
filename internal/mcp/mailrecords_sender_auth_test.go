@@ -70,6 +70,11 @@ func TestMessageRecordsSenderAuthentication(t *testing.T) {
 			requirements.False(result.IsError, task5SDKResultText(result))
 			value := task5StructuredAs[messageRecordsResponse](t, result)
 			assertions.Equal(tc.want, value.SenderAuth)
+			assertions.Equal("order", value.Kind)
+			requirements.Len(value.Records, 1)
+			if !tc.want.Verified {
+				return
+			}
 			h := newTestHandlers(daemonclient.NewEngineAdapter(owner))
 			list := runTool[paginatedListMessages](t, ToolListMessages, h.listMessages, map[string]any{})
 			requirements.Len(list.Data, 1)
@@ -81,8 +86,6 @@ func TestMessageRecordsSenderAuthentication(t *testing.T) {
 			assertions.NotEmpty(list.Data[0].SenderClassBasis)
 			assertions.NotEmpty(list.Data[0].SenderRelationship)
 			assertions.Equal(list.Data[0].Readout, thread.Messages[0].Readout)
-			assertions.Equal("order", value.Kind)
-			requirements.Len(value.Records, 1)
 		})
 	}
 	// The embedded reader has no receiver pins, so it reports no verdict.

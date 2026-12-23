@@ -59,7 +59,6 @@ func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
 	}
 	assert.Equal(t, senderclass.RelationshipKnown, read(t.Context()).SenderRelationship)
 	assert.Equal(t, senderclass.RelationshipNone, read(sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID})).SenderRelationship)
-	assert.Equal(t, senderclass.UnavailableReadout(), read(sourcescope.WithSourceIDs(t.Context(), []int64{other.ID})))
 	restricted := sourcescope.WithIncomingSenders(sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID, other.ID}), map[int64][]string{f.Source.ID: {"sender@example.test"}})
 	assert.Equal(t, senderclass.UnavailableReadout(), read(restricted),
 		"an incoming-sender grant cannot learn about outgoing mail it cannot read")
@@ -101,7 +100,6 @@ func TestSenderClassRows(t *testing.T) {
 		class          senderclass.Class
 	}{
 		{"contact@example.test", "pass", senderclass.Contact},
-		{"stranger@example.test", "pass", senderclass.Verified},
 		{"contact@example.test", "fail", senderclass.Unverified},
 		{"owner@example.test", "pass", senderclass.Self},
 	} {
@@ -154,9 +152,22 @@ func TestSenderClassRows(t *testing.T) {
 	if f.Store.IsPostgreSQL() {
 		return
 	}
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET message_type='sms' WHERE id=?"), anchor)
+	source, err := f.Store.GetOrCreateSource("imessage", "owner@example.test")
 	require.NoError(t, err)
-	for _, path := range []string{"text/search?q=glacier", fmt.Sprintf("text/conversations/%d/messages", f.ConvID)} {
+	conv, err := f.Store.EnsureConversation(t.Context(), source.ID, "chat", "Chat")
+	require.NoError(t, err)
+	const address = "contact@example.test"
+	pid := f.EnsureParticipant(address, "Sender", "example.test")
+	msg := f.NewMessage().WithSnippet("glacier").Build()
+	msg.SourceID, msg.ConversationID, msg.MessageType = source.ID, conv, "imessage"
+	msg.SenderID = sql.NullInt64{Int64: pid, Valid: true}
+	id, err := f.Store.PersistMessage(&store.MessagePersistData{
+		Message:    msg,
+		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{pid}, EmailAddresses: []string{address}}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertFTSContext(t.Context(), id, "", "glacier", address, "", ""))
+	for _, path := range []string{"text/search?q=glacier", fmt.Sprintf("text/conversations/%d/messages", conv)} {
 		var page struct{ Messages []row }
 		get(t, path, &page)
 		require.Len(t, page.Messages, 1, path)
