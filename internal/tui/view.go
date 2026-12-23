@@ -172,6 +172,12 @@ func viewTypePrefix(vt query.ViewType) string {
 	}
 }
 
+// visibleEnd returns the index after the last of count rows that is drawn. At
+// most pageSize-1 rows are drawn, to leave room for the info line.
+func (m Model) visibleEnd(count int) int {
+	return min(m.scrollOffset+m.pageSize-1, count)
+}
+
 // buildTitleBar builds the title bar line (line 1 of the header).
 // Format: "msgvault [version] - Account          update: vX.Y.Z".
 func (m Model) buildTitleBar() string {
@@ -401,8 +407,8 @@ func (m Model) aggregateTableView() string {
 	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
-	// Data rows - show at most pageSize-1 to leave room for info line
-	endRow := min(m.scrollOffset+m.pageSize-1, len(m.rows))
+	// Data rows
+	endRow := m.visibleEnd(len(m.rows))
 
 	for i := m.scrollOffset; i < endRow; i++ {
 		row := m.rows[i]
@@ -550,8 +556,8 @@ func (m Model) messageListView() string {
 	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
-	// Data rows - show at most pageSize-1 to leave room for info line
-	endRow := min(m.scrollOffset+m.pageSize-1, len(m.messages))
+	// Data rows
+	endRow := m.visibleEnd(len(m.messages))
 
 	// Show "No results" indicator when search returned zero matches
 	if len(m.messages) == 0 && !m.loading && !m.searchFailed {

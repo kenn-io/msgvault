@@ -111,13 +111,9 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 		assertSelectionCount(t, model, drawn)
 	})
 	t.Run("message list without room for rows", func(t *testing.T) {
-		messages := deletionScopeMessages(3)
-		for i := range messages {
-			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
-		}
-		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		model := deletionScopeModel(t, &querytest.MockEngine{}, makeMessages(3))
 		model = resizeModel(t, model, 100, 6)
-		require.NotContains(t, stripANSI(model.renderView()), "subject-")
+		require.NotContains(t, stripANSI(model.renderView()), "Subject 1")
 
 		model = applyMessageListKey(t, model, key('S'))
 
