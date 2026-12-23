@@ -17,6 +17,18 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+// Keep the plain filename for ATTACH, which treats a DSN suffix as part of the filename.
+func openFixtureBackend(ctx context.Context, opts Options) (*Backend, error) {
+	path := opts.Path
+	opts.Path += "?_synchronous=OFF"
+	b, err := Open(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	b.path = path
+	return b, nil
+}
+
 // openMainDBWithOneMessage creates an in-memory *sql.DB that looks enough
 // like msgvault's main database for this test: a messages table with
 // one non-deleted row (id=1).
@@ -59,7 +71,7 @@ func openBackendWithOneDeletedMessage(t *testing.T) *Backend {
 	require.NoError(t, err, "insert deleted message")
 
 	ctx := t.Context()
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension: 768,
 		MainDB:    db,
@@ -85,7 +97,7 @@ func openFusedMainDB(t *testing.T) (*sql.DB, string) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "main.db")
-	db, err := sql.Open(sqliteutil.DriverName(), path)
+	db, err := sql.Open(sqliteutil.DriverName(), path+"?_synchronous=OFF")
 	require.NoError(t, err, "open main")
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -150,7 +162,7 @@ func newFusedBackendForTest(t *testing.T) (*Backend, context.Context) {
 	ctx := t.Context()
 	main, mainPath := openFusedMainDB(t)
 	vecPath := filepath.Join(t.TempDir(), "vectors.db")
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      vecPath,
 		MainPath:  mainPath,
 		Dimension: 768,
