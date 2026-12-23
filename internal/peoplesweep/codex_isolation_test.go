@@ -124,6 +124,23 @@ func (l *codexFixtureLifeline) connected(t *testing.T) net.Conn {
 	}
 }
 
+// prepareKilledCodexFixture snapshots a fixture whose process the test kills.
+// Windows can keep a killed process's executable locked for a moment, so the
+// snapshot lives in a test directory, whose cleanup retries.
+func prepareKilledCodexFixture(t *testing.T, executable string, contents []byte) CodexAttestation {
+	t.Helper()
+	temp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, temp)
+	}
+	attestation, err := prepareReleasedCodexIsolation(
+		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = attestation.Close() })
+	return attestation
+}
+
 func assertCodexFixtureKilled(t *testing.T, connection net.Conn, message string) {
 	t.Helper()
 	require.NoError(t, connection.SetReadDeadline(time.Now().Add(codexFixtureDeadline)))
@@ -370,15 +387,11 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
 		version: codexIsolationFixtureVersion, mode: "hang", address: lifeline.address, secret: secret,
 	})
-	attestation, err := prepareReleasedCodexIsolation(
-		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
-	)
-	must.NoError(err)
-	t.Cleanup(func() { must.NoError(attestation.Close()) })
+	attestation := prepareKilledCodexFixture(t, executable, contents)
 
 	// The fixture hangs until the test ends, and this call returns only after the
 	// fixture exits. An error therefore means that the timeout killed it.
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout) //nolint:kennlint // deadlinetest: the timeout expiring is the asserted result
+	_, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout) //nolint:kennlint // deadlinetest: the timeout expiring is the asserted result
 	must.Error(err)
 	checks.NotContains(err.Error(), secret)
 	checks.NotContains(err.Error(), executable)
@@ -393,13 +406,9 @@ func TestCodexVersionTimeoutClosesDescendantStdout(t *testing.T) {
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
 		version: codexIsolationFixtureVersion, mode: "descendant", address: lifeline.address,
 	})
-	attestation, err := prepareReleasedCodexIsolation(
-		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
-	)
-	must.NoError(err)
-	t.Cleanup(func() { must.NoError(attestation.Close()) })
+	attestation := prepareKilledCodexFixture(t, executable, contents)
 
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
+	_, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
 	must.Error(err)
 	checks.NotContains(err.Error(), executable)
 	assertCodexFixtureKilled(t, lifeline.connected(t), "stdout-holding descendant must be terminated")

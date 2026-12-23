@@ -27,13 +27,9 @@ func TestCodexWindowsVersionTimeoutTerminatesDescendantJob(t *testing.T) {
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
 		version: codexIsolationFixtureVersion, mode: "descendant", address: lifeline.address,
 	})
-	attestation, err := prepareReleasedCodexIsolation(
-		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
-	)
-	must.NoError(err)
-	t.Cleanup(func() { must.NoError(attestation.Close()) })
+	attestation := prepareKilledCodexFixture(t, executable, contents)
 
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
+	_, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
 	must.Error(err)
 	assertCodexFixtureKilled(t, lifeline.connected(t), "the Job Object must terminate the stdout-holding descendant")
 }
