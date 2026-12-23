@@ -116,8 +116,7 @@ func placeholderBody(m *Message) string {
 
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
-// while the message text stays empty. Attachment block and field text is left
-// out when the attachment's fallback summary already states it.
+// while the message text stays empty. Skip details already in the summary.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
 	for _, src := range payloadSources(m) {
@@ -140,7 +139,7 @@ func payloadText(m *Message, lookupName func(string) string) string {
 }
 
 // payloadSource is one raw text of a message's payload with its Slack text
-// type. Attachment blocks and fields carry the fallback summary that may already
+// type. Attachment details carry the fallback summary that may already
 // state them, and fields carry their title as a literal label.
 type payloadSource struct {
 	BlockText
@@ -222,8 +221,7 @@ func payloadSources(m *Message) []payloadSource {
 	return append(src, blockSources(m.Blocks, false)...)
 }
 
-// attachmentSources returns one attachment's blocks, summary, and fields.
-// Block and field text that the summary already states is marked with it.
+// attachmentSources returns one attachment's text in display order.
 func attachmentSources(a *LegacyAttachment) []payloadSource {
 	src := blockSources(a.Blocks, true)
 	add := func(textType, text string) {
@@ -243,6 +241,16 @@ func attachmentSources(a *LegacyAttachment) []payloadSource {
 		add("mrkdwn", a.Text)
 	} else {
 		add("plain_text", fallback)
+		start := len(src)
+		add("plain_text", a.Title)
+		if slices.Contains(a.MrkdwnIn, "text") {
+			add("mrkdwn", a.Text)
+		} else {
+			add("plain_text", a.Text)
+		}
+		for i := start; i < len(src); i++ {
+			src[i].fallback = fallback
+		}
 	}
 	valueType := "plain_text"
 	if slices.Contains(a.MrkdwnIn, "fields") {
