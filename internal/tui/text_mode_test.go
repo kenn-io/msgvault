@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -314,4 +316,60 @@ func TestTextListFooterFitsNarrowTerminalWithManyRows(t *testing.T) {
 	footer := model.textFooterView()
 	assert.LessOrEqual(t, lipgloss.Width(footer), model.width)
 	assert.Contains(t, footer, "2000/2000")
+}
+
+// failingTextSearchEngine fails its searches while fail is set.
+type failingTextSearchEngine struct {
+	query.TextEngine
+
+	fail *bool
+}
+
+func (e failingTextSearchEngine) TextSearch(
+	ctx context.Context, text string, sourceID *int64, limit, offset int,
+) ([]query.MessageSummary, error) {
+	if *e.fail {
+		return nil, errors.New("synthetic")
+	}
+	return e.TextEngine.TextSearch(ctx, text, sourceID, limit, offset)
+}
+
+// retryTextSearch presses r on the error box and applies the search it repeats.
+func retryTextSearch(t *testing.T, model Model) Model {
+	t.Helper()
+	model, cmd := sendKey(t, model, key('r'))
+	require.NotNil(t, cmd)
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		msg = batch[len(batch)-1]() // the spinner runs first
+	}
+	return sendMsg(t, model, msg)
+}
+
+func TestFailedTextSearchLeavesNoBackStep(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	model := textDrillModel(t)
+	fail := true
+	model.textEngine = failingTextSearchEngine{TextEngine: model.textEngine, fail: &fail}
+
+	failed := runTextSearch(t, model, "hello")
+	require.Error(failed.err)
+	assert.Empty(failed.textState.breadcrumbs)
+	assert.NotContains(failed.textFooterView(), "Esc back")
+
+	again := retryTextSearch(t, failed)
+	assert.Empty(again.textState.breadcrumbs, "a retry that fails")
+
+	fail = false
+	found := retryTextSearch(t, again)
+	require.True(found.textState.globalSearchTimeline)
+	assert.Len(found.textState.breadcrumbs, 1)
+
+	// Searching again from the results saves no step, so a failure keeps the
+	// one that returns to the list.
+	fail = true
+	refined := runTextSearch(t, found, "hello")
+	require.Error(refined.err)
+	assert.Len(refined.textState.breadcrumbs, 1)
 }
