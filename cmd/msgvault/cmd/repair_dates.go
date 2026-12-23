@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,7 +29,8 @@ var repairDatesCmd = &cobra.Command{
 	Long: `Scan email messages whose stored sent_at is missing, before 1990, or
 more than 30 days in the future. For each candidate, resolve a canonical sent
 time from the Date header, the oldest plausible Received timestamp, or stored
-source metadata.
+source metadata. Outlook PST messages imported by v0.28.0 or earlier, whose
+stored dates are thousands of years in the future, get their real date back.
 
 The default is a read-only report. Pass --apply to update the archive, write an
 audit ledger under the data directory, and rebuild the analytics cache for
@@ -314,6 +316,9 @@ func scanAndPlanDateRepairs(
 		var fallback time.Time
 		if candidate.InternalDate.Valid {
 			fallback = candidate.InternalDate.Time
+			if strings.HasPrefix(candidate.SourceMessageID, "pst-") && !mime.IsPlausibleDate(fallback, now) {
+				fallback = undoPstDateConversion(fallback)
+			}
 		}
 		resolved, source := mime.ResolveMessageDate(
 			parsed.Date,
@@ -337,6 +342,15 @@ func scanAndPlanDateRepairs(
 		})
 	}
 	return plan, nil
+}
+
+// undoPstDateConversion recovers the real time from a date stored by a PST
+// import in v0.28.0 or earlier, which read Unix nanoseconds as a Windows
+// FILETIME: 100-nanosecond ticks since 1601-01-01 UTC. That made every real
+// second since 1970 count as 100 seconds since 1601.
+func undoPstDateConversion(stored time.Time) time.Time {
+	const epochDiff int64 = 11644473600 // seconds from 1601-01-01 to 1970-01-01
+	return time.Unix(0, (stored.Unix()+epochDiff)*10_000_000+int64(stored.Nanosecond())/100).UTC()
 }
 
 // unresolvedDateReasonOrder fixes the print order to match the precedence

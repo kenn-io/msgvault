@@ -171,10 +171,13 @@ type Message struct {
 	ReferencedMessage *Message          `json:"referenced_message"`
 	Interaction       jsontext.Value    `json:"interaction"`
 	Thread            *Channel          `json:"thread"`
-	Components        jsontext.Value    `json:"components"`
-	StickerItems      []StickerItem     `json:"sticker_items"`
-	Poll              *Poll             `json:"poll"`
-	Raw               jsontext.Value    `json:"-"`
+	MessageSnapshots  []struct {
+		Message Message `json:"message"`
+	} `json:"message_snapshots"`
+	Components   jsontext.Value `json:"components"`
+	StickerItems []StickerItem  `json:"sticker_items"`
+	Poll         *Poll          `json:"poll"`
+	Raw          jsontext.Value `json:"-"`
 }
 
 // UnmarshalJSON retains the complete API object while decoding the fields the
@@ -187,6 +190,14 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*m = Message(decoded)
+	// All media paths use Attachments, including signed URL refreshes.
+	for i := range m.MessageSnapshots {
+		snapshot := &m.MessageSnapshots[i].Message
+		for _, attachment := range snapshot.Attachments {
+			attachment.snapshotFlags = &snapshot.Flags
+			m.Attachments = append(m.Attachments, attachment)
+		}
+	}
 	m.Raw = append(jsontext.Value(nil), data...)
 	return nil
 }
@@ -213,6 +224,8 @@ type Attachment struct {
 	Duration    float64 `json:"duration_secs"`
 	Waveform    string  `json:"waveform"`
 	Flags       int     `json:"flags"`
+
+	snapshotFlags *int // The forwarded message's flags; nil for the message's own files.
 }
 
 type Embed struct {

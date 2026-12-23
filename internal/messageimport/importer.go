@@ -228,8 +228,8 @@ func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapsho
 		// Like the sender name, the number is this source's evidence.
 		id, err = st.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, sender.Phone, sender.Name)
 	default:
-		id, err = st.EnsureParticipantByIdentifierContext(ctx,
-			SenderIdentifierType, senderIdentifier(snapshot.SourceIdentifier, sender), sender.Name)
+		identifier, legacy := senderIdentifier(snapshot.SourceIdentifier, sender)
+		id, err = st.EnsureParticipantByIdentifierWithFallbackContext(ctx, SenderIdentifierType, identifier, legacy, sender.Name)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("resolve message sender: %w", err)

@@ -99,21 +99,27 @@ func TestSenderIdentifier(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 
+	canonical := func(source string, sender MessageImportSender) string {
+		id, _ := senderIdentifier(source, sender)
+		return id
+	}
+	assert.Equal(canonical("feeds", MessageImportSender{URL: "https://example.com/"}), canonical("feeds", MessageImportSender{URL: "https://example.com"}))
+	assert.NotEqual(canonical("feeds", MessageImportSender{URL: "https://example.com/blog/"}), canonical("feeds", MessageImportSender{URL: "https://example.com/blog"}))
 	assert.Equal("id:feeds:author-7",
-		senderIdentifier("feeds", MessageImportSender{ID: "author-7", URL: "https://example.com", Name: "A"}),
+		canonical("feeds", MessageImportSender{ID: "author-7", URL: "https://example.com", Name: "A"}),
 		"an id wins and is scoped to its source")
 	assert.Equal("url:https://example.com/Blog",
-		senderIdentifier("feeds", MessageImportSender{URL: "https://EXAMPLE.com/Blog", Name: "A"}),
+		canonical("feeds", MessageImportSender{URL: "https://EXAMPLE.com/Blog", Name: "A"}),
 		"a url folds only its host's case")
 	assert.Equal(
-		senderIdentifier("feeds", MessageImportSender{URL: "https://example.com/Blog"}),
-		senderIdentifier("bookmarks", MessageImportSender{URL: "https://example.com/Blog"}),
+		canonical("feeds", MessageImportSender{URL: "https://example.com/Blog"}),
+		canonical("bookmarks", MessageImportSender{URL: "https://example.com/Blog"}),
 		"a url names the same sender in every source")
 	assert.Equal("name:feeds:Example Project",
-		senderIdentifier("feeds", MessageImportSender{Name: "Example Project"}),
+		canonical("feeds", MessageImportSender{Name: "Example Project"}),
 		"a name is scoped to its source")
 	assert.NotEqual(
-		senderIdentifier("a:id:b", MessageImportSender{ID: "c"}),
-		senderIdentifier("a", MessageImportSender{ID: "b:id:c"}),
+		canonical("a:id:b", MessageImportSender{ID: "c"}),
+		canonical("a", MessageImportSender{ID: "b:id:c"}),
 		"a source identifier cannot imitate the separator")
 }
