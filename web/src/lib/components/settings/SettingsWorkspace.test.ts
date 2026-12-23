@@ -1071,6 +1071,7 @@ it('starts the visual index from Overview and refreshes its row', async () => {
   let built = false;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json(visualStatus);
     if (request.url.endsWith('/multimodal/build')) {
       built = true;
       return Response.json({});

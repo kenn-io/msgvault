@@ -100,8 +100,8 @@ export function overviewRows(
     chip: chip('visual_embedding', visualProgress),
     action: !on('visual_embedding')
       ? setup('visual_embedding')
-      : visualActions.includes('visual_build')
-        ? { kind: 'start', id: 'visual_build', label: 'Build visual index', consent: visual?.local ? undefined : BUILD_VISUAL_CONSENT }
+      : visual && visualActions.includes('visual_build')
+        ? { kind: 'start', id: 'visual_build', label: 'Build visual index', consent: visual.local ? undefined : BUILD_VISUAL_CONSENT }
         : visualActions.includes('visual_resume')
           ? { kind: 'start', id: 'visual_resume', label: 'Resume visual index' }
           : undefined,
