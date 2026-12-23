@@ -264,6 +264,27 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 
 // A run can stop anywhere in a page. The next run has to fetch the media that
 // is still missing, and nothing twice.
+func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	opts := mediaOptions(t)
+	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
+	server.fileErr[photoID] = tgerr.New(400, "FILE_ID_INVALID")
+	server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
+	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	require.NoError(t, err)
+	require.NotNil(t, summary.Paused)
+	failed := slotOfMessage(t, st, sourceID, "user11:2")
+	require.Equal(t, attachmentpolicy.StateFailed, failed.State)
+
+	server = newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, documentMedia(5)))
+	server.files[documentID] = []byte("%PDF-")
+	_, err = Sync(t.Context(), server.client(), st, sourceID, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, server.getFiles)
+	assert.Equal(t, failed, slotOfMessage(t, st, sourceID, "user11:2"))
+	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), server.files[documentID])
+}
+
 func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 	for _, tt := range []struct {
 		name string
