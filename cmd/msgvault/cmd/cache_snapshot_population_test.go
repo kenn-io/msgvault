@@ -87,7 +87,7 @@ func TestCacheCatchUpExportsSourceDeletedMessageAboveBoundary(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tt.csv)
+			setPairedCacheSnapshotMode(t, tt.csv != "")
 			c, st := openTestDaemonAnalyticsStore(t)
 			_, err := st.DB().ExecContext(t.Context(), `
 				INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');

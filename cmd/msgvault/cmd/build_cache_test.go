@@ -23,11 +23,26 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+// setPairedCacheSnapshotMode is for tests that run the same assertions
+// with the platform default and the forced CSV fallback.
+func setPairedCacheSnapshotMode(t *testing.T, forceCSV bool) {
+	t.Helper()
+	if !forceCSV {
+		t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
+		return
+	}
+	if cacheSnapshotGOOS == "windows" || cacheSnapshotGOOS == "darwin" || !duckdbutil.DownloadedExtensionsSupported() {
+		t.Skip("the platform case already uses the CSV snapshot")
+	}
+	t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
+}
 
 func TestBuildCacheMeetingGroupsUseSuppliedSnapshot(t *testing.T) {
 	for _, mode := range []string{"csv", "scanner"} {
@@ -1079,11 +1094,7 @@ func TestBuildCacheRedactsColdOnlyParticipantValuesFromExports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			} else {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-			}
+			setPairedCacheSnapshotMode(t, tc.forceCSV)
 			tmpDir := setupTestSQLite(t)
 			dbPath := filepath.Join(tmpDir, "test.db")
 			db, err := sql.Open("sqlite3", dbPath)
@@ -1155,9 +1166,7 @@ func TestBuildCache_ExportsRecipientEnvelopeAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, tc.forceCSV)
 			tmpDir := setupTestSQLite(t)
 			dbPath := filepath.Join(tmpDir, "test.db")
 			analyticsDir := filepath.Join(tmpDir, "analytics")
@@ -1238,9 +1247,7 @@ func TestBuildCache_ExportsListID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, tc.forceCSV)
 			tmpDir := setupTestSQLite(t)
 			dbPath := filepath.Join(tmpDir, "test.db")
 			analyticsDir := filepath.Join(tmpDir, "analytics")
@@ -1818,8 +1825,7 @@ func TestCacheNeedsBuild_AddOnlySyncUsesIncrementalBuild(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err)
@@ -2963,11 +2969,7 @@ func TestBuildCacheExportsAttachmentMetadataForRawQuery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			if tc.forceCSV {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			} else {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-			}
+			setPairedCacheSnapshotMode(t, tc.forceCSV)
 
 			tmpDir := setupTestSQLite(t)
 			dbPath := filepath.Join(tmpDir, "test.db")
@@ -3823,7 +3825,6 @@ func writeSyncState(t *testing.T, analyticsDir string, lastMessageID int64) {
 // writeSyncStateAt writes a _last_sync.json file with an explicit timestamp.
 func writeSyncStateAt(t *testing.T, analyticsDir string, lastMessageID int64, syncAt time.Time) {
 	t.Helper()
-	require.NoError(t, os.MkdirAll(analyticsDir, 0755), "MkdirAll analytics")
 	state := syncState{
 		LastMessageID: lastMessageID,
 		LastSyncAt:    syncAt,
@@ -3834,6 +3835,12 @@ func writeSyncStateAt(t *testing.T, analyticsDir string, lastMessageID int64, sy
 		ConversationTypesFingerprint:        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		UnsentFingerprint:                   "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 	}
+	writeTestCacheState(t, analyticsDir, state)
+}
+
+func writeTestCacheState(t *testing.T, analyticsDir string, state syncState) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(analyticsDir, 0755), "MkdirAll analytics")
 	data, err := json.Marshal(state)
 	require.NoError(t, err, "marshal sync state")
 	require.NoError(t, os.WriteFile(filepath.Join(analyticsDir, "_last_sync.json"), data, 0644), "write sync state")

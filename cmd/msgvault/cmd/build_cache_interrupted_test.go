@@ -29,22 +29,8 @@ func interruptedSyncStoreFixture(t *testing.T) (
 	dbPath, analyticsDir string, st *store.Store, source *store.Source, yieldedSync func(write string),
 ) {
 	t.Helper()
-	dir := t.TempDir()
-	dbPath = filepath.Join(dir, "msgvault.db")
-	analyticsDir = filepath.Join(dir, "analytics")
-	st = testutil.NewSQLiteTestStoreAt(t, dbPath)
-	source, err := st.GetOrCreateSource("gmail", "reader@example.com")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{
-		SourceID: source.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: store.MessageTypeEmail,
-		Subject:         sql.NullString{String: "Original subject", Valid: true},
-		RFC822MessageID: sql.NullString{String: "<original@example.com>", Valid: true},
-		SentAt:          sql.NullTime{Time: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Valid: true},
-	})
-	require.NoError(t, err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
+	dbPath, analyticsDir, st, source = interruptedSyncSource(t)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(t, err)
 	require.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the fresh cache starts current")
 
@@ -63,6 +49,26 @@ func interruptedSyncStoreFixture(t *testing.T) (
 		require.NoError(t, err)
 		require.Equal(t, store.SyncStatusCancelled, latest.Status)
 	}
+}
+
+func interruptedSyncSource(t *testing.T) (dbPath, analyticsDir string, st *store.Store, source *store.Source) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath = filepath.Join(dir, "msgvault.db")
+	analyticsDir = filepath.Join(dir, "analytics")
+	st = testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("gmail", "reader@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: store.MessageTypeEmail,
+		Subject:         sql.NullString{String: "Original subject", Valid: true},
+		RFC822MessageID: sql.NullString{String: "<original@example.com>", Valid: true},
+		SentAt:          sql.NullTime{Time: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(t, err)
+	return dbPath, analyticsDir, st, source
 }
 
 func TestCacheNeedsBuild_IgnoresInterruptedSyncThatChangedNothing(t *testing.T) {
@@ -153,7 +159,8 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 }
 
 func TestCacheNeedsBuild_BodyChangeDoesNotRebuild(t *testing.T) {
-	dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, _ := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) SELECT id, 'Changed body' FROM messages WHERE source_message_id = 'm1'`)
 	require.NoError(t, err)
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
@@ -227,7 +234,8 @@ func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
 }
 
 func TestCacheNeedsBuild_EmailHeaderOnly(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'm1'`).Scan(&id))
 	require.NoError(t, st.RecordEmailHeadersContext(t.Context(), source.ID, id, "", "<parent@example.com>"))
@@ -237,7 +245,8 @@ func TestCacheNeedsBuild_EmailHeaderOnly(t *testing.T) {
 func TestCacheNeedsBuild_ActivityMetadataChange(t *testing.T) {
 	for _, metadata := range []string{`{"all_day":true}`, `{"status":"cancelled"}`, `{"imap_content_origin":"sent"}`} {
 		t.Run(metadata, func(t *testing.T) {
-			dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+			dbPath, analyticsDir, st, _ := interruptedSyncSource(t)
+			seedCacheForInspection(t, dbPath, analyticsDir)
 			_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = ? WHERE source_message_id = 'm1'`, metadata)
 			require.NoError(t, err)
 			assert.True(t, cacheNeedsBuild(dbPath, analyticsDir).FullRebuild)

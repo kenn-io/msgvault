@@ -18,6 +18,37 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// seedCacheForInspection records the SQLite boundary before a mutation.
+// These tests inspect the marker and file inventory but never read Parquet.
+func seedCacheForInspection(t *testing.T, dbPath, analyticsDir string) {
+	t.Helper()
+	ctx := t.Context()
+	st, err := store.OpenReadOnlyContext(ctx, dbPath)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, st.Close()) }()
+	db := st.DB()
+	state := syncState{SchemaVersion: cacheSchemaVersion, LastSyncAt: time.Now().UTC()}
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT MAX(id), COUNT(*) FROM messages").
+		Scan(&state.LastMessageID, &state.ArchivedMessageCount))
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'cache_related_change_journal'").
+		Scan(&state.LastRelatedChangeSeq))
+	state.DerivedDataRevision, err = st.DerivedDataRevisionContext(ctx)
+	require.NoError(t, err)
+	state.ConversationPolicyRevision, err = st.ConversationPolicyRevision(ctx)
+	require.NoError(t, err)
+	state.ConversationParticipantsFingerprint, err = sourceConversationParticipantsFingerprint(ctx, db, state.LastMessageID)
+	require.NoError(t, err)
+	state.ConversationTypesFingerprint, err = sourceConversationTypesFingerprint(ctx, db, state.LastMessageID)
+	require.NoError(t, err)
+	state.UnsentFingerprint, err = messageIDsFingerprint(ctx, db, unsentMessagesSQL(state.LastMessageID))
+	require.NoError(t, err)
+	writeTestCacheState(t, analyticsDir, state)
+	createFakeParquet(t, analyticsDir)
+	before := cacheNeedsBuild(dbPath, analyticsDir)
+	require.False(t, before.NeedsBuild, "fixture must be current before the mutation: %+v", before)
+}
+
 func TestCacheNeedsBuildContextCanceledDoesNotRequestBuild(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -83,8 +114,7 @@ func TestCacheStalenessCanceledDuringInspection(t *testing.T) {
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(t, err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	checks := []struct {
 		name    string
@@ -314,11 +344,11 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	// A complete provider snapshot can remove memberships, including all of
 	// them. Verify the cached filter itself, with the old published results
 	// as a control before each ordinary cache refresh.
+	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(engine.Close()) })
 	assertCachedMembership := func(filter query.MessageFilter, want []int64) {
 		t.Helper()
-		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
-		require.NoError(err)
-		defer func() { assert.NoError(engine.Close()) }()
 		messages, err := engine.ListMessages(t.Context(), filter)
 		require.NoError(err)
 		var actual []int64
@@ -463,8 +493,7 @@ func TestCacheNeedsBuild_MeetingMutation(t *testing.T) {
 			require.NoError(err)
 			require.NoError(st.Close())
 
-			_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
+			seedCacheForInspection(t, dbPath, analyticsDir)
 
 			st, err = store.Open(dbPath)
 			require.NoError(err)
@@ -506,8 +535,7 @@ func TestCacheNeedsBuildSeesCoveredMailboxChangeWithUndatedAppend(t *testing.T) 
 	require.NoError(err)
 	require.NoError(st.AddMessageLabels(t.Context(), messageID, []int64{inbox, unread}))
 	require.NoError(st.Close())
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	st, err = store.Open(dbPath)
 	require.NoError(err)
@@ -569,8 +597,7 @@ func TestCacheNeedsBuildMixedNewMessagesAndRelationshipDrift(t *testing.T) {
 			tmp := setupTestSQLite(t)
 			dbPath := filepath.Join(tmp, "test.db")
 			analyticsDir := filepath.Join(tmp, "analytics")
-			_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
-			requirements.NoError(err)
+			seedCacheForInspection(t, dbPath, analyticsDir)
 
 			st, err := store.Open(dbPath)
 			requirements.NoError(err)

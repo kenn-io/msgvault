@@ -24,7 +24,7 @@ func TestScheduledCalendarRefreshReusesUnchangedPartitions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			setPairedCacheSnapshotMode(t, tc.csv != "")
 			root := t.TempDir()
 			dbPath, dir := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
 			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
@@ -157,7 +157,7 @@ func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
 	return files
 }
 
-func checkCacheAgainstFull(t *testing.T, dbPath, dir string) {
+func checkCacheAgainstFull(t *testing.T, dbPath, dir string) string {
 	t.Helper()
 	fresh := filepath.Join(t.TempDir(), "fresh")
 	got, err := query.ReadCacheSyncState(dir)
@@ -167,6 +167,14 @@ func checkCacheAgainstFull(t *testing.T, dbPath, dir string) {
 	cacheExportNow = func() time.Time { return got.LastSyncAt }
 	defer func() { cacheExportNow = now }()
 	_, err = buildCache(t.Context(), dbPath, fresh, true)
+	require.NoError(t, err)
+	assertSameCacheDatasets(t, dir, fresh)
+	return fresh
+}
+
+func assertSameCacheDatasets(t *testing.T, dir, fresh string) {
+	t.Helper()
+	got, err := query.ReadCacheSyncState(dir)
 	require.NoError(t, err)
 	want, err := query.ReadCacheSyncState(fresh)
 	require.NoError(t, err)
@@ -242,7 +250,7 @@ func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			setPairedCacheSnapshotMode(t, tc.csv != "")
 			root := setupTestSQLite(t)
 			path, dir := filepath.Join(root, "test.db"), filepath.Join(root, "cache")
 			db, err := sql.Open("sqlite3", path)
@@ -271,7 +279,15 @@ func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
 			current := cacheParquetFiles(t, dir)
 			require.Contains(current, labels)
 			assert.True(os.SameFile(original[labels], current[labels]))
-			checkCacheAgainstFull(t, path, dir)
+			fresh := checkCacheAgainstFull(t, path, dir)
+
+			// Only the sync counter changes below. Keep the same scoring
+			// cutoff so the full export also checks the recovered generation.
+			state, err := query.ReadCacheSyncState(fresh)
+			require.NoError(err)
+			now := cacheExportNow
+			cacheExportNow = func() time.Time { return state.LastSyncAt }
+			t.Cleanup(func() { cacheExportNow = now })
 
 			// Lose a shard after readiness validation. A fresh source-only retry
 			// must replace the entire generation, including earlier staged links.
@@ -292,7 +308,7 @@ func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
 			require.Equal(2, attempts)
 			assert.False(os.SameFile(current[labels], cacheParquetFiles(t, dir)[labels]))
 			assert.Empty(cacheStagingPaths(t, dir))
-			checkCacheAgainstFull(t, path, dir)
+			assertSameCacheDatasets(t, dir, fresh)
 		})
 	}
 }
