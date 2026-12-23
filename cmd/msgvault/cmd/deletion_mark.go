@@ -14,7 +14,7 @@ func newDeletionMarkCommand() *cobra.Command {
 		Use:   "mark",
 		Short: "Mark archived messages deleted at their source without purging them",
 		Long: `Mark messages deleted at the source by internal message ID. Fast search and
-sender totals update after the daemon refreshes the cache in the background.
+sender totals update after the next cache refresh.
 'msgvault gc' purges marked messages later, so many removals
 share one database compaction. --undo clears the mark. The command changes
 nothing unless every ID names an archived message, and it never contacts
