@@ -114,9 +114,16 @@ func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
 }
 
 func TestCleanSubject(t *testing.T) {
-	assert.Equal(t, "FW: First email", cleanSubject("\x01\x05FW: First email"))
-	assert.Empty(t, cleanSubject("\x01"))
-	assert.Equal(t, "RE: Hello", cleanSubject("RE: Hello"))
+	for _, tc := range []struct{ subject, want string }{
+		{"\x01\x05FW: First email", "FW: First email"},
+		{"\x01", ""},
+		{"RE: Hello", "RE: Hello"},
+	} {
+		entry, err := ExtractMessage(&pstlib.Message{Identifier: 123, Properties: &properties.Message{Subject: &tc.subject}}, "Inbox", 0)
+		require.NoError(t, err)
+		require.NotNil(t, entry)
+		assert.Equal(t, tc.want, entry.Subject, "%q", tc.subject)
+	}
 }
 
 func TestCollectAttachments(t *testing.T) {

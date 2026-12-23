@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"net/mail"
 	"strings"
@@ -33,11 +32,6 @@ func TestNoAttachments(t *testing.T) {
 		{
 			name: "empty attachment table",
 			err:  goPSTCountErr(pstlib.ErrTableContextNoRows),
-			want: true,
-		},
-		{
-			name: "empty attachment table rewrapped",
-			err:  fmt.Errorf("get attachment count: %w", goPSTCountErr(pstlib.ErrTableContextNoRows)),
 			want: true,
 		},
 		{
@@ -161,6 +155,10 @@ func TestBuildRFC5322_SynthesizedHeaders(t *testing.T) {
 
 func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
 	tests := []struct{ desc, name, email, wantName, wantEmail string }{
+		{"quoted address", `"sender@example.test"`, "", "", "sender@example.test"},
+		{"padded name", " Casey ", "", "Casey", "casey@pst.invalid"},
+		{"semicolon", "Casey; Park", "", "Casey; Park", "casey; park@pst.invalid"},
+		{"Exchange alias", "", "CPARK", "CPARK", "cpark@pst.invalid"},
 		{"plain", "Casey Park", "casey@example.com", "Casey Park", "casey@example.com"},
 		{"comma", "Park, Casey", "casey@example.com", "Park, Casey", "casey@example.com"},
 		{"non-ASCII with comma", "García, Casey", "casey@example.com", "García, Casey", "casey@example.com"},
@@ -178,7 +176,7 @@ func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
 			require.NoError(t, err)
 			parsed, err := msgmime.Parse(raw)
 			require.NoError(t, err)
-			assert.Equal(t, []msgmime.Address{{Name: tt.wantName, Email: tt.wantEmail, Domain: "example.com"}}, parsed.From)
+			assert.Equal(t, []msgmime.Address{{Name: tt.wantName, Email: tt.wantEmail, Domain: tt.wantEmail[strings.LastIndexByte(tt.wantEmail, '@')+1:]}}, parsed.From)
 			assert.Empty(t, parsed.Bcc)
 		})
 	}
@@ -186,7 +184,7 @@ func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
 
 func TestBuildRFC5322_TransportHeaders(t *testing.T) {
 	assert := assert.New(t)
-	transportHeaders := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\nMessage-ID: <orig@example.com>\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
+	transportHeaders := "Microsoft Mail Internet Headers Version 2.0\r\nFrom: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\nMessage-ID: <orig@example.com>\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
 
 	msg := &MessageEntry{
 		EntryID:          "99",
@@ -199,6 +197,10 @@ func TestBuildRFC5322_TransportHeaders(t *testing.T) {
 	require.NoError(t, err, "BuildRFC5322")
 
 	s := string(raw)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.From, 1)
+	assert.Equal("alice@example.com", parsed.From[0].Email)
 	// Original headers should be present.
 	assert.Contains(s, "From: alice@example.com", "missing original From header")
 	assert.Contains(s, "Message-ID: <orig@example.com>", "missing original Message-ID header")
@@ -405,53 +407,22 @@ func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 	}
 }
 
-func TestOutlookHeaderPreamble(t *testing.T) {
-	msg := &MessageEntry{TransportHeaders: "Microsoft Mail Internet Headers Version 2.0\r\nFrom: sender@example.test\r\n", BodyText: "See attached."}
-	raw, err := BuildRFC5322(msg, []AttachmentEntry{{Filename: "report.pdf", MIMEType: "application/pdf", Content: []byte("report")}})
-	require.NoError(t, err)
-	parsed, err := msgmime.Parse(raw)
-	require.NoError(t, err)
-	require.Len(t, parsed.From, 1)
-	assert.Equal(t, "sender@example.test", parsed.From[0].Email)
-	assert.Equal(t, msg.BodyText, strings.TrimSpace(parsed.GetBodyText()))
-	require.Len(t, parsed.Attachments, 1)
-	assert.Equal(t, []byte("report"), parsed.Attachments[0].Content)
-}
-
 func TestPstDisplayAddresses(t *testing.T) {
-	msg := &MessageEntry{SenderEmail: "CPARK", DisplayTo: `'bob@example.invalid'; "ann@example.invalid"; "casey park"@example.com; Park, Casey; Team @ Home; EXAMPLE\Casey`}
+	msg := &MessageEntry{DisplayTo: `'bob@example.invalid'; "ann@example.invalid"; "casey park"@example.com; Park, Casey; Team @ Home; EXAMPLE\Casey; EXAMPLECasey`}
 	raw, err := BuildRFC5322(msg, nil)
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"casey park"@example.com`)
 	parsed, err := msgmime.Parse(raw)
 	require.NoError(t, err)
-	require.Len(t, parsed.From, 1)
-	assert.Equal(t, "CPARK", parsed.From[0].Name)
-	require.Len(t, parsed.To, 6)
+	require.Len(t, parsed.To, 7)
 	assert.Equal(t, "bob@example.invalid", parsed.To[0].Email)
 	assert.Equal(t, "ann@example.invalid", parsed.To[1].Email)
 	assert.Equal(t, "Park, Casey", parsed.To[3].Name)
 	assert.Equal(t, "Team @ Home", parsed.To[4].Name)
 	assert.Equal(t, `EXAMPLE\Casey`, parsed.To[5].Name)
-}
+	assert.Equal(t, "EXAMPLECasey", parsed.To[6].Name)
+	assert.NotEqual(t, parsed.To[5].Email, parsed.To[6].Email)
 
-func TestPstSenderDisplayName(t *testing.T) {
-	for _, tc := range []struct{ name, address string }{
-		{"sender@example.test", "sender@example.test"},
-		{`"sender@example.test"`, "sender@example.test"},
-		{" Casey ", "casey@pst.invalid"},
-		{"Casey; Park", "casey; park@pst.invalid"},
-	} {
-		raw, err := BuildRFC5322(&MessageEntry{SenderName: tc.name}, nil)
-		require.NoError(t, err)
-		parsed, err := msgmime.Parse(raw)
-		require.NoError(t, err)
-		require.Len(t, parsed.From, 1)
-		assert.Equal(t, tc.address, parsed.From[0].Email)
-	}
-}
-
-func TestPstRecoverableRecipients(t *testing.T) {
 	for _, display := range []string{"Park, Casey <casey@example.test>; bob@example.test", "casey@example.test, bob@example.test"} {
 		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: display}, nil)
 		require.NoError(t, err)

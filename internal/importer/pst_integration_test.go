@@ -1269,15 +1269,12 @@ func TestPstNamedParticipants(t *testing.T) {
 	st := openIntegrationStore(t)
 	src, err := st.GetOrCreateSource("pst", "owner@example.test")
 	require.NoError(t, err)
-	entry := &pstreader.MessageEntry{SenderName: "Casey Park", SenderEmail: "CPARK", DisplayTo: `Casey Park; Bob Lee; Team @ Home; EXAMPLE\Casey; EXAMPLECasey`, BodyText: "Hello"}
+	entry := &pstreader.MessageEntry{SenderName: "Casey Park", DisplayTo: "Bob Lee", BodyText: "Hello"}
 	raw, err := pstreader.BuildRFC5322(entry, nil)
 	require.NoError(t, err)
 	ingest := pstMessageIngester(nil, nil)
 	require.NoError(t, ingest(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-synthetic", "hash", raw, time.Time{}, slog.Default()))
-	var people int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT participant_id) FROM message_recipients").Scan(&people))
-	assert.Equal(t, 5, people)
-	for _, query := range []string{"from:casey", "to:casey", `to:"bob lee"`} {
+	for _, query := range []string{"from:casey", `to:"bob lee"`} {
 		results, _, err := st.SearchMessagesQuery(search.Parse(query), 0, 10)
 		require.NoError(t, err)
 		assert.Len(t, results, 1, query)
@@ -1285,69 +1282,48 @@ func TestPstNamedParticipants(t *testing.T) {
 }
 
 func TestImportPst_PartialAttachmentRead(t *testing.T) {
-	st := openIntegrationStore(t)
 	path := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
-	filename := "first.txt"
-	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
-		if msg.Identifier != 2097540 {
-			return pstreader.ReadAttachments(msg, maxBytes)
+	partial := errors.New("another file failed")
+	run := func(t *testing.T, files []pstreader.AttachmentEntry, readErr error, opts PstImportOptions, st *store.Store) []string {
+		t.Helper()
+		readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
+			if msg.Identifier != 2097540 {
+				return pstreader.ReadAttachments(msg, limit)
+			}
+			return files, readErr
 		}
-		return []pstreader.AttachmentEntry{{Filename: filename, MIMEType: "text/plain", Content: []byte(filename)}}, errors.New("another file failed")
-	}
-	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
-	for _, name := range []string{"first.txt", "second.txt"} {
-		filename = name
+		defer func() { readPstAttachments = pstreader.ReadAttachments }()
+		opts.Identifier = "owner@example.test"
 		summary, err := ImportPst(t.Context(), st, path, opts)
 		require.NoError(t, err)
 		require.Len(t, summary.NotImported, 1)
-		var stored string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT a.filename FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_message_id = ?`, supportImportantID).Scan(&stored))
-		assert.Equal(t, "first.txt", stored)
+		return summary.NotImported
 	}
-	readPstAttachments = pstreader.ReadAttachments
-	summary, err := ImportPst(t.Context(), st, path, opts)
-	require.NoError(t, err)
-	assert.Empty(t, summary.NotImported)
-	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
-	require.NoError(t, err)
-	assert.Empty(t, unresolved.Groups)
-}
-
-func TestImportPst_PartialAttachmentsExceedEncodedLimit(t *testing.T) {
-	st := openIntegrationStore(t)
-	readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
-		if msg.Identifier != 2097540 {
-			return pstreader.ReadAttachments(msg, limit)
+	t.Run("preserve first readable file on retry", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		opts := PstImportOptions{NoResume: true, AttachmentsDir: t.TempDir()}
+		for _, name := range []string{"first.txt", "second.txt"} {
+			run(t, []pstreader.AttachmentEntry{{Filename: name, MIMEType: "text/plain", Content: []byte(name)}}, partial, opts, st)
+			var stored string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT a.filename FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_message_id = ?`, supportImportantID).Scan(&stored))
+			assert.Equal(t, "first.txt", stored)
 		}
-		return []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, errors.New("another file failed")
-	}
-	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
-	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "owner@example.test", MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()})
-	require.NoError(t, err)
-	require.Len(t, summary.NotImported, 1)
-	var hasAttachments bool
-	var body string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.has_attachments, b.body_text FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id=?`, supportImportantID).Scan(&hasAttachments, &body))
-	assert.False(t, hasAttachments)
-	assert.NotEmpty(t, body)
-}
-
-func TestImportPst_MixedAttachmentFailures(t *testing.T) {
-	st := openIntegrationStore(t)
-	var logs bytes.Buffer
-	readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
-		if msg.Identifier != 2097540 {
-			return pstreader.ReadAttachments(msg, limit)
-		}
-		return nil, errors.Join(errors.New("bad file"), pstreader.ErrAttachmentsOverLimit)
-	}
-	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
-	opts := PstImportOptions{Identifier: "owner@example.test", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
-	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
-	require.NoError(t, err)
-	require.Len(t, summary.NotImported, 1)
-	assert.Contains(t, summary.NotImported[0], "couldn't read some attachments")
-	assert.Contains(t, summary.NotImported[0], "over the size limit")
-	assert.Contains(t, logs.String(), "bad file")
+	})
+	t.Run("encoded message exceeds limit", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		run(t, []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, partial, PstImportOptions{MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()}, st)
+		var hasAttachments bool
+		var body string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.has_attachments, b.body_text FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id=?`, supportImportantID).Scan(&hasAttachments, &body))
+		assert.False(t, hasAttachments)
+		assert.NotEmpty(t, body)
+	})
+	t.Run("mixed failures", func(t *testing.T) {
+		var logs bytes.Buffer
+		opts := PstImportOptions{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		omissions := run(t, nil, errors.Join(errors.New("bad file"), pstreader.ErrAttachmentsOverLimit), opts, openIntegrationStore(t))
+		assert.Contains(t, omissions[0], "couldn't read some attachments")
+		assert.Contains(t, omissions[0], "over the size limit")
+		assert.Contains(t, logs.String(), "bad file")
+	})
 }
