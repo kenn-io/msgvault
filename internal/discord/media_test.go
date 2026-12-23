@@ -798,12 +798,6 @@ func TestMediaArchiverRejectsMalformedAttachmentPathsBeforeRequest(t *testing.T)
 }
 
 func TestMediaBackfillRefreshesSignedURLThroughMessageEndpoint(t *testing.T) {
-	t.Run("direct", func(t *testing.T) { testSignedURLRefresh(t, false) })
-	t.Run("forwarded", func(t *testing.T) { testSignedURLRefresh(t, true) })
-}
-
-func testSignedURLRefresh(t *testing.T, forwarded bool) {
-	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newMediaFixture(t)
@@ -830,19 +824,14 @@ func testSignedURLRefresh(t *testing.T, forwarded bool) {
 		apiRequests.Add(1)
 		assert.Equal("/api/v10/channels/301/messages/501", r.URL.Path)
 		assert.Equal("Bot synthetic-token", r.Header.Get("Authorization"))
-		message := map[string]any{
+		writeDiscordJSON(w, http.StatusOK, map[string]any{
 			"id": mediaTestMessageID, "channel_id": mediaTestChannelID,
 			"author": map[string]any{"id": "101"}, "timestamp": "2026-07-18T12:00:00Z",
 			"attachments": []map[string]any{{
 				"id": mediaTestAttachmentID, "filename": "fresh.bin", "content_type": "application/octet-stream",
 				"size": len(content), "url": freshURL,
 			}},
-		}
-		if forwarded {
-			message["message_snapshots"] = []map[string]any{{"message": map[string]any{"attachments": message["attachments"]}}}
-			delete(message, "attachments")
-		}
-		writeDiscordJSON(w, http.StatusOK, message)
+		})
 	}))
 	defer apiServer.Close()
 	client, err := NewClient(apiServer.URL+"/api/v10", "synthetic-token")

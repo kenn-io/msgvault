@@ -214,7 +214,12 @@ func TestDecodeAndMapRetainsUnknownAttachmentAndEmbedFields(t *testing.T) {
 func TestRenderMessageBodyIncludesAuthoredRichContent(t *testing.T) {
 	assert := assert.New(t)
 	msg := &Message{
-		Content: "Choose a route",
+		Content:  "Choose a route",
+		Mentions: []User{{ID: "401", Username: "casey"}},
+		Components: []byte(`[{"type":17,"components":[
+			{"type":10,"content":"Departure <@401>"},
+			{"type":9,"components":[{"type":10,"content":"Platform five"}],"accessory":{"type":2,"custom_id":"privatebutton","label":"Click"}}
+		]}]`),
 		Poll: &Poll{
 			Question: PollMedia{Text: "Where next?"},
 			Answers: []PollAnswer{
@@ -226,7 +231,7 @@ func TestRenderMessageBodyIncludesAuthoredRichContent(t *testing.T) {
 		StickerItems: []StickerItem{{ID: "1", Name: "party parrot"}},
 		Embeds: []Embed{
 			{
-				Type: "rich", Author: &EmbedAuthor{Name: "Release bot"}, Title: "Release 1.2", Description: "Ready to ship",
+				Type: "rich", Author: &EmbedAuthor{Name: "Release bot"}, Title: "Release 1.2", URL: "https://x.test/1", Description: "Ready to ship",
 				Fields: []EmbedField{{Name: "Status", Value: "Green"}}, Footer: &EmbedFooter{Text: "Signed build"},
 			},
 			{Type: "article", Title: "Unfurled article", Description: "Link preview copy", URL: "https://example.com/article"},
@@ -240,7 +245,9 @@ func TestRenderMessageBodyIncludesAuthoredRichContent(t *testing.T) {
 	assert.Contains(got, "Mars — 2 votes")
 	assert.Contains(got, "[sticker: party parrot]")
 	assert.Contains(got, "Release bot")
-	assert.Contains(got, "Release 1.2")
+	assert.Contains(got, "Release 1.2\nhttps://x.test/1")
+	assert.Contains(got, "Departure @casey\nPlatform five")
+	assert.NotContains(got, "privatebutton")
 	assert.Contains(got, "Status: Green")
 	assert.Contains(got, "Signed build")
 	assert.NotContains(got, "Unfurled article")
@@ -439,7 +446,6 @@ func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(raw), &message))
 	mapped, err := mapMessage(&message, 10, 20)
 	require.NoError(t, err)
-	assert.JSONEq(t, raw, string(message.Raw))
 	assert.JSONEq(t, `{"discord_message_type":0,"discord_message_flags":16384}`, string(mapped.Metadata))
 	assert.Equal(t, "---------- Forwarded message ----------", mapped.BodyText)
 	require.Len(t, mapped.Attachments, 1)

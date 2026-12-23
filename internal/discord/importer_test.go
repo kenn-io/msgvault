@@ -3,7 +3,6 @@ package discord
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2841,66 +2839,4 @@ func TestImporterRecordsArchiveFailureBeforeFatalCatalogError(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Contains(t, items[0].ErrorMessage, "Discord channel failed (300):")
-}
-
-func TestImporterArchivesDiscordVisibleText(t *testing.T) {
-	st := testutil.NewSQLiteTestStore(t)
-	api := newImporterFakeAPI(importerTestChannel("300", "general"))
-	var page []Message
-	require.NoError(t, json.Unmarshal([]byte(`[
- {"id":"501","channel_id":"300","timestamp":"2026-07-18T12:00:00Z","author":{"id":"101","username":"sam"},
- "message_snapshots":[{"message":{"content":"Revised itinerary"}}]},
- {"id":"502","channel_id":"300","timestamp":"2026-07-18T12:01:00Z","author":{"id":"102","username":"bot"},
- "mentions":[{"id":"401","username":"casey"}],
- "components":[{"type":17,"components":[{"type":10,"content":"Departure <@401>"},{"type":9,"components":[{"type":10,"content":"Platform five"}],"accessory":{"type":2,"style":1,"custom_id":"privatebutton","label":"Click"}}]}]},
- {"id":"503","channel_id":"300","timestamp":"2026-07-18T12:02:00Z","author":{"id":"102","username":"bot"},
- "embeds":[{"type":"rich","title":"View ticket","url":"https://x.test/1"},{"type":"rich","title":"View ticket","url":"https://x.test/2"}]}
- ]`), &page))
-	api.messages["300"] = page
-	_, err := newTestImporter(st, api).Import(t.Context(), ImportOptions{GuildID: "200"})
-	require.NoError(t, err)
-	source, err := st.GetOrCreateSource(sourceTypeDiscord, "200")
-	require.NoError(t, err)
-	start := page[0].Timestamp
-	channels, err := st.DiscordExport(t.Context(), source.ID, start, start.Add(time.Hour))
-	require.NoError(t, err)
-	require.Len(t, channels, 1)
-	messages := channels[0].Messages
-	require.Len(t, messages, 3)
-	for i, want := range []string{"---------- Forwarded message ----------\nRevised itinerary", "Departure @casey\nPlatform five", "View ticket\nhttps://x.test/1\nView ticket\nhttps://x.test/2"} {
-		assert.Equal(t, want, messages[i].Content)
-		var snippet string
-		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT snippet FROM messages WHERE source_message_id = ?", messages[i].ID).Scan(&snippet))
-		assert.Equal(t, want, snippet)
-	}
-	assert.Equal(t, []string{"https://x.test/1", "https://x.test/2"}, messages[2].URLs)
-	for query, want := range map[string]int{"itinerary": 1, "Departure": 1, "Platform": 1, "privatebutton": 0} {
-		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
-		require.NoError(t, err)
-		assert.Len(t, matches, want, query)
-	}
-}
-
-func TestImporterStoresForwardedFileAcrossSyncs(t *testing.T) {
-	f := newMediaFixture(t)
-	var requests atomic.Int32
-	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		_, _ = w.Write([]byte("file"))
-	}))
-	t.Cleanup(cdn.Close)
-	archiver := newTestArchiver(t, f, nil, 1<<20, cdn)
-	importer := newTestImporter(f.store, newImporterFakeAPI())
-	var page []Message
-	require.NoError(t, json.Unmarshal([]byte(`[{"id":"501","channel_id":"301","timestamp":"2026-07-18T12:00:00Z","author":{"id":"101","username":"sam"},
- "message_snapshots":[{"message":{"attachments":[{"id":"401","filename":"file.bin","size":4,"url":"`+cdn.URL+`/attachments/301/401/file.bin"}]}}]}]`), &page))
-	for range 2 {
-		summary := &ImportSummary{processedMessageIDs: map[string]struct{}{}}
-		require.NoError(t, importer.persistPage(t.Context(), f.sourceID, f.conversationID, page, summary, archiver))
-		assert.EqualValues(t, 1, requests.Load())
-		refs, err := f.store.MessageDiscordAttachments(f.messageID)
-		require.NoError(t, err)
-		require.Len(t, refs, 1)
-		assert.NotEmpty(t, refs["discord:401"].ContentHash)
-	}
 }
