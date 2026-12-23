@@ -155,6 +155,42 @@ func DecodeLegacyRawValue(property Property) (string, error) {
 	return raw, nil
 }
 
+// FullNameValue returns the text of an FN property, undoing legacy transfer and
+// character-set encoding. FN is always text, so a VALUE parameter does not
+// exempt it from the text checks. An undecodable name keeps its undecoded text,
+// so a malformed card still shows a name and cannot fail the sync that carries
+// it.
+func FullNameValue(version Version, property Property) (string, error) {
+	if raw, err := decodeLegacyRawText(version, property); err == nil {
+		if value, err := UnescapeText(raw); err == nil {
+			return value, nil
+		}
+	}
+	raw := strings.ToValidUTF8(property.RawValue, "\uFFFD")
+	if version == Version21 {
+		raw = escapeLegacyBackslashes(raw)
+	}
+	return UnescapeText(raw)
+}
+
+// decodeLegacyRawText undoes a value's legacy encoding and returns it with the
+// text escapes vCard 3 and 4 expect. vCard 2.1 knows no backslash escapes
+// beyond "\;", so its literal backslashes are escaped before the decoded line
+// breaks are.
+func decodeLegacyRawText(version Version, property Property) (string, error) {
+	raw, quotedPrintable, err := decodeLegacyTransfer(property)
+	if err != nil {
+		return "", err
+	}
+	if version == Version21 {
+		raw = escapeLegacyBackslashes(raw)
+	}
+	if quotedPrintable {
+		raw = escapeDecodedLineBreaks(raw)
+	}
+	return raw, nil
+}
+
 // decodeLegacyTransfer undoes the quoted-printable transfer encoding and the
 // declared charset of a legacy value and reports whether it was
 // quoted-printable. Line breaks are left as decoded: a quoted-printable body

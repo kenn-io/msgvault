@@ -508,6 +508,7 @@ import (
 // 5.115.0 adds attachment counts to message summaries.
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
+// 5.119.0 refuses calendar conflict checks that name fewer than two calendars.
 // 5.129.0 adds optional chat handle publication for the CardDAV write target.
 const APISchemaVersion = "5.129.0"
 
@@ -598,10 +599,10 @@ func hardenCalendarControlSchemas(doc *huma.OpenAPI) {
 		}
 		request.Required = required
 		if field := request.Properties["calendar_id"]; field != nil {
-			field.Description = "Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids."
+			field.Description = "Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids."
 		}
 		if field := request.Properties["calendar_ids"]; field != nil {
-			field.Description = "Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted."
+			field.Description = "Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars."
 		}
 		if field := request.Properties["expected_plan_fingerprint"]; field != nil {
 			field.Description = "Optional precondition from a prior dry run; rejects the mutation if the OAuth account, planned writes, or normalized notification mode differs."

@@ -51,7 +51,9 @@ type Thread struct {
 	// `message_<N>.json` pattern. The parser skips them and records them
 	// here so the importer can log and count them without aborting the
 	// rest of the thread.
-	BadSiblings []string
+	BadSiblings       []string
+	UnreadDates       int
+	UnreadDateExample string
 }
 
 // Participant is a thread participant from the DYI export.

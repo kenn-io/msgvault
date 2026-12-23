@@ -6860,6 +6860,12 @@ func (s *Store) EnsureParticipantByIdentifier(identifierType, identifierValue, d
 
 // EnsureParticipantByIdentifierContext honors cancellation during EnsureParticipantByIdentifier.
 func (s *Store) EnsureParticipantByIdentifierContext(ctx context.Context, identifierType, identifierValue, displayName string) (int64, error) {
+	return s.EnsureParticipantByIdentifierWithFallbackContext(ctx, identifierType, identifierValue, "", displayName)
+}
+
+// EnsureParticipantByIdentifierWithFallbackContext reuses a fallback only
+// when the preferred identifier is absent. Only the preferred one is created.
+func (s *Store) EnsureParticipantByIdentifierWithFallbackContext(ctx context.Context, identifierType, identifierValue, fallback, displayName string) (int64, error) {
 	identifierType = strings.TrimSpace(identifierType)
 	identifierValue = strings.TrimSpace(identifierValue)
 	if identifierType == "" {
@@ -6872,7 +6878,7 @@ func (s *Store) EnsureParticipantByIdentifierContext(ctx context.Context, identi
 	var participantID int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, identifierType, identifierValue, displayName)
+		participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, identifierType, identifierValue, displayName, fallback)
 		return err
 	})
 	if err != nil {
@@ -6924,11 +6930,19 @@ func (s *Store) EnsureParticipantsByIdentifierContext(ctx context.Context, ident
 	return ids, nil
 }
 
-func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedTx, identifierType, identifierValue, displayName string) (participantID int64, err error) {
-	err = tx.QueryRowContext(ctx, `
+func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedTx, identifierType, identifierValue, displayName string, fallback ...string) (participantID int64, err error) {
+	query := `
 		SELECT participant_id FROM participant_identifiers
-		WHERE identifier_type = ? AND identifier_value = ?
-	`, identifierType, identifierValue).Scan(&participantID)
+		WHERE identifier_type = ? AND identifier_value = ?`
+	args := []any{identifierType, identifierValue}
+	if len(fallback) != 0 && fallback[0] != "" {
+		query = `
+			SELECT participant_id FROM participant_identifiers
+			WHERE identifier_type = ? AND identifier_value IN (?, ?)
+			ORDER BY CASE WHEN identifier_value = ? THEN 0 ELSE 1 END LIMIT 1`
+		args = append(args, fallback[0], identifierValue)
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&participantID)
 	if err == nil {
 		if displayName != "" {
 			result, err := tx.ExecContext(ctx, `

@@ -99,15 +99,9 @@ func (r *propertyRender) decodeTransferEncoding() error {
 		r.mediaProperty = isInlineMediaName(r.property.Name)
 		return nil
 	}
-	decoded, quotedPrintable, err := decodeLegacyTransfer(r.property)
+	decoded, err := decodeLegacyRawText(r.source, r.property)
 	if err != nil {
 		return fmt.Errorf("decode legacy text %s: %w", r.property.Name, err)
-	}
-	if r.source == Version21 {
-		decoded = escapeLegacyBackslashes(decoded)
-	}
-	if quotedPrintable {
-		decoded = escapeDecodedLineBreaks(decoded)
 	}
 	r.property.RawValue = decoded
 	r.mediaProperty = r.target == Version40 && r.source != Version40 &&

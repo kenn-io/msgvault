@@ -83,3 +83,18 @@ func TestProjectConflictContactIgnoresLaterFNWithoutReportingTruncation(t *testi
 	assert.Equal(t, "First Name", got.DisplayName)
 	assert.False(t, got.Truncated)
 }
+
+func TestProjectConflictContactDecodesLegacyValues(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	raw := "BEGIN:VCARD\r\nVERSION:2.1\r\n" +
+		"FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0\r\n" +
+		"EMAIL;ENCODING=QUOTED-PRINTABLE:alex=40example.test\r\n" +
+		"EMAIL;CHARSET=X-UNKNOWN:skipped@example.test\r\n" +
+		"TEL;ENCODING=QUOTED-PRINTABLE:+1=20202=20555=200100\r\nEND:VCARD\r\n"
+	got := projectConflictContact([]byte(raw), false)
+	assert.Equal(ConflictSidePresent, got.State)
+	assert.Equal("Анна", got.DisplayName)
+	assert.Equal([]string{"alex@example.test"}, got.Emails)
+	assert.Equal([]string{"+1 202 555 0100"}, got.Phones)
+}

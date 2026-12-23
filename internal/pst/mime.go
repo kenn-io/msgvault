@@ -90,13 +90,13 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			} else {
 				ah.Set("Content-Type", ct)
 			}
+			disposition := "attachment"
 			if att.ContentID != "" {
 				cid := sanitizeContentID(att.ContentID)
 				ah.Set("Content-Id", "<"+cid+">")
-				ah.Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fname))
-			} else {
-				ah.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+				disposition = "inline"
 			}
+			ah.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": fname}))
 			ah.Set("Content-Transfer-Encoding", "base64")
 			pw, _ := mw.CreatePart(ah)
 			enc := base64.NewEncoder(base64.StdEncoding, pw)
