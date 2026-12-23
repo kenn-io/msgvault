@@ -713,6 +713,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	})
 	requirements.NoError(err)
 	assertions.ElementsMatch([]int64{gmailMsg, msmailMsg}, result.DeletableMessageIDs)
+	assertions.Equal("g@example.com, m@example.com", result.MixedDeletionAccounts)
 
 	targets, err := engine.GetDeletionTargetsByFilter(t.Context(), MessageFilter{})
 	requirements.NoError(err)

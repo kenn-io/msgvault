@@ -311,6 +311,8 @@ type ExploreSelectionStats struct {
 	SearchProvenance    SearchProvenance `json:"search_provenance"`
 	DeletableMessageIDs []int64          `json:"-"`
 	RawExportMessageID  *int64           `json:"-"`
+
+	MixedDeletionAccounts string `json:"-"`
 }
 
 type ExploreFilesRequest struct {

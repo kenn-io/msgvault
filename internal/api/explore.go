@@ -748,11 +748,14 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	token := state.issueOperation(selectionHash, stats.Count, stats.CacheRevision)
 	unavailableActions := make([]ExploreUnavailableAction, 0, 4)
 	actionTargets := make([]ExploreActionTarget, 0, 1)
-	// Staging takes the deletable subset of a mixed selection, so only a
-	// selection with nothing deletable makes the action unavailable.
+	// Only the deletable subset must belong to one account.
 	if stats.DeletableCount == 0 {
 		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
 			Action: "stage_deletion", Reason: "selection_contains_items_that_cannot_be_deleted_from_source",
+		})
+	} else if stats.MixedDeletionAccounts != "" {
+		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
+			Action: "stage_deletion", Reason: "multi_account_selection:" + stats.MixedDeletionAccounts,
 		})
 	}
 	if stats.FileCount == 0 {

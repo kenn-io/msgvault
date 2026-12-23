@@ -170,7 +170,12 @@ export function fileTypeLabel(
     : 'File';
 }
 
+export const MULTI_ACCOUNT_PREFIX = 'multi_account_selection:';
+
 export function preflightReasonLabel(action: string, reason: string): string {
+  if (action === 'stage_deletion' && reason.startsWith(MULTI_ACCOUNT_PREFIX)) {
+    return `This selection includes mail from multiple accounts: ${reason.slice(MULTI_ACCOUNT_PREFIX.length)}. Choose one account in Filter → Account.`;
+  }
   return REASONS[`${action}:${reason}`] ?? `${sentenceCase(reason)}.`;
 }
 
