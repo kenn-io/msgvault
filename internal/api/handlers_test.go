@@ -8034,7 +8034,6 @@ func TestHandleSearch_HybridUsesBulkHydration(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
-	assert.Contains(w.Body.String(), `"sender_class_basis":"evidence_unavailable"`)
 	assert.Equal(int32(0), store.getMessageCalls.Load(),
 		"GetMessage call count, want 0 (must use bulk hydration, not per-hit)")
 	assert.Equal(int32(1), store.getSummariesByIDsCalls.Load(),
@@ -8152,7 +8151,6 @@ func TestHandleSimilarSearchUsesVectorBackend(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
-	assert.Contains(w.Body.String(), `"sender_class_basis":"evidence_unavailable"`)
 	assert.Equal([]string{"sms"}, backend.searchFilter.MessageTypes, "message types")
 	require.NotNil(backend.searchFilter.HasAttachment, "has attachment filter")
 	assert.True(*backend.searchFilter.HasAttachment, "has attachment filter")

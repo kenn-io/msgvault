@@ -135,24 +135,16 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		args = append(args, key)
 	}
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	// Resolve all requested addresses from the immutable envelope snapshots in
-	// one indexed pass. The same bounded address set drives contact reachability
-	// and archive presence, instead of scanning messages once per address.
+	envelope := `SELECT 1 FROM message_recipients mr
+			JOIN messages m ON m.id=mr.message_id`
+	match := ` WHERE ` + senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 	query := `WITH requested(address) AS (VALUES ` + values + `),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
-		),
 		real_matches(address) AS MATERIALIZED (
-			SELECT em.address
-			FROM envelope_matches em
-			JOIN messages m ON m.id=em.message_id
-			JOIN sources src ON src.id=m.source_id
-			WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-			AND NOT ` + s.activityUnsentSQL() + scope + `
-			GROUP BY em.address
+			SELECT requested.address FROM requested
+			WHERE EXISTS (` + envelope + `
+				JOIN sources src ON src.id=m.source_id` + match + `
+				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+				AND NOT ` + s.activityUnsentSQL() + scope + `)
 		),
 		contacts(address) AS MATERIALIZED (
 			SELECT requested.address
@@ -179,11 +171,8 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		// evidence of an envelope address after a participant merge.
 		query += `,
 			envelope_uses(address) AS MATERIALIZED (
-				SELECT em.address
-				FROM envelope_matches em
-				JOIN messages m ON m.id=em.message_id
-				WHERE 1=1` + scope + `
-				GROUP BY em.address
+				SELECT requested.address FROM requested
+				WHERE EXISTS (` + envelope + match + scope + `)
 			),
 			participant_uses(address) AS MATERIALIZED (
 				SELECT requested.address

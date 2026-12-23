@@ -109,10 +109,19 @@ func TestMessageSenderEvidenceContextBatches(t *testing.T) {
 		require.NotNil(t, rows[id].Relationship)
 	}
 	senderRelationshipMessage(t, f, true, "to", "a001@example.com")
+	// An undated candidate consumes the budget before the older qualifying send.
+	newest := senderRelationshipMessage(t, f, true, "to", "a000@example.com")
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET sent_at=NULL WHERE id=?"), newest)
+	require.NoError(t, err)
 	f.Store.SetMaxSenderRelationshipMessagesForTest(1)
 	rows, err = f.Store.MessageSenderEvidenceContext(t.Context(), ids, nil)
 	require.NoError(t, err)
 	assert.True(t, rows[own].SourceIsFromMe)
 	assert.Nil(t, rows[ids[1]].Relationship)
-	assert.NotNil(t, rows[ids[len(ids)-1]].Relationship)
+	require.NotNil(t, rows[ids[2]].Relationship)
+	assert.Equal(t, "known", rows[ids[2]].Relationship.Relationship)
+	for _, id := range ids[3:] {
+		require.NotNil(t, rows[id].Relationship)
+		assert.Equal(t, "none", rows[id].Relationship.Relationship)
+	}
 }

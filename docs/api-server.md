@@ -238,7 +238,6 @@ it is separate from the binary release version. The current schema is **5.119.0*
 Schema 5.119.0 adds `sender_class`, `sender_class_basis`, and, when available,
 `sender_relationship` and `sender_auth` to message lists, search results, threads,
 and conversation windows. See [sender class](configuration.md#sender-class).
-Text message rows also include `source_id`.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 

@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
+	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
 
 func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
@@ -67,11 +69,20 @@ func TestSenderClassRows(t *testing.T) {
 	cfg.SenderAuth.Sources = []config.SenderAuthSource{{SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.example.test"}}}
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: testLogger()})
+	vc := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "fake", Dimension: 4}}
+	fp := vc.GenerationFingerprint()
+	backend := &fakeVectorBackend{
+		active:  &vector.Generation{ID: 1, Model: "fake", Dimension: 4, Fingerprint: fp, State: vector.GenerationActive},
+		loadVec: []float32{1, 0, 0, 0},
+	}
+	search := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{ExpectedFingerprint: fp, RRFK: 60, KPerSignal: 10})
+	srv := NewServerWithOptions(ServerOptions{
+		Config: cfg, Store: f.Store, Engine: engine, Logger: testLogger(),
+		VectorCfg: vc, Backend: backend, HybridEngine: search,
+	})
 	type row struct {
-		ID       int64           `json:"id"`
-		SourceID int64           `json:"source_id"`
-		Auth     json.RawMessage `json:"sender_auth"`
+		ID   int64           `json:"id"`
+		Auth json.RawMessage `json:"sender_auth"`
 		senderclass.Readout
 	}
 	get := func(t *testing.T, path string, out any) {
@@ -81,7 +92,7 @@ func TestSenderClassRows(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), out))
 	}
 	want := map[int64]row{}
-	var anchor int64
+	var anchor, seed int64
 	for _, tc := range []struct {
 		address, dmarc string
 		class          senderclass.Class
@@ -112,6 +123,11 @@ func TestSenderClassRows(t *testing.T) {
 			require.Equal(t, senderclass.RelationshipContact, detail.SenderRelationship)
 		}
 		want[id] = detail
+		if tc.class == senderclass.Self {
+			seed = id
+		}
+		rank := len(want)
+		backend.searchHits = append(backend.searchHits, vector.Hit{MessageID: id, Rank: rank, Score: 1 / float64(rank)})
 	}
 	check := func(t *testing.T, path string) {
 		t.Helper()
@@ -126,13 +142,16 @@ func TestSenderClassRows(t *testing.T) {
 		}
 	}
 	for _, path := range []string{
-		"messages", "messages/filter", "search?q=glacier", "search/fast?q=glacier",
+		"messages", "messages/filter", "search?q=glacier&mode=vector", "search?q=glacier", "search/fast?q=glacier",
 		"search/deep?q=glacier", "search/domains?domains=example.test", "cli/search?q=glacier",
 		fmt.Sprintf("cli/message/thread?id=%d", anchor),
 		fmt.Sprintf("conversations/%d?anchor=%d", f.ConvID, anchor),
 	} {
 		t.Run(path, func(t *testing.T) { check(t, path) })
 	}
+	// Similar search excludes the seed from its results.
+	delete(want, seed)
+	check(t, fmt.Sprintf("search/similar?message_id=%d", seed))
 	// The PostgreSQL engine does not implement the text routes.
 	if f.Store.IsPostgreSQL() {
 		return
@@ -144,7 +163,6 @@ func TestSenderClassRows(t *testing.T) {
 		get(t, path, &page)
 		require.Len(t, page.Messages, 1, path)
 		got := page.Messages[0]
-		assert.Equal(t, f.Source.ID, got.SourceID)
 		assert.Empty(t, got.Auth)
 		assert.Equal(t, senderclass.ReadoutFor(false, senderclass.AuthNone, senderclass.RelationshipContact), got.Readout)
 	}
