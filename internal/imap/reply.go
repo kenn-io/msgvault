@@ -201,7 +201,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	to = appendVisible(to, parentTo)
 	cc = appendVisible(cc, parentCc)
 	if len(to) == 0 && len(cc) == 0 {
-		return primary, nil, nil
+		clear(excluded)
+		return appendVisible(nil, primary), nil, nil
 	}
 	return to, cc, nil
 }
