@@ -556,8 +556,7 @@ func TestBuildCacheStagingCleanupRemovesAbandonedBuild(t *testing.T) {
 	tmpDir := setupTestSQLite(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	abandoned := filepath.Join(filepath.Dir(analyticsDir), cacheStagingPrefix(analyticsDir)+"abandoned")
 	require.NoError(os.MkdirAll(abandoned, 0o755))
@@ -601,9 +600,7 @@ func TestBuildCacheEmptyStatelessReplacesStaleShards(t *testing.T) {
 	tmpDir := setupTestSQLite(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err)
 	_, err = db.ExecContext(t.Context(), `
@@ -773,9 +770,7 @@ func TestBuildCacheFailedStateWriteLeavesFullRebuildDrift(t *testing.T) {
 	tmpDir := setupTestSQLite(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "initial build")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	insertSixthMessage(t, dbPath)
@@ -906,13 +901,10 @@ func TestBuildCacheAutoReevaluatesUnderLock(t *testing.T) {
 	tmpDir := setupTestSQLite(t)
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	first, err := buildCache(t.Context(), dbPath, analyticsDir, true)
-	require.NoError(err, "initial full build")
-	require.False(first.Skipped)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	// Simulates a waiter whose pre-lock probe saw "no cache exists" while
-	// the build above was running: by the time it holds the lock, the cache
+	// another builder was running: by the time it holds the lock, the cache
 	// is fresh and the stale full-rebuild decision must be dropped.
 	auto, err := buildCacheAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err, "auto build over fresh cache")
@@ -1871,14 +1863,11 @@ func TestBuildCache_SkipsWhenNoNewMessages(t *testing.T) {
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
-	// First export
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(t, err, "first buildCache")
-
-	// Second export without any new data
+	// An unchanged marker should skip export.
 	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(t, err, "second buildCache")
+	require.NoError(t, err)
 
 	assert.True(t, result.Skipped, "expected export to be skipped when no new messages")
 }
@@ -1894,26 +1883,22 @@ func TestBuildCache_BackfillsMissingConversations(t *testing.T) {
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	// First export — creates all tables including conversations.
-	result1, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
-	require.False(result1.Skipped, "expected first export to run")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	// Simulate a legacy cache by removing the conversations directory.
 	conversationsDir := filepath.Join(analyticsDir, "conversations")
 	require.NoError(os.RemoveAll(conversationsDir), "remove conversations dir")
 
 	// Verify the conversations dir is actually gone.
-	_, err = os.Stat(conversationsDir)
+	_, err := os.Stat(conversationsDir)
 	require.True(os.IsNotExist(err), "expected conversations dir to be removed")
 
-	// Second export — no new messages, but conversations parquet is missing.
+	// No new messages, but conversations parquet is missing.
 	// buildCache must NOT skip; it should backfill the missing table.
-	result2, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "second buildCache")
+	repaired, err := buildCache(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err)
 
-	require.False(result2.Skipped, "expected backfill rebuild when conversations parquet is missing, but was skipped")
+	require.False(repaired.Skipped, "expected backfill rebuild when conversations parquet is missing, but was skipped")
 
 	// Verify conversations parquet was recreated.
 	pattern := filepath.Join(conversationsDir, "*.parquet")
@@ -1930,10 +1915,10 @@ func TestBuildCache_BackfillsMissingConversations(t *testing.T) {
 	require.NoError(duckdb.QueryRowContext(t.Context(), q).Scan(&count), "count conversations")
 	assert.Equal(int64(4), count, "expected 4 conversations after backfill")
 
-	// Third export — everything is up-to-date, should skip.
-	result3, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "third buildCache")
-	assert.True(result3.Skipped, "expected third export to be skipped (all tables present, no new messages)")
+	// The repaired publication is current.
+	unchanged, err := buildCache(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err)
+	assert.True(unchanged.Skipped, "expected next export to be skipped (all tables present, no new messages)")
 }
 
 // TestBuildCache_BackfillAfterIncrementalNoDuplicates tests the scenario:
@@ -2022,15 +2007,13 @@ func TestBuildCache_BackfillWithNewMessages(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 
-	// Step 1: Full export (5 messages, 12 recipients).
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
-	// Step 2: Delete message_recipients dir (simulate missing table).
+	// Delete message_recipients dir (simulate missing table).
 	recipientsDir := filepath.Join(analyticsDir, "message_recipients")
 	require.NoError(os.RemoveAll(recipientsDir), "remove message_recipients dir")
 
-	// Step 3: Add new messages to SQLite (so maxID > lastMessageID).
+	// Add new messages to SQLite (so maxID > lastMessageID).
 	sqliteDB, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err, "open sqlite")
 	_, err = sqliteDB.ExecContext(t.Context(), `
@@ -2043,12 +2026,12 @@ func TestBuildCache_BackfillWithNewMessages(t *testing.T) {
 	_ = sqliteDB.Close()
 	require.NoError(err, "insert new data")
 
-	// Step 4: Build — missing table + new messages should force full rebuild.
+	// Build — missing table + new messages should force full rebuild.
 	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "second buildCache")
+	require.NoError(err)
 	require.False(result.Skipped, "expected rebuild, but was skipped")
 
-	// Step 5: Verify ALL recipients present (12 original + 2 new = 14).
+	// Verify ALL recipients present (12 original + 2 new = 14).
 	// If only incremental ran, we'd see just 2 (new message's recipients).
 	duckdb, err := sql.Open("duckdb", "")
 	require.NoError(err, "open duckdb")
@@ -2076,13 +2059,9 @@ func TestBuildCache_BackfillMissingMessages(t *testing.T) {
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
-	// Step 1: Full export to create all tables.
-	result1, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
-	require.False(result1.Skipped, "expected first export to run")
-
-	// Step 2: Remove the messages directory (simulate corruption/partial failure).
+	// Remove the messages directory to simulate a partial publication.
 	messagesDir := filepath.Join(analyticsDir, "messages")
 	require.NoError(os.RemoveAll(messagesDir), "remove messages dir")
 
@@ -2091,11 +2070,11 @@ func TestBuildCache_BackfillMissingMessages(t *testing.T) {
 	matches, _ := filepath.Glob(participantsPattern)
 	require.NotEmpty(matches, "expected participants parquet to still exist")
 
-	// Step 3: Build again — messages are missing but other tables exist.
+	// Messages are missing but other tables exist.
 	// Must detect the broken cache and rebuild, NOT skip.
-	result2, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "second buildCache")
-	require.False(result2.Skipped, "expected rebuild when messages parquet is missing but other tables exist")
+	repaired, err := buildCache(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err)
+	require.False(repaired.Skipped, "expected rebuild when messages parquet is missing but other tables exist")
 
 	// Verify messages were restored.
 	duckdb, err := sql.Open("duckdb", "")
@@ -2116,10 +2095,7 @@ func TestBuildCache_FullRebuild(t *testing.T) {
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
-
-	// First export
-	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-	require.NoError(err, "first buildCache")
+	seedCacheForInspection(t, dbPath, analyticsDir)
 
 	// Create a marker file to verify directory is cleared
 	markerFile := filepath.Join(analyticsDir, "messages", "marker.txt")
