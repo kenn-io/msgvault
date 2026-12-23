@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"maps"
+
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
@@ -42,6 +44,9 @@ type viewState struct {
 	msgListOffset      int  // Current offset for non-search message pagination
 	msgListLoadingMore bool // True when loading additional message pages
 	msgListComplete    bool // True when all pages have been loaded (no more data)
+
+	// Items picked in this view for batch operations
+	selection selectionState
 
 	// Data
 	rows     []query.AggregateRow
@@ -203,7 +208,11 @@ func (m *Model) ensureCursorVisible() {
 }
 
 func (m *Model) pushBreadcrumb() {
-	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: m.viewState})
+	state := m.viewState
+	// Copy the maps so picks made in the next view leave this one's alone.
+	state.selection.aggregateKeys = maps.Clone(state.selection.aggregateKeys)
+	state.selection.messageIDs = maps.Clone(state.selection.messageIDs)
+	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state})
 }
 
 func (m *Model) navigateList(key string, itemCount int) bool {

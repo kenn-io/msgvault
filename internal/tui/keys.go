@@ -434,10 +434,15 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Selection
 	case "space": // Space to toggle selection
-		m.toggleAggregateSelection()
+		// The rows on screen are stale until search results arrive.
+		if !m.inlineSearchLoading {
+			m.toggleAggregateSelection()
+		}
 
 	case "S": // Select all visible
-		m.selectVisibleAggregates()
+		if !m.inlineSearchLoading {
+			m.selectVisibleAggregates()
+		}
 
 	case "x": // Clear selection
 		m.clearAllSelections()
@@ -445,6 +450,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "a": // Jump to all messages view
 		m.transitionBuffer = m.renderView() // Freeze screen until data loads
 		m.pushBreadcrumb()
+		m.clearAllSelections() // Picked groups are not on the message list.
 		// Top-level: allMessages=true (no filter); sub-agg: allMessages=false (preserve drill filter)
 		m.allMessages = !isSub
 		if !isSub {
@@ -807,6 +813,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// Clear search state (mirroring goBack behavior)
 		m.searchQuery = ""
 		m.searchFilter = query.MessageFilter{}
+		m.clearAllSelections()
 		m.contextStats = nil
 		m.level = levelAggregates
 		m.cursor = 0
@@ -1723,13 +1730,13 @@ func (m *Model) resetEmailNavigation() {
 		sortDirection:    m.sortDirection,
 		msgSortField:     m.msgSortField,
 		msgSortDirection: m.msgSortDirection,
+		selection: selectionState{
+			aggregateKeys:     make(map[string]bool),
+			aggregateViewType: m.viewType,
+			messageIDs:        make(map[int64]bool),
+		},
 	}
 	m.breadcrumbs = nil
-	m.selection = selectionState{
-		aggregateKeys:     make(map[string]bool),
-		aggregateViewType: m.viewType,
-		messageIDs:        make(map[int64]bool),
-	}
 	m.stats = nil
 	m.parkedMessageReaders[modeEmail] = messageReaderState{}
 	m.restorePosition = false

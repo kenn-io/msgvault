@@ -908,6 +908,14 @@ func TestSearchDropsHiddenMessageSelection(t *testing.T) {
 		stagesCurrentRow(t, model, "message-002")
 	})
 
+	t.Run("g from search results to groups", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, key('g'))
+		assert.Empty(t, model.selection.messageIDs)
+	})
+
 	t.Run("search cancelled before any results keeps selection", func(t *testing.T) {
 		model, _ := sendKey(t, setup(t), key('/'))
 		model, _ = sendKey(t, model, keyEsc())
@@ -920,10 +928,7 @@ func TestSearchDropsHiddenGroupSelection(t *testing.T) {
 	alice, bob := makeRow("alice@example.com", 1), makeRow("bob@example.com", 1)
 	engine := &querytest.MockEngine{}
 	target := func(sender string) []query.DeletionTarget {
-		return []query.DeletionTarget{{
-			MessageID: 1, SourceID: 1, SourceType: "gmail",
-			SourceIdentifier: "user@example.com", SourceMessageID: sender,
-		}}
+		return deletionScopeTargets([]query.MessageSummary{{ID: 1, SourceMessageID: sender}})
 	}
 	engine.GetDeletionTargetsByFilterFunc = func(_ context.Context, f query.MessageFilter) ([]query.DeletionTarget, error) {
 		return target(f.Sender), nil
@@ -970,5 +975,34 @@ func TestSearchDropsHiddenGroupSelection(t *testing.T) {
 		model, _ = sendKey(t, model, keyEsc())
 		model = load(t, model, alice, bob)
 		stagesCurrentRow(t, model)
+	})
+
+	for name, k := range map[string]rune{"Space": ' ', "S": 'S'} {
+		t.Run(name+" waits for search results", func(t *testing.T) {
+			model := setup(t)
+			model, _ = sendKey(t, model, key('x'))
+			model = searchFor(t, model, "invoice")
+			model, _ = sendKey(t, model, key(k)) // the old rows are still on screen
+			assert.Empty(t, model.selection.aggregateKeys)
+		})
+	}
+
+	t.Run("a to the message list", func(t *testing.T) {
+		model, _ := sendKey(t, setup(t), key('a'))
+		assert.Empty(t, model.selection.aggregateKeys)
+		model, _ = sendKey(t, model, keyEsc())
+		assertSelected(t, model, "bob@example.com")
+	})
+
+	t.Run("Esc from searched sub-groups", func(t *testing.T) {
+		model, _ := sendKey(t, setup(t), keyEnter()) // drill into bob
+		model = sendMsg(t, model, messagesLoadedMsg{messages: deletionScopeMessages(1), requestID: model.loadRequestID})
+		model, _ = sendKey(t, model, key('g'))
+		model = load(t, model, makeRow("carol@example.com", 1))
+		model = load(t, searchFor(t, model, "invoice"), makeRow("dave@example.com", 1))
+		model, _ = sendKey(t, model, key(' ')) // select dave among the results
+		assertSelected(t, model, "dave@example.com")
+		model, _ = sendKey(t, model, keyEsc())
+		assert.NotContains(t, model.selection.aggregateKeys, "dave@example.com")
 	})
 }

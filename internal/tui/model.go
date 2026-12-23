@@ -466,9 +466,6 @@ type Model struct {
 	// Pagination config
 	pageSize int // Rows visible per page
 
-	// Selection state
-	selection selectionState
-
 	// Modal state
 	modal            modalType
 	modalCursor      int                // Cursor position within modal (for selector modals)
@@ -634,6 +631,11 @@ func New(engine query.Engine, opts Options) Model {
 		sortDirection:      query.SortDesc,
 		msgSortField:       query.MessageSortByDate,
 		msgSortDirection:   query.SortDesc,
+		selection: selectionState{
+			aggregateKeys:     make(map[string]bool),
+			aggregateViewType: query.ViewSenders, // Match initial viewType
+			messageIDs:        make(map[int64]bool),
+		},
 		meetingState: meetingState{
 			searchInput:       meetingInput,
 			detailSearchInput: meetingDetailInput,
@@ -648,13 +650,8 @@ func New(engine query.Engine, opts Options) Model {
 		spinnerActive: true,
 		styles:        newStyles(false),
 		markdownCache: newMarkdownCache(false, noColorRequested()),
-		selection: selectionState{
-			aggregateKeys:     make(map[string]bool),
-			aggregateViewType: query.ViewSenders, // Match initial viewType
-			messageIDs:        make(map[int64]bool),
-		},
-		searchInput: ti,
-		searchMode:  searchModeFast,
+		searchInput:   ti,
+		searchMode:    searchModeFast,
 	}
 }
 
@@ -2277,7 +2274,6 @@ func (m Model) handleSearchDebounce(msg searchDebounceMsg) (tea.Model, tea.Cmd) 
 	}
 
 	m.inlineSearchError = ""
-	m.clearAllSelections()
 	m.searchQuery = msg.query
 	if m.searchQuery == "" {
 		m.contextStats = nil
@@ -2291,12 +2287,14 @@ func (m Model) handleSearchDebounce(msg searchDebounceMsg) (tea.Model, tea.Cmd) 
 		m.invalidateInlineSearchRequests()
 		if msg.query == "" {
 			// Empty query: reload unfiltered messages
+			m.clearAllSelections()
 			return m, tea.Batch(spinCmd, m.loadMessages())
 		}
 		m.prepareSearchReplacement()
 		return m, tea.Batch(spinCmd, m.loadSearch(msg.query))
 	}
 	// Aggregate views: reload aggregates with search filter
+	m.clearAllSelections()
 	m.aggregateRequestID++
 	return m, tea.Batch(spinCmd, m.loadData())
 }
