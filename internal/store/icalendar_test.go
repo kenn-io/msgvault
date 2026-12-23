@@ -667,6 +667,24 @@ func TestICalendarSeriesFirstGuestCancellation(t *testing.T) {
 	}
 }
 
+func TestICalendarStandaloneFirstGuestCancellation(t *testing.T) {
+	saved := calendarDocument("REQUEST", "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nSUMMARY:Planning")
+	cancelled := calendarDocument("REQUEST", "DTSTAMP:20270301T120000Z\r\nSEQUENCE:2\r\nSTATUS:CANCELLED\r\nORGANIZER:mailto:host@example.org")
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	for _, document := range [][]byte{saved, cancelled} {
+		_, err := importICalendarForTest(t, st, source, document)
+		require.NoError(t, err)
+	}
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, "cancelled", page.Occurrences[0].Status)
+	assert.Equal(t, "Planning", page.Occurrences[0].Subject)
+	assert.Equal(t, from.Add(12*time.Hour), page.Occurrences[0].Start.UTC())
+}
+
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)

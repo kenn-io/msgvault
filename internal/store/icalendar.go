@@ -293,7 +293,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 				return err
 			}
 			apply = true
-		} else if apply && exists && e.Status == SyncStatusCancelled && !item.current && !firstGuest {
+		} else if apply && exists && e.Status == SyncStatusCancelled && !item.current && (!firstGuest || e.SeriesProviderID == "") {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			old.SeriesID = cmp.Or(item.SeriesID(), old.SeriesID)
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
