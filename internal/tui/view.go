@@ -804,6 +804,7 @@ func (m Model) detailText() ([]string, string) {
 // detailSpan is the part of a find match shown on one screen line.
 type detailSpan struct {
 	highlightInterval
+
 	line int
 }
 
