@@ -173,9 +173,11 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 		return nil, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}
 	}
 	out := make([]PreparedICS, 0, len(components))
+	attendees := 0
 	for _, c := range components {
-		if fromEmail && len(c.Event.Attendees) > maxEmailCalendarAttendees {
-			return nil, &icsInterpretationError{fmt.Errorf("invitation has %d attendees, more than %d", len(c.Event.Attendees), maxEmailCalendarAttendees)}
+		attendees += len(c.Event.Attendees)
+		if fromEmail && attendees > maxEmailCalendarAttendees {
+			return nil, &icsInterpretationError{fmt.Errorf("invitation has more than %d attendees in all its events", maxEmailCalendarAttendees)}
 		}
 		if len(c.Raw) > maxMeetingRawBytes {
 			return nil, &icsInterpretationError{errMeetingRawTooLarge}

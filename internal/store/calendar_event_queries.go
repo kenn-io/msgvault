@@ -256,11 +256,18 @@ func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect
 				// exceptions.
 				if row.Event.Kind == calendarSeriesKind && !row.DeletedFromSource && row.Event.Status != calendarCancelledStatus {
 					if seriesCount == maxCalendarSeries {
-						if !row.EmailInvite {
+						if row.EmailInvite {
+							omitted = max(omitted, row.MessageID)
+							continue
+						}
+						// A synced series takes the place of the oldest emailed one.
+						oldest := oldestEmailedSeries(byID)
+						if oldest == 0 {
 							return nil, 0, calendarSeriesLimitError()
 						}
-						omitted = max(omitted, row.MessageID)
-						continue
+						delete(byID, oldest)
+						omitted = max(omitted, oldest)
+						seriesCount--
 					}
 					seriesCount++
 				}
@@ -274,6 +281,19 @@ func calendarEventRowsInWindow(ctx context.Context, r SQLReader, dialect Dialect
 	}
 	slices.SortFunc(out, func(a, b CalendarEventRow) int { return cmp.Compare(a.MessageID, b.MessageID) })
 	return out, omitted, nil
+}
+
+// oldestEmailedSeries returns the message ID of the oldest emailed series that
+// counts toward the series cap, or 0.
+func oldestEmailedSeries(rows map[int64]CalendarEventRow) int64 {
+	oldest := int64(0)
+	for id, row := range rows {
+		if row.EmailInvite && row.Event.Kind == calendarSeriesKind && !row.DeletedFromSource &&
+			row.Event.Status != calendarCancelledStatus && (oldest == 0 || id < oldest) {
+			oldest = id
+		}
+	}
+	return oldest
 }
 
 // queryCalendarMastersPreferringSynced keeps every synced series and fills the

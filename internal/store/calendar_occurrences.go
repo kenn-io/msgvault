@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
@@ -124,7 +125,7 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		}
 		subject := row.Subject
 		if detail := calendarDetailBytes(row); detailBytes+detail > maxCalendarPageDetailBytes {
-			attendees, subject = []calevent.Attendee{}, textutil.TruncateRunes(subject, 200)
+			attendees, subject = []calevent.Attendee{}, shortCalendarSubject(subject)
 			report(row.MessageID, "some occurrences omit attendees; the window repeats too much event detail")
 		} else {
 			detailBytes += detail
@@ -254,6 +255,13 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 // maxCalendarPageDetailBytes bounds the titles and attendees that one listing
 // repeats for each occurrence.
 var maxCalendarPageDetailBytes = 64 << 20
+
+// shortCalendarSubject cuts a title to 200 characters. It reads only the start
+// of the title, because this runs again for every repeat of the event.
+func shortCalendarSubject(subject string) string {
+	const maxRunes = 200
+	return textutil.TruncateRunes(textutil.PrefixBytes(subject, utf8.UTFMax*(maxRunes+1)), maxRunes)
+}
 
 func calendarDetailBytes(row CalendarEventRow) int {
 	const attendeeOverhead = 80 // JSON keys, role, and response

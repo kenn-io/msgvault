@@ -710,6 +710,7 @@ func TestEmailCalendarLimitsEventsAndAttendees(t *testing.T) {
 		// The organizer counts as an attendee.
 		{"attendees at the limit", emailSeries("guests", 1, attendees(2)), 1},
 		{"too many attendees", emailSeries("crowd", 1, attendees(3)), 0},
+		{"too many attendees across events", emailSeries("spread", 2, attendees(1)), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
@@ -743,4 +744,29 @@ func TestEmailedSeriesDoNotCrowdOutCalendarSeries(t *testing.T) {
 	}
 	assertions.ElementsMatch([]int64{synced, emailed[2], emailed[3]}, shown)
 	assertions.Equal([]CalendarUnexpandable{{MessageID: emailed[1], Reason: "this and older emailed series are not shown; more than 3 recurring series overlap the window"}}, page.Unexpandable)
+}
+
+// A synced series that ended still has to show an occurrence moved into the window.
+func TestEmailedSeriesMakeRoomForMovedOccurrence(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	previous := maxCalendarSeries
+	maxCalendarSeries = 2
+	t.Cleanup(func() { maxCalendarSeries = previous })
+	st := newRFC822IDBackfillBackendStore(t)
+	_, source := persistInviteEmail(t, st, "crowd", inviteEmail(emailSeries("crowd", 2, "RRULE:FREQ=DAILY\r\n")))
+	emailed := emailEvents(t, st, source)
+	requirements.Len(emailed, 2)
+	calendarFixture(t, st, "ended", `{"id":"ended","start":{"dateTime":"2027-02-02T17:00:00Z"},"end":{"dateTime":"2027-02-02T18:00:00Z"},"recurrence":["RRULE:FREQ=DAILY;COUNT=3"]}`)
+	_, moved := calendarFixture(t, st, "moved", `{"id":"moved","recurringEventId":"ended","originalStartTime":{"dateTime":"2027-02-03T17:00:00Z"},"start":{"dateTime":"2027-03-10T09:00:00Z"},"end":{"dateTime":"2027-03-10T10:00:00Z"}}`)
+
+	from := time.Date(2027, 3, 10, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+	requirements.NoError(err)
+	var shown []int64
+	for _, occurrence := range page.Occurrences {
+		shown = append(shown, occurrence.MessageID)
+	}
+	assertions.ElementsMatch([]int64{moved, emailed[1]}, shown)
+	requirements.Len(page.Unexpandable, 1)
+	assertions.Equal(emailed[0], page.Unexpandable[0].MessageID)
 }
