@@ -109,13 +109,15 @@ func (s *agentReadGateStore) NeedsFTSBackfillQuickContext(ctx context.Context) b
 	return s.Store.NeedsFTSBackfillQuickContext(ctx)
 }
 
-func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
+func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 	for _, route := range []string{"list", "changes", "search", "aggregate", "message", "store message", "thread", "domain", "stats", "subaggregate", "cached search"} {
 		t.Run(route, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
 			st := testutil.NewTestStore(t)
 			src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "glacier allowed", "allowed body")
+			requirements.NoError(err)
+			outside, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "glacier private", "private body")
 			requirements.NoError(err)
 			participant, err := st.EnsureParticipant(src.Identifier, "Synthetic", "example.com")
 			requirements.NoError(err)
@@ -148,31 +150,18 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 			<-ready
 			mutationDone := make(chan error, 1)
 			go func() {
-				done, ok := gate.BeginRequestWorkContext(t.Context(), "source replacement")
+				done, ok := gate.BeginRequestWorkContext(t.Context(), "source merge")
 				if !ok {
 					mutationDone <- context.Canceled
 					return
 				}
 				defer done()
-				_, _, err := st.RemoveSourceSerialized(t.Context(), src.ID)
-				if err == nil {
-					override := ""
-					if st.IsPostgreSQL() {
-						override = "OVERRIDING SYSTEM VALUE "
-					}
-					_, err = st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier) "+override+"VALUES (?, ?, ?)"), src.ID, "test", "outside@example.test")
-					if err == nil {
-						var conv int64
-						conv, err = st.EnsureConversation(t.Context(), src.ID, "thread", "Synthetic")
-						if err == nil {
-							_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email", Subject: sql.NullString{String: "glacier private", Valid: true}})
-						}
-					}
-				}
+				_, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: outside.ID, IntoSourceID: src.ID})
 				mutationDone <- err
 			}()
-			requirements.NoError(<-mutationDone)
+			err = <-mutationDone
 			close(resume)
+			requirements.NoError(err)
 			response := <-readDone
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			assertions.NotContains(response.Body.String(), "glacier private")
@@ -186,14 +175,9 @@ func TestAgentReadSourceReplacementSnapshot(t *testing.T) {
 			if route == "message" || route == "store message" {
 				assertions.Contains(response.Body.String(), "allowed body")
 			}
-			if !st.IsPostgreSQL() {
-				replacement, err := st.GetSourceByIdentifier(t.Context(), "outside@example.test")
-				requirements.NoError(err)
-				requirements.Equal(src.ID, replacement.ID)
+			if route == "list" {
+				assertions.Contains(get().Body.String(), "glacier private")
 			}
-			response = get()
-			assertions.NotContains(response.Body.String(), "glacier private")
-			assertions.NotContains(response.Body.String(), "outside@example.test")
 		})
 	}
 }

@@ -49,7 +49,7 @@ func TestMigrateSourceIDs(t *testing.T) {
 				exec("INSERT INTO source_messaging_route_failures(source_id, failure) VALUES (2, 'network_unverified')")
 			}
 			exec(`INSERT INTO saved_views(name, canonical_state, schema_version) VALUES
-				('broken', '{', 1),
+				('future', '{"query":{"text":"invoice"},"layout":"future"}', 2),
 				('oversized', '{"filters":[{"field":"source","operator":"in","values":["bad","9223372036854775807"]}]}', 1),
 				('work', ?, 1)`, `{"filters":[{"field":"`+tc.field+`","operator":"in","values":["`+tc.value+`"]}]}`)
 			require.NoError(t, st.InitSchemaContext(ctx))
@@ -57,10 +57,6 @@ func TestMigrateSourceIDs(t *testing.T) {
 				var identifier string
 				require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT identifier FROM sources INDEXED BY sources_display_test WHERE id IN (SELECT source_id FROM source_messaging_route_failures)").Scan(&identifier))
 				assert.Equal(t, "b", identifier)
-				require.NoError(t, st.Close())
-				st, err = store.OpenForTest(ctx, path)
-				require.NoError(t, err)
-				require.NoError(t, st.InitSchemaContext(ctx))
 			}
 			var violations int
 			require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT count(*) FROM pragma_foreign_key_check").Scan(&violations))

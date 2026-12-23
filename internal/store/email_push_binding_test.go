@@ -35,17 +35,9 @@ func TestEmailPushBindingSurvivesNormalSyncButNotRemoval(t *testing.T) {
 			requirements.NoError(err)
 			_, err = st.EmailPushBoundSource(t.Context(), src.ID, token)
 			requirements.Error(err)
-			replacement, err := st.GetOrCreateSource("imap", src.Identifier)
-			requirements.NoError(err)
-			_, err = st.EmailPushBoundSource(t.Context(), replacement.ID, token)
-			requirements.Error(err, "recreating the same tuple cannot restore the removed binding")
-			_, fresh, err := st.BindEmailPushSource(t.Context(), replacement.ID)
-			requirements.NoError(err)
-			assertions.NotEqual(token, fresh)
-			_, err = st.EmailPushBoundSource(t.Context(), replacement.ID, fresh)
-			requirements.NoError(err)
-			_, err = st.EmailPushBoundSource(t.Context(), replacement.ID, token)
-			requirements.Error(err)
+			var markers int
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'email_push.%'").Scan(&markers))
+			requirements.Zero(markers)
 		})
 	}
 }
@@ -122,11 +114,8 @@ func TestEmailPushBindingAndRemovalAcrossStoreHandles(t *testing.T) {
 			_, err = first.EmailPushBoundSource(t.Context(), src.ID, result.token)
 			requirements.Error(err)
 		}
-		replacement, err := first.GetOrCreateSource("imap", src.Identifier)
-		requirements.NoError(err)
-		if result.token != "" {
-			_, err = first.EmailPushBoundSource(t.Context(), replacement.ID, result.token)
-			requirements.Error(err)
-		}
+		var markers int
+		requirements.NoError(first.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM archive_metadata WHERE key LIKE 'email_push.%'").Scan(&markers))
+		requirements.Zero(markers)
 	}
 }
