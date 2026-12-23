@@ -513,7 +513,6 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.viewType = query.ViewTime
 			m.resetViewState()
 		}
-		m.narrowTimeGranularity()
 		m.loading = true
 		m.aggregateRequestID++
 		return m, m.loadData()
@@ -621,22 +620,9 @@ func (m Model) openGrouping(view, step query.ViewType) (query.ViewType, bool) {
 	return view, false
 }
 
-// canGroupBy reports that opening a row grouped by view can't widen or replace
-// a filter: none filters by view yet, or Time can split its year or month.
+// canGroupBy reports whether the list is still unfiltered by view.
 func (m Model) canGroupBy(view query.ViewType) bool {
-	if view == query.ViewTime && m.drillFilter.TimeRange.Period != "" {
-		return m.drillFilter.TimeRange.Granularity < query.TimeDay
-	}
 	return m.drillFilterKey(view) == ""
-}
-
-// narrowTimeGranularity keeps a grouped Time view finer than the period already
-// filtering the list, so no row widens it.
-func (m *Model) narrowTimeGranularity() {
-	period := m.drillFilter.TimeRange
-	if m.viewType == query.ViewTime && period.Period != "" && m.timeGranularity <= period.Granularity {
-		m.timeGranularity = period.Granularity + 1
-	}
 }
 
 // defaultSubGroupView returns the grouping that usually follows current.
@@ -756,7 +742,6 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
 			m.viewType = view
-			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -821,7 +806,6 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
 			m.viewType = query.ViewTime
-			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil
@@ -850,7 +834,6 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
 			m.viewType = view
-			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -1606,7 +1589,6 @@ func (m *Model) cycleViewType(forward bool) {
 		step = query.ViewTypeCount - 1
 	}
 	m.viewType, _ = m.openGrouping((m.viewType+step)%query.ViewTypeCount, step)
-	m.narrowTimeGranularity()
 }
 
 // resetViewState resets cursor and selection state after a view type change.
