@@ -43,8 +43,8 @@ func linuxFileIdentity(dirfd int, path string, flags int) (string, bool) {
 		if unix.Fstatat(dirfd, path, &st, flags|unix.AT_SYMLINK_NOFOLLOW) != nil {
 			return "", false
 		}
-		stat.Dev_major = unix.Major(uint64(st.Dev))
-		stat.Dev_minor = unix.Minor(uint64(st.Dev))
+		stat.Dev_major = unix.Major(st.Dev)
+		stat.Dev_minor = unix.Minor(st.Dev)
 		stat.Ino = st.Ino
 		stat.Mask = unix.STATX_INO
 	} else if err != nil || stat.Mask&unix.STATX_INO == 0 {
