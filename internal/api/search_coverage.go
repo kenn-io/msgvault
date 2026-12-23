@@ -303,9 +303,9 @@ func (s *Server) resolveSearchCoverageGeneration(
 		}
 		if !busy {
 			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
-				return SearchCoverageUnavailable, "The unfinished index uses an unknown or newer embedding policy. Use a newer version of msgvault to finish it.", nil, false
+				return SearchCoverageUnavailable, "This version of msgvault can't finish the semantic index. Update msgvault, then try again.", nil, false
 			}
-			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished.", nil, true
+			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished. Choose Build index to try again.", nil, true
 		}
 		if expectedFingerprint != "" && building.Fingerprint != expectedFingerprint {
 			return SearchCoverageUnavailable, "A vector build is running for a different embedding configuration", nil, false
