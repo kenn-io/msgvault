@@ -433,11 +433,13 @@ func TestTextDrillNarrowsAggregatesAndStats(t *testing.T) {
 	alice := b.AddPhoneParticipant("+14155550001", "Alice")
 	bob := b.AddPhoneParticipant("+14155550002", "Bob")
 	work := b.AddLabel("Work")
-	m1 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: imessage, SenderID: &alice})
+	jan := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	feb := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	m1 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: imessage, SenderID: &alice, SentAt: jan})
 	// Alice is recorded only on the 'from' row.
-	m2 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: imessage})
+	m2 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: imessage, SentAt: jan})
 	b.AddFrom(m2, alice, "Alice")
-	m3 := b.AddMessage(MessageOpt{MessageType: "sms", SourceID: sms, SenderID: &bob})
+	m3 := b.AddMessage(MessageOpt{MessageType: "sms", SourceID: sms, SenderID: &bob, SentAt: feb})
 	// The sender column wins over a 'from' row naming someone else.
 	b.AddFrom(m3, alice, "Alice")
 	b.AddMessageLabel(m1, work)
@@ -474,6 +476,7 @@ func TestTextDrillNarrowsAggregatesAndStats(t *testing.T) {
 		{"source", TextDrill{SourceType: "sms"}, 1},
 		{"label", TextDrill{Label: "Work"}, 2},
 		{"label and contact", TextDrill{Label: "Work", ContactName: "Alice"}, 1},
+		{"month", TextDrill{TimePeriod: "2026-01"}, 2},
 		{"no such period", TextDrill{TimePeriod: "1999-01"}, 0},
 	}
 	for name, engine := range map[string]TextEngine{"duckdb": duck, "sqlite": NewSQLiteEngine(tdb.DB)} {
@@ -494,6 +497,52 @@ func TestTextDrillNarrowsAggregatesAndStats(t *testing.T) {
 				require.NoError(err)
 				assert.Equal(tc.want, stats.MessageCount)
 			})
+		}
+	}
+}
+
+// drilledCount sums the messages of the conversations a drill lists.
+func drilledCount(t *testing.T, engine TextEngine, drill TextDrill) int64 {
+	t.Helper()
+	convs, err := engine.ListConversations(t.Context(), drill.Filter())
+	require.NoError(t, err)
+	var n int64
+	for _, c := range convs {
+		n += c.MessageCount
+	}
+	return n
+}
+
+// A message with no sender ID and two 'from' rows is grouped under one of
+// them, so only that one's drill may list it.
+func TestDuckDBTextContactDrillMatchesItsGroup(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("me@imessage.local", "imessage")
+	alice := b.AddPhoneParticipant("+14155550001", "Alice")
+	bob := b.AddPhoneParticipant("+14155550002", "Bob")
+	msg := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: source})
+	b.AddFrom(msg, bob, "Bob")
+	b.AddFrom(msg, alice, "Alice")
+	engine := b.BuildEngine()
+
+	for view, drill := range map[TextViewType]func(string) TextDrill{
+		TextViewContacts:     func(key string) TextDrill { return TextDrill{ContactPhone: key} },
+		TextViewContactNames: func(key string) TextDrill { return TextDrill{ContactName: key} },
+	} {
+		rows, err := engine.TextAggregate(t.Context(), view, TextAggregateOptions{})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		keys := []string{"+14155550001", "+14155550002"}
+		if view == TextViewContactNames {
+			keys = []string{"Alice", "Bob"}
+		}
+		for _, key := range keys {
+			var want int64
+			if key == rows[0].Key {
+				want = 1
+			}
+			assert.Equal(t, want, drilledCount(t, engine, drill(key)), "%s %s", view, key)
 		}
 	}
 }

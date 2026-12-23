@@ -47,6 +47,11 @@ func textTypeFilter() string {
 	return "msg.message_type IN (" + TextMessageTypeSQLList + ")"
 }
 
+// textFromSender picks one sender per message from its 'from' rows. Grouping
+// and filtering both use it, so a row's drill lists the messages it counted.
+const textFromSender = `SELECT message_id, MIN(participant_id) AS participant_id
+	FROM mr WHERE recipient_type = 'from' GROUP BY message_id`
+
 // textSenderJoin resolves the sending participant (p_sender) for each text
 // message. The sender lives on either messages.sender_id (iMessage/SMS,
 // Messenger) or a message_recipients row of type 'from', so we COALESCE the
@@ -55,10 +60,7 @@ func textTypeFilter() string {
 // DuckDB cannot push the message_type filter through a correlated join and
 // instead evaluates it across the entire (email-dominated) messages dataset,
 // exhausting memory. The derived table optimizes cleanly.
-const textSenderJoin = `LEFT JOIN (
-			SELECT message_id, ANY_VALUE(participant_id) AS participant_id
-			FROM mr WHERE recipient_type = 'from' GROUP BY message_id
-		) fr ON fr.message_id = msg.id
+const textSenderJoin = `LEFT JOIN (` + textFromSender + `) fr ON fr.message_id = msg.id
 		JOIN p p_sender ON p_sender.id = COALESCE(msg.sender_id, fr.participant_id)`
 
 // textSenderCondition matches messages whose sender satisfies match, a
@@ -68,9 +70,8 @@ func textSenderCondition(match string) string {
 	senders := "SELECT p_filter.id FROM p p_filter WHERE " + match
 	return `(msg.sender_id IN (` + senders + `)
 		OR (msg.sender_id IS NULL AND msg.id IN (
-			SELECT mr_fb.message_id FROM mr mr_fb
-			WHERE mr_fb.recipient_type = 'from'
-			  AND mr_fb.participant_id IN (` + senders + `))))`
+			SELECT fr.message_id FROM (` + textFromSender + `) fr
+			WHERE fr.participant_id IN (` + senders + `))))`
 }
 
 // buildTextFilterConditions builds WHERE conditions from a TextFilter.
