@@ -535,7 +535,7 @@ func TestChannelEnumsSlashKataPreCapMeetingsAndFactsTruncated(t *testing.T) {
 func TestPendingActionConditionAndDueText(t *testing.T) {
 	const ending = "send the documents by Friday"
 	text := strings.Repeat("x", 199-len(ending)) + " " + ending + " only after written approval from the owner"
-	for _, due := range []string{"next Friday", "before the launch meeting"} {
+	for _, due := range []string{"next Friday", "before the launch meeting", strings.Repeat("a", 249) + " Friday"} {
 		card := Assemble(Inputs{CollectedAt: time.Now(), Actions: []Action{{MessageID: 1, Status: "pending", Text: text, DueDate: due}}}, Options{})
 		require.Len(t, card.Items, 1)
 		assert.False(t, card.Items[0].Overdue)
@@ -545,4 +545,14 @@ func TestPendingActionConditionAndDueText(t *testing.T) {
 		assert.Contains(t, md, text)
 		assert.Contains(t, md, due)
 	}
+}
+
+func TestLongPendingActionFitsSmallCard(t *testing.T) {
+	action := Action{MessageID: 1, Status: "pending", Text: "Send " + strings.Repeat("é", 1500)}
+	card := Assemble(Inputs{CollectedAt: time.Now(), Actions: []Action{action}}, Options{})
+	card, _ = Budget(card, FormatJSON, 2048)
+	require.Len(t, card.Items, 1)
+	assert.True(t, strings.HasPrefix(card.Items[0].UntrustedText.Text, "Send "))
+	assert.True(t, strings.HasSuffix(card.Items[0].UntrustedText.Text, "..."))
+	assert.Contains(t, RenderMarkdown(card), card.Items[0].UntrustedText.Text)
 }

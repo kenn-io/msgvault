@@ -206,7 +206,6 @@ func (s *Store) ListPersonRecentMeetingsContext(
 			return PersonRecentMeetings{}, err
 		}
 		truncated = truncated || invTruncated
-		slices.Reverse(invited)
 		out = append(out, invited...)
 	}
 
@@ -505,16 +504,15 @@ func (s *Store) listPersonInvitedOccurrences(
 		if ref == "" {
 			ref = fmt.Sprintf("evt:%d", occ.MessageID)
 		}
-		start := occ.Start.UTC()
-		if occ.AllDay {
-			if date, err := time.Parse(time.DateOnly, occ.StartDate); err == nil {
-				start = date
-			}
+		current := calrecur.Identity{Instant: occ.Start.UTC(), Date: occ.StartDate, AllDay: occ.AllDay}
+		start, err := meetingIdentityTime(current)
+		if err != nil {
+			start = current.Instant
 		}
 		// Link decisions use the original occurrence, even when an edit moved it.
 		identity := occ.original
 		if occ.row.Event.Kind == calendarSingleKind {
-			identity = calrecur.Identity{Instant: occ.Start, Date: occ.StartDate, AllDay: occ.AllDay}
+			identity = current
 		}
 		out = append(out, PersonMeetingSummary{
 			Ref:      ref,
