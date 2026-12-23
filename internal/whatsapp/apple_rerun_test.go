@@ -16,7 +16,7 @@ import (
 
 func execAppleFixture(tb testing.TB, path, statements string) {
 	tb.Helper()
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(tb, err)
 	_, err = db.ExecContext(tb.Context(), statements)
 	require.NoError(tb, err)

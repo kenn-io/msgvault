@@ -65,7 +65,7 @@ func TestNewClientUnreadableChatDBHintsFullDiskAccess(t *testing.T) {
 }
 
 func TestNewClientImportsEscapedChatDBWithoutWAL(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
+	path, db := testutil.NewIMessageJournalDB(t)
 	_, err := db.ExecContext(t.Context(), `
 		PRAGMA journal_mode=DELETE;
 		INSERT INTO message (date, text, is_from_me) VALUES (700000000, 'hello', 1)`)

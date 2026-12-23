@@ -53,7 +53,7 @@ func TestSearchExactScopedChatBeyondVec0KNNLimit(t *testing.T) {
 		FROM ids`, totalMessages, chatMessages, chatMessages, chatMessages))
 	require.NoError(t, err)
 
-	backend, err := Open(ctx, Options{
+	backend, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(root, "vectors.db"),
 		MainPath:  mainPath,
 		MainDB:    st.DB(),
@@ -274,7 +274,7 @@ func TestLoadVectorSnapshotConsistentDuringConcurrentUpsert(t *testing.T) {
 		 VALUES (1, 1, 'msg-1', 1, 'Seed', 'chat')`)
 	require.NoError(t, err)
 
-	backend, err := Open(ctx, Options{
+	backend, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(root, "vectors.db"),
 		MainDB:    st.DB(),
 		MainPath:  mainPath,
@@ -388,7 +388,7 @@ func TestFusedSearchExactFallsBackPastVec0KNNLimit(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	backend, err := Open(ctx, Options{
+	backend, err := openFixtureBackend(ctx, Options{
 		Path:            filepath.Join(root, "vectors.db"),
 		MainDB:          st.DB(),
 		MainPath:        mainPath,
@@ -545,7 +545,7 @@ func TestSearchExactFallsBackPastVec0KNNLimit(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	backend, err := Open(ctx, Options{
+	backend, err := openFixtureBackend(ctx, Options{
 		Path:            filepath.Join(root, "vectors.db"),
 		MainDB:          st.DB(),
 		MainPath:        mainPath,

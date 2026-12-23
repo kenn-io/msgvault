@@ -26,7 +26,7 @@ func newBackendForTest(t *testing.T) (*Backend, context.Context) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "vectors.db")
 	main := openMainDBWithOneMessage(t)
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      path,
 		Dimension: 768,
 		MainDB:    main,

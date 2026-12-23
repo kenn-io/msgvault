@@ -650,7 +650,7 @@ func createAppleChatFixture(t *testing.T) string {
 func createAppleType7Fixture(t *testing.T) string {
 	t.Helper()
 	path := createAppleChatFixture(t)
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
 		DELETE FROM ZWAMESSAGE;
@@ -677,7 +677,7 @@ func createAppleType7Fixture(t *testing.T) string {
 func createAppleType7DuplicateFixture(t *testing.T) string {
 	t.Helper()
 	path := createAppleChatFixture(t)
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
 		DELETE FROM ZWAMESSAGE;
@@ -702,7 +702,7 @@ func createAppleType7DuplicateFixture(t *testing.T) string {
 
 func createAppleLIDFixture(t *testing.T, dir string) {
 	t.Helper()
-	db, err := sql.Open("sqlite3", filepath.Join(dir, "LID.sqlite"))
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "LID.sqlite")+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
 		CREATE TABLE ZWAZACCOUNT (
@@ -720,7 +720,7 @@ func createAppleLIDFixture(t *testing.T, dir string) {
 func createApplePushNameFixture(t *testing.T) string {
 	t.Helper()
 	path := createAppleChatFixture(t)
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
 		ALTER TABLE ZWAMESSAGE ADD COLUMN ZPUSHNAME TEXT;
@@ -757,7 +757,7 @@ func createApplePushNameFixture(t *testing.T) string {
 func createApplePushNameFallbackFixture(t *testing.T) string {
 	t.Helper()
 	path := createAppleChatFixture(t)
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err)
 	_, err = db.ExecContext(t.Context(), `
 		INSERT INTO ZWACHATSESSION

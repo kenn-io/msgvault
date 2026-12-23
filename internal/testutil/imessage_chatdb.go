@@ -13,8 +13,19 @@ import (
 // handle, and chat tables and no rows beyond one handle.
 func NewIMessageChatDB(t *testing.T) (string, *sql.DB) {
 	t.Helper()
+	return newIMessageChatDB(t, "?_journal_mode=WAL&_synchronous=OFF")
+}
+
+// NewIMessageJournalDB keeps SQLite's default durability for journal mode tests.
+func NewIMessageJournalDB(t *testing.T) (string, *sql.DB) {
+	t.Helper()
+	return newIMessageChatDB(t, "?_journal_mode=WAL")
+}
+
+func newIMessageChatDB(t *testing.T, params string) (string, *sql.DB) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "chat.db")
-	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", path+params)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.ExecContext(t.Context(), `
