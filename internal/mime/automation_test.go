@@ -39,6 +39,16 @@ func TestParseAutomationSignals(t *testing.T) {
 	}
 }
 
+func TestMixedReactionWithQuestion(t *testing.T) {
+	raw := "From: alex@example.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n" +
+		"--x\r\nContent-Type: text/plain\r\n\r\nCan you review this?\r\n" +
+		"--x\r\nContent-Type: text/vnd.google.email-reaction+json\r\nContent-Disposition: inline\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--x--\r\n"
+	msg, err := Parse([]byte(raw))
+	require.NoError(t, err)
+	assert.False(t, msg.AutomationSignals().ReactionPart)
+}
+
 func TestParseAutomationNestedCalendar(t *testing.T) {
 	storedMIME := func(parts string) string {
 		return "From: alex@example.test\r\nTo: me@example.test\r\nSubject: Planning\r\nMIME-Version: 1.0\r\n" +

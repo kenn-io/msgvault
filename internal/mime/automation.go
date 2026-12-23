@@ -79,12 +79,29 @@ func hasReactionPart(root *enmime.Part) bool {
 		if !strings.EqualFold(p.ContentType, "text/vnd.google.email-reaction+json") {
 			return false
 		}
-		// A forwarded reaction says nothing about the message carrying it.
 		for ; p != nil; p = p.Parent {
-			if strings.EqualFold(p.Disposition, "attachment") {
+			if strings.EqualFold(p.Disposition, "attachment") || hasIndependentBody(p) {
 				return false
 			}
 		}
 		return true
 	}) != nil
+}
+
+// Alternative parts describe the same message. Mixed siblings can carry a separate reply.
+func hasIndependentBody(part *enmime.Part) bool {
+	if part.Parent == nil || !strings.EqualFold(part.Parent.ContentType, "multipart/mixed") {
+		return false
+	}
+	for sibling := part.Parent.FirstChild; sibling != nil; sibling = sibling.NextSibling {
+		if sibling != part && sibling.DepthMatchFirst(isInlineBody) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isInlineBody(p *enmime.Part) bool {
+	return (strings.EqualFold(p.ContentType, "text/plain") || strings.EqualFold(p.ContentType, "text/html")) &&
+		!strings.EqualFold(p.Disposition, "attachment") && strings.TrimSpace(string(p.Content)) != ""
 }
