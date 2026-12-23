@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -1749,7 +1750,11 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
-	// Show search results as a timeline
+	// Show search results as a timeline. TextSearch returns newest first, so
+	// match the order the timeline header reports.
+	if m.textState.filter.SortDirection == query.SortAsc {
+		slices.Reverse(msg.messages)
+	}
 	m.textState.messages = msg.messages
 	m.textState.level = textLevelTimeline
 	m.textState.globalSearchTimeline = true

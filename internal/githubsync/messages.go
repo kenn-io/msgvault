@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/go-github/v88/github"
 	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 type threadMessage struct {
@@ -15,11 +16,26 @@ type threadMessage struct {
 	sender          *github.User
 	sent            time.Time
 	raw             any
+	// updateOnly replaces an archived copy but never creates one.
+	updateOnly bool
 }
 
-func archiveMessages(ctx context.Context, writer *messageimport.Writer, thread threadState, title string, messages []threadMessage) (int, error) {
+func archiveMessages(ctx context.Context, st *store.Store, sourceID int64, writer *messageimport.Writer, thread threadState, title string, messages []threadMessage) (int, error) {
+	var updateOnly []string
+	for _, message := range messages {
+		if message.updateOnly {
+			updateOnly = append(updateOnly, message.key)
+		}
+	}
+	archived, err := st.MessageExistsBatchContext(ctx, sourceID, updateOnly)
+	if err != nil {
+		return 0, fmt.Errorf("look up archived messages: %w", err)
+	}
 	added := 0
 	for _, message := range messages {
+		if _, ok := archived[message.key]; message.updateOnly && !ok {
+			continue
+		}
 		login := message.sender.GetLogin()
 		sender := messageimport.MessageImportSender{Name: login, ID: strings.ToLower(login)}
 		if login == "" {

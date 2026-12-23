@@ -540,3 +540,40 @@ func TestImportInstagramReplayPreservesArchivedReactions(t *testing.T) {
 	assert.Contains(body, "✨")
 	assert.Contains(body, "🔭")
 }
+
+func TestImportInstagramAnsweredCallReplayUpdatesInPlace(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example"}
+	call := instagramTestRecord("The video call ended.", 1730500000123)
+	call["type"] = "Call"
+	call["reactions"] = []map[string]string{{"actor": "Nova Example", "reaction": "✨"}}
+
+	// Earlier imports archived this answered call under the missed-call body.
+	call["missed"] = true
+	instagramTestShard(t, root, "mira", call)
+	first, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, first.MessagesAdded)
+	var msgID int64
+	var key string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&msgID, &key))
+	// The key earlier releases stored: the digest is the SHA-256 prefix of
+	// "[call: missed, 0s]". Changing it would duplicate archived calls.
+	require.Equal("inbox/mira__c1730500000123-c3bee3e03ab9-0", key)
+
+	call["missed"] = false
+	instagramTestShard(t, root, "mira", call)
+	replay, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(1, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("[call]\n\n[reacted: ✨ (Nova Example)]", body)
+	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"missed"}}, 0, 10)
+	require.NoError(err)
+	assert.Zero(total)
+}

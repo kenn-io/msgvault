@@ -172,6 +172,24 @@ func (s *Store) SearchChatsContext(ctx context.Context, q ChatDiscoveryQuery) (*
 	return s.SearchChatsMetadataContext(ctx, q)
 }
 
+// nonOwnerChatMemberSQL excludes account identities, Beeper's scoped owner
+// identifiers and participants known to have sent as the account.
+func (s *Store) nonOwnerChatMemberSQL(participant, source string) string {
+	return `NOT (` + senderOwnerFallback(participant, source) + `)
+		AND NOT EXISTS (
+			SELECT 1 FROM account_identities ai
+			JOIN sources source ON source.id = ai.source_id AND source.source_type = 'beeper'
+			JOIN participant_identifiers pi ON pi.participant_id = ` + participant + ` AND pi.identifier_type = 'beeper'
+			WHERE ai.source_id = ` + source + `
+			AND pi.identifier_value = ` + beeperidentity.FallbackSQL(s.dialect.DriverName(), "source.identifier", "ai.address") + `
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM messages owner
+			WHERE owner.sender_id = ` + participant + ` AND owner.source_id = ` + source + `
+			AND owner.source_is_from_me = TRUE
+		)`
+}
+
 // SearchChatsMetadataContext reads without refreshing membership so daemon callers can release the mutation gate before scanning.
 func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQuery) (*ChatDiscoveryPage, error) {
 	if err := ValidateChatDiscoveryQuery(q); err != nil {
@@ -218,19 +236,7 @@ func (s *Store) SearchChatsMetadataContext(ctx context.Context, q ChatDiscoveryQ
 	statement += `), raw_members AS (` + members + `), members AS MATERIALIZED (
 		SELECT b.conversation_id, b.participant_id, e.source_id FROM raw_members b
 		JOIN eligible e ON e.id = b.conversation_id
-		WHERE NOT (` + senderOwnerFallback("b.participant_id", "e.source_id") + `)
-		AND NOT EXISTS (
-			SELECT 1 FROM account_identities ai
-			JOIN sources source ON source.id = ai.source_id AND source.source_type = 'beeper'
-			JOIN participant_identifiers pi ON pi.participant_id = b.participant_id AND pi.identifier_type = 'beeper'
-			WHERE ai.source_id = e.source_id
-			AND pi.identifier_value = ` + beeperidentity.FallbackSQL(s.dialect.DriverName(), "source.identifier", "ai.address") + `
-		)
-		AND NOT EXISTS (
-			SELECT 1 FROM messages owner
-			WHERE owner.sender_id = b.participant_id AND owner.source_id = e.source_id
-			AND owner.source_is_from_me = TRUE
-		)
+		WHERE ` + s.nonOwnerChatMemberSQL("b.participant_id", "e.source_id") + `
 	), names AS (
 		SELECT id AS conversation_id, title AS value FROM eligible
 		UNION ALL

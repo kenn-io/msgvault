@@ -25,17 +25,14 @@ func init() {
 	})
 }
 
-// windowsFiletimeToTime converts a Windows FILETIME value (100-nanosecond
-// intervals since 1601-01-01 UTC) to a time.Time. Returns zero time if ft == 0.
-func windowsFiletimeToTime(ft int64) time.Time {
-	if ft <= 0 {
+// unixNanoToTime converts a go-pst date property to time.Time. go-pst already
+// converts the stored FILETIME to Unix nanoseconds. Returns zero time for zero
+// or negative input.
+func unixNanoToTime(ns int64) time.Time {
+	if ns <= 0 {
 		return time.Time{}
 	}
-	// 11644473600 seconds between Windows epoch (1601-01-01) and Unix epoch (1970-01-01).
-	const epochDiff int64 = 11644473600
-	secs := ft/10_000_000 - epochDiff
-	ns := (ft % 10_000_000) * 100
-	return time.Unix(secs, ns).UTC()
+	return time.Unix(0, ns).UTC()
 }
 
 // File wraps a PST file for reading.
@@ -302,9 +299,9 @@ func ExtractMessage(msg *pstlib.Message, folderPath string, maxBodyBytes int64) 
 		MessageID:         props.GetInternetMessageId(),
 		InReplyTo:         props.GetInReplyToId(),
 		References:        props.GetInternetReferences(),
-		SentAt:            windowsFiletimeToTime(props.GetClientSubmitTime()),
-		ReceivedAt:        windowsFiletimeToTime(props.GetMessageDeliveryTime()),
-		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
+		SentAt:            unixNanoToTime(props.GetClientSubmitTime()),
+		ReceivedAt:        unixNanoToTime(props.GetMessageDeliveryTime()),
+		CreationTime:      unixNanoToTime(props.GetCreationTime()),
 	}
 
 	bodyHTML, err := readHTMLBody(msg, props.GetBodyHtml(), maxBodyBytes)
