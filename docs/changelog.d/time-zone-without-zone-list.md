@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- In browsers that cannot list time zones, you can set a schedule's time zone by typing its full name, such as `Asia/Tokyo`.
+- In browsers that cannot list time zones, you can search for and pick a schedule's time zone, such as `Europe/Berlin`.

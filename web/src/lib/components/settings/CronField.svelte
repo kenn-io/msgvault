@@ -14,15 +14,6 @@
     return zoneOptionsCache;
   }
 
-  // "asia/tokyo" as "Asia/Tokyo", or undefined for a zone the browser rejects.
-  function browserSpelling(zone: string): string | undefined {
-    try {
-      return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
-    } catch {
-      return undefined;
-    }
-  }
-
   // The current offset as "+3", "-4" or "+5:30". The browser spells it
   // "GMT+3"; the prefix says nothing the sign does not, so it is dropped.
   function zoneOffset(zone: string): string | undefined {
@@ -78,9 +69,6 @@
 
   const uid = $props.id();
   const statusID = `${uid}-status`;
-  const zoneHintID = `${uid}-zone-hint`;
-  // A browser that cannot list zones takes a typed name instead.
-  const zonesUnlisted = typeof Intl.supportedValuesOf !== 'function';
   // The zone and the five fields are edited separately but stored as one
   // string. Remember the last split this field produced so typing keeps its
   // exact text and a zone survives while the expression is empty.
@@ -156,20 +144,6 @@
     oninput?.(next);
   }
 
-  // The picker hands over typed text as written, and the server needs the
-  // zone's usual capitals. The browser supplies them, except for a zone it
-  // renames (Asia/Kolkata to Asia/Calcutta): there a lowercase name takes the
-  // current zone's capitals.
-  function selectZone(typed: string) {
-    const name = typed.replaceAll(' ', '_');
-    const lower = name.toLowerCase();
-    const spelled = browserSpelling(name);
-    let zone = name;
-    if (spelled?.toLowerCase() === lower) zone = spelled;
-    else if (name === lower && parts.zone.toLowerCase() === lower) zone = parts.zone;
-    update(zone, parts.expression);
-  }
-
   function applyPreset(next: string) {
     if (next === 'custom') {
       customMode = true;
@@ -181,10 +155,6 @@
     update(parts.zone, next === 'off' ? '' : next);
   }
 </script>
-
-{#snippet zoneHint()}
-  <div class="cron__zone-hint" id={zoneHintID}>Type a full zone name, like Asia/Tokyo</div>
-{/snippet}
 
 <div class="cron" class:cron--disabled={disabled}>
   <div class="cron__row">
@@ -249,10 +219,7 @@
           allowClear
           clearLabel="Server time"
           {disabled}
-          allowCustom={zonesUnlisted}
-          header={zonesUnlisted ? zoneHint : undefined}
-          ariaDescribedby={zonesUnlisted ? zoneHintID : undefined}
-          onselect={selectZone}
+          onselect={(zone) => update(zone, parts.expression)}
         />
       </div>
     {/if}
@@ -395,15 +362,6 @@
     --typeahead-min-width: 0;
     --typeahead-max-width: none;
     --typeahead-panel-min-width: 18rem;
-  }
-  /* Reads as the app's other muted menu lines, on the rows' left edge. The
-     block padding matches the space a row leaves around its text, so the
-     divider sits evenly between the hint and the first row. */
-  .cron__zone-hint {
-    padding: calc((var(--list-item-h) - var(--type-body-line)) / 2) var(--list-item-pad-x);
-    font-size: var(--type-meta-size);
-    line-height: var(--type-meta-line);
-    color: var(--text-muted);
   }
   .cron__legend {
     position: absolute;
