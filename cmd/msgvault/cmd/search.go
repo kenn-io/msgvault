@@ -122,7 +122,7 @@ Examples:
 		}
 
 		if queryStr == "" && searchAccount == "" && searchSourceID == 0 && searchCollection == "" && len(searchMessageTypes) == 0 {
-			return usageErr(cmd, errors.New("provide a search query or --account/--collection/--source-id flag"))
+			return usageErr(cmd, errors.New("provide a search query, --account, --collection, --source-id, or --message-type"))
 		}
 
 		if searchSort != "" && searchSort != "date" {
@@ -467,7 +467,7 @@ func init() {
 	searchCmd.Flags().StringVar(&searchAccount, "account", "", "Limit results to a specific account (email address)")
 	searchCmd.Flags().StringVar(&searchCollection, "collection", "",
 		"Limit results to all member accounts of one collection")
-	searchCmd.Flags().Int64Var(&searchSourceID, "source-id", 0, "Limit to one exact source ID from msgvault account list")
+	searchCmd.Flags().Int64Var(&searchSourceID, "source-id", 0, "Limit results to one source ID (see msgvault account list)")
 	searchCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
 	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")

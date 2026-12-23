@@ -3984,7 +3984,7 @@ func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection strin
 	var id int64
 	if explicit {
 		if len(values) != 1 || account != "" || collection != "" {
-			return cliScope{}, opserr.Invalid(errors.New("specify source_id once, without account or collection"))
+			return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
 		}
 		var err error
 		id, err = strconv.ParseInt(values[0], 10, 64)

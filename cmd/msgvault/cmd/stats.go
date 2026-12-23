@@ -197,6 +197,6 @@ func init() {
 	statsCmd.Flags().StringVar(&statsCollection, "collection", "",
 		"Show stats for all member accounts of one collection")
 	statsCmd.Flags().Bool("json", false, "Output as JSON")
-	statsCmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "Limit to one exact source ID from msgvault account list")
+	statsCmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "Show stats for one source ID (see msgvault account list)")
 	statsCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 }

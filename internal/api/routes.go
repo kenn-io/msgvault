@@ -1259,7 +1259,7 @@ func stringsToAny(values []string) []any {
 }
 
 func cliScopeParams() []*huma.Param {
-	return append(scopeParams(), queryIntegerParam("source_id", "Restrict to one exact archive source"))
+	return append(scopeParams(), queryIntegerParam("source_id", "Restrict to one source ID; cannot be combined with account or collection"))
 }
 
 func scopeParams() []*huma.Param {

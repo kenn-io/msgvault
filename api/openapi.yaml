@@ -23988,7 +23988,7 @@ paths:
           name: collection
           schema:
             type: string
-        - description: Restrict to one exact archive source
+        - description: Restrict to one source ID; cannot be combined with account or collection
           in: query
           name: source_id
           schema:
@@ -24026,7 +24026,7 @@ paths:
           name: collection
           schema:
             type: string
-        - description: Restrict to one exact archive source
+        - description: Restrict to one source ID; cannot be combined with account or collection
           in: query
           name: source_id
           schema:

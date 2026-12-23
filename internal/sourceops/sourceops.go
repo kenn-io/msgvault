@@ -249,7 +249,7 @@ func ambiguous(input string, sources []*store.Source) error {
 		details = append(details, fmt.Sprintf("%s (%s, id=%d)", source.Identifier, source.SourceType, source.ID))
 	}
 	return opserr.Invalid(fmt.Errorf(
-		"ambiguous source selector %q matches multiple sources: %s; use --source-id <id> where supported",
+		"ambiguous source selector %q matches multiple sources: %s; if the command accepts --source-id, pass one of these IDs",
 		input,
 		strings.Join(details, ", "),
 	))

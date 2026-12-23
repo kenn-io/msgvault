@@ -906,7 +906,7 @@ func (c *Client) GetCLIStats(
 	}
 	result := cliStatsFromGenerated(resp.JSON200)
 	if sourceID != 0 && result.ScopeSourceCount != 1 {
-		return nil, errors.New("server did not restrict stats to one source; update the server")
+		return nil, errors.New("the msgvault server ignored the source ID; update the server")
 	}
 	return result, nil
 }
@@ -935,7 +935,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	}
 	result := cliSearchFromGenerated(resp.JSON200)
 	if req.SourceID != 0 && result.ScopeSourceCount != 1 {
-		return nil, errors.New("server did not restrict search to one source; update the server")
+		return nil, errors.New("the msgvault server ignored the source ID; update the server")
 	}
 	for i := range result.Results {
 		result.Results[i].WebURL = c.messageWebURL(ctx, result.Results[i].ID)

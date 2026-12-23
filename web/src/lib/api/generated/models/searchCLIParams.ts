@@ -36,7 +36,7 @@ export type SearchCLIParams = {
    */
   collection?: string;
   /**
-   * Restrict to one exact archive source
+   * Restrict to one source ID; cannot be combined with account or collection
    */
   source_id?: number;
 };
