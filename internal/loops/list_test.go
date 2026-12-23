@@ -780,3 +780,16 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
 }
+
+func TestListAutomaticReplies(t *testing.T) {
+	for _, header := range []string{"X-Autorespond: yes", "Precedence: auto_reply"} {
+		t.Run(header, func(t *testing.T) {
+			f := storetest.New(t)
+			question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
+			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: "I am away.", Raw: header + "\r\n\r\nI am away.", SentAt: ago(4 * day)})
+			result := list(t, f, loops.Options{})
+			require.Len(t, result.Loops, 1)
+			assert.Equal(t, question, result.Loops[0].Anchor.ID)
+		})
+	}
+}

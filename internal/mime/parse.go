@@ -52,6 +52,7 @@ type Message struct {
 	InReplyTo       string
 	ListID          string
 	AutoSubmitted   string
+	AutoRespond     string
 	Precedence      string
 	ListUnsubscribe bool
 	HasCalendarPart bool
@@ -139,6 +140,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyText:        env.Text,
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
+		AutoRespond:     env.GetHeader("X-Autorespond"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
@@ -233,6 +235,7 @@ func salvageHeaders(raw []byte) *Message {
 		InReplyTo:       strings.ToValidUTF8(firstHeader(headers, "in-reply-to"), "\uFFFD"),
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
+		AutoRespond:     firstHeader(headers, "x-autorespond"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 	}
