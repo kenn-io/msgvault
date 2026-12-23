@@ -5891,7 +5891,7 @@ components:
           type: array
         limit:
           format: int64
-          maximum: 500
+          maximum: 5000
           minimum: 0
           type: integer
         presentation:
@@ -7228,6 +7228,9 @@ components:
           type: boolean
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9414,6 +9417,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
           format: int64
           type: integer
@@ -9688,6 +9694,22 @@ components:
         - page_size
         - messages
       type: object
+    MessageRecipients:
+      additionalProperties: true
+      properties:
+        bcc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        cc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        to:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+      type: object
     MessageRecord:
       additionalProperties: true
       properties:
@@ -9819,6 +9841,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         sent_at:
           type: string
         size_bytes:
@@ -15046,6 +15071,9 @@ components:
     PersonMergeReviewCandidate:
       additionalProperties: true
       properties:
+        absorbed_value:
+          description: Absorbed value returned only by the merge detail read.
+          type: string
         absorbed_value_id:
           format: int64
           type: integer
@@ -15055,6 +15083,9 @@ components:
         definition_id:
           format: int64
           type: integer
+        field_label:
+          description: Field name returned by merge detail and merge creation, omitted from candidate decisions.
+          type: string
         id:
           format: int64
           type: integer
@@ -15073,6 +15104,9 @@ components:
         reviewed_by:
           type: string
         state:
+          type: string
+        survivor_value:
+          description: Survivor value returned only by the merge detail read.
           type: string
         survivor_value_id:
           format: int64
