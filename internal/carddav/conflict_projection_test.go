@@ -84,6 +84,12 @@ func TestProjectConflictContactIgnoresLaterFNWithoutReportingTruncation(t *testi
 	assert.False(t, got.Truncated)
 }
 
+func TestProjectConflictContactStructuredName(t *testing.T) {
+	t.Parallel()
+	got := projectConflictContact([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nN:Diaz;Ann\r\nEND:VCARD\r\n"), false)
+	assert.Equal(t, "Ann Diaz", got.DisplayName)
+}
+
 func TestProjectConflictContactDecodesLegacyValues(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

@@ -93,7 +93,7 @@ func TestInferenceMigrationV2RequiresReviewBeforeRetryingPendingCreate(t *testin
 	}
 }
 
-func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testing.T) {
+func TestInferredProfileEditsRequireApprovalOnlyWhenRenderingChanges(t *testing.T) {
 	for _, kind := range []string{"phone formatting", "unused name original", "unused postal original"} {
 		t.Run(kind, func(t *testing.T) {
 			require := require.New(t)
@@ -106,7 +106,7 @@ func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testin
 			var patch store.PersonProfilePatch
 			switch kind {
 			case "phone formatting":
-				want = "TEL:+12025550123\r\n"
+				want = "TEL:+1 (202) 555-0123\r\n"
 				original, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 					AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550123",
 					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment},
@@ -165,6 +165,10 @@ func TestEquivalentRenderedInferredProfileEditsKeepPublicationApproval(t *testin
 			after, err := service.PreviewPublication(t.Context(), personID)
 			require.NoError(err)
 			assert.Contains(after.VCard, want)
+			if kind == "phone formatting" {
+				assert.True(after.ReviewRequired)
+				return
+			}
 			assert.False(after.ReviewRequired)
 			require.NoError(service.PublishPerson(t.Context(), personID))
 			view, err := service.PublicationView(t.Context(), personID)

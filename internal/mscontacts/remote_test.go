@@ -853,7 +853,7 @@ func TestUpdatedOutlookContactReadsBackWithoutConflict(t *testing.T) {
 
 	assert.Equal(1, f.fake.patches)
 	updated := f.fake.contacts[f.fake.changes[0].contactID]
-	assert.Equal("+15550100", updated.MobilePhone, "the number stays in its Outlook field")
+	assert.Equal("+1 555 0100", updated.MobilePhone, "the mobile number keeps its formatting")
 	assert.Empty(updated.BusinessPhones)
 	assert.Contains(updated.EmailAddresses, emailAddress{Name: "Bob at home", Address: "bob@home.test"}, "the Outlook email name is kept")
 	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)

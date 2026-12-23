@@ -280,7 +280,7 @@ func (r *propertyRender) telephoneForV4() {
 		value = decoded
 	}
 	uri, ok := telURIFromLegacyNumber(value)
-	if !ok {
+	if !ok || uri != "tel:"+value {
 		r.valueType = valueTypeText
 		return
 	}
@@ -292,12 +292,13 @@ func (r *propertyRender) telephoneForV4() {
 // parameters (such as ext) stay in the text with their ";" escaped, so a
 // structured-value reader does not split the number.
 func (r *propertyRender) telephoneForV3() {
+	value := strings.TrimSpace(r.property.RawValue)
 	// A value declared VALUE=text is literal text however URI-shaped it
 	// looks; only an actual tel URI is respelled.
-	if r.valueType == valueTypeText {
+	if r.valueType == valueTypeText || !IsURIValue(value) {
+		r.property.RawValue = strings.ReplaceAll(r.property.RawValue, `\,`, ",")
 		return
 	}
-	value := strings.TrimSpace(r.property.RawValue)
 	const scheme = "tel:"
 	if len(value) < len(scheme) || !strings.EqualFold(value[:len(scheme)], scheme) {
 		return

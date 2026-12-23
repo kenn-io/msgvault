@@ -1427,6 +1427,9 @@ func (s *Store) adoptCardDAVNameOnAcceptTx(
 			}
 		}
 	}
+	if input.DisplayName == "" {
+		input.DisplayName = envelope.FallbackFullName()
+	}
 	return s.adoptCardDAVNameForUnnamedPersonTx(ctx, tx, resource.AddressBookID, personID, input)
 }
 
@@ -1750,9 +1753,6 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	displayChanged := false
 	if remoteOwnsDisplay || clearLocalFullName {
 		acceptedDisplayName := strings.TrimSpace(input.DisplayName)
-		if clearLocalFullName {
-			acceptedDisplayName = ""
-		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE persons SET display_name_source_name_id = NULL WHERE id = ?`, personID,
 		); err != nil {
