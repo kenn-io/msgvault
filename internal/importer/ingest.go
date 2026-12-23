@@ -138,6 +138,22 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
 	log *slog.Logger, images *remoteimage.Fetcher, threadID string, strict, requireImages bool, rules []mime.RelayedSenderRule,
 ) error {
+	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, raw, fallbackDate, log, threadID, strict, rules)
+	if err != nil {
+		return err
+	}
+	messageID, err := st.PersistMessageContext(ctx, data)
+	if err != nil {
+		return err
+	}
+	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, data.Message.Subject.String, data.BodyText.String, data.BodyHTML.String, log, images, strict, requireImages)
+}
+
+func prepareRawMessage(ctx context.Context, st *store.Store,
+	sourceID int64, identifier string, labelIDs []int64,
+	sourceMsgID, rawHash string, raw []byte, fallbackDate time.Time,
+	log *slog.Logger, threadID string, strict bool, rules []mime.RelayedSenderRule,
+) (*mime.Message, *store.MessagePersistData, error) {
 	parsed, parseErr := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	parsed.OmitNULIdentities()
 	if strict && parseErr != nil {
@@ -164,14 +180,14 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	allAddresses = append(allAddresses, parsed.Bcc...)
 	participantMap, err := st.EnsureParticipantsBatch(ctx, allAddresses)
 	if err != nil {
-		return fmt.Errorf("ensure participants: %w", err)
+		return nil, nil, fmt.Errorf("ensure participants: %w", err)
 	}
 
 	var senderID sql.NullInt64
 	if relayType != "" {
 		id, err := st.EnsureParticipantByIdentifierContext(ctx, relayType, relayValue, strings.TrimSpace(parsed.From[0].Name))
 		if err != nil {
-			return fmt.Errorf("ensure relay author: %w", err)
+			return nil, nil, fmt.Errorf("ensure relay author: %w", err)
 		}
 		senderID = sql.NullInt64{Int64: id, Valid: true}
 	}
@@ -197,7 +213,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		sourceID, threadID, convSubject,
 	)
 	if err != nil {
-		return fmt.Errorf("ensure conversation: %w", err)
+		return nil, nil, fmt.Errorf("ensure conversation: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -262,19 +278,14 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		recipientSets[0] = store.RelayedFromRecipient(parsed.From[0], senderID.Int64)
 	}
 
-	// Persist atomically
-	messageID, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
+	return parsed, &store.MessagePersistData{
 		Message:    rec,
 		BodyText:   sql.NullString{String: bodyText, Valid: bodyText != ""},
 		BodyHTML:   sql.NullString{String: bodyHTML, Valid: bodyHTML != ""},
 		RawMIME:    raw,
 		Recipients: recipientSets,
 		LabelIDs:   labelIDs,
-	})
-	if err != nil {
-		return err
-	}
-	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, subject, bodyText, bodyHTML, log, images, strict, requireImages)
+	}, nil
 }
 
 // isOwnerAuthored reports whether the owner wrote the message: as its first
@@ -485,18 +496,26 @@ func storeAttachment(
 	st *store.Store, attachmentsDir string,
 	messageID int64, att *mime.Attachment, includeEmpty bool,
 ) error {
+	row, err := prepareAttachment(attachmentsDir, att, includeEmpty)
+	if err != nil || row == nil {
+		return err
+	}
+	return st.UpsertAttachmentRecord(ctx, messageID, *row)
+}
+
+func prepareAttachment(attachmentsDir string, att *mime.Attachment, includeEmpty bool) (*store.AttachmentWrite, error) {
 	storeFile := export.StoreAttachmentFile
 	if includeEmpty && !att.IsApplePlaceholder {
 		storeFile = export.StoreAttachmentFileIncludingEmpty
 	}
 	storagePath, err := storeFile(attachmentsDir, att)
 	if err != nil || storagePath == "" {
-		return err
+		return nil, err
 	}
 	role, roleSource := store.AttachmentRoleFromMIME(
 		att.Disposition, att.IsInline, att.ContentID,
 	)
-	return st.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
+	return &store.AttachmentWrite{
 		Filename:      att.Filename,
 		MIMEType:      att.ContentType,
 		StoragePath:   storagePath,
@@ -506,5 +525,5 @@ func storeAttachment(
 		RoleSource:    roleSource,
 		SourcePartKey: att.PartKey,
 		ContentID:     att.ContentID,
-	})
+	}, nil
 }

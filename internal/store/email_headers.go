@@ -82,6 +82,19 @@ func (s *Store) recordEmailHeadersContext(
 	})
 }
 
+// EmailReplyMetadata builds metadata for a new email without an existing row.
+func EmailReplyMetadata(inReplyTo string) (*sql.NullString, error) {
+	inReplyTo = mime.NormalizeMessageID(inReplyTo)
+	if inReplyTo == "" {
+		return nil, nil
+	}
+	encoded, _, err := mergeEmailHeaderMetadata(sql.NullString{}, inReplyTo, "")
+	if err != nil {
+		return nil, err
+	}
+	return &sql.NullString{String: encoded, Valid: true}, nil
+}
+
 // mergeEmailHeaderMetadata adds header facts that metadata does not already
 // hold. A thread key is dropped when the stored parent differs from inReplyTo,
 // because the key would then describe a different reply chain.
