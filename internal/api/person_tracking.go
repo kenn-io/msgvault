@@ -26,13 +26,13 @@ type PutPersonTrackingRequest struct {
 	Tracked bool `json:"tracked"`
 }
 
-func (s *Server) registerPersonTrackingRoutes(api huma.API) {
+func registerPersonTrackingRoutes(api huma.API) {
 	get := rawAPIV1Operation("getPersonTracking", http.MethodGet,
 		"/people/{id}/tracking", "Get a person's tracking state")
 	addPersonIDParameter(&get)
 	get.Responses = jsonResponsesFor[store.PersonTracking](api)
 	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetPersonTracking)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetPersonTracking))
 
 	set := rawAPIV1Operation("setPersonTracking", http.MethodPut,
 		"/people/{id}/tracking", "Replace a person's tracking state")
@@ -41,7 +41,7 @@ func (s *Server) registerPersonTrackingRoutes(api huma.API) {
 	set.Responses = jsonResponsesFor[store.PersonTracking](api)
 	addErrorResponses(api, set.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, set, s.handleSetPersonTracking)
+	registerRawHumaRoute(api, set, withServer((*Server).handleSetPersonTracking))
 }
 
 func (s *Server) handleGetPersonTracking(w http.ResponseWriter, r *http.Request) {

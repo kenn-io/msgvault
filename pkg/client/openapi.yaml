@@ -1586,10 +1586,10 @@ components:
             type: string
           type: array
         calendar_id:
-          description: Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids.
+          description: Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids.
           type: string
         calendar_ids:
-          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted.
+          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars.
           items:
             type: string
           type: array
@@ -19555,7 +19555,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.119.0
+  version: 5.120.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

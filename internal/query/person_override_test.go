@@ -15,7 +15,7 @@ import (
 
 func personOverrideFixture(t *testing.T) (*TestDataBuilder, int64, int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("user@example.com", "gmail")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Observed")
 	alias := b.AddParticipant("alice.alias@example.com", "example.com", "Alice Alias")
@@ -150,7 +150,7 @@ func TestPersonOverrideLeavesUnboundAndBlankNameLabelsUnchanged(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("user@example.com", "gmail")
 			names := []string{"Alice Observed", "+15550100001", "alice@example.com", "alice_handle", "Unknown person #5"}
 			for i := range names {

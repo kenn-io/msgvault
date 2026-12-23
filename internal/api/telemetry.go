@@ -19,12 +19,11 @@ type TelemetryEventResponse struct {
 	Status string `json:"status" enum:"queued,disabled" doc:"queued when accepted; disabled otherwise"`
 }
 
-func (s *Server) registerTelemetryRoutes(apiV1 huma.API) {
+func registerTelemetryRoutes(apiV1 huma.API) {
 	op := rawAPIV1Operation("captureTelemetryEvent", http.MethodPost, "/telemetry/events", "Record an interface event")
 	op.RequestBody = jsonRequestBodyFor[TelemetryEventRequest](apiV1)
 	op.Responses = jsonResponsesFor[TelemetryEventResponse](apiV1, http.StatusAccepted)
 	// kit writes plain-text errors and the auth layer writes ErrorResponse, so the error body stays undeclared.
 	op.Responses["default"] = &huma.Response{Description: "Error"}
-	// A closure, because the OpenAPI document registers routes on a bare Server.
-	registerRawHumaRoute(apiV1, op, func(w http.ResponseWriter, r *http.Request) { s.telemetryCapture.ServeHTTP(w, r) })
+	registerRawHumaRoute(apiV1, op, withServer(func(s *Server, w http.ResponseWriter, r *http.Request) { s.telemetryCapture.ServeHTTP(w, r) }))
 }

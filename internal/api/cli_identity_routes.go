@@ -61,7 +61,7 @@ type cliIdentityImportOutput struct {
 	Body identityops.ImportResult
 }
 
-func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
+func registerCLIIdentityHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
 		OperationID: "listCLIIdentities",
 		Method:      http.MethodGet,
@@ -70,6 +70,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		Summary:     "List confirmed account identities",
 		Errors:      []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityListInput) (*cliIdentitiesOutput, error) {
+		s := servingServer(ctx)
 		resp, err := s.getCLIIdentities(
 			ctx, input.Account, input.Collection, input.SourceID.Value, input.SourceID.IsSet, input.PrimaryOnly,
 		)
@@ -88,6 +89,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityAddInput) (*cliIdentityAddOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.addCLIIdentity(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -104,6 +106,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityRemoveInput) (*cliIdentityRemoveOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.removeCLIIdentity(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -120,6 +123,7 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliIdentityImportInput) (*cliIdentityImportOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.importCLIIdentities(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -128,13 +132,13 @@ func (s *Server) registerCLIIdentityHumaRoutes(api huma.API) {
 	})
 }
 
-func (s *Server) registerCLIIdentityDiscoveryRoute(api huma.API) {
+func registerCLIIdentityDiscoveryRoute(api huma.API) {
 	registerAPIV1RawHumaNDJSONRouteWithRequest[identityops.DiscoverRequest, identityops.DiscoverEvent](
 		api,
 		"discoverCLIIdentities",
 		http.MethodPost,
 		"/cli/identities/discover",
 		"Discover source-scoped account identities",
-		s.handleCLIIdentityDiscover,
+		withServer((*Server).handleCLIIdentityDiscover),
 	)
 }
