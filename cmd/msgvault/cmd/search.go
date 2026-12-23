@@ -353,7 +353,7 @@ func writeSearchResultsTableWidth(out io.Writer, results []query.MessageSummary,
 	for i, msg := range results {
 		row := []searchTableCell{
 			{text: strconv.FormatInt(msg.ID, 10)},
-			{text: msg.SentAt.Format("2006-01-02")},
+			{text: formatSummaryDate(msg.SentAt)},
 			{text: normalizeSearchTableText(summaryFromDisplay(msg))},
 			{text: summaryTableText(msg.Subject, msg.Snippet)},
 			{text: formatSummarySize(msg.SizeEstimate)},
@@ -385,6 +385,13 @@ func summaryTableText(subject, snippet string) string {
 		text = normalizeSearchTableText(snippet)
 	}
 	return text
+}
+
+func formatSummaryDate(sentAt time.Time) string {
+	if sentAt.IsZero() {
+		return "unknown"
+	}
+	return sentAt.Format(time.DateOnly)
 }
 
 func formatSummarySize(size int64) string {
