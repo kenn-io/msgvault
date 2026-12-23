@@ -3873,12 +3873,14 @@ func appendDuckDBRecipientSearchCondition(
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(COALESCE(NULLIF(p_recipient.email_address, ''), mr_recipient.email_address)) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
+			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(mr_recipient.email_address) LIKE ? ESCAPE '\'))`)
+			pattern := "%" + escapeILIKE(address)
+			recipientArgs = append(recipientArgs, pattern, pattern)
 		} else {
-			addressParts = append(addressParts,
-				"(LOWER(COALESCE(NULLIF(p_recipient.email_address, ''), mr_recipient.email_address)) = ? OR p_recipient.phone_number = ?)")
-			recipientArgs = append(recipientArgs, address, address)
+			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(mr_recipient.email_address) = ?))`)
+			recipientArgs = append(recipientArgs, address, address, address)
 		}
 	}
 	conditions = append(conditions, fmt.Sprintf(`EXISTS (
@@ -3933,12 +3935,14 @@ func appendDuckDBExcludeRecipientSearchCondition(
 	for _, address := range addresses {
 		address = strings.ToLower(address)
 		if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(COALESCE(NULLIF(p_recipient.email_address, ''), mr_recipient.email_address)) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
+			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(mr_recipient.email_address) LIKE ? ESCAPE '\'))`)
+			pattern := "%" + escapeILIKE(address)
+			recipientArgs = append(recipientArgs, pattern, pattern)
 		} else {
-			addressParts = append(addressParts,
-				"(LOWER(COALESCE(NULLIF(p_recipient.email_address, ''), mr_recipient.email_address)) = ? OR p_recipient.phone_number = ?)")
-			recipientArgs = append(recipientArgs, address, address)
+			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(mr_recipient.email_address) = ?))`)
+			recipientArgs = append(recipientArgs, address, address, address)
 		}
 	}
 	conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
