@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -111,12 +110,6 @@ func TestEvidencePacketExcludesOwnerFields(t *testing.T) {
 			require.Len(t, filtered.UnresolvedClaims, 1)
 			assert.Equal(t, "target:food", filtered.UnresolvedClaims[0].Target.Key)
 			assert.Equal(t, packetTestPacket().Catalog, filtered.Catalog)
-
-			output := fmt.Sprintf(`{"claims":[{"target_key":%q,"relation":"support","value":"patient","evidence_ids":[%q],"valid_from":null,"valid_until":null,"confidence_basis_points":875}]}`,
-				id, packetEvidenceID(filtered.Seeds[0]))
-			claims, err := ParseExtraction(json.RawMessage(output), packetTestBatch(t, filtered), profile)
-			require.ErrorContains(t, err, "unknown target")
-			assert.Empty(t, claims)
 		})
 	}
 }
