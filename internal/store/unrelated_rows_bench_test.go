@@ -11,19 +11,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newUnrelatedRowsBenchStore opens an empty archive and seeds messages into one conversation.
-func newUnrelatedRowsBenchStore(b *testing.B, messages int) (*Store, *Source, int64) {
+// openBenchStore opens an empty archive on PostgreSQL when MSGVAULT_TEST_DB names one, otherwise on SQLite.
+func openBenchStore(b *testing.B) *Store {
 	b.Helper()
 	var st *Store
 	if testDB := os.Getenv("MSGVAULT_TEST_DB"); IsPostgresURL(testDB) {
 		st = newUninitializedPGStoreInternal(b, testDB)
 	} else {
 		var err error
-		st, err = OpenForTest(b.Context(), filepath.Join(b.TempDir(), "unrelated.db"))
+		st, err = OpenForTest(b.Context(), filepath.Join(b.TempDir(), "bench.db"))
 		require.NoError(b, err)
 		b.Cleanup(func() { require.NoError(b, st.Close()) })
 	}
 	require.NoError(b, st.InitSchema())
+	return st
+}
+
+// newUnrelatedRowsBenchStore opens an empty archive and seeds messages into one conversation.
+func newUnrelatedRowsBenchStore(b *testing.B, messages int) (*Store, *Source, int64) {
+	b.Helper()
+	st := openBenchStore(b)
 	source, err := st.GetOrCreateSource("imap", "bench@example.com")
 	require.NoError(b, err)
 	conversation, err := st.EnsureConversationWithType(source.ID, "bench", "email_thread", "")
