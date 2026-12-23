@@ -81,7 +81,9 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 		if p.URI != nil && vcard.IsURIValue(strings.TrimSpace(*p.URI)) {
 			projection.ValueType = new("uri")
 		} else {
-			projection.ValueType = new("text")
+			if vcard.IsURIValue(value) {
+				projection.ValueType = new("text")
+			}
 			projection.Value = vcard.EscapeText(value)
 		}
 	case ContactAddressUsername, ContactAddressIMPP:

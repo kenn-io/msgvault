@@ -681,7 +681,7 @@ func TestProjectPersonEnvelopeContactPointsReplaceStaleValueParameters(t *testin
 	projected, err := ProjectPersonEnvelope(snapshot, envelope)
 	require.NoError(err)
 	body := string(projected.StoredBody)
-	assert.Contains(body, "TEL;VALUE=text:+1 202 555 0100\r\n")
+	assert.Contains(body, "TEL:+1 202 555 0100\r\n")
 	assert.Contains(body, "EMAIL:alice@example.com\r\n")
 	assert.Contains(body, "URL:https://new.example/alice\r\n")
 	assert.Contains(body, "item1.EMAIL:mailto:alias@example.com\r\n",

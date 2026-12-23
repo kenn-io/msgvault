@@ -788,7 +788,7 @@ func TestPublishPersonUsesV4ForV4OnlyWriteTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, service.PublishPerson(t.Context(), personID))
 	assert.Contains(t, string(fixture.body), "VERSION:4.0")
-	assert.Contains(t, string(fixture.body), "TEL;VALUE=text:020 7946 0018\r\n")
+	assert.Contains(t, string(fixture.body), "TEL:020 7946 0018\r\n")
 }
 
 func TestPublishPersonRejectsWildcardStoredETagBeforeNetwork(t *testing.T) {
@@ -1376,12 +1376,12 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		version string
 		phones  []string
 	}{
-		{"3.0", []string{"TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}},
-		{"4.0", []string{"TEL;VALUE=uri:tel:+16045550008", "TEL;VALUE=text:tel:+16045550009"}},
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}},
+		{"4.0", []string{"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008", `TEL;VALUE=text:1800555\,\,123`}},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			service, fixture, person := syncImportedContact(t, tc.version, "FN:Ann Diaz\r\n"+strings.Join(tc.phones, "\r\n"))
-			require.NoError(t, service.PublishPerson(t.Context(), person.ID))
+			body := importedContactCard(tc.version, "FN:Ann Diaz\r\n"+strings.Join(tc.phones, "\r\n"))
+			fixture, _, _, _ := publishedImportFixture(t, body)
 			var got []string
 			for _, line := range strings.Split(strings.ReplaceAll(string(fixture.body), "\r\n", "\n"), "\n") {
 				if strings.HasPrefix(line, "TEL") {

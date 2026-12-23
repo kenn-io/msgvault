@@ -1674,24 +1674,14 @@ func TestSyncNamesContactWithoutFormattedName(t *testing.T) {
 		{"N;CHARSET=X-UNKNOWN:Diaz;Ann\r\nORG:Acme;Sales", "Acme"},
 	} {
 		t.Run(tc.fields, func(t *testing.T) {
-			_, _, person := syncImportedContact(t, "4.0", tc.fields)
+			_, _, st, personID := syncedImportFixture(t, importedContactCard("4.0", tc.fields))
+			person, err := st.GetPersonContext(t.Context(), personID)
+			require.NoError(t, err)
 			assert.Equal(t, new(tc.want), person.DisplayName)
 		})
 	}
 }
 
-func syncImportedContact(t *testing.T, version, fields string) (*Service, *mutationFixture, *store.Person) {
-	t.Helper()
-	fixture := &mutationFixture{etag: `"one"`, body: []byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:person\r\n" + fields + "\r\nEMAIL:ann@example.test\r\nEND:VCARD\r\n")}
-	server := httptest.NewServer(fixture.handler(t))
-	t.Cleanup(server.Close)
-	service, st, book := newPullService(t, server, false)
-	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
-	require.NoError(t, err)
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/person.vcf")
-	require.NoError(t, err)
-	require.NotNil(t, resource.PersonID)
-	person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
-	require.NoError(t, err)
-	return service, fixture, person
+func importedContactCard(version, fields string) []byte {
+	return []byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:person\r\n" + fields + "\r\nEMAIL:ann@example.test\r\nEND:VCARD\r\n")
 }

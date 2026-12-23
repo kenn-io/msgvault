@@ -374,6 +374,9 @@ func projectContactPoint(point store.PersonContactPoint) (projectedProperty, boo
 	projected := ownedProjection(ownerContactPoint, point.Envelope, valueOwnedParameters, property)
 	if point.Envelope.Source == store.ProvenanceCardDAVImport {
 		projected.CarriedParameters = []string{"TYPE", "PREF"}
+		if point.AddressKind == store.ContactAddressPhone {
+			projected.CarriedParameters = append(projected.CarriedParameters, "VALUE")
+		}
 	}
 	return projected, true, nil
 }
