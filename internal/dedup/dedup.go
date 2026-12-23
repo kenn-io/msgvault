@@ -998,13 +998,13 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	}
 
 	candidates, matchingPayload := e.survivorCandidates(group)
-	best := candidates[0]
+	useConversation := slices.ContainsFunc(candidates, func(i int) bool { return group.Messages[i].conversation.count > 1 })
+	group.Survivor = candidates[0]
 	for _, i := range candidates[1:] {
-		if isBetter(group.Messages[i], group.Messages[best], matchingPayload) {
-			best = i
+		if isBetter(group.Messages[i], group.Messages[group.Survivor], matchingPayload, useConversation) {
+			group.Survivor = i
 		}
 	}
-	group.Survivor = best
 }
 
 // survivorCandidates keeps every copy tied at the conversation rule.
@@ -1131,9 +1131,9 @@ func copyPreference(candidate, current DuplicateMessage, usePayloadCompleteness,
 	return false, false
 }
 
-func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness bool) bool {
+func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness, useConversation bool) bool {
 	a, b := candidate.conversation, current.conversation
-	if candidate.conversationID != current.conversationID && (a.count > 1 || b.count > 1) {
+	if useConversation && candidate.conversationID != current.conversationID {
 		if !a.newest.Equal(b.newest) {
 			return a.newest.After(b.newest)
 		}
@@ -1143,8 +1143,8 @@ func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness bool) 
 		if !a.newestPinned.Equal(b.newestPinned) {
 			return a.newestPinned.After(b.newestPinned)
 		}
-		if (a.count > 1) != (b.count > 1) {
-			return a.count > 1
+		if a.count != b.count {
+			return a.count > b.count
 		}
 		return candidate.conversationID < current.conversationID
 	}
@@ -1918,9 +1918,9 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > for Message-ID groups whose copies are in different conversations, at least one with several messages, " +
+		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +
 		"newest message the conversation can keep after earlier rules > newest message only that conversation can keep > " +
-		"conversation with several messages > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
+		"most messages in the conversation > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")
 	sb.WriteString("  Metadata quality: one point each for native provider message ID, threading evidence, and Message-ID.\n\n")
 }
