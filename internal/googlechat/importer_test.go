@@ -1010,3 +1010,35 @@ func TestImportGoogleChatPreservesOriginalSenderEmailAcrossMergeAndFTSRebuild(t 
 	require.NoError(err)
 	assert.Zero(mergedTotal)
 }
+
+func TestImportGoogleChatReactions(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
+	write(t, root, "Groups/Space synthetic/messages.json", `{"messages":[{"message_id":"space/topic/reply","creator":{"email":"sender@example.com"},"reactions":[
+		{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com","peer@example.net",""]},
+		{"emoji":{"custom_emoji":{}},"reactor_emails":["owner@example.com"]}
+	]}]}`)
+	for attempt := range 3 {
+		_, err := Import(ctx, st, opts)
+		require.NoError(t, err)
+		var id int64
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT id FROM messages WHERE source_message_id='space/topic/reply'").Scan(&id))
+		got, err := st.MessageReactionsBatchContext(ctx, []int64{id})
+		require.NoError(t, err)
+		require.Len(t, got[id], 2)
+		var want []store.ReactionRef
+		for _, email := range []string{"owner@example.com", "peer@example.net"} {
+			pid, err := st.EmailParticipantContext(ctx, email)
+			require.NoError(t, err)
+			want = append(want, store.ReactionRef{ParticipantID: pid, Type: "emoji", Value: "👍"})
+		}
+		assert.ElementsMatch(t, want, got[id])
+		if attempt == 1 {
+			// Simulate an archive imported before reactions were supported.
+			require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
+			write(t, root, "Groups/Space synthetic/messages.json", `{"messages":[{"message_id":"space/topic/reply"}]}`)
+		}
+	}
+}

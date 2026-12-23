@@ -17,7 +17,7 @@ import (
 )
 
 // Import replays explicit parts, preserving first-imported snapshots and
-// enriching only missing media slots. A failed run can be replayed in full.
+// repairing media and reactions from the original records. A failed run can be replayed in full.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
 	summary = &ImportSummary{}
 	start := time.Now()
@@ -244,6 +244,15 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if err := json.Unmarshal(original, &archived); err != nil {
 				return false, fmt.Errorf("googlechat: read archived media references: %w", err)
 			}
+			reactions, err := archived.reactionRefs(resolve)
+			if err != nil {
+				return false, err
+			}
+			if reactions != nil {
+				if err := st.ReplaceReactionsContext(ctx, id, *reactions); err != nil {
+					return false, err
+				}
+			}
 			var mediaSummary ImportSummary
 			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
 			if err != nil {
@@ -258,6 +267,10 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			summary.addMediaOutcomes(mediaSummary)
 			summary.Duplicates++
 			continue
+		}
+		reactions, err := m.reactionRefs(resolve)
+		if err != nil {
+			return false, err
 		}
 		sender, err := resolve(m.Creator)
 		if err != nil {
@@ -301,6 +314,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
+			Reactions:    reactions,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
 			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text, FromAddr: email, ToAddrs: toAddr},
@@ -446,4 +460,27 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 	summary.AttachmentsMissing += media.AttachmentsMissing
 	summary.AttachmentsUnsupported += media.AttachmentsUnsupported
 	summary.AttachmentsOversized += media.AttachmentsOversized
+}
+
+func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.ReactionRef, error) {
+	var refs []store.ReactionRef
+	for _, raw := range m.Reactions {
+		var r reaction
+		if json.Unmarshal(raw, &r) != nil || strings.TrimSpace(r.Emoji.Unicode) == "" {
+			continue
+		}
+		for _, email := range r.ReactorEmails {
+			id, err := resolve(person{Email: email})
+			if err != nil {
+				return nil, err
+			}
+			if id != 0 {
+				refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
+			}
+		}
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	return &refs, nil
 }
