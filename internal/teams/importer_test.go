@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 	"golang.org/x/oauth2"
 )
 
@@ -3379,14 +3380,14 @@ func TestSyncImportsSelfChat(t *testing.T) {
 
 	// The account email identifies the sender even when directory lookups fail.
 	// The roster must cache that participant under the probed user object ID.
-	name, err := st.InspectDisplayName(sourceMessageID, "from", "me@example.com")
+	name, err := msginspect.DisplayName(st, sourceMessageID, "from", "me@example.com")
 	require.NoError(err)
 	assert.Equal("Me", name)
 
 	// A self chat has no "to" rows: they are every member except the sender,
 	// and here the only member is the sender. Pinned so a future roster change
 	// cannot start addressing these messages to their own author.
-	to, err := st.InspectRecipientCount(sourceMessageID, "to")
+	to, err := msginspect.RecipientCount(st, sourceMessageID, "to")
 	require.NoError(err)
 	assert.Equal(0, to)
 }
