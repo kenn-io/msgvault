@@ -18,7 +18,7 @@ func TestMapMessageSizeEstimateIsBodyBytes(t *testing.T) {
 		LastModifiedDateTime: time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
 		Body:                 MessageBody{ContentType: "text", Content: "standup moved to 10"},
 	}
-	msg, body := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, body, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.Equal(t, int64(len(body)), msg.SizeEstimate)
 	assert.Positive(t, msg.SizeEstimate)
 }
@@ -39,7 +39,7 @@ func TestMapMessageBasics(t *testing.T) {
 		Body:                 MessageBody{ContentType: "html", Content: "<p>hi there</p>"},
 		Attachments:          []Attachment{{ContentType: "reference", ContentURL: "http://sp/f", Name: "f.docx"}},
 	}
-	msg, text := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, text, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.Equal("teams", msg.MessageType)
 	assert.Equal("chat:chatA:m1", msg.SourceMessageID)
 	assert.True(msg.SentAt.Valid)
@@ -58,7 +58,7 @@ func TestMapMessageIgnoresContentlessGraphAttachments(t *testing.T) {
 		Attachments:          []Attachment{{ContentType: "application/vnd.microsoft.card.adaptive", Name: "card"}},
 	}
 
-	msg, text := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, text, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.False(t, msg.HasAttachments)
 	assert.Equal(t, 0, msg.AttachmentCount)
 	assert.Equal(t, "card only", text)
@@ -98,7 +98,7 @@ func TestMapMessageRecording(t *testing.T) {
 		Body:                 MessageBody{ContentType: "html", Content: "<systemEventMessage/>"},
 		EventDetail:          json.RawMessage([]byte(`{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"https://sp/rec.mp4","callRecordingDisplayName":"Dev guild"}`)),
 	}
-	msg, text := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, text, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.Contains(text, "📹 recording")
 	assert.Contains(text, "https://sp/rec.mp4")
 	assert.True(msg.HasAttachments)
@@ -119,7 +119,7 @@ func TestMapMessageHostedContentCountsInlineImages(t *testing.T) {
 		},
 	}
 
-	msg, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, _, _ := mapMessage(gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.True(msg.HasAttachments)
 	assert.Equal(2, msg.AttachmentCount)
 }
@@ -166,7 +166,7 @@ func TestMapMessageIncludesAdaptiveCardText(t *testing.T) {
 		"attachments":[{"id":"a1","contentType":"application/vnd.microsoft.card.adaptive","content":`+
 		jsonString(t, northgateCard)+`}]}`), &gm))
 
-	msg, text := mapMessage(&gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
+	msg, text, _ := mapMessage(&gm, 10, 20, chatSourceMessageID("chatA", gm.ID))
 	assert.Equal(t, "Northgate pickup cancelled\nDriver notified\nGate 4", text)
 	assert.Equal(t, text, msg.Snippet.String)
 	assert.False(t, msg.HasAttachments, "an embedded card is message text, not a file")
@@ -179,22 +179,31 @@ func TestTeamsEmoji(t *testing.T) {
 		{`<emoji alt="&lt;b&gt;"></emoji>`, "<b>", "&lt;b&gt;"},
 	} {
 		gm := &ChatMessage{Body: MessageBody{ContentType: "html", Content: tc.input}}
-		_, text := mapMessage(gm, 1, 2, "id")
+		_, text, markup := mapMessage(gm, 1, 2, "id")
 		assert.Equal(t, tc.plain, text)
-		assert.Equal(t, tc.markup, bodyHTML(gm).String)
+		assert.Equal(t, tc.markup, markup.String)
 	}
 }
 
 func TestTeamsCardText(t *testing.T) {
 	for _, tc := range []struct{ kind, payload, want string }{
 		{"card.adaptive", `{"body":[{"type":"FactSet","facts":[{"title":"Status","value":"Blocked"}]},{"type":"RichTextBlock","inlines":["Ask ",{"type":"TextRun","text":"Priya & Jo"}]},{"type":"Table","rows":[{"cells":[{"items":[{"type":"TextBlock","text":"Friday"}]}]}]}]}`, "Status: Blocked\nAsk Priya & Jo\nFriday"},
+		{"card.adaptive", `{"body":[{"type":"TextBlock","text":"<b>literal</b>"},{"type":"Other","title":{}},{"type":"FactSet","facts":[{"value":3},{"title":"Owner","value":"Jo"}]}]}`, "<b>literal</b>\nOwner: Jo"},
+		{"card.adaptive", `{"body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","title":{},"text":"Keep"}]}]}`, "Keep"},
+		{"card.thumbnail", `{"title":"<b>Build</b>","text":"<b>A &amp; B</b>"}`, "<b>Build</b>\nA & B"},
+		{"card.hero", `{"text":"<i>Done</i>"}`, "Done"},
+		{"teams.card.o365connector", `{"text":"<b>Update</b>","sections":[{"activityText":"<i>Ready</i>","text":"A &amp; B"}]}`, "Update\nReady\nA & B"},
 		{"card.thumbnail", `{"title":"Build failed","text":"Nightly broke"}`, "Build failed\nNightly broke"},
 		{"card.hero", `{"title":"Deploy","subtitle":"Release","text":"Done"}`, "Deploy\nRelease\nDone"},
 		{"teams.card.o365connector", `{"title":"Issue","text":"Updated","sections":[{"activityTitle":"Review","text":"Ready","facts":[{"name":"Owner","value":"Sam"}]}]}`, "Issue\nUpdated\nReview\nReady\nOwner: Sam"},
 	} {
 		gm := &ChatMessage{Body: MessageBody{ContentType: "html", Content: "<p>Update</p>"}, Attachments: []Attachment{{ContentType: "application/vnd.microsoft." + tc.kind, Content: []byte(tc.payload)}}}
-		_, text := mapMessage(gm, 1, 2, "id")
+		_, text, markup := mapMessage(gm, 1, 2, "id")
 		assert.Equal(t, "Update\n"+tc.want, text)
-		assert.Equal(t, "<p>Update</p><p>"+strings.ReplaceAll(html.EscapeString(tc.want), "\n", "<br>")+"</p>", bodyHTML(gm).String)
+		assert.Equal(t, "<p>Update</p><p>"+strings.ReplaceAll(html.EscapeString(tc.want), "\n", "<br>")+"</p>", markup.String)
 	}
+}
+
+func TestInvalidCardJSON(t *testing.T) {
+	assert.Empty(t, cardText(Attachment{ContentType: "application/vnd.microsoft.card.hero", Content: []byte(`{"title":"Partial",`)}))
 }

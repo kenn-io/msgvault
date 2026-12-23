@@ -2,6 +2,7 @@ package teams
 
 import (
 	"database/sql"
+	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"html"
@@ -115,9 +116,9 @@ func cardText(att Attachment) string {
 		payload = []byte(s)
 	}
 	var card cardElement
-	if err := json.Unmarshal(payload, &card); err != nil {
-		return ""
-	}
+	// Validate syntax before decoding, but keep siblings of mistyped fields.
+	legacy := jsonv1.ReportErrorsWithLegacySemantics(true)
+	_ = json.Unmarshal(payload, &card, legacy)
 	var lines []string
 	add := func(values ...string) {
 		for _, value := range values {
@@ -140,10 +141,10 @@ func cardText(att Attachment) string {
 		}
 	}
 	if att.ContentType != adaptiveCardContentType {
-		add(card.Title, card.Subtitle, card.Text)
+		add(card.Title, card.Subtitle, htmlToText(card.Text))
 		if att.ContentType == connector {
 			for _, section := range card.Sections {
-				add(section.Title, section.ActivityTitle, section.ActivitySubtitle, section.ActivityText, section.Text)
+				add(section.Title, section.ActivityTitle, section.ActivitySubtitle, htmlToText(section.ActivityText), htmlToText(section.Text))
 				addFacts(section.Facts)
 			}
 		}
@@ -173,7 +174,8 @@ func cardText(att Attachment) string {
 						}
 					} else {
 						var run cardElement
-						if json.Unmarshal(inline, &run) == nil && run.Type == "TextRun" && (run.IsVisible == nil || *run.IsVisible) {
+						_ = json.Unmarshal(inline, &run, legacy)
+						if run.Type == "TextRun" && (run.IsVisible == nil || *run.IsVisible) {
 							line.WriteString(run.Text)
 						}
 					}
@@ -190,55 +192,37 @@ func cardText(att Attachment) string {
 	return strings.Join(lines, "\n")
 }
 
-// bodyHTML returns the HTML body to store for gm. Card text lives in
-// attachments, not in the HTML, which holds only an <attachment> placeholder:
-// when the HTML has no other content it is dropped so viewers show the text
-// body, and otherwise the escaped card text is appended to it.
-func bodyHTML(gm *ChatMessage) sql.NullString {
-	if gm.Body.ContentType != "html" {
-		return sql.NullString{}
-	}
-	content := expandEmoji(gm.Body.Content)
-	var cards []string
-	for _, att := range gm.Attachments {
-		if t := cardText(att); t != "" {
-			cards = append(cards, t)
-		}
-	}
-	if len(cards) == 0 {
-		return sql.NullString{String: content, Valid: true}
-	}
-	if htmlToText(content) == "" && !strings.Contains(strings.ToLower(content), "<img") {
-		return sql.NullString{}
-	}
-	var b strings.Builder
-	b.WriteString(content)
-	for _, t := range cards {
-		b.WriteString("<p>")
-		b.WriteString(strings.ReplaceAll(html.EscapeString(t), "\n", "<br>"))
-		b.WriteString("</p>")
-	}
-	return sql.NullString{String: b.String(), Valid: true}
-}
-
 // mapMessage converts a Graph API ChatMessage into a store.Message and the
-// plain-text body. conversationID and sourceID are the internal DB IDs.
-func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID string) (store.Message, string) {
+// plain-text and HTML bodies. conversationID and sourceID are the internal DB IDs.
+func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID string) (store.Message, string, sql.NullString) {
+	var markup sql.NullString
 	text := gm.Body.Content
+
 	if strings.EqualFold(gm.Body.ContentType, "html") {
-		text = htmlToText(expandEmoji(gm.Body.Content))
+		markup = sql.NullString{String: expandEmoji(text), Valid: true}
+		text = htmlToText(markup.String)
 	}
+	var cards []string
 	attCount := 0
 	for _, att := range gm.Attachments {
 		if att.ContentURL != "" {
 			attCount++
 		}
 		if line := cardText(att); line != "" {
-			if text != "" {
-				text += "\n" + line
-			} else {
-				text = line
-			}
+			cards = append(cards, line)
+		}
+	}
+	// Drop attachment-only HTML so viewers fall back to the plain card text.
+	if len(cards) > 0 && text == "" && !strings.Contains(strings.ToLower(markup.String), "<img") {
+		markup = sql.NullString{}
+	}
+	for _, line := range cards {
+		if text != "" {
+			text += "\n"
+		}
+		text += line
+		if markup.Valid {
+			markup.String += "<p>" + strings.ReplaceAll(html.EscapeString(line), "\n", "<br>") + "</p>"
 		}
 	}
 	attCount += len(hostedRe.FindAllString(gm.Body.Content, -1))
@@ -266,7 +250,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	if gm.Subject != "" {
 		msg.Subject = sql.NullString{String: gm.Subject, Valid: true}
 	}
-	return msg, text
+	return msg, text, markup
 }
 
 func chatSourceMessageID(chatID, messageID string) string {
