@@ -33,13 +33,13 @@ type person struct {
 }
 
 type message struct {
-	ID        string           `json:"message_id"`
-	Topic     string           `json:"topic_id"`
-	Creator   person           `json:"creator"`
-	Created   string           `json:"created_date"`
-	Text      string           `json:"text"`
-	Reactions []jsontext.Value `json:"reactions"`
-	Files     []attachedFile   `json:"attached_files"`
+	ID        string         `json:"message_id"`
+	Topic     string         `json:"topic_id"`
+	Creator   person         `json:"creator"`
+	Created   string         `json:"created_date"`
+	Text      string         `json:"text"`
+	Reactions jsontext.Value `json:"reactions"`
+	Files     []attachedFile `json:"attached_files"`
 }
 
 type reaction struct {

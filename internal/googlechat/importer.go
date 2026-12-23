@@ -244,13 +244,18 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if err := json.Unmarshal(original, &archived); err != nil {
 				return false, fmt.Errorf("googlechat: read archived media references: %w", err)
 			}
-			reactions, err := archived.reactionRefs(resolve)
+			reactions, err := m.reactionRefs(resolve)
 			if err != nil {
 				return false, err
 			}
 			if reactions != nil {
-				if err := st.ReplaceReactionsContext(ctx, id, *reactions); err != nil {
-					return false, err
+				for _, r := range *reactions {
+					if r.ParticipantID == 0 {
+						continue
+					}
+					if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+						return false, err
+					}
 				}
 			}
 			var mediaSummary ImportSummary
@@ -463,8 +468,12 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 }
 
 func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.ReactionRef, error) {
+	var entries []jsontext.Value
+	if json.Unmarshal(m.Reactions, &entries) != nil {
+		return nil, nil
+	}
 	var refs []store.ReactionRef
-	for _, raw := range m.Reactions {
+	for _, raw := range entries {
 		var r reaction
 		if json.Unmarshal(raw, &r) != nil || strings.TrimSpace(r.Emoji.Unicode) == "" {
 			continue
@@ -474,9 +483,7 @@ func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.Re
 			if err != nil {
 				return nil, err
 			}
-			if id != 0 {
-				refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
-			}
+			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
 		}
 	}
 	if len(refs) == 0 {

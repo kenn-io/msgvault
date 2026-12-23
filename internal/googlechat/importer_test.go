@@ -336,6 +336,17 @@ func TestImportGoogleChatRedactedPublicExports(t *testing.T) {
 				require.NoError(json.Unmarshal(record, &provider))
 				var id int64
 				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_message_id = ?`), provider.ID).Scan(&id))
+				emoji := map[string]string{
+					"QKEMddQcZK8/UM1YyBweHch/UM1YyBweHch": "👍",
+					"QKEMddQcZK8/u2CEwnopcPU/u2CEwnopcPU": "😋",
+				}[provider.ID]
+				if emoji != "" {
+					pid, err := st.EmailParticipantContext(t.Context(), opts.Me)
+					require.NoError(err)
+					got, err := st.MessageReactionsBatchContext(t.Context(), []int64{id})
+					require.NoError(err)
+					assert.Equal([]store.ReactionRef{{ParticipantID: pid, Type: "emoji", Value: emoji}}, got[id])
+				}
 				raw, err := st.GetMessageRawContext(t.Context(), id)
 				require.NoError(err)
 				assert.Equal(string(record), string(raw), "all optional metadata and absent text remain intact")
@@ -1016,29 +1027,30 @@ func TestImportGoogleChatReactions(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
 	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
-	write(t, root, "Groups/Space synthetic/messages.json", `{"messages":[{"message_id":"space/topic/reply","creator":{"email":"sender@example.com"},"reactions":[
-		{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com","peer@example.net",""]},
-		{"emoji":{"custom_emoji":{}},"reactor_emails":["owner@example.com"]}
-	]}]}`)
-	for attempt := range 3 {
+	var id int64
+	const path = "Groups/Space synthetic/messages.json"
+	importReactions := func(reactions string) []store.ReactionRef {
+		t.Helper()
+		write(t, root, path, `{"messages":[{"message_id":"space/topic/reply","creator":{"email":"sender@example.com"},"reactions":`+reactions+`}]}`)
 		_, err := Import(ctx, st, opts)
 		require.NoError(t, err)
-		var id int64
 		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT id FROM messages WHERE source_message_id='space/topic/reply'").Scan(&id))
 		got, err := st.MessageReactionsBatchContext(ctx, []int64{id})
 		require.NoError(t, err)
-		require.Len(t, got[id], 2)
-		var want []store.ReactionRef
-		for _, email := range []string{"owner@example.com", "peer@example.net"} {
-			pid, err := st.EmailParticipantContext(ctx, email)
-			require.NoError(t, err)
-			want = append(want, store.ReactionRef{ParticipantID: pid, Type: "emoji", Value: "👍"})
-		}
-		assert.ElementsMatch(t, want, got[id])
-		if attempt == 1 {
-			// Simulate an archive imported before reactions were supported.
-			require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
-			write(t, root, "Groups/Space synthetic/messages.json", `{"messages":[{"message_id":"space/topic/reply"}]}`)
-		}
+		return got[id]
 	}
+	assert.Empty(t, importReactions(`{}`))
+	const both = `[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com","peer@example.net",""]},{"emoji":{"custom_emoji":{}},"reactor_emails":["owner@example.com"]}]`
+	got := importReactions(both)
+	var want []store.ReactionRef
+	for _, email := range []string{"owner@example.com", "peer@example.net"} {
+		pid, err := st.EmailParticipantContext(ctx, email)
+		require.NoError(t, err)
+		want = append(want, store.ReactionRef{ParticipantID: pid, Type: "emoji", Value: "👍"})
+	}
+	assert.ElementsMatch(t, want, got)
+	assert.ElementsMatch(t, want, importReactions(`[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com"]}]`))
+	// Simulate an archive imported before reactions were supported.
+	require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
+	assert.ElementsMatch(t, want, importReactions(both))
 }
