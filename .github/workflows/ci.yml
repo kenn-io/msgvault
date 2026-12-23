@@ -320,8 +320,10 @@ jobs:
       - name: Check Huma API contracts
         run: make huma-check
 
-      - name: Build custom linter
-        run: make custom-gcl
+      - name: Install lint tools
+        run: |
+          make lint-tools
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Check OpenAPI artifacts
         run: make openapi-check
