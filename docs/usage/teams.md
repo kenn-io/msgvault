@@ -99,6 +99,9 @@ and the next sync retries it.
   channel replies.
 - Plain-text bodies derived from Graph HTML bodies, along with the original
   HTML body when present.
+- Emoji, and the text of cards posted by apps, including titles, facts, and
+  tables. If older messages are missing these, run
+  `msgvault source teams sync <email> --full` once.
 - Senders and conversation members as participants, so your Teams contacts can
   appear in the same contact graph as your email and text-message contacts.
 - The original Graph message JSON in raw-message storage with format
