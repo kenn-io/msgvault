@@ -415,7 +415,7 @@ func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone 
 			continue
 		}
 		edit, err := store.PrepareCalendarResource(m.Raw, zone)
-		if err != nil || len(edit) != 1 {
+		if err != nil || len(edit) != 1 || edit[0].EventID() != id {
 			continue
 		}
 		series, ok := current[edit[0].EditedSeries()]
