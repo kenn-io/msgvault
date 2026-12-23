@@ -381,6 +381,8 @@ func TestICSRetainsEachEventWithItsTimeZones(t *testing.T) {
 
 func TestICSRecurrenceAndBounds(t *testing.T) {
 	for _, tt := range []struct{ name, props, kind, end, original string }{
+		{"bare dates", "DTSTART:20270314\r\nDTEND:20270315", "single", "2027-03-15T04:00:00Z", ""},
+		{"bare exception", "RECURRENCE-ID:20270314\r\nSTATUS:CANCELLED", "exception", "", "20270314"},
 		{"all day default", "DTSTART;VALUE=DATE:20270314", "single", "2027-03-15T04:00:00Z", ""},
 		{"all day duration", "DTSTART;VALUE=DATE:20270314\r\nDURATION:P2D", "single", "2027-03-16T04:00:00Z", ""},
 		{"civil duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "single", "2027-03-14T13:00:00Z", ""},
@@ -409,6 +411,8 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, props, line string }{
+		{"bare inclusions", "DTSTART:20270314\r\nRDATE:20270316,20270317", "RDATE;VALUE=DATE:20270316,20270317"},
+		{"bare exclusion", "DTSTART:20270314\r\nEXDATE:20270315", "EXDATE;VALUE=DATE:20270315"},
 		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "DURATION:P1D"},
 		{"zero nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P0D", "DURATION:P0D"},
 		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000", "DTSTART;TZID=America/New_York:20270314T023000"},
