@@ -10,9 +10,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 type unsentCacheFixture struct {
@@ -32,10 +34,10 @@ func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(jobctx.ErrYieldedToWaiter)
 	require.NoError(t, f.store.InterruptSyncWithCheckpoint(ctx, runID, context.Canceled, &store.Checkpoint{}))
-	stale, err := cacheNeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
+	stale, err := cachebuild.NeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
 	require.NoError(t, err)
 	require.True(t, stale.FullRebuild, "%+v", stale)
-	_, err = buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+	_, err = cachebuild.BuildAuto(t.Context(), f.dbPath, f.analytics)
 	require.NoError(t, err)
 	assert.Zero(t, f.unsentCount(t))
 }
@@ -43,9 +45,9 @@ func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.
 func newUnsentCacheFixture(t *testing.T) unsentCacheFixture {
 	t.Helper()
 	f := newUnsentSourceFixture(t)
-	_, err := buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+	_, err := cachebuild.BuildAuto(t.Context(), f.dbPath, f.analytics)
 	require.NoError(t, err)
-	clean := cacheNeedsBuild(f.dbPath, f.analytics)
+	clean := cachebuild.NeedsBuild(f.dbPath, f.analytics)
 	require.False(t, clean.NeedsBuild, "%+v", clean)
 	return f
 }
@@ -109,19 +111,19 @@ func (f unsentCacheFixture) unsentCount(t *testing.T) int {
 func TestBuildCacheRefreshesUnsentActivity(t *testing.T) {
 	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			setPairedCacheSnapshotMode(t, tc.csv != "")
+			cachetest.SetPairedCacheSnapshotMode(t, tc.csv != "")
 			require := require.New(t)
 			assert := assert.New(t)
 			f := newUnsentCacheFixture(t)
 			_, err := f.store.ReconcileMessageLabels(t.Context(), f.draftID, []int64{f.sentLabelID}, true)
 			require.NoError(err)
-			drift := cacheNeedsBuild(f.dbPath, f.analytics)
+			drift := cachebuild.NeedsBuild(f.dbPath, f.analytics)
 			assert.True(drift.NeedsBuild)
 			assert.True(drift.HasUnsentDrift)
-			result, err := buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+			result, err := cachebuild.BuildAuto(t.Context(), f.dbPath, f.analytics)
 			require.NoError(err)
 			assert.True(result.IdentityOnly, "%+v, drift=%+v", result, drift)
-			clean := cacheNeedsBuild(f.dbPath, f.analytics)
+			clean := cachebuild.NeedsBuild(f.dbPath, f.analytics)
 			assert.False(clean.NeedsBuild, "%+v", clean)
 			assert.Zero(f.unsentCount(t))
 		})
@@ -133,7 +135,7 @@ func TestBuildCacheRefreshesUnsentActivity(t *testing.T) {
 func TestBuildCacheAppendRechecksCoveredUnsentSnapshot(t *testing.T) {
 	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			setPairedCacheSnapshotMode(t, tc.csv != "")
+			cachetest.SetPairedCacheSnapshotMode(t, tc.csv != "")
 			require := require.New(t)
 			assert := assert.New(t)
 			f := newUnsentCacheFixture(t)
@@ -156,14 +158,14 @@ func TestBuildCacheAppendRechecksCoveredUnsentSnapshot(t *testing.T) {
 			})
 			require.NoError(err)
 			require.NoError(f.store.ReplaceMessageRecipients(incoming, "to", []int64{f.ownerID}, []string{"Owner"}))
-			drift := cacheNeedsBuild(f.dbPath, f.analytics)
+			drift := cachebuild.NeedsBuild(f.dbPath, f.analytics)
 			require.False(drift.FullRebuild)
 			changed, err := f.store.ReconcileMessageLabels(t.Context(), f.draftID, []int64{f.sentLabelID}, true)
 			require.NoError(err)
 			require.True(changed)
 			// Continue the checked append decision, as the scheduled builder does.
 			// The pinned snapshot must detect the send without a second check.
-			_, err = buildCacheImpl(t.Context(), f.dbPath, f.analytics, drift.FullRebuild, false)
+			_, err = cachebuild.BuildCacheImpl(t.Context(), f.dbPath, f.analytics, drift.FullRebuild, false)
 			require.NoError(err)
 			for file, before := range retained {
 				after, err := os.ReadFile(file)
