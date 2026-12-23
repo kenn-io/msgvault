@@ -15,11 +15,12 @@ func TestAtomTitles(t *testing.T) {
 <entry><title type="html"><![CDATA[<b>A</b> &amp; B]]></title></entry>
 <entry><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">One <b>two</b></div></title></entry>
 <entry><title>A &amp;amp; B</title></entry>
-<entry><title type="html"><![CDATA[I <3 Go -> now]]></title></entry></feed>`))
+<entry><title type="html"><![CDATA[I <3 Go -> now]]></title></entry>
+<entry><title type="html"><![CDATA[One<br>Two<script>hidden</script>]]></title></entry></feed>`))
 	require.NoError(t, err)
-	require.Len(t, feed.Items, 5)
+	require.Len(t, feed.Items, 6)
 	assert.Equal(t, "News & views", feed.Title)
-	for i, want := range []string{"It’s here & now", "A & B", "One two", "A &amp; B", "I <3 Go -> now"} {
+	for i, want := range []string{"It’s here & now", "A & B", "One two", "A &amp; B", "I <3 Go -> now", "One Two"} {
 		assert.Equal(t, want, itemMessage("https://example.org", "", feed, feed.Items[i], time.Time{}).Title)
 	}
 }
