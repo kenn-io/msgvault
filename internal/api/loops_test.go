@@ -250,11 +250,7 @@ func TestLoopActionsRetryAfterIncompleteEvidence(t *testing.T) {
 			require := require.New(t)
 			f := storetest.New(t)
 			now := time.Now().UTC()
-			storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, now)
-			var anchor, conversationID int64
-			require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'`).Scan(&anchor, &conversationID))
-			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET conversation_id = ?`), conversationID)
-			require.NoError(err)
+			anchor := storetest.PersistLoopRetryThread(f, loops.MaxListEvidenceComputations+1, now)
 			server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
 			fixture := &loopFixture{f: f, router: server.Router()}
 			body := ""

@@ -366,6 +366,18 @@ func (f *Fixture) PersistEmail(spec EmailSpec) int64 {
 	for _, address := range spec.Bcc {
 		bcc = append(bcc, f.EnsureParticipant(address, "", "example.com"))
 	}
+	data := f.emailData(spec, convID, from, to, bcc)
+	id, err := f.Store.PersistMessageContext(f.T.Context(), data)
+	require.NoError(f.T, err, "PersistEmail: message")
+	if spec.FileName != "" {
+		_, err = f.Store.DB().ExecContext(f.T.Context(), f.Store.Rebind(`INSERT INTO attachments (message_id, filename, storage_path, attachment_role)
+			VALUES (?, ?, 'ab/file', 'standalone')`), id, spec.FileName)
+		require.NoError(f.T, err, "PersistEmail: attachment")
+	}
+	return id
+}
+
+func (f *Fixture) emailData(spec EmailSpec, convID, from int64, to, bcc []int64) *store.MessagePersistData {
 	data := &store.MessagePersistData{
 		Message: &store.Message{
 			SourceID: f.Source.ID, ConversationID: convID, MessageType: store.MessageTypeEmail,
@@ -390,12 +402,5 @@ func (f *Fixture) PersistEmail(spec EmailSpec) int64 {
 	if spec.Raw != "" {
 		data.RawMIME = []byte(spec.Raw)
 	}
-	id, err := f.Store.PersistMessageContext(f.T.Context(), data)
-	require.NoError(f.T, err, "PersistEmail: message")
-	if spec.FileName != "" {
-		_, err = f.Store.DB().ExecContext(f.T.Context(), f.Store.Rebind(`INSERT INTO attachments (message_id, filename, storage_path, attachment_role)
-			VALUES (?, ?, 'ab/file', 'standalone')`), id, spec.FileName)
-		require.NoError(f.T, err, "PersistEmail: attachment")
-	}
-	return id
+	return data
 }
