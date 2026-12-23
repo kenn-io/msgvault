@@ -12,43 +12,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
-
-// interruptedSyncFixture builds the cache over one archived message and
-// returns a function that runs one sync attempt ending in a scheduler yield,
-// with write applied while it runs.
-func interruptedSyncFixture(t *testing.T) (dbPath, analyticsDir string, yieldedSync func(write string)) {
-	t.Helper()
-	dbPath, analyticsDir, _, _, yieldedSync = interruptedSyncStoreFixture(t)
-	return dbPath, analyticsDir, yieldedSync
-}
 
 func interruptedSyncStoreFixture(t *testing.T) (
 	dbPath, analyticsDir string, st *store.Store, source *store.Source, yieldedSync func(write string),
 ) {
 	t.Helper()
-	dir := t.TempDir()
-	dbPath = filepath.Join(dir, "msgvault.db")
-	analyticsDir = filepath.Join(dir, "analytics")
-	st = testutil.NewSQLiteTestStoreAt(t, dbPath)
-	source, err := st.GetOrCreateSource("gmail", "reader@example.com")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{
-		SourceID: source.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: store.MessageTypeEmail,
-		Subject:         sql.NullString{String: "Original subject", Valid: true},
-		RFC822MessageID: sql.NullString{String: "<original@example.com>", Valid: true},
-		SentAt:          sql.NullTime{Time: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Valid: true},
-	})
-	require.NoError(t, err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
+	dbPath, analyticsDir, st, source = interruptedSyncSource(t)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(t, err)
 	require.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the fresh cache starts current")
 
-	return dbPath, analyticsDir, st, source, func(write string) {
+	return dbPath, analyticsDir, st, source, yieldSync(t, st, source)
+}
+
+func yieldSync(t *testing.T, st *store.Store, source *store.Source) func(string) {
+	t.Helper()
+	return func(write string) {
 		t.Helper()
 		runID, err := st.StartSync(source.ID, "incremental")
 		require.NoError(t, err)
@@ -65,8 +48,30 @@ func interruptedSyncStoreFixture(t *testing.T) (
 	}
 }
 
+func interruptedSyncSource(t *testing.T) (dbPath, analyticsDir string, st *store.Store, source *store.Source) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath = filepath.Join(dir, "msgvault.db")
+	analyticsDir = filepath.Join(dir, "analytics")
+	st = testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("gmail", "reader@example.com")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conv, SourceMessageID: "m1", MessageType: store.MessageTypeEmail,
+		Subject:         sql.NullString{String: "Original subject", Valid: true},
+		RFC822MessageID: sql.NullString{String: "<original@example.com>", Valid: true},
+		SentAt:          sql.NullTime{Time: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(t, err)
+	return dbPath, analyticsDir, st, source
+}
+
 func TestCacheNeedsBuild_IgnoresInterruptedSyncThatChangedNothing(t *testing.T) {
-	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
+	yieldedSync := yieldSync(t, st, source)
 	shard, before := cachedMessageShard(t, analyticsDir)
 
 	yieldedSync("")
@@ -85,7 +90,7 @@ func TestCacheNeedsBuild_IgnoresInterruptedSyncThatChangedNothing(t *testing.T) 
 // A yielded attempt may stop before counting its writes, so its zero counters
 // prove nothing; the edited row is what forces the rebuild.
 func TestCacheNeedsBuild_RebuildsAfterMessageEdit(t *testing.T) {
-	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
+	dbPath, analyticsDir, _, _, yieldedSync := interruptedSyncStoreFixture(t)
 
 	yieldedSync(`UPDATE messages SET subject = 'Edited before the yield' WHERE source_message_id = 'm1'`)
 
@@ -153,14 +158,15 @@ func TestBuildCache_TeamsDuplicateDeletedAfterStalenessCheck(t *testing.T) {
 }
 
 func TestCacheNeedsBuild_BodyChangeDoesNotRebuild(t *testing.T) {
-	dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, _ := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) SELECT id, 'Changed body' FROM messages WHERE source_message_id = 'm1'`)
 	require.NoError(t, err)
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
 func TestCacheNeedsBuildForServing_SentStateChange(t *testing.T) {
-	dbPath, analyticsDir, yieldedSync := interruptedSyncFixture(t)
+	dbPath, analyticsDir, _, _, yieldedSync := interruptedSyncStoreFixture(t)
 	yieldedSync(`UPDATE messages SET is_sent = 0 WHERE source_message_id = 'm1'`)
 	stale, err := cacheNeedsBuildForServing(t.Context(), dbPath, analyticsDir)
 	require.NoError(t, err)
@@ -199,7 +205,7 @@ func TestBuildCache_InterruptedUnchangedUpdatesBeforeSnapshot(t *testing.T) {
 }
 
 func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
 	run, err := st.StartSync(source.ID, "full")
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject = 'Edited' WHERE source_message_id = 'm1';
@@ -208,8 +214,7 @@ func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(jobctx.ErrYieldedToWaiter)
 	require.NoError(t, st.InterruptSyncWithCheckpoint(ctx, run, context.Canceled, &store.Checkpoint{PageToken: "next", MessagesAdded: 1, MessagesUpdated: 1}))
-	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
-	require.NoError(t, err)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	for range 2 {
 		run, err = st.StartSync(source.ID, "full")
 		require.NoError(t, err)
@@ -221,13 +226,19 @@ func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
 	require.NoError(t, st.UpdateSyncCheckpoint(run, &store.Checkpoint{PageToken: "next", MessagesAdded: 1, MessagesUpdated: 1}))
 	require.NoError(t, st.CompleteSync(run, ""))
 	assert.True(t, cacheNeedsBuild(dbPath, analyticsDir).FullRebuild)
-	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+
+	// The resumed sync committed one update. Once the marker acknowledges
+	// that update, the same checkpoint must not request another rebuild.
+	state, err := query.ReadCacheSyncState(analyticsDir)
 	require.NoError(t, err)
+	state.LastCacheUpdateCount = 1
+	writeTestCacheState(t, analyticsDir, state)
 	assert.False(t, cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 }
 
 func TestCacheNeedsBuild_EmailHeaderOnly(t *testing.T) {
-	dbPath, analyticsDir, st, source, _ := interruptedSyncStoreFixture(t)
+	dbPath, analyticsDir, st, source := interruptedSyncSource(t)
+	seedCacheForInspection(t, dbPath, analyticsDir)
 	var id int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'm1'`).Scan(&id))
 	require.NoError(t, st.RecordEmailHeadersContext(t.Context(), source.ID, id, "", "<parent@example.com>"))
@@ -237,7 +248,8 @@ func TestCacheNeedsBuild_EmailHeaderOnly(t *testing.T) {
 func TestCacheNeedsBuild_ActivityMetadataChange(t *testing.T) {
 	for _, metadata := range []string{`{"all_day":true}`, `{"status":"cancelled"}`, `{"imap_content_origin":"sent"}`} {
 		t.Run(metadata, func(t *testing.T) {
-			dbPath, analyticsDir, st, _, _ := interruptedSyncStoreFixture(t)
+			dbPath, analyticsDir, st, _ := interruptedSyncSource(t)
+			seedCacheForInspection(t, dbPath, analyticsDir)
 			_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = ? WHERE source_message_id = 'm1'`, metadata)
 			require.NoError(t, err)
 			assert.True(t, cacheNeedsBuild(dbPath, analyticsDir).FullRebuild)

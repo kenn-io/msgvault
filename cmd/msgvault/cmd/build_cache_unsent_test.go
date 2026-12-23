@@ -42,6 +42,16 @@ func TestBuildCache_InterruptedMetadataChangeRefreshesUnsentActivity(t *testing.
 
 func newUnsentCacheFixture(t *testing.T) unsentCacheFixture {
 	t.Helper()
+	f := newUnsentSourceFixture(t)
+	_, err := buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+	require.NoError(t, err)
+	clean := cacheNeedsBuild(f.dbPath, f.analytics)
+	require.False(t, clean.NeedsBuild, "%+v", clean)
+	return f
+}
+
+func newUnsentSourceFixture(t *testing.T) unsentCacheFixture {
+	t.Helper()
 	testutil.SkipIfPostgres(t, "analytics cache is SQLite-only")
 	require := require.New(t)
 	dbPath := filepath.Join(t.TempDir(), "archive.db")
@@ -72,8 +82,6 @@ func newUnsentCacheFixture(t *testing.T) unsentCacheFixture {
 	})
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(received, "to", []int64{owner}, []string{"Owner"}))
-	_, err = buildCacheAuto(t.Context(), dbPath, analytics)
-	require.NoError(err)
 
 	draft, err := st.UpsertMessage(&store.Message{
 		SourceID: src.ID, ConversationID: conv, SourceMessageID: "draft", MessageType: "email",
@@ -82,11 +90,6 @@ func newUnsentCacheFixture(t *testing.T) unsentCacheFixture {
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(draft, "to", []int64{alice}, []string{"Alice"}))
 	require.NoError(st.ReplaceMessageLabels(draft, []int64{labels["DRAFT"]}))
-	_, err = buildCacheAuto(t.Context(), dbPath, analytics)
-	require.NoError(err)
-	clean := cacheNeedsBuild(dbPath, analytics)
-	require.False(clean.NeedsBuild, "%+v", clean)
-
 	f := unsentCacheFixture{store: st, dbPath: dbPath, analytics: analytics,
 		sourceID: src.ID, conversationID: conv, ownerID: owner, aliceID: alice,
 		draftID: draft, sentLabelID: labels["SENT"], sentAt: july20}
@@ -106,7 +109,7 @@ func (f unsentCacheFixture) unsentCount(t *testing.T) int {
 func TestBuildCacheRefreshesUnsentActivity(t *testing.T) {
 	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			setPairedCacheSnapshotMode(t, tc.csv != "")
 			require := require.New(t)
 			assert := assert.New(t)
 			f := newUnsentCacheFixture(t)
@@ -130,7 +133,7 @@ func TestBuildCacheRefreshesUnsentActivity(t *testing.T) {
 func TestBuildCacheAppendRechecksCoveredUnsentSnapshot(t *testing.T) {
 	for _, tc := range []struct{ name, csv string }{{"scanner", ""}, {"csv", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tc.csv)
+			setPairedCacheSnapshotMode(t, tc.csv != "")
 			require := require.New(t)
 			assert := assert.New(t)
 			f := newUnsentCacheFixture(t)

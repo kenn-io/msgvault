@@ -17,6 +17,7 @@ import (
 	"github.com/mattn/go-sqlite3"      // SQLite driver for vectors.db metadata commands.
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/sqliteutil"
@@ -868,10 +869,7 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 	if err := sqlitevec.RegisterExtension(); err != nil {
 		return nil, nil, fmt.Errorf("register sqlite-vec: %w", err)
 	}
-	vecPath := cfg.Vector.DBPath
-	if vecPath == "" {
-		vecPath = filepath.Join(cfg.Data.DataDir, "vectors.db")
-	}
+	vecPath := sqliteVectorPath(cfg)
 	if _, err := os.Stat(vecPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil, fmt.Errorf("vectors.db not found at %s", vecPath)
@@ -895,11 +893,27 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 	if err != nil {
 		return nil, nil, fmt.Errorf("open main db for embeddings backend: %w", err)
 	}
-	b, err := sqlitevec.Open(ctx, sqlitevec.Options{
+	b, err := openSQLiteEmbeddingIndex(ctx, cfg, mainStore, readOnly)
+	if err != nil {
+		_ = mainStore.Close()
+		return nil, nil, fmt.Errorf("open vectors.db backend: %w", err)
+	}
+	return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
+}
+
+func sqliteVectorPath(cfg *config.Config) string {
+	if cfg.Vector.DBPath != "" {
+		return cfg.Vector.DBPath
+	}
+	return filepath.Join(cfg.Data.DataDir, "vectors.db")
+}
+
+func openSQLiteEmbeddingIndex(ctx context.Context, cfg *config.Config, mainStore *store.Store, readOnly bool) (*sqlitevec.Backend, error) {
+	return sqlitevec.Open(ctx, sqlitevec.Options{
 		PolicyStore:      mainStore,
-		Path:             vecPath,
+		Path:             sqliteVectorPath(cfg),
 		MetadataReadOnly: readOnly,
-		MainPath:         dsn,
+		MainPath:         cfg.DatabaseDSN(),
 		Dimension:        cfg.Vector.Embeddings.Dimension,
 		MainDB:           mainStore.DB(),
 		BuildScope:       cfg.Vector.Embed.Scope.BuildScope(),
@@ -907,11 +921,6 @@ func openEmbeddingsBackendWithMode(ctx context.Context, readOnly bool) (vector.B
 		ANNNProbe:        cfg.Vector.Search.ANNNProbe,
 		AcceleratorMode:  cfg.Vector.Search.SQLiteAccelerator,
 	})
-	if err != nil {
-		_ = mainStore.Close()
-		return nil, nil, fmt.Errorf("open vectors.db backend: %w", err)
-	}
-	return b, func() { _ = b.Close(); _ = mainStore.Close() }, nil
 }
 
 func sqliteDSNWithBusyTimeout(path string) string {

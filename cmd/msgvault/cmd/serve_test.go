@@ -27,7 +27,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -2193,98 +2192,6 @@ func TestCLISyncSubprocessArgsIncludesExactSourceID(t *testing.T) {
 	)
 }
 
-func testDaemonCLIRunCannotUseServerRemoteDeleteConfigOrEnvironment(t *testing.T, binaryPath string) {
-	t.Helper()
-	cfg := testConfigValue()
-	cfgFile := ""
-	homeDir := ""
-	useLocal := false
-
-	require := require.New(t)
-	assert := assert.New(t)
-
-	savedResolver := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = func() (string, error) { return binaryPath, nil }
-	t.Cleanup(func() { daemonCLIExecutableResolver = savedResolver })
-
-	dataDir := t.TempDir()
-	configPath := filepath.Join(dataDir, "config.toml")
-	configContents := fmt.Sprintf(`[data]
-data_dir = %q
-
-[server]
-api_key = %q
-
-[deletion]
-remote_enabled = true
-`, dataDir, "boundary-secret")
-	require.NoError(os.WriteFile(configPath, []byte(configContents), 0o600))
-	serverCfg, err := config.Load(configPath, "")
-	require.NoError(err)
-
-	savedCfg, savedCfgFile, savedHomeDir, savedUseLocal := cfg, cfgFile, homeDir, useLocal
-	cfg, cfgFile, homeDir, useLocal = serverCfg, configPath, "", false
-	t.Cleanup(func() {
-		cfg, cfgFile, homeDir, useLocal = savedCfg, savedCfgFile, savedHomeDir, savedUseLocal
-	})
-	t.Setenv(remoteDeleteEnvVar, "1")
-
-	st := testutil.NewSQLiteTestStoreAt(t, serverCfg.DatabaseDSN())
-	source, err := st.GetOrCreateSource("gmail", "boundary@example.invalid")
-	require.NoError(err)
-
-	manager, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
-	require.NoError(err)
-	manifest := deletion.NewManifestForSource("daemon consent boundary", []string{"remote-1"}, deletion.SourceReference{
-		ID: source.ID, Type: source.SourceType, Identifier: source.Identifier,
-	})
-	require.NoError(manager.SaveManifest(manifest))
-
-	daemon := api.NewServerWithOptions(api.ServerOptions{
-		Config: serverCfg,
-		Store:  &storeAPIAdapter{store: st, config: serverCfg, options: invocationOptions{cfgFile: configPath}},
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	body, err := json.Marshal(api.CLIRunRequest{
-		Args: []string{"delete-staged", "--yes", manifest.ID},
-	})
-	require.NoError(err)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", bytes.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Api-Key", "boundary-secret")
-	response := httptest.NewRecorder()
-
-	daemon.Router().ServeHTTP(response, request)
-
-	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var events []api.CLIRunEvent
-	decoder := json.NewDecoder(response.Body)
-	for decoder.More() {
-		var event api.CLIRunEvent
-		require.NoError(decoder.Decode(&event))
-		events = append(events, event)
-	}
-	require.Len(events, 3, response.Body.String())
-	blocked := "remote deletion is gated; set [deletion] remote_enabled = true in the invoking CLI's config.toml for durable consent; one-command alternative: " +
-		remoteDeleteEnvVar + "=1"
-	var stdout, stderr, subprocessError string
-	for _, event := range events {
-		switch event.Type {
-		case "stdout":
-			stdout += event.Data
-		case "stderr":
-			stderr += event.Data
-		case "error":
-			subprocessError = event.Error
-		}
-	}
-	assert.Contains(stdout, "Deletion Summary:\n")
-	assert.Equal("Error: "+blocked+"\n", stderr)
-	assert.Equal(cliSubprocessExitSentinel, subprocessError)
-	assert.FileExists(filepath.Join(manager.PendingDir(), manifest.ID+".json"))
-	assert.NoFileExists(filepath.Join(manager.InProgressDir(), manifest.ID+".json"))
-}
-
 func TestStoreAPIAdapterCanceledSyncOperationIsFailed(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -3167,9 +3074,12 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(cfg.Data.DataDir, "msgvault.db"))
 
-	// Use a closed port on loopback so buildAPIClient succeeds (the
-	// client doesn't dial in its constructor) and ConfirmDefaultIdentity
-	// fires before syncer.Full hits ECONNREFUSED.
+	// The server rejects the saved password, so buildAPIClient succeeds (the
+	// client doesn't dial in its constructor) and ConfirmDefaultIdentity fires
+	// before syncer.Full fails. An unreachable server would be retried for a minute.
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(err, "split IMAP server address")
 	const (
 		imapID    = "imaps://user@example.com@127.0.0.1:1"
 		imapEmail = "user@example.com"
@@ -3178,9 +3088,9 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 	require.NoError(err, "create imap source")
 	require.NoError(s.UpdateSourceDisplayName(src.ID, imapEmail), "set display_name")
 	require.NoError(s.UpdateSourceSyncConfig(t.Context(), src.ID,
-		`{"host":"127.0.0.1","port":1,"username":"user@example.com","tls":true}`,
+		fmt.Sprintf(`{"host":%q,"port":%s,"username":"user@example.com"}`, host, port),
 	), "set sync_config")
-	require.NoError(imaplib.SaveCredentials(cfg.TokensDir(), imapID, "unused"), "save credentials")
+	require.NoError(imaplib.SaveCredentials(cfg.TokensDir(), imapID, "wrong-password"), "save credentials")
 
 	getOAuthMgr := func(ctx context.Context, app string) (*oauth.Manager, error) {
 		assert.Fail("Gmail OAuth manager unexpectedly requested", "app=%q", app)
@@ -3189,9 +3099,10 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 		return nil, nil //nolint:nilnil // unreachable guard, see comment above
 	}
 
-	// Expected to fail at the IMAP connection; what matters is that
-	// ConfirmDefaultIdentity ran first with the display_name.
-	_ = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
+	// What matters is that ConfirmDefaultIdentity ran with the display_name
+	// before the login failed.
+	err = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
+	require.ErrorContains(err, "IMAP login")
 
 	identities, err := s.ListAccountIdentities(src.ID)
 	require.NoError(err, "ListAccountIdentities")

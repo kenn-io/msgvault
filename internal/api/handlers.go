@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
@@ -385,8 +386,17 @@ type BodySearchContext struct {
 	ContextSnippetsTruncated bool `json:"context_snippets_truncated,omitzero"`
 }
 
+// MessageRecipients keeps display names separate from addresses.
+type MessageRecipients struct {
+	To  []query.Address `json:"to,omitempty"`
+	Cc  []query.Address `json:"cc,omitempty"`
+	Bcc []query.Address `json:"bcc,omitempty"`
+}
+
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
+
 	ID                int64    `json:"id"`
 	SourceID          int64    `json:"source_id,omitzero"`
 	SourceMessageID   string   `json:"source_message_id,omitempty"`
@@ -713,6 +723,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		From:              from,
 		FromEmail:         fromEmail,
 		FromName:          fromName,
+		Recipients:        &MessageRecipients{To: qMsg.To, Cc: qMsg.Cc, Bcc: qMsg.Bcc},
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
@@ -1067,6 +1078,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
+		}
+		if id := structuredFilter.SourceID; id != nil {
+			st, apiErr := s.cliStore()
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return
+			}
+			if _, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: *id, SourceIDSet: true}); err != nil {
+				writeAPIHTTPError(w, s.cliScopeError(err))
+				return
+			}
 		}
 		page, _, err := queryInt(r, "page")
 		if err != nil {
@@ -3716,6 +3738,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		FromEmail:         m.FromEmail,
 		FromName:          m.FromName,
 		FromPhone:         m.FromPhone,
+		Recipients:        &MessageRecipients{To: m.To, Cc: m.Cc, Bcc: m.Bcc},
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),

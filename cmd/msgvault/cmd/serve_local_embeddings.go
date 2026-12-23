@@ -154,17 +154,20 @@ func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
 	return probe.Reachable && probe.hasModel(setupOllamaTextModel)
 }
 
-// refuseNewerActiveGeneration fails when the active index differs from the
-// fingerprint and uses an unknown or newer embedding policy.
-func refuseNewerActiveGeneration(ctx context.Context, backend vector.Backend, fingerprint string) error {
+// setupActiveGeneration returns the serving generation unless replacing it
+// would discard an unknown or newer embedding policy.
+func setupActiveGeneration(ctx context.Context, backend vector.Backend, fingerprint string) (*vector.Generation, error) {
 	active, err := backend.ActiveGeneration(ctx)
-	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
-		return fmt.Errorf("lookup active generation: %w", err)
+	if errors.Is(err, vector.ErrNoActiveGeneration) {
+		return nil, nil //nolint:nilnil // no index on first use
 	}
-	if err == nil && active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
-		return fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	if err != nil {
+		return nil, fmt.Errorf("lookup active generation: %w", err)
 	}
-	return nil
+	if active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
+		return nil, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	}
+	return &active, nil
 }
 
 // refuseNewerBuilding fails when an unfinished index differs from the
@@ -174,19 +177,6 @@ func refuseNewerBuilding(building *vector.Generation, fingerprint string) error 
 		return fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
 	}
 	return nil
-}
-
-// refuseNewerGenerations applies both checks the setup-if-needed build makes,
-// so a caller can refuse before it changes anything.
-func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerprint string) error {
-	if err := refuseNewerActiveGeneration(ctx, backend, fingerprint); err != nil {
-		return err
-	}
-	building, err := backend.BuildingGeneration(ctx)
-	if err != nil {
-		return fmt.Errorf("lookup building generation: %w", err)
-	}
-	return refuseNewerBuilding(building, fingerprint)
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so
@@ -215,25 +205,40 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	recovery, err := graniteMigrationPending(snapshot)
+	digest, marker, err := graniteMigrationDigest(snapshot)
 	if err != nil {
 		return err
 	}
-	if !recovery {
-		_, marker, err := graniteMigrationDigest(snapshot)
-		if err != nil {
-			return err
-		}
-		if marker != "" {
-			if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
+	nemotron := marker["target"] == "nemotron"
+	recovery := graniteMigrationPending(digest, marker)
+	if marker != nil && (marker["settings"] != digest || nemotron && !loaded.Vector.Enabled) {
+		// An independent settings change supersedes the request, including
+		// disabling search after an interrupted activation.
+		return clearGraniteMigration(loaded.ConfigFilePath(), snapshot)
+	}
+	if nemotron || loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
+		if nemotron {
+			if err := checkNemotronBackend(loaded); err != nil {
 				return err
 			}
 		}
-	}
-	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
-		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
+		if nemotron && !recovery {
+			// An invalid policy cannot have a matching consent; disabled people
+			// search commonly has no retention or training posture configured.
+			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
+			if profileErr == nil {
+				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+				if err != nil {
+					return fmt.Errorf("check people search consent: %w", err)
+				}
+				if active {
+					return errNemotronPeopleConsent
+				}
+			}
+		}
+		err := c.migrateTextIndex(ctx, report, snapshot, loaded, marker, recovery)
 		if err != nil {
-			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
+			loggerFromContext(ctx).Warn("Message search migration failed", "error", err)
 		}
 		return err
 	}
@@ -283,6 +288,17 @@ func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config
 	return snapshot, loaded, err
 }
 
+func (c *localEmbeddingsController) publishText(ctx context.Context, vf *vectorFeatures, state *invocation, named *embedlocal.Server) error {
+	c.handle.mu.Lock()
+	c.handle.vf = vf
+	c.followed, c.followedURL = "", ""
+	if named != nil {
+		c.followed, c.followedURL = vf.Cfg.Embeddings.Endpoint, named.URL
+	}
+	c.handle.mu.Unlock()
+	return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, state)
+}
+
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
 	// Bound accepted setup work independently of the HTTP request.
 	runtimeCtx := ctx
@@ -302,17 +318,26 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 
 	retry := !startup && named == nil && followed == "" && ((live == nil && c.state.cfg.Vector.Enabled) || (live != nil && live.Cfg.Enabled))
 	var loaded *config.Config
-	var snapshot config.ConfigFile
-	var err error
+	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+	if err != nil {
+		return err
+	}
+	if retry {
+		// Building the live recipe with --setup-if-needed would retire
+		// a paused replacement. Resume the requested migration instead.
+		_, marker, err := graniteMigrationDigest(snapshot)
+		if err != nil {
+			return err
+		}
+		if marker["target"] == "nemotron" {
+			return c.Start(runtimeCtx, report)
+		}
+	}
 	if retry && live != nil {
 		liveConfig := *c.state.cfg
 		liveConfig.Vector = live.Cfg
 		loaded = &liveConfig
 	} else {
-		snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-		if err != nil {
-			return err
-		}
 		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
 		if err == nil && retry && !loaded.Vector.Enabled {
 			retry = false
@@ -483,14 +508,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return err
 		}
 	}
-	c.handle.mu.Lock()
-	c.handle.vf = vf
-	c.followed, c.followedURL = "", ""
-	if named != nil {
-		c.followed, c.followedURL = vf.Cfg.Embeddings.Endpoint, named.URL
-	}
-	c.handle.mu.Unlock()
-	publicationErr := publishTextVectorFeatures(nextCtx, c.store, c.server, c.scheduler, vf, &state)
+	publicationErr := c.publishText(nextCtx, vf, &state, named)
 	if live == nil {
 		publishVisualVectorFeatures(c.store, c.server, c.scheduler, vf, &state)
 	}

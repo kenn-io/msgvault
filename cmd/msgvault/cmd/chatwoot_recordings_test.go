@@ -73,7 +73,7 @@ func TestChatwootPurgePreservesRecordingsBetweenMediaAndRecordingCaps(t *testing
 			cfg.HomeDir = t.TempDir()
 			cfg.Data.DataDir = cfg.HomeDir
 			cfg.Chatwoot = []config.ChatwootSource{{URL: producer.URL, AccountID: 3, MaxMediaMB: 3, RecordingMaxBytes: tc.recordingMaxBytes}}
-			client, err := chatwoot.NewClient(producer.URL, 3, "synthetic-token")
+			client, err := newChatwootAPIClient(producer.URL, 3, "synthetic-token")
 			require.NoError(err)
 			importer := chatwoot.NewImporter(st, client)
 			_, err = importer.Register(t.Context(), []chatwoot.Inbox{{ID: 7, Name: "Example Inbox"}})
@@ -154,7 +154,7 @@ func TestChatwootRecordingDocbankConsent(t *testing.T) {
 	}))
 	t.Cleanup(producer.Close)
 	st := testutil.NewTestStore(t)
-	client, err := chatwoot.NewClient(producer.URL, 3, "synthetic-token")
+	client, err := newChatwootAPIClient(producer.URL, 3, "synthetic-token")
 	require.NoError(err)
 	importer := chatwoot.NewImporter(st, client)
 	_, err = importer.Register(t.Context(), []chatwoot.Inbox{{ID: 7, Name: "Example Voice Inbox", ChannelType: "Channel::Voice"}})

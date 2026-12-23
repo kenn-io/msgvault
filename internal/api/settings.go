@@ -355,6 +355,8 @@ var settingsCatalog = []settingDefinition{
 	intSetting("teams.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Teams.MaxMediaMB }),
 	intSetting("imessage.media_max_participants", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MediaMaxParticipants }),
 	intSetting("imessage.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.IMessage.MaxMediaMB }),
+	configuredBoolSetting("telegram.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Telegram.MediaEnabled() }, func(c *config.Config) bool { return c.Telegram.Media == nil }),
+	intSetting("telegram.max_media_mb", settingsGroupAttachments, func(c *config.Config) int { return c.Telegram.MaxMediaMB }),
 	stringSetting("activity.timezone", "archive", nil, func(c *config.Config) string { return c.Activity.Timezone }),
 	intSetting("activity.max_direct_counterparts", "archive", func(c *config.Config) int { return c.Activity.MaxDirectCounterparts }),
 	intSetting("activity.batch_size", "archive", func(c *config.Config) int { return c.Activity.BatchSize }),
@@ -383,12 +385,12 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("integrations.kata.default_project", "integrations", nil, func(c *config.Config) string { return c.Integrations.Kata.DefaultProject }),
 }
 
-func (s *Server) registerSettingsRoutes(api huma.API) {
+func registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
 	get.Responses = jsonResponsesFor[SettingsResponse](api)
 	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, get, s.handleGetSettings)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetSettings))
 
 	patch := rawAPIV1Operation("patchSettings", http.MethodPatch, "/settings", "Update browser-managed settings")
 	patch.Parameters = append(patch.Parameters, &huma.Param{
@@ -411,10 +413,10 @@ func (s *Server) registerSettingsRoutes(api huma.API) {
 	}
 	addSettingsETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, patch, s.handlePatchSettings)
-	s.registerProviderCredentialSettingsRoutes(api)
-	s.registerPersonEnrichmentSettingsRoute(api)
-	s.registerPeopleInferenceSettingsRoute(api)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchSettings))
+	registerProviderCredentialSettingsRoutes(api)
+	registerPersonEnrichmentSettingsRoute(api)
+	registerPeopleInferenceSettingsRoute(api)
 }
 
 func addSettingsETagHeader(response *huma.Response) {
@@ -1126,7 +1128,7 @@ func validateSettingUpdate(key string, value any, options []string) error {
 	case "log.sql_slow_ms", "beeper.media_max_participants", "beeper.max_media_mb",
 		"slack.media_max_participants", "slack.max_media_mb", "inline.media_max_participants", "inline.max_media_mb", "discord.media_max_participants",
 		"discord.max_media_mb", "teams.media_max_participants", "teams.max_media_mb",
-		"imessage.media_max_participants", "imessage.max_media_mb",
+		"imessage.media_max_participants", "imessage.max_media_mb", "telegram.max_media_mb",
 		"vector.search.max_page_size_hybrid":
 		integer, ok := value.(int)
 		if !ok || integer < 0 {

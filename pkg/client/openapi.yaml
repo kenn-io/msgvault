@@ -1586,10 +1586,10 @@ components:
             type: string
           type: array
         calendar_id:
-          description: Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids.
+          description: Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids.
           type: string
         calendar_ids:
-          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted.
+          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars.
           items:
             type: string
           type: array
@@ -5325,6 +5325,9 @@ components:
       type: object
     EntryRow:
       properties:
+        all_day_date:
+          description: Calendar start date (YYYY-MM-DD) for an all-day event.
+          type: string
         anchor_message_id:
           format: int64
           type: integer
@@ -5908,7 +5911,7 @@ components:
           type: array
         limit:
           format: int64
-          maximum: 500
+          maximum: 5000
           minimum: 0
           type: integer
         presentation:
@@ -7289,6 +7292,9 @@ components:
           type: boolean
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9329,6 +9335,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
           format: int64
           type: integer
@@ -9548,6 +9557,21 @@ components:
         - page_size
         - messages
       type: object
+    MessageRecipients:
+      properties:
+        bcc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        cc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        to:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+      type: object
     MessageRecord:
       properties:
         account:
@@ -9683,6 +9707,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         sent_at:
           type: string
         size_bytes:
@@ -14806,6 +14833,9 @@ components:
       type: object
     PersonMergeReviewCandidate:
       properties:
+        absorbed_value:
+          description: Absorbed value returned only by the merge detail read.
+          type: string
         absorbed_value_id:
           format: int64
           type: integer
@@ -14815,6 +14845,9 @@ components:
         definition_id:
           format: int64
           type: integer
+        field_label:
+          description: Field name returned by merge detail and merge creation, omitted from candidate decisions.
+          type: string
         id:
           format: int64
           type: integer
@@ -14833,6 +14866,9 @@ components:
         reviewed_by:
           type: string
         state:
+          type: string
+        survivor_value:
+          description: Survivor value returned only by the merge detail read.
           type: string
         survivor_value_id:
           format: int64
@@ -19555,7 +19591,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.118.0
+  version: 5.127.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23683,6 +23719,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:
@@ -23715,6 +23757,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:

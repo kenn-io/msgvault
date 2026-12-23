@@ -77,21 +77,21 @@ type EmploymentsResponse struct {
 	Projection  *EmploymentProjectionResponse `json:"projection,omitzero" nullable:"false"`
 }
 
-func (s *Server) registerEmploymentRoutes(api huma.API) {
+func registerEmploymentRoutes(api huma.API) {
 	create := rawAPIV1Operation("createEmployment", http.MethodPost, "/employments", "Create an employment record")
 	create.RequestBody = jsonRequestBodyFor[EmploymentBody](api)
 	create.Responses = jsonResponsesFor[store.Employment](api, http.StatusCreated)
 	addEmploymentETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addEmploymentLocationHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreateEmployment)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateEmployment))
 
 	get := rawAPIV1Operation("getEmployment", http.MethodGet, "/employments/{id}", "Get an employment record")
 	addEmploymentIDParameter(&get)
 	get.Responses = jsonResponsesFor[store.Employment](api)
 	addEmploymentETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetEmployment)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetEmployment))
 
 	patch := rawAPIV1Operation("patchEmployment", http.MethodPatch, "/employments/{id}", "Replace an employment record's mutable fields")
 	addEmploymentIDParameter(&patch)
@@ -100,7 +100,7 @@ func (s *Server) registerEmploymentRoutes(api huma.API) {
 	patch.Responses = jsonResponsesFor[store.Employment](api)
 	addEmploymentETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchEmployment)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchEmployment))
 
 	remove := rawAPIV1Operation("deleteEmployment", http.MethodDelete, "/employments/{id}", "Delete an employment record")
 	addEmploymentIDParameter(&remove)
@@ -108,7 +108,7 @@ func (s *Server) registerEmploymentRoutes(api huma.API) {
 	remove.Responses = rawHumaResponses(http.StatusNoContent)
 	remove.Responses["default"] = errorResponseFor(api)
 	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, s.handleDeleteEmployment)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteEmployment))
 
 	end := rawAPIV1Operation("endEmployment", http.MethodPost, "/employments/{id}/end", "End an employment record")
 	addEmploymentIDParameter(&end)
@@ -117,7 +117,7 @@ func (s *Server) registerEmploymentRoutes(api huma.API) {
 	end.Responses = jsonResponsesFor[store.Employment](api)
 	addEmploymentETagHeader(end.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, end.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, end, s.handleEndEmployment)
+	registerRawHumaRoute(api, end, withServer((*Server).handleEndEmployment))
 
 	primary := rawAPIV1Operation("setPrimaryEmployment", http.MethodPost, "/employments/{id}/primary", "Set the primary current employment")
 	addEmploymentIDParameter(&primary)
@@ -125,7 +125,7 @@ func (s *Server) registerEmploymentRoutes(api huma.API) {
 	primary.Responses = jsonResponsesFor[store.Employment](api)
 	addEmploymentETagHeader(primary.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, primary.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, primary, s.handleSetPrimaryEmployment)
+	registerRawHumaRoute(api, primary, withServer((*Server).handleSetPrimaryEmployment))
 
 	personEmployments := rawAPIV1Operation("listPersonEmployments", http.MethodGet, "/people/{id}/employments", "List a person's employment history")
 	personEmployments.Parameters = append(personEmployments.Parameters, pathIntegerParam("Person ID"))
@@ -133,14 +133,14 @@ func (s *Server) registerEmploymentRoutes(api huma.API) {
 	personEmployments.Responses = jsonResponsesFor[EmploymentsResponse](api)
 	addErrorResponses(api, personEmployments.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, personEmployments, s.handleListPersonEmployments)
+	registerRawHumaRoute(api, personEmployments, withServer((*Server).handleListPersonEmployments))
 
 	organizationEmployments := rawAPIV1Operation("listOrganizationEmployments", http.MethodGet, "/organizations/{id}/employments", "List an organization's employment records")
 	addOrganizationIDParameter(&organizationEmployments)
 	organizationEmployments.Parameters = append(organizationEmployments.Parameters, employmentListParameters()...)
 	organizationEmployments.Responses = jsonResponsesFor[EmploymentsResponse](api)
 	addErrorResponses(api, organizationEmployments.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, organizationEmployments, s.handleListOrganizationEmployments)
+	registerRawHumaRoute(api, organizationEmployments, withServer((*Server).handleListOrganizationEmployments))
 }
 
 func employmentListParameters() []*huma.Param {
