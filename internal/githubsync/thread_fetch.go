@@ -57,9 +57,9 @@ func (c *Client) thread(ctx context.Context, state *threadState) (string, []thre
 				m.key = fmt.Sprintf("comment:%d", entry.GetID())
 				m.kind = "github_comment"
 			case "reviewed":
-				if strings.EqualFold(entry.GetState(), "commented") && entry.GetBody() == "" {
-					continue
-				}
+				// A review with only inline comments has no summary worth archiving,
+				// but an archived summary must be replaced once it is cleared.
+				m.updateOnly = strings.EqualFold(entry.GetState(), "commented") && entry.GetBody() == ""
 				m.key = fmt.Sprintf("review:%d", entry.GetID())
 				m.kind = "github_review"
 				if state := entry.GetState(); state != "" {

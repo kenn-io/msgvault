@@ -60,8 +60,7 @@ func TestStoreAPIAdapterResolvesTaskMessageIdentity(t *testing.T) {
 	assertions.Equal(uid, identity.ArchiveUID)
 }
 
-func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
-	t.Helper()
+func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmp := t.TempDir()
@@ -113,10 +112,10 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 			}
 			return commandErr
 		}
-		// os.Executable returns the test runner; retain production arguments
-		// and environment, substituting only the freshly built native CLI.
-		command.Path, command.Args[0] = binary, binary
-		err := runBuildCacheSubprocessCommand(command, nil)
+		_, stderr, err := runChildCommandForTest(ctx, command)
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, stderr)
+		}
 		select {
 		case refreshDone <- refreshResult{mode: mode, err: err}:
 		case <-ctx.Done():
@@ -150,8 +149,8 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		person = new(store.Person)
 		require.NoError(json.Unmarshal(response.Body.Bytes(), person))
 		// PATCH waits only up to the bounded refresh budget before returning;
-		// wait for the background derived-cache subprocess it started so a
-		// slow race-instrumented child finishes before inspecting the cache.
+		// wait for the background cache refresh it started before inspecting
+		// the cache.
 		select {
 		case refresh := <-refreshDone:
 			require.NoError(refresh.err)

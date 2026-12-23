@@ -17,9 +17,7 @@ func TestBuildCacheExportsHiddenText(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			if csv {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, csv)
 			dir := setupTestSQLite(t)
 			dbPath := filepath.Join(dir, "test.db")
 			analyticsDir := filepath.Join(dir, "analytics")

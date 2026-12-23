@@ -100,14 +100,14 @@ func (imp *Importer) repairQuietRoster(ctx context.Context, syncID, sourceID int
 	if errors.Is(opts.budgetError(ctx, fetchErr), errBeeperBudgetExpired) && work != nil && work.Verified && (work.Phase == "matching" || work.Phase == "matching_retry") {
 		return true, nil
 	}
+	if errors.Is(fetchErr, ErrNotFound) {
+		if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+			return failed(err)
+		}
+		return deferRoom("beeper_chat_gone", store.SyncRunItemStatusSkipped, fetchErr)
+	}
 	if err := imp.store.InvalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, chatID); err != nil {
 		return failed(fmt.Errorf("invalidate route before roster repair: %w", err))
-	}
-	if errors.Is(fetchErr, ErrNotFound) {
-		// A chat Beeper no longer has keeps its invalidated route proof without a
-		// fetch-failure marker, and later runs stop probing it.
-		cs.Gone = true
-		return deferRoom("beeper_chat_gone", store.SyncRunItemStatusSkipped, fetchErr)
 	}
 	if fetchErr == nil && (detail.ID != chatID || detail.AccountID != opts.AccountID) {
 		fetchErr = errors.New("roster chat does not match the requested account and conversation")

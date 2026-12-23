@@ -122,3 +122,17 @@ func TestRetractedContactPointLeavesCurrentSetButStaysInHistory(t *testing.T) {
 	assert.Nil(all[0].Envelope.ActiveUntil)
 	assert.NotNil(all[0].Envelope.SupersededAt)
 }
+
+func TestPublishSavedPhoneText(t *testing.T) {
+	t.Parallel()
+	point := store.PersonContactPoint{AddressKind: store.ContactAddressPhone, OriginalValue: "020 7946 0018", URI: new("tel:wrong number")}
+	assert.Equal(t, point.OriginalValue, point.VCardValue())
+}
+
+func TestPublishLegacyEscapedPhone(t *testing.T) {
+	t.Parallel()
+	point := store.PersonContactPoint{AddressKind: store.ContactAddressPhone, OriginalValue: `1800556\,\,123`}
+	projection, ok := point.VCardProjection()
+	require.True(t, ok)
+	assert.Equal(t, `1800556\,\,123`, projection.Value)
+}

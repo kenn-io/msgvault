@@ -63,9 +63,9 @@ func (p *pendingSignIns) deliver(state, code string) bool {
 	return ok
 }
 
-func (s *Server) registerGmailReconnectRoutes(api huma.API) {
-	registerAPIV1RawHumaNDJSONRouteWithRequest[gmailReconnectRequest, mailSignInEvent](api, "reconnectGmailSource", http.MethodPost, "/mail-sign-in/reconnect", "Sign in again to a Gmail source", s.handleReconnectGmail)
-	registerAPIV1RawHumaJSONRouteWithRequest[mailSignInCallbackRequest, StatusMessageResponse](api, "completeMailSignIn", http.MethodPost, "/mail-sign-in/callback", "Return Google's code to a waiting sign-in", s.handleCompleteMailSignIn)
+func registerGmailReconnectRoutes(api huma.API) {
+	registerAPIV1RawHumaNDJSONRouteWithRequest[gmailReconnectRequest, mailSignInEvent](api, "reconnectGmailSource", http.MethodPost, "/mail-sign-in/reconnect", "Sign in again to a Gmail source", withServer((*Server).handleReconnectGmail))
+	registerAPIV1RawHumaJSONRouteWithRequest[mailSignInCallbackRequest, StatusMessageResponse](api, "completeMailSignIn", http.MethodPost, "/mail-sign-in/callback", "Return Google's code to a waiting sign-in", withServer((*Server).handleCompleteMailSignIn))
 }
 
 // handleReconnectGmail replaces a Gmail source's rejected or missing token,

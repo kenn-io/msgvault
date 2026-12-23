@@ -221,6 +221,7 @@ func TestGetSettingsIsSelfDescribingAndIncludesSafeCatalog(t *testing.T) {
 		"slack.enabled", "slack.schedule", "slack.channels", "slack.exclude_channels",
 		"slack.dms", "slack.group_dms",
 		"telegram.enabled", "telegram.schedule", "telegram.chats", "telegram.exclude_chats", "telegram.channels",
+		"telegram.media", "telegram.max_media_mb",
 		"inline.enabled", "inline.schedule", "inline.media", "inline.media_scope", "inline.media_max_participants", "inline.max_media_mb",
 		"slack.media", "slack.media_scope", "slack.media_max_participants", "slack.max_media_mb",
 		"discord.media", "discord.media_scope", "discord.media_max_participants", "discord.max_media_mb",
@@ -481,6 +482,8 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 		{"key": "telegram.chats", "value": map[string]any{"strings": []string{"user123", "chat456"}}},
 		{"key": "telegram.exclude_chats", "value": map[string]any{"strings": []string{"channel789"}}},
 		{"key": "telegram.channels", "value": map[string]any{"boolean": true}},
+		{"key": "telegram.media", "value": map[string]any{"boolean": true}},
+		{"key": "telegram.max_media_mb", "value": map[string]any{"integer": 30}},
 		{"key": "inline.enabled", "value": map[string]any{"boolean": true}},
 		{"key": "inline.schedule", "value": map[string]any{"string": "*/15 * * * *"}},
 		{"key": "inline.media", "value": map[string]any{"boolean": false}},
@@ -530,6 +533,8 @@ func TestPatchSettingsPersistsSafeScalarAndAttachmentPolicies(t *testing.T) {
 	assertions.Equal([]string{"user123", "chat456"}, loaded.Telegram.Chats)
 	assertions.Equal([]string{"channel789"}, loaded.Telegram.ExcludeChats)
 	assertions.True(loaded.Telegram.Channels)
+	assertions.True(loaded.Telegram.MediaEnabled())
+	assertions.Equal(30, loaded.Telegram.MaxMediaMB)
 	assertions.Equal("none", loaded.Slack.MediaScope)
 	assertions.Equal(90, loaded.Slack.MaxMediaMB)
 	assertions.True(loaded.Inline.Enabled)

@@ -24,14 +24,14 @@ type TaskIntegrationStatusResponse struct {
 	SecurityNote string           `json:"security_note,omitempty" doc:"Platform-specific local socket security limitation"`
 }
 
-func (s *Server) registerTaskIntegrationRoutes(api huma.API) {
+func registerTaskIntegrationRoutes(api huma.API) {
 	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](
 		api,
 		"getTaskIntegrationStatus",
 		http.MethodGet,
 		"/integrations/tasks/status",
 		"Get task integration capability status",
-		s.handleTaskIntegrationStatus,
+		withServer((*Server).handleTaskIntegrationStatus),
 	)
 	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](
 		api,
@@ -39,7 +39,7 @@ func (s *Server) registerTaskIntegrationRoutes(api huma.API) {
 		http.MethodPost,
 		"/integrations/tasks/test",
 		"Test task integration discovery, authentication, capabilities, and project",
-		s.handleTaskIntegrationStatus,
+		withServer((*Server).handleTaskIntegrationStatus),
 	)
 }
 

@@ -19,9 +19,7 @@ func TestBuildCacheMergedHistoryDeletionEligibility(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			if mode == "csv" {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, mode == "csv")
 			dir := t.TempDir()
 			dbPath := filepath.Join(dir, "archive.db")
 			analytics := filepath.Join(dir, "analytics")

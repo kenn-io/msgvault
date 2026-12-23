@@ -118,9 +118,10 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			return
 		}
 		var body struct {
-			Input  []string         `json:"input"`
-			Inputs []map[string]any `json:"inputs"`
-			Model  string           `json:"model"`
+			Input      []string         `json:"input"`
+			Inputs     []map[string]any `json:"inputs"`
+			Model      string           `json:"model"`
+			Dimensions int              `json:"dimensions"`
 		}
 		if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
 			http.Error(w, "invalid embedding request", http.StatusBadRequest)
@@ -132,7 +133,11 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 		}
 		f.inputs.Add(int32(count))
 		dimension := 768
-		if body.Model == embedlocal.Granite30MModel || body.Model == setupOllamaTextModel {
+		if body.Dimensions > 0 {
+			dimension = body.Dimensions
+		} else if info, ok := embedlocal.TextInfoFor(body.Model); ok {
+			dimension = info.Dimensions
+		} else if body.Model == setupOllamaTextModel {
 			dimension = 384
 		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, count, dimension))
@@ -167,12 +172,7 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 	require.NoError(t, f.store.InitSchema())
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
 	require.NoError(t, err)
-	f.state = &invocation{cfg: f.cfg, logger: testDiscardLogger()}
-	f.ctx = withInvocation(t.Context(), f.state)
-	f.scheduler = scheduler.New(nil)
-	gate := api.NewSerialOperationGate()
-	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}}
-	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
+	f.initDaemon(t)
 	t.Cleanup(func() {
 		<-f.scheduler.Stop().Done()
 		_ = f.server.Shutdown(context.WithoutCancel(t.Context()))
@@ -180,17 +180,27 @@ func newLocalActivationFixture(t *testing.T, model string) *localActivationFixtu
 			f.handle.CloseFeatures(f.state.logger)
 		}
 	})
+	return f
+}
+
+func (f *localActivationFixture) initDaemon(t *testing.T) {
+	t.Helper()
+	f.state = &invocation{cfg: f.cfg, logger: testDiscardLogger()}
+	f.ctx = withInvocation(t.Context(), f.state)
+	f.scheduler = scheduler.New(nil)
+	gate := api.NewSerialOperationGate()
+	f.runner = &localBuildTestRunner{adapter: &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: gate}}
+	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, OperationHistoryReader: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
 	f.controller = &localEmbeddingsController{gate: gate, state: f.state, store: f.store, dbPath: f.cfg.DatabaseDSN(), server: f.server, scheduler: f.scheduler, runner: f.runner,
 		inspect: func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
 			return embedlocal.Status{DownloadBytes: 290000000}, nil
 		},
 		install: func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 			f.installs++
-			return embedlocal.Installation{DataDir: dir}, nil
+			return embedlocal.Installation{DataDir: f.cfg.HomeDir}, nil
 		},
 		serverFor: func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil },
 	}
-	return f
 }
 
 func (f *localActivationFixture) start(t *testing.T) {
@@ -1049,10 +1059,15 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	const older, newer = "old-model:768:p1-111111:c1000:e1", "old-model:768:p999999-111111:c1000:e1"
 	for _, tc := range []struct {
 		name                                 string
+		model                                string
+		dimensions                           int
 		listed, choice, configured, matching bool
+		savedBatchSize                       int
 		active, building                     string
 		wantErr                              string
 	}{
+		{name: "Nemotron saved batch size", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096, savedBatchSize: 2},
+		{name: "Nemotron reduced width", listed: true, model: embedlocal.Nemotron35Embed8BModel, dimensions: 1024},
 		{name: "listed", listed: true, choice: true},
 		{name: "own provider", listed: true, configured: true},
 		{name: "matching active", listed: true, matching: true},
@@ -1062,10 +1077,14 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLocalActivationFixture(t, "")
-			if tc.configured {
+			if tc.configured || tc.savedBatchSize != 0 {
 				file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
 				require.NoError(t, err)
-				_, err = file.WriteString("\n[vector.embeddings]\nmodel = \"other\"\n")
+				setting := `model = "other"`
+				if tc.savedBatchSize != 0 {
+					setting = "batch_size = " + strconv.Itoa(tc.savedBatchSize)
+				}
+				_, err = file.WriteString("\n[vector.embeddings]\n" + setting + "\n")
 				require.NoError(t, err)
 				require.NoError(t, file.Close())
 			}
@@ -1077,7 +1096,10 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 				// Kit records a server by its root URL.
 				recorded = strings.TrimSuffix(endpoint, "/v1") + "/"
 			}
-			named := embedlocal.Server{URL: recorded, Model: "shared-model", Dimensions: 768, Apps: []string{sharedServerApp}}
+			if tc.model == "" {
+				tc.model, tc.dimensions = "shared-model", 768
+			}
+			named := embedlocal.Server{URL: recorded, Model: tc.model, Dimensions: tc.dimensions, Apps: []string{sharedServerApp}}
 			if tc.matching {
 				tc.active = startupTestFingerprint(t, f, &named)
 			}
@@ -1120,9 +1142,19 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			require.NotNil(t, f.handle.vf)
 			assert.Equal(t, vector.APIFormatKit, f.handle.vf.Cfg.Embeddings.EffectiveAPIFormat())
 			assert.Equal(t, endpoint, f.handle.vf.Cfg.Embeddings.Endpoint)
-			assert.Equal(t, "shared-model", f.handle.vf.Cfg.Embeddings.Model)
+			e := f.handle.vf.Cfg.Embeddings
+			assert.Equal(t, tc.model, e.Model)
+			if tc.model == embedlocal.Nemotron35Embed8BModel {
+				if tc.savedBatchSize != 0 {
+					assert.Equal(t, tc.savedBatchSize, e.BatchSize)
+				} else {
+					assert.Equal(t, 8, e.BatchSize)
+				}
+			}
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
+			require.NotNil(t, active)
+			assert.Equal(t, tc.dimensions, active.Dimension)
 			assert.Equal(t, f.handle.vf.Cfg.GenerationFingerprint(), active.Fingerprint)
 			if tc.matching {
 				assert.Equal(t, oldID, active.ID)
@@ -1140,14 +1172,13 @@ func TestLocalEmbeddingsStartFollowsNamedServer(t *testing.T) {
 			assert.Equal(t, "server", status.Provider)
 			assert.Equal(t, host, status.Server)
 			assert.Zero(t, f.installs)
-			if !tc.choice {
-				return
-			}
-			// A named server wins over the built-in choice and leaves config alone.
 			after, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
 
+			if !tc.choice {
+				return
+			}
 			// The running daemon keeps its server until restart.
 			named.URL = "http://127.0.0.1:9/v1"
 			status, err = f.controller.Inspect(f.ctx)
@@ -1181,10 +1212,28 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 		assert.Equal(t, want, plan(recorded).Embeddings.Endpoint, recorded)
 	}
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
-	lane := planTextSearch(f.cfg, setupDetection{backend: "sqlite-vec", server: &embedlocal.Server{URL: "http://127.0.0.1:4600", Model: embedlocal.Nemotron35Embed8BModel, Dimensions: 4096}})
-	values := embeddingsEdit(t, lane)
-	assert.Equal(t, "passage: ", values["document_prefix"])
-	assert.Equal(t, "query: ", values["query_prefix"])
+
+	nemotron := func(url string) *vector.Config {
+		t.Helper()
+		plan := planSetupProviders(f.cfg, setupDetection{}, setupProvidersOptions{embeddingServer: url, embeddingModel: embedlocal.Nemotron35Embed8BModel, embeddingDimensions: 4096}, time.Now())
+		require.Len(t, plan.Lanes, 1)
+		assert.Equal(t, planActionEnable, plan.Lanes[0].Action)
+		assert.Empty(t, plan.Lanes[0].edits)
+		edit := serverRecipeEdit(nemotronRecipe(f.cfg.Vector.Embeddings, plan.server))
+		values := edit.Values
+		assert.Equal(t, 4096, values["dimension"])
+		assert.Equal(t, "passage: ", values["document_prefix"])
+		assert.Equal(t, "query: ", values["query_prefix"])
+		candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{edit})
+		require.NoError(t, err)
+		next, err := f.cfg.ReloadConfigFile(candidate)
+		require.NoError(t, err)
+		return &next.Vector
+	}
+	first := nemotron("http://127.0.0.1:4600")
+	assert.Equal(t, "http://127.0.0.1:4600/v1", first.Embeddings.Endpoint)
+	assert.Equal(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4600/v1").GenerationFingerprint())
+	assert.NotEqual(t, first.GenerationFingerprint(), nemotron("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
@@ -1336,9 +1385,9 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			}()
 			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
-			pending, err := graniteMigrationPending(snapshot)
+			digest, pendingMarker, err := graniteMigrationDigest(snapshot)
 			require.NoError(t, err)
-			require.True(t, pending)
+			require.True(t, graniteMigrationPending(digest, pendingMarker))
 			if change == "changed settings" {
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "preprocess"}, Values: map[string]any{"strip_quotes": false}}})
 				require.NoError(t, err)
@@ -1411,18 +1460,34 @@ func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
 }
 
 func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
-	f := stockNomicFixture(t)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"version": 2, "settings": "future"}}})
-	require.NoError(t, err)
-	before, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
-	require.ErrorContains(t, err, "unsupported Granite migration marker version")
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
+	const marker = "vector.granite_migration."
+	for _, tc := range []struct {
+		name     string
+		nemotron bool
+		edits    []config.Edit
+		want     string
+	}{
+		{"unknown target", false, []config.Edit{{Key: marker + "version", Value: 2}, {Key: marker + "settings", Value: "future"}}, "unsupported Granite migration marker version"},
+		{"Nemotron as Granite", true, []config.Edit{{Key: marker + "version", Value: 1}}, "invalid Granite migration marker"},
+		{"unbound Nemotron", true, []config.Edit{{Key: marker + "archive_scope_digest", Remove: true}}, "invalid Nemotron migration marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			if tc.nemotron {
+				requestNemotron(t, f, "http://localhost:4600")
+			}
+			path := f.cfg.ConfigFilePath()
+			snapshot, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			before, err := config.EditConfigFile(path, snapshot.ETag, tc.edits)
+			require.NoError(t, err)
+			err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			require.ErrorContains(t, err, tc.want)
+			after, err := config.ReadConfigFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
 }
 
 func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {

@@ -179,11 +179,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		t.Helper()
 		require := require.New(t)
 
-		if forceCSV {
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-		} else {
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "")
-		}
+		setPairedCacheSnapshotMode(t, forceCSV)
 
 		tmp := t.TempDir()
 		dbPath := filepath.Join(tmp, "msgvault.db")

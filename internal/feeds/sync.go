@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -114,7 +115,7 @@ func (s *Syncer) Sync(ctx context.Context, opts SyncOptions) (Summary, error) {
 			if ctx.Err() != nil || jobctx.PreemptionRequested(ctx) {
 				return
 			}
-			validators := Validators{ETag: feed.State.ETag, LastModified: feed.State.LastModified}
+			validators := Validators{URL: feed.State.ValidatorURL, ETag: feed.State.ETag, LastModified: feed.State.LastModified}
 			if opts.Full {
 				validators = Validators{}
 			}
@@ -378,6 +379,18 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 			return added, skipped, len(keys), fmt.Errorf("archive %s: %w", itemName(message), err)
 		}
 		if write.Created {
+			var unread []string
+			for _, raw := range []string{item.Published, item.Updated} {
+				if strings.TrimSpace(raw) == "" || slices.Contains(unread, raw) {
+					continue
+				}
+				if _, ok := parseDate(raw); !ok {
+					unread = append(unread, raw)
+				}
+			}
+			if len(unread) > 0 {
+				r.syncer.logger.WarnContext(ctx, "could not read feed item date", "feed", feedURL, "item", itemName(message), "dates", unread)
+			}
 			added++
 			r.checkpoint.MessagesAdded++
 		}
@@ -422,6 +435,7 @@ func (r *syncRun) recordCheck(ctx context.Context, feedURL, title string, valida
 			state.Title = title
 		}
 		if validators != nil {
+			state.ValidatorURL = validators.URL
 			state.ETag = validators.ETag
 			state.LastModified = validators.LastModified
 		}

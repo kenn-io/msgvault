@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -391,4 +395,127 @@ func TestBackfillDiscordMediaReturnsCancellationAfterFinalMessage(t *testing.T) 
 	require.ErrorIs(err, context.Canceled)
 	assert.Equal(int64(1), summary.MessagesProcessed)
 	assert.GreaterOrEqual(ctx.checks, 2, "cancellation must be checked after the final message")
+}
+
+func TestBackfillDiscordMediaAppliesChannelFilters(t *testing.T) {
+	const (
+		listed         = "300000000000000001"
+		other          = "300000000000000002"
+		listedThread   = "300000000000000003"
+		otherThread    = "300000000000000004"
+		overrideThread = "300000000000000005"
+	)
+	containers := []struct{ id, metadata string }{
+		{listed, `{"discord_channel_type":0}`},
+		{other, `{"discord_channel_type":0}`},
+		{listedThread, `{"discord_channel_type":11,"parent_channel_id":"` + listed + `"}`},
+		{otherThread, `{"discord_channel_type":11,"parent_channel_id":"` + other + `"}`},
+		{overrideThread, `{"discord_channel_type":11,"parent_channel_id":"` + other + `"}`},
+	}
+	for _, tt := range []struct {
+		name  string
+		guild config.DiscordGuildConfig
+		want  []string
+	}{
+		{
+			name:  "exclude",
+			guild: config.DiscordGuildConfig{Exclude: []string{other}},
+			want:  []string{listed, listedThread},
+		},
+		{
+			name:  "include",
+			guild: config.DiscordGuildConfig{Include: []string{listed}},
+			want:  []string{listed, listedThread},
+		},
+		{
+			name: "thread overrides parent",
+			guild: config.DiscordGuildConfig{
+				Include: []string{listed, overrideThread}, Exclude: []string{other, listedThread},
+			},
+			want: []string{listed, overrideThread},
+		},
+		{
+			name: "no filters",
+			want: []string{listed, other, listedThread, otherThread, overrideThread},
+		},
+	} {
+		for _, onlyIncomplete := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/only incomplete %t", tt.name, onlyIncomplete), func(t *testing.T) {
+				require := require.New(t)
+				assert := assert.New(t)
+				st := newDiscordCLIStore(t)
+				tokensDir := t.TempDir()
+				require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+				source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+				require.NoError(err)
+				api := newDiscordCLIServer(t)
+				messageIDs := make(map[string]int64, len(containers))
+				for i, container := range containers {
+					sourceMessageID := fmt.Sprintf("40000000000000000%d", i+1)
+					attachmentID := fmt.Sprintf("50000000000000000%d", i+1)
+					conversationID, err := st.EnsureConversationWithType(source.ID, container.id, "channel", container.id)
+					require.NoError(err)
+					require.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: container.metadata, Valid: true}))
+					messageID, err := st.UpsertMessage(&store.Message{
+						SourceID: source.ID, ConversationID: conversationID,
+						SourceMessageID: sourceMessageID, MessageType: "discord",
+					})
+					require.NoError(err)
+					require.NoError(st.ReplaceMessageDiscordAttachments(messageID, []store.AttachmentRef{{
+						Filename: "file.bin", Size: 5, StoragePath: "discord:pending:" + attachmentID,
+						SourceAttachmentID: "discord:" + attachmentID, MediaType: "document",
+						State: attachmentpolicy.StatePending,
+					}}))
+					messageIDs[container.id] = messageID
+					api.messages[container.id] = []discord.Message{{
+						ID: sourceMessageID, ChannelID: container.id,
+						Attachments: []discord.Attachment{{
+							ID: attachmentID, Filename: "file.bin", Size: 5,
+							URL: "https://cdn.discordapp.com/attachments/" + container.id + "/" + attachmentID + "/file.bin",
+						}},
+					}}
+				}
+
+				var mu sync.Mutex
+				var downloaded []string
+				savedTransport := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = savedTransport })
+				http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Host != "cdn.discordapp.com" {
+						return savedTransport.RoundTrip(req)
+					}
+					mu.Lock()
+					downloaded = append(downloaded, strings.Split(req.URL.Path, "/")[2])
+					mu.Unlock()
+					return &http.Response{
+						StatusCode: http.StatusOK, Header: make(http.Header),
+						Body: io.NopCloser(strings.NewReader("hello")), ContentLength: 5, Request: req,
+					}, nil
+				})
+				deps := testDiscordCommandDeps(t, st, tokensDir, api.server.URL)
+				deps.providerConfig = func() config.DiscordConfig {
+					return config.DiscordConfig{Guilds: map[string]config.DiscordGuildConfig{testDiscordGuildA: tt.guild}}
+				}
+
+				summary, err := backfillDiscordSourceMedia(t.Context(), st, source, deps, onlyIncomplete)
+				require.NoError(err)
+				assert.Equal(int64(len(tt.want)), summary.MessagesProcessed)
+				assert.Equal(int64(len(tt.want)), summary.Downloaded)
+				assert.ElementsMatch(tt.want, downloaded)
+				requests := strings.Join(api.requestURIs(), "\n")
+				for _, container := range containers {
+					var state string
+					require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+						`SELECT attachment_state FROM attachments WHERE message_id = ?`,
+					), messageIDs[container.id]).Scan(&state))
+					if slices.Contains(tt.want, container.id) {
+						assert.Equal(string(attachmentpolicy.StateStored), state, container.id)
+					} else {
+						assert.Equal(string(attachmentpolicy.StatePending), state, container.id)
+						assert.NotContains(requests, "/channels/"+container.id+"/")
+					}
+				}
+			})
+		}
+	}
 }

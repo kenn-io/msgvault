@@ -158,7 +158,7 @@ func errorCodeForStatus(status int) string {
 	}
 }
 
-func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
+func setupHumaAPI(mux humago.Mux, daemonVersion string) huma.API {
 	configureHuma()
 
 	config := huma.DefaultConfig("msgvault API", APISchemaVersion)
@@ -190,11 +190,11 @@ func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
 		reflect.TypeFor[query.MessageSummary](),
 		reflect.TypeFor[CLIQueryMessageSummary](),
 	)
-	if s.daemonVersion != "" {
+	if daemonVersion != "" {
 		if config.Info.Extensions == nil {
 			config.Info.Extensions = map[string]any{}
 		}
-		config.Info.Extensions["x-msgvault-daemon-version"] = s.daemonVersion
+		config.Info.Extensions["x-msgvault-daemon-version"] = daemonVersion
 	}
 	config.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		apiKeySecurityScheme: {
@@ -238,9 +238,11 @@ func documentAPIErrors(api huma.API) {
 		})
 }
 
-func (s *Server) setupAPIV1Group(api huma.API) huma.API {
+func setupAPIV1Group(api huma.API) huma.API {
 	apiV1 := huma.NewGroup(api, "/api/v1")
-	apiV1.UseMiddleware(s.humaAuthMiddleware)
+	apiV1.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
+		servingServer(ctx.Context()).humaAuthMiddleware(ctx, next)
+	})
 	return apiV1
 }
 
@@ -354,36 +356,38 @@ func writeHumaError(ctx huma.Context, status int, code string, message string) {
 	})
 }
 
-func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
-	s.registerMCPCapabilitiesRoute(api, apiV1)
-	s.registerSessionRoutes(api)
-	s.registerDocbankAttachmentRoutes(apiV1)
-	s.registerMCPEventsRoutes(apiV1)
+func registerHumaRoutes(api huma.API, apiV1 huma.API) {
+	registerMCPCapabilitiesRoute(api, apiV1)
+	registerSessionRoutes(api)
+	registerDocbankAttachmentRoutes(apiV1)
+	registerMCPEventsRoutes(apiV1)
 	registerRawHumaJSONRoute[HealthResponse](api, huma.Operation{
 		OperationID: "health",
 		Method:      http.MethodGet,
 		Path:        "/health",
 		Tags:        []string{"System"},
 		Summary:     "Health check",
-	}, s.handleHealth)
+	}, withServer((*Server).handleHealth))
 	registerRawHumaRoute(api, huma.Operation{
 		OperationID: "headHealth",
 		Method:      http.MethodHead,
 		Path:        "/health",
 		Tags:        []string{"System"},
 		Summary:     "Health check",
-	}, s.handleHealth)
-	registerAPIV1RawHumaJSONRoute[HealthResponse](apiV1, "getHealth", http.MethodGet, "/health", "Get authenticated health details", s.handleAuthenticatedHealth)
+	}, withServer((*Server).handleHealth))
+	registerAPIV1RawHumaJSONRoute[HealthResponse](apiV1, "getHealth", http.MethodGet, "/health", "Get authenticated health details", withServer((*Server).handleAuthenticatedHealth))
 	registerRawHumaJSONRoute[daemon.PingInfo](api, huma.Operation{
 		OperationID: "daemonPing",
 		Method:      http.MethodGet,
 		Path:        daemon.DefaultPingPath,
 		Tags:        []string{"Daemon"},
 		Summary:     "Daemon discovery ping",
-	}, daemon.NewPingHandler(daemon.PingHandlerOptions{
-		Service: "msgvault",
-		Version: s.daemonVersion,
-	}).ServeHTTP)
+	}, withServer(func(s *Server, w http.ResponseWriter, r *http.Request) {
+		daemon.NewPingHandler(daemon.PingHandlerOptions{
+			Service: "msgvault",
+			Version: s.daemonVersion,
+		}).ServeHTTP(w, r)
+	}))
 	registerRawHumaRoute(api, huma.Operation{
 		OperationID: "daemonIdentity",
 		Method:      http.MethodGet,
@@ -392,7 +396,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		Summary:     "Prove local daemon identity",
 		Hidden:      true,
 		Responses:   rawHumaResponses(http.StatusNoContent),
-	}, s.handleDaemonIdentity)
+	}, withServer((*Server).handleDaemonIdentity))
 	registerRawHumaRoute(api, huma.Operation{
 		OperationID: "daemonShutdown",
 		Method:      http.MethodPost,
@@ -401,58 +405,58 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		Summary:     "Stop the local daemon",
 		Hidden:      true,
 		Responses:   rawHumaResponses(http.StatusAccepted),
-	}, s.handleDaemonShutdown)
+	}, withServer((*Server).handleDaemonShutdown))
 
-	registerAPIV1RawHumaJSONRoute[StatsResponse](apiV1, "getStats", http.MethodGet, "/stats", "Get archive statistics", s.handleStats)
+	registerAPIV1RawHumaJSONRoute[StatsResponse](apiV1, "getStats", http.MethodGet, "/stats", "Get archive statistics", withServer((*Server).handleStats))
 	restartOp := rawAPIV1Operation("restartDaemon", http.MethodPost, "/daemon/restart", "Restart the daemon")
 	restartOp.Responses = rawHumaResponses(http.StatusAccepted)
-	registerRawHumaRoute(apiV1, restartOp, s.handleDaemonRestart)
-	s.registerImportJobRoutes(apiV1)
-	s.registerMailSignInRoutes(apiV1)
-	s.registerGmailReconnectRoutes(apiV1)
-	s.registerMailFileRoutes(apiV1)
-	s.registerLocalEmbeddingsRoutes(apiV1)
-	s.registerSettingsRoutes(apiV1)
-	s.registerCardDAVRoutes(apiV1)
-	s.registerSavedViewRoutes(apiV1)
-	s.registerExploreRoutes(apiV1)
-	s.registerFilesRoutes(apiV1)
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", s.handleMediaSearchStatus)
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", s.mediaSearchGuard(s.handleMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	s.registerTelemetryRoutes(apiV1)
-	s.registerPersonProfileRoutes(apiV1)
-	s.registerPersonIdentityRoutes(apiV1)
-	s.registerContactRouteRoutes(apiV1)
-	s.registerDeliveryPolicyRoutes(apiV1)
-	s.registerEmailFamilyRoutes(apiV1)
-	s.registerPersonNetworkRoutes(apiV1)
-	s.registerPersonTrackingRoutes(apiV1)
-	s.registerPersonTierRoutes(apiV1)
-	s.registerEmailTagRoutes(apiV1)
-	s.registerMessageArchiveRoute(apiV1)
-	s.registerPersonAgendaRoutes(apiV1)
-	s.registerKataIssueRoutes(apiV1)
-	s.registerPersonBriefRoutes(apiV1)
-	s.registerPersonCardRoutes(apiV1)
-	s.registerPersonMergeRoutes(apiV1)
-	s.registerOrganizationRoutes(apiV1)
-	s.registerEmploymentRoutes(apiV1)
-	s.registerActivityRoutes(apiV1)
-	s.registerLoopRoutes(apiV1)
-	s.registerPersonProfileValueRoutes(apiV1)
-	s.registerCommunicationServiceRoutes(apiV1)
-	s.registerAttributeDefinitionRoutes(apiV1)
-	s.registerPersonAttributeRoutes(apiV1)
-	s.registerPersonFactRoutes(apiV1)
-	s.registerParticipantRoutes(apiV1)
-	s.registerRelationshipRoutes(apiV1)
-	s.registerPersonRelationshipRoutes(apiV1)
-	s.registerIdentityLinkRoutes(apiV1)
-	s.registerIdentityMatchRoutes(apiV1)
-	s.registerPersonMatchScoringRoutes(apiV1)
-	s.registerTaskIntegrationRoutes(apiV1)
-	s.registerTaskLinkRoutes(apiV1)
-	s.registerSearchCoverageRoute(apiV1)
+	registerRawHumaRoute(apiV1, restartOp, withServer((*Server).handleDaemonRestart))
+	registerImportJobRoutes(apiV1)
+	registerMailSignInRoutes(apiV1)
+	registerGmailReconnectRoutes(apiV1)
+	registerMailFileRoutes(apiV1)
+	registerLocalEmbeddingsRoutes(apiV1)
+	registerSettingsRoutes(apiV1)
+	registerCardDAVRoutes(apiV1)
+	registerSavedViewRoutes(apiV1)
+	registerExploreRoutes(apiV1)
+	registerFilesRoutes(apiV1)
+	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", withServer((*Server).handleMediaSearchStatus))
+	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", withServer((*Server).guardedMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerTelemetryRoutes(apiV1)
+	registerPersonProfileRoutes(apiV1)
+	registerPersonIdentityRoutes(apiV1)
+	registerContactRouteRoutes(apiV1)
+	registerDeliveryPolicyRoutes(apiV1)
+	registerEmailFamilyRoutes(apiV1)
+	registerPersonNetworkRoutes(apiV1)
+	registerPersonTrackingRoutes(apiV1)
+	registerPersonTierRoutes(apiV1)
+	registerEmailTagRoutes(apiV1)
+	registerMessageArchiveRoute(apiV1)
+	registerPersonAgendaRoutes(apiV1)
+	registerKataIssueRoutes(apiV1)
+	registerPersonBriefRoutes(apiV1)
+	registerPersonCardRoutes(apiV1)
+	registerPersonMergeRoutes(apiV1)
+	registerOrganizationRoutes(apiV1)
+	registerEmploymentRoutes(apiV1)
+	registerActivityRoutes(apiV1)
+	registerLoopRoutes(apiV1)
+	registerPersonProfileValueRoutes(apiV1)
+	registerCommunicationServiceRoutes(apiV1)
+	registerAttributeDefinitionRoutes(apiV1)
+	registerPersonAttributeRoutes(apiV1)
+	registerPersonFactRoutes(apiV1)
+	registerParticipantRoutes(apiV1)
+	registerRelationshipRoutes(apiV1)
+	registerPersonRelationshipRoutes(apiV1)
+	registerIdentityLinkRoutes(apiV1)
+	registerIdentityMatchRoutes(apiV1)
+	registerPersonMatchScoringRoutes(apiV1)
+	registerTaskIntegrationRoutes(apiV1)
+	registerTaskLinkRoutes(apiV1)
+	registerSearchCoverageRoute(apiV1)
 	visualSearchOp := rawAPIV1Operation("searchVisualAttachments", http.MethodPost, "/search/attachments/visual", "Search visual attachment content")
 	// Tagged Exploration: the handler reads the committed vector index and
 	// calls the embedding provider without touching archive state, so the
@@ -479,50 +483,50 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	visualSearchOp.Responses = jsonResponsesFor[visual.SearchResponse](apiV1)
 	addErrorResponses(apiV1, visualSearchOp.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(apiV1, visualSearchOp, s.handleVisualSearch)
-	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "getVisualAttachmentStatus", http.MethodGet, "/multimodal/status", "Get visual attachment embedding status", s.handleVisualStatus)
+	registerRawHumaRoute(apiV1, visualSearchOp, withServer((*Server).handleVisualSearch))
+	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "getVisualAttachmentStatus", http.MethodGet, "/multimodal/status", "Get visual attachment embedding status", withServer((*Server).handleVisualStatus))
 	embeddingStatusOp := rawAPIV1Operation("getEmbeddingStatus", http.MethodGet, "/embeddings/status", "Get message embedding coverage and live batch diagnostics")
 	minimumSourceID := float64(1)
 	embeddingStatusOp.Parameters = []*huma.Param{{Name: "source_id", In: queryParamLocation, Description: "Filter eligible/current/pending by source ID; diagnostics, throughput, job, and failures remain run-wide; ETA is null", Schema: &huma.Schema{Type: "integer", Format: "int64", Minimum: &minimumSourceID}}}
 	embeddingStatusOp.Responses = jsonResponsesFor[vector.EmbeddingStatus](apiV1)
 	embeddingStatusOp.Responses["400"] = errorResponseFor(apiV1)
 	embeddingStatusOp.Responses["503"] = errorResponseFor(apiV1)
-	registerRawHumaRoute(apiV1, embeddingStatusOp, s.handleEmbeddingStatus)
-	registerAPIV1RawHumaJSONRouteWithRequest[visualBuildRequest, visual.Status](apiV1, "startVisualAttachmentBuild", http.MethodPost, "/multimodal/build", "Consent and run one bounded visual attachment embedding pass", s.handleVisualBuild)
-	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "resumeVisualAttachmentBuild", http.MethodPost, "/multimodal/run", "Resume one bounded visual attachment embedding pass", s.handleVisualRun)
-	registerAPIV1RawHumaJSONRouteWithRequest[visualRetryRequest, visual.Status](apiV1, "retryVisualAttachmentOwner", http.MethodPost, "/multimodal/retry", "Retry one visual attachment owner", s.handleVisualRetry)
+	registerRawHumaRoute(apiV1, embeddingStatusOp, withServer((*Server).handleEmbeddingStatus))
+	registerAPIV1RawHumaJSONRouteWithRequest[visualBuildRequest, visual.Status](apiV1, "startVisualAttachmentBuild", http.MethodPost, "/multimodal/build", "Consent and run one bounded visual attachment embedding pass", withServer((*Server).handleVisualBuild))
+	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "resumeVisualAttachmentBuild", http.MethodPost, "/multimodal/run", "Resume one bounded visual attachment embedding pass", withServer((*Server).handleVisualRun))
+	registerAPIV1RawHumaJSONRouteWithRequest[visualRetryRequest, visual.Status](apiV1, "retryVisualAttachmentOwner", http.MethodPost, "/multimodal/retry", "Retry one visual attachment owner", withServer((*Server).handleVisualRetry))
 	retireVisualOp := withAPIKeySecurity(huma.Operation{OperationID: "retireVisualAttachmentGeneration", Method: http.MethodPost, Path: "/multimodal/retire", Tags: []string{"Search"}, Summary: "Retire the visual attachment generation", Responses: rawHumaResponses(http.StatusNoContent)})
 	retireVisualOp.RequestBody = jsonRequestBodyFor[visualRetireRequest](apiV1)
-	registerRawHumaRoute(apiV1, retireVisualOp, s.handleVisualRetire)
-	registerAPIV1RawHumaJSONRoute[cliInitDBResponse](apiV1, "initCLIArchive", http.MethodPost, "/cli/init-db", "Initialize the archive for CLI use", s.handleCLIInitDB)
-	registerAPIV1RawHumaJSONRoute[cliStatsResponse](apiV1, "getCLIStats", http.MethodGet, "/cli/stats", "Get CLI-compatible archive statistics", s.handleCLIStats)
-	registerAPIV1RawHumaJSONRoute[cliSearchResponse](apiV1, "searchCLI", http.MethodGet, "/cli/search", "Search messages for CLI output", s.handleCLISearch)
-	registerAPIV1RawHumaJSONRoute[cliAccountsResponse](apiV1, "listCLIAccounts", http.MethodGet, "/cli/accounts", "List accounts for CLI output", s.handleCLIAccounts)
-	registerAPIV1RawHumaJSONRoute[cliCacheStatsResponse](apiV1, "getCLICacheStats", http.MethodGet, "/cli/cache-stats", "Get CLI-compatible analytics cache statistics", s.handleCLICacheStats)
-	registerAPIV1RawHumaNDJSONRoute[CLICacheBuildEvent](apiV1, "buildCLICache", http.MethodPost, "/cli/build-cache", "Build the CLI analytics cache", s.handleCLIBuildCache)
-	registerAPIV1RawHumaNDJSONRoute[CLISyncEvent](apiV1, "syncCLI", http.MethodPost, "/cli/sync", "Run CLI incremental sync", s.handleCLISync)
-	registerAPIV1RawHumaNDJSONRoute[CLISyncEvent](apiV1, "syncFullCLI", http.MethodPost, "/cli/sync-full", "Run CLI full sync", s.handleCLISyncFull)
-	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRepairMessageRequest, CLIRepairMessageEvent](apiV1, "repairMessageCLI", http.MethodPost, "/cli/repair-message", "Repair or audit Gmail message snapshots", s.handleCLIRepairMessage)
-	registerAPIV1RawHumaNDJSONRoute[CLIVerifyEvent](apiV1, "verifyCLI", http.MethodPost, "/cli/verify", "Verify the CLI archive against Gmail", s.handleCLIVerify)
-	registerAPIV1RawHumaNDJSONRoute[CLIRepairEncodingEvent](apiV1, "repairEncodingCLI", http.MethodPost, "/cli/repair-encoding", "Repair CLI archive encoding", s.handleCLIRepairEncoding)
-	registerAPIV1RawHumaJSONRouteWithRequest[CLIAddCalendarPlanRequest, CLIAddCalendarPlanResponse](apiV1, "planCLIAddCalendar", http.MethodPost, "/cli/add-calendar/plan", "Plan CLI Calendar account setup", s.handleCLIAddCalendarPlan)
-	registerAPIV1RawHumaJSONRouteWithRequest[CLIDeleteStagedPlanRequest, CLIDeleteStagedPlanResponse](apiV1, "planCLIDeleteStaged", http.MethodPost, "/cli/delete-staged/plan", "Plan CLI staged deletion execution", s.handleCLIDeleteStagedPlan)
-	registerAPIV1RawHumaJSONRouteWithRequest[deletion.Manifest, CLIDeletionManifestResponse](apiV1, "createCLIDeletionManifest", http.MethodPost, "/cli/deletion-manifests", "Create a staged deletion manifest", s.handleCLICreateDeletionManifest)
-	registerAPIV1RawHumaJSONRouteWithRequest[CLIEmbeddingsPlanRequest, CLIEmbeddingsPlanResponse](apiV1, "planCLIEmbeddings", http.MethodPost, "/cli/embeddings/plan", "Plan CLI embeddings management", s.handleCLIEmbeddingsPlan)
-	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRunRequest, CLIRunEvent](apiV1, "runCLI", http.MethodPost, "/cli/run", "Run an allowlisted CLI command", s.handleCLIRun)
-	registerAPIV1RawHumaJSONRouteWithErrors[cliMessageResponse](apiV1, "getCLIMessage", http.MethodGet, "/cli/message", "Get one message for CLI output", s.handleCLIMessage, http.StatusRequestEntityTooLarge)
-	registerAPIV1RawHumaJSONRouteWithErrors[cliOriginalMessageResponse](apiV1, "getCLIMessageOriginal", http.MethodGet, "/cli/message/original", "Get one message's original MIME for export", s.handleCLIMessageOriginal,
+	registerRawHumaRoute(apiV1, retireVisualOp, withServer((*Server).handleVisualRetire))
+	registerAPIV1RawHumaJSONRoute[cliInitDBResponse](apiV1, "initCLIArchive", http.MethodPost, "/cli/init-db", "Initialize the archive for CLI use", withServer((*Server).handleCLIInitDB))
+	registerAPIV1RawHumaJSONRoute[cliStatsResponse](apiV1, "getCLIStats", http.MethodGet, "/cli/stats", "Get CLI-compatible archive statistics", withServer((*Server).handleCLIStats))
+	registerAPIV1RawHumaJSONRoute[cliSearchResponse](apiV1, "searchCLI", http.MethodGet, "/cli/search", "Search messages for CLI output", withServer((*Server).handleCLISearch))
+	registerAPIV1RawHumaJSONRoute[cliAccountsResponse](apiV1, "listCLIAccounts", http.MethodGet, "/cli/accounts", "List accounts for CLI output", withServer((*Server).handleCLIAccounts))
+	registerAPIV1RawHumaJSONRoute[cliCacheStatsResponse](apiV1, "getCLICacheStats", http.MethodGet, "/cli/cache-stats", "Get CLI-compatible analytics cache statistics", withServer((*Server).handleCLICacheStats))
+	registerAPIV1RawHumaNDJSONRoute[CLICacheBuildEvent](apiV1, "buildCLICache", http.MethodPost, "/cli/build-cache", "Build the CLI analytics cache", withServer((*Server).handleCLIBuildCache))
+	registerAPIV1RawHumaNDJSONRoute[CLISyncEvent](apiV1, "syncCLI", http.MethodPost, "/cli/sync", "Run CLI incremental sync", withServer((*Server).handleCLISync))
+	registerAPIV1RawHumaNDJSONRoute[CLISyncEvent](apiV1, "syncFullCLI", http.MethodPost, "/cli/sync-full", "Run CLI full sync", withServer((*Server).handleCLISyncFull))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRepairMessageRequest, CLIRepairMessageEvent](apiV1, "repairMessageCLI", http.MethodPost, "/cli/repair-message", "Repair or audit Gmail message snapshots", withServer((*Server).handleCLIRepairMessage))
+	registerAPIV1RawHumaNDJSONRoute[CLIVerifyEvent](apiV1, "verifyCLI", http.MethodPost, "/cli/verify", "Verify the CLI archive against Gmail", withServer((*Server).handleCLIVerify))
+	registerAPIV1RawHumaNDJSONRoute[CLIRepairEncodingEvent](apiV1, "repairEncodingCLI", http.MethodPost, "/cli/repair-encoding", "Repair CLI archive encoding", withServer((*Server).handleCLIRepairEncoding))
+	registerAPIV1RawHumaJSONRouteWithRequest[CLIAddCalendarPlanRequest, CLIAddCalendarPlanResponse](apiV1, "planCLIAddCalendar", http.MethodPost, "/cli/add-calendar/plan", "Plan CLI Calendar account setup", withServer((*Server).handleCLIAddCalendarPlan))
+	registerAPIV1RawHumaJSONRouteWithRequest[CLIDeleteStagedPlanRequest, CLIDeleteStagedPlanResponse](apiV1, "planCLIDeleteStaged", http.MethodPost, "/cli/delete-staged/plan", "Plan CLI staged deletion execution", withServer((*Server).handleCLIDeleteStagedPlan))
+	registerAPIV1RawHumaJSONRouteWithRequest[deletion.Manifest, CLIDeletionManifestResponse](apiV1, "createCLIDeletionManifest", http.MethodPost, "/cli/deletion-manifests", "Create a staged deletion manifest", withServer((*Server).handleCLICreateDeletionManifest))
+	registerAPIV1RawHumaJSONRouteWithRequest[CLIEmbeddingsPlanRequest, CLIEmbeddingsPlanResponse](apiV1, "planCLIEmbeddings", http.MethodPost, "/cli/embeddings/plan", "Plan CLI embeddings management", withServer((*Server).handleCLIEmbeddingsPlan))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[CLIRunRequest, CLIRunEvent](apiV1, "runCLI", http.MethodPost, "/cli/run", "Run an allowlisted CLI command", withServer((*Server).handleCLIRun))
+	registerAPIV1RawHumaJSONRouteWithErrors[cliMessageResponse](apiV1, "getCLIMessage", http.MethodGet, "/cli/message", "Get one message for CLI output", withServer((*Server).handleCLIMessage), http.StatusRequestEntityTooLarge)
+	registerAPIV1RawHumaJSONRouteWithErrors[cliOriginalMessageResponse](apiV1, "getCLIMessageOriginal", http.MethodGet, "/cli/message/original", "Get one message's original MIME for export", withServer((*Server).handleCLIMessageOriginal),
 		http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable)
-	registerAPIV1RawHumaJSONRouteWithErrors[query.ThreadPage](apiV1, "getCLIMessageThread", http.MethodGet, "/cli/message/thread", "List one conversation in chronological order for export. SQLite compares instants to the millisecond, with ties in message-ID order.", s.handleCLIMessageThread,
+	registerAPIV1RawHumaJSONRouteWithErrors[query.ThreadPage](apiV1, "getCLIMessageThread", http.MethodGet, "/cli/message/thread", "List one conversation in chronological order for export. SQLite compares instants to the millisecond, with ties in message-ID order.", withServer((*Server).handleCLIMessageThread),
 		http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable)
 	// Agent-token management routes: owner API key required.
-	registerAPIV1RawHumaJSONRouteWithRequest[agentTokenIssueRequest, agentTokenIssueResponse](apiV1, "issueAgentToken", http.MethodPost, "/agent-tokens", "Issue a restricted agent grant", s.handleIssueAgentToken, http.StatusCreated)
-	registerAPIV1RawHumaJSONRoute[agentTokenListResponse](apiV1, "listAgentTokens", http.MethodGet, "/agent-tokens", "List agent grants", s.handleListAgentTokens)
-	registerAPIV1RawHumaJSONRoute[agentTokenView](apiV1, "getAgentTokenSelf", http.MethodGet, "/agent-tokens/self", "Get the calling agent's grant", s.handleGetAgentTokenSelf)
+	registerAPIV1RawHumaJSONRouteWithRequest[agentTokenIssueRequest, agentTokenIssueResponse](apiV1, "issueAgentToken", http.MethodPost, "/agent-tokens", "Issue a restricted agent grant", withServer((*Server).handleIssueAgentToken), http.StatusCreated)
+	registerAPIV1RawHumaJSONRoute[agentTokenListResponse](apiV1, "listAgentTokens", http.MethodGet, "/agent-tokens", "List agent grants", withServer((*Server).handleListAgentTokens))
+	registerAPIV1RawHumaJSONRoute[agentTokenView](apiV1, "getAgentTokenSelf", http.MethodGet, "/agent-tokens/self", "Get the calling agent's grant", withServer((*Server).handleGetAgentTokenSelf))
 	{
 		op := rawAPIV1Operation("revokeAgentToken", http.MethodDelete, "/agent-tokens/{id}", "Revoke an agent grant by ID")
 		op.Responses = rawHumaResponses(http.StatusNoContent)
-		registerRawHumaRoute(apiV1, op, s.handleRevokeAgentToken)
+		registerRawHumaRoute(apiV1, op, withServer((*Server).handleRevokeAgentToken))
 	}
 	registerAPIV1RawHumaBinaryRoute(
 		apiV1,
@@ -531,7 +535,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/cli/message/raw",
 		"Get one raw message for CLI export",
 		"message/rfc822",
-		s.handleCLIMessageRaw,
+		withServer((*Server).handleCLIMessageRaw),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusNotFound,
@@ -547,7 +551,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/cli/attachment",
 		"Get one attachment for CLI export",
 		"application/octet-stream",
-		s.handleCLIAttachment,
+		withServer((*Server).handleCLIAttachment),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusForbidden,
@@ -563,7 +567,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/cli/messages/export",
 		"Stream messages in a time window as msgvault-message-export/1 JSON Lines",
 		"application/x-ndjson",
-		s.handleCLIMessageExport,
+		withServer((*Server).handleCLIMessageExport),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusForbidden,
@@ -571,35 +575,35 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
-	registerAPIV1RawHumaJSONRoute[cliCollectionsResponse](apiV1, "listCLICollections", http.MethodGet, "/cli/collections", "List collections for CLI output", s.handleCLICollections)
-	registerAPIV1RawHumaJSONRoute[cliCollectionEnvelope](apiV1, "getCLICollection", http.MethodGet, "/cli/collection", "Get one collection for CLI output", s.handleCLICollection)
-	registerAPIV1RawHumaJSONRoute[cliCollectionMembersResponse](apiV1, "getCLICollectionMembers", http.MethodGet, "/cli/collection/members", "Get collection source IDs", s.handleCLICollectionMembers)
-	s.registerCLIAccountHumaRoutes(apiV1)
-	s.registerCLICollectionHumaRoutes(apiV1)
-	s.registerCLIIdentityHumaRoutes(apiV1)
-	s.registerCLIIdentityDiscoveryRoute(apiV1)
-	s.registerCLIDedupHumaRoutes(apiV1)
-	s.registerCLIDeletionPurgeHumaRoutes(apiV1)
-	registerAPIV1RawHumaNDJSONRoute[cliRebuildFTSEvent](apiV1, "rebuildCLIFTS", http.MethodPost, "/cli/rebuild-fts", "Rebuild the CLI full-text search index", s.handleCLIRebuildFTS)
+	registerAPIV1RawHumaJSONRoute[cliCollectionsResponse](apiV1, "listCLICollections", http.MethodGet, "/cli/collections", "List collections for CLI output", withServer((*Server).handleCLICollections))
+	registerAPIV1RawHumaJSONRoute[cliCollectionEnvelope](apiV1, "getCLICollection", http.MethodGet, "/cli/collection", "Get one collection for CLI output", withServer((*Server).handleCLICollection))
+	registerAPIV1RawHumaJSONRoute[cliCollectionMembersResponse](apiV1, "getCLICollectionMembers", http.MethodGet, "/cli/collection/members", "Get collection source IDs", withServer((*Server).handleCLICollectionMembers))
+	registerCLIAccountHumaRoutes(apiV1)
+	registerCLICollectionHumaRoutes(apiV1)
+	registerCLIIdentityHumaRoutes(apiV1)
+	registerCLIIdentityDiscoveryRoute(apiV1)
+	registerCLIDedupHumaRoutes(apiV1)
+	registerCLIDeletionPurgeHumaRoutes(apiV1)
+	registerAPIV1RawHumaNDJSONRoute[cliRebuildFTSEvent](apiV1, "rebuildCLIFTS", http.MethodPost, "/cli/rebuild-fts", "Rebuild the CLI full-text search index", withServer((*Server).handleCLIRebuildFTS))
 
-	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", s.handleListMessages)
-	registerAPIV1RawHumaJSONRoute[MessageDetail](apiV1, "getMessage", http.MethodGet, "/messages/{id}", "Get one message", s.handleGetMessage)
-	registerAPIV1RawHumaJSONRoute[MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", s.handleListMessageRecordings)
-	s.registerMeetingImportRoute(apiV1)
-	s.registerMessageImportRoute(apiV1)
-	s.registerMuesliImportRoute(apiV1)
-	s.registerHexImportRoute(apiV1)
-	s.registerMeetingRoutes(apiV1)
-	s.registerMeetingRecordRoute(apiV1)
-	s.registerMeetingSuggestionRoute(apiV1)
-	s.registerCalendarControlRoute(apiV1)
-	registerAPIV1RawHumaJSONRoute[store.ChatDiscoveryPage](apiV1, "searchChats", http.MethodGet, "/conversations/search", "Find archived chats by ranked name tokens", s.handleSearchChats)
-	s.registerCalendarEventsRoute(apiV1)
-	s.registerTimelineRoute(apiV1)
-	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "listTelegramChats", http.MethodGet, "/telegram/chats", "List the Telegram chats known locally, without contacting Telegram", s.handleListTelegramChats, http.StatusServiceUnavailable)
-	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "refreshTelegramChats", http.MethodPost, strings.TrimPrefix(telegramChatsRefreshPath, "/api/v1"), "List the chats of Telegram accounts from Telegram", s.handleRefreshTelegramChats, http.StatusServiceUnavailable)
-	registerAPIV1RawHumaJSONRoute[ConversationResponse](apiV1, "getConversation", http.MethodGet, "/conversations/{id}", "Get a bounded containing conversation", s.handleGetConversation)
-	registerAPIV1RawHumaJSONRoute[AttachmentInfo](apiV1, "getAttachment", http.MethodGet, "/attachments/{id}", "Get attachment metadata", s.handleGetAttachment)
+	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", withServer((*Server).handleListMessages))
+	registerAPIV1RawHumaJSONRoute[MessageDetail](apiV1, "getMessage", http.MethodGet, "/messages/{id}", "Get one message", withServer((*Server).handleGetMessage))
+	registerAPIV1RawHumaJSONRoute[MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", withServer((*Server).handleListMessageRecordings))
+	registerMeetingImportRoute(apiV1)
+	registerMessageImportRoute(apiV1)
+	registerMuesliImportRoute(apiV1)
+	registerHexImportRoute(apiV1)
+	registerMeetingRoutes(apiV1)
+	registerMeetingRecordRoute(apiV1)
+	registerMeetingSuggestionRoute(apiV1)
+	registerCalendarControlRoute(apiV1)
+	registerAPIV1RawHumaJSONRoute[store.ChatDiscoveryPage](apiV1, "searchChats", http.MethodGet, "/conversations/search", "Find archived chats by ranked name tokens", withServer((*Server).handleSearchChats))
+	registerCalendarEventsRoute(apiV1)
+	registerTimelineRoute(apiV1)
+	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "listTelegramChats", http.MethodGet, "/telegram/chats", "List the Telegram chats known locally, without contacting Telegram", withServer((*Server).handleListTelegramChats), http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRouteWithErrors[TelegramChatsResponse](apiV1, "refreshTelegramChats", http.MethodPost, strings.TrimPrefix(telegramChatsRefreshPath, "/api/v1"), "List the chats of Telegram accounts from Telegram", withServer((*Server).handleRefreshTelegramChats), http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRoute[ConversationResponse](apiV1, "getConversation", http.MethodGet, "/conversations/{id}", "Get a bounded containing conversation", withServer((*Server).handleGetConversation))
+	registerAPIV1RawHumaJSONRoute[AttachmentInfo](apiV1, "getAttachment", http.MethodGet, "/attachments/{id}", "Get attachment metadata", withServer((*Server).handleGetAttachment))
 	registerAPIV1RawHumaBinaryRoute(
 		apiV1,
 		"getFileContent",
@@ -607,7 +611,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/files/{id}/content",
 		"Download content for one authoritative file row",
 		"*/*",
-		s.handleGetFileContent,
+		withServer((*Server).handleGetFileContent),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusNotFound,
@@ -621,7 +625,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/attachments/{hash}/content",
 		"Download attachment content by SHA-256 hash",
 		"*/*",
-		s.handleGetAttachmentContent,
+		withServer((*Server).handleGetAttachmentContent),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusForbidden,
@@ -636,7 +640,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/messages/{id}/inline",
 		"Get an inline MIME part",
 		"application/octet-stream",
-		s.handleMessageInline,
+		withServer((*Server).handleMessageInline),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusNotFound,
@@ -655,7 +659,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"/content/remote-image",
 		"Fetch a consented remote mail image through the SSRF-hardened daemon proxy",
 		"image/*",
-		s.handleRemoteImage,
+		withServer((*Server).handleRemoteImage),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusUnsupportedMediaType,
@@ -664,14 +668,14 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	searchOp := rawAPIV1Operation("searchMessages", http.MethodGet, "/search", "Search messages")
 	searchOp.Responses = oneOfJSONResponses(apiV1, reflect.TypeFor[SearchResult](), reflect.TypeFor[hybridSearchResponse]())
 	searchOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
-	registerRawHumaRoute(apiV1, searchOp, s.handleSearch)
+	registerRawHumaRoute(apiV1, searchOp, withServer((*Server).handleSearch))
 
 	for _, route := range []struct {
 		id, path, summary string
 		handler           http.HandlerFunc
 	}{
-		{"runQuery", "/query", "Run an aggregate query", s.handleQuery},
-		{"runArchiveQuery", "/query/archive", "Run SQL restricted to archive analytics files", s.handleArchiveQuery},
+		{"runQuery", "/query", "Run an aggregate query", withServer((*Server).handleQuery)},
+		{"runArchiveQuery", "/query/archive", "Run SQL restricted to archive analytics files", withServer((*Server).handleArchiveQuery)},
 	} {
 		queryOp := rawAPIV1Operation(route.id, http.MethodPost, route.path, route.summary)
 		queryOp.RequestBody = jsonRequestBodyFor[QueryRequest](apiV1)
@@ -684,10 +688,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		}
 		registerRawHumaRoute(apiV1, queryOp, route.handler)
 	}
-	registerAPIV1RawHumaJSONRoute[CacheBuildStatus](apiV1, "getCacheBuildStatus", http.MethodGet, "/cache-builds/{job_id}", "Get analytics cache build status", s.handleCacheBuildStatus)
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", s.handleAggregates)
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", s.handleSubAggregates)
-	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "filterMessages", http.MethodGet, "/messages/filter", "List filtered messages", s.handleFilteredMessages)
+	registerAPIV1RawHumaJSONRoute[CacheBuildStatus](apiV1, "getCacheBuildStatus", http.MethodGet, "/cache-builds/{job_id}", "Get analytics cache build status", withServer((*Server).handleCacheBuildStatus))
+	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getAggregates", http.MethodGet, "/aggregates", "Get aggregate rows", withServer((*Server).handleAggregates))
+	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", withServer((*Server).handleSubAggregates))
+	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "filterMessages", http.MethodGet, "/messages/filter", "List filtered messages", withServer((*Server).handleFilteredMessages))
 	// The change feed's error statuses are contract, not incident: a 400 means
 	// invalid input or an incompatible cursor; 404 and 422 describe a person
 	// scope that cannot be used. Other failures can be retried from the same
@@ -703,7 +707,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	// needs to tell "slow down" from "give up on this cursor".
 	registerAPIV1RawHumaJSONRouteWithErrors[ChangesResponse](
 		apiV1, "listChangedMessages", http.MethodGet, "/messages/changes",
-		"List messages whose content changed since a cursor", s.changeFeedGuard(s.handleMessageChanges),
+		"List messages whose content changed since a cursor", withServer((*Server).guardedMessageChanges),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
 		http.StatusForbidden,
@@ -716,64 +720,64 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	)
 	registerAPIV1RawHumaOperationJSONRoute[OperationRunsResponse](
 		apiV1, "listOperationRuns", http.MethodGet, "/operations/runs",
-		"List normalized operation history", s.handleOperationRuns,
+		"List normalized operation history", withServer((*Server).handleOperationRuns),
 		http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
 	registerAPIV1RawHumaOperationJSONRoute[OperationStatusResponse](
 		apiV1, "getOperationStatus", http.MethodGet, "/operations/status",
-		"Get normalized operation lane status", s.handleOperationStatus,
+		"Get normalized operation lane status", withServer((*Server).handleOperationStatus),
 	)
 	registerAPIV1RawHumaOperationJSONRoute[OperationRunDetail](
 		apiV1, "getOperationRun", http.MethodGet, "/operations/runs/{id}",
-		"Get one normalized operation run", s.handleOperationRunDetail,
+		"Get one normalized operation run", withServer((*Server).handleOperationRunDetail),
 		http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
-	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", s.handleGmailIDsByFilter)
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", s.handleTotalStats)
-	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", s.handleSearchByDomains)
+	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", withServer((*Server).handleGmailIDsByFilter))
+	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", withServer((*Server).handleTotalStats))
+	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", withServer((*Server).handleSearchByDomains))
 	similarOp := rawAPIV1Operation("findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message")
 	similarOp.Responses = jsonResponsesFor[similarSearchResponse](apiV1)
 	similarOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
-	registerRawHumaRoute(apiV1, similarOp, s.handleSimilarSearch)
-	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", s.handleFastSearch)
-	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", s.handleDeepSearch)
-	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", s.handleTextConversations)
-	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", s.handleTextAggregates)
-	registerAPIV1RawHumaJSONRoute[TextMessagesResponse](apiV1, "listTextConversationMessages", http.MethodGet, "/text/conversations/{id}/messages", "List messages in a text conversation", s.handleTextConversationMessages)
-	registerAPIV1RawHumaJSONRoute[TextSearchResponse](apiV1, "searchTextMessages", http.MethodGet, "/text/search", "Search text messages", s.handleTextSearch)
-	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", s.handleTextStats)
+	registerRawHumaRoute(apiV1, similarOp, withServer((*Server).handleSimilarSearch))
+	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", withServer((*Server).handleFastSearch))
+	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", withServer((*Server).handleDeepSearch))
+	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", withServer((*Server).handleTextConversations))
+	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getTextAggregates", http.MethodGet, "/text/aggregates", "Get text aggregate rows", withServer((*Server).handleTextAggregates))
+	registerAPIV1RawHumaJSONRoute[TextMessagesResponse](apiV1, "listTextConversationMessages", http.MethodGet, "/text/conversations/{id}/messages", "List messages in a text conversation", withServer((*Server).handleTextConversationMessages))
+	registerAPIV1RawHumaJSONRoute[TextSearchResponse](apiV1, "searchTextMessages", http.MethodGet, "/text/search", "Search text messages", withServer((*Server).handleTextSearch))
+	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTextStats", http.MethodGet, "/text/stats", "Get text message totals", withServer((*Server).handleTextStats))
 
-	registerAPIV1RawHumaJSONRoute[AccountListResponse](apiV1, "listAccounts", http.MethodGet, "/accounts", "List scheduler-configured accounts (with sync schedules); use /cli/accounts for all archived sources", s.handleListAccounts)
-	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", s.handleAddAccount, http.StatusOK, http.StatusCreated)
-	s.registerSourceSyncSettingsRoutes(apiV1)
-	registerAPIV1RawHumaJSONRoute[SourceStatusResponse](apiV1, "listSourceStatus", http.MethodGet, "/sources/status", "List source sync status", s.handleSourceStatus)
-	registerAPIV1RawHumaJSONRoute[SourceIdentitiesResponse](apiV1, "listSourceIdentities", http.MethodGet, "/sources/{source_id}/identities", "List confirmed identities for one source", s.handleSourceIdentities)
+	registerAPIV1RawHumaJSONRoute[AccountListResponse](apiV1, "listAccounts", http.MethodGet, "/accounts", "List scheduler-configured accounts (with sync schedules); use /cli/accounts for all archived sources", withServer((*Server).handleListAccounts))
+	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", withServer((*Server).handleAddAccount), http.StatusOK, http.StatusCreated)
+	registerSourceSyncSettingsRoutes(apiV1)
+	registerAPIV1RawHumaJSONRoute[SourceStatusResponse](apiV1, "listSourceStatus", http.MethodGet, "/sources/status", "List source sync status", withServer((*Server).handleSourceStatus))
+	registerAPIV1RawHumaJSONRoute[SourceIdentitiesResponse](apiV1, "listSourceIdentities", http.MethodGet, "/sources/{source_id}/identities", "List confirmed identities for one source", withServer((*Server).handleSourceIdentities))
 	repairOp := rawAPIV1Operation("repairAccountAttribution", http.MethodPost, "/sources/{source_id}/account-attribution/repair", "Retry account matching for one source")
 	repairOp.Responses = rawHumaResponses(http.StatusAccepted)
-	registerRawHumaRoute(apiV1, repairOp, s.handleAccountAttributionRepair)
-	registerAPIV1RawHumaJSONRoute[TriggerSyncResponse](apiV1, "triggerSync", http.MethodPost, "/sync/{account}", "Trigger account sync", s.handleTriggerSync, http.StatusAccepted)
-	registerAPIV1RawHumaJSONRoute[SchedulerStatusResponse](apiV1, "getSchedulerStatus", http.MethodGet, "/scheduler/status", "Get scheduler status", s.handleSchedulerStatus)
-	registerAPIV1RawHumaJSONRouteWithRequest[TokenUploadRequest, StatusMessageResponse](apiV1, "uploadToken", http.MethodPost, "/auth/token/{email}", "Upload an OAuth token", s.handleUploadToken, http.StatusCreated)
+	registerRawHumaRoute(apiV1, repairOp, withServer((*Server).handleAccountAttributionRepair))
+	registerAPIV1RawHumaJSONRoute[TriggerSyncResponse](apiV1, "triggerSync", http.MethodPost, "/sync/{account}", "Trigger account sync", withServer((*Server).handleTriggerSync), http.StatusAccepted)
+	registerAPIV1RawHumaJSONRoute[SchedulerStatusResponse](apiV1, "getSchedulerStatus", http.MethodGet, "/scheduler/status", "Get scheduler status", withServer((*Server).handleSchedulerStatus))
+	registerAPIV1RawHumaJSONRouteWithRequest[TokenUploadRequest, StatusMessageResponse](apiV1, "uploadToken", http.MethodPost, "/auth/token/{email}", "Upload an OAuth token", withServer((*Server).handleUploadToken), http.StatusCreated)
 
-	registerAPIV1RawHumaJSONRoute[backupFreezeBeginResponse](apiV1, "beginBackupFreeze", http.MethodPost, "/backup/freeze/begin", "Begin a backup freeze window", s.handleBackupFreezeBegin)
-	registerAPIV1RawHumaJSONRouteWithRequest[backupFreezeEndRequest, backupFreezeEndResponse](apiV1, "endBackupFreeze", http.MethodPost, "/backup/freeze/end", "End a backup freeze window", s.handleBackupFreezeEnd)
+	registerAPIV1RawHumaJSONRoute[backupFreezeBeginResponse](apiV1, "beginBackupFreeze", http.MethodPost, "/backup/freeze/begin", "Begin a backup freeze window", withServer((*Server).handleBackupFreezeBegin))
+	registerAPIV1RawHumaJSONRouteWithRequest[backupFreezeEndRequest, backupFreezeEndResponse](apiV1, "endBackupFreeze", http.MethodPost, "/backup/freeze/end", "End a backup freeze window", withServer((*Server).handleBackupFreezeEnd))
 
 	registerAPIV1RawHumaJSONRouteWithRequest[StageDeletionRequest, StageDeletionResponse](
 		apiV1, "stageDeletion", http.MethodPost, "/deletions",
-		"Stage messages for deletion", s.handleStageDeletion,
+		"Stage messages for deletion", withServer((*Server).handleStageDeletion),
 		http.StatusOK, http.StatusCreated)
 	registerAPIV1RawHumaJSONRoute[ListDeletionsResponse](
 		apiV1, "listDeletions", http.MethodGet, "/deletions",
-		"List staged deletion manifests", s.handleListDeletions)
+		"List staged deletion manifests", withServer((*Server).handleListDeletions))
 	registerAPIV1RawHumaJSONRoute[DeletionManifestDetail](
 		apiV1, "getDeletion", http.MethodGet, "/deletions/{id}",
-		"Inspect a staged deletion manifest", s.handleGetDeletion)
-	registerAPIV1RawHumaJSONRoute[cliRunStopResponse](apiV1, "cancelCLIRun", http.MethodDelete, "/cli/runs/{id}", "Cancel a CLI run", s.handleCancelCLIRun, http.StatusAccepted)
+		"Inspect a staged deletion manifest", withServer((*Server).handleGetDeletion))
+	registerAPIV1RawHumaJSONRoute[cliRunStopResponse](apiV1, "cancelCLIRun", http.MethodDelete, "/cli/runs/{id}", "Cancel a CLI run", withServer((*Server).handleCancelCLIRun), http.StatusAccepted)
 	registerAPIV1RawHumaJSONRoute[CancelDeletionResponse](
 		apiV1, "cancelDeletion", http.MethodDelete, "/deletions/{id}",
-		"Cancel a staged deletion manifest", s.handleCancelDeletion)
+		"Cancel a staged deletion manifest", withServer((*Server).handleCancelDeletion))
 }
 
 func registerAPIV1RawHumaJSONRoute[T any](
@@ -964,7 +968,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "runQuery", "runArchiveQuery":
 		return []*huma.Param{queryBooleanParam("fresh", "Request a background cache check including writes committed before this request")}
 	case "getCLIStats":
-		return scopeParams()
+		return cliScopeParams()
 	case "getImportJob":
 		return []*huma.Param{pathStringParam("job_id", "Historical import job ID")}
 	case "searchCLI":
@@ -975,7 +979,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam("offset", "Zero-based row offset"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 			queryStringParam("deletion_scope", "Source deletion scope: active (default), deleted, or any", false),
-		}, scopeParams()...)
+		}, cliScopeParams()...)
 	case "searchMedia":
 		return []*huma.Param{
 			queryStringParam("q", "Words to find in recordings and attachments", true),
@@ -1256,6 +1260,10 @@ func stringsToAny(values []string) []any {
 		result = append(result, value)
 	}
 	return result
+}
+
+func cliScopeParams() []*huma.Param {
+	return append(scopeParams(), queryIntegerParam("source_id", "Restrict to one source ID; cannot be combined with account or collection"))
 }
 
 func scopeParams() []*huma.Param {

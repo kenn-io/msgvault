@@ -209,9 +209,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			cacheExportNow = func() time.Time { return pinnedNow }
 			t.Cleanup(func() { cacheExportNow = origNow })
 			if tc.forceCSV {
-				origGOOS := cacheSnapshotGOOS
-				cacheSnapshotGOOS = "windows"
-				t.Cleanup(func() { cacheSnapshotGOOS = origGOOS })
+				setPairedCacheSnapshotMode(t, true)
 			}
 
 			c, s := policyCacheFixture(t)
@@ -233,9 +231,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				VALUES(3,3,'from','Email Sender','email@example.com'),(3,4,'to','Owner','mail@example.com');
 			`)
 			requirements.NoError(err)
-			_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			requirements.NoError(err)
-
 			changed := false
 			change := func() {
 				if changed {
@@ -332,8 +327,7 @@ func TestBuildCachePolicyChangeExhaustingReconcileRetriesRejectsPublication(t *t
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
 	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 
@@ -368,9 +362,6 @@ func TestBuildCacheFullRebuildReconcilesAcrossMultiplePolicyBumps(t *testing.T) 
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-
 	var attempts int
 	buildCacheBeforePublicationMovesHook = func() error {
 		attempts++
@@ -385,7 +376,7 @@ func TestBuildCacheFullRebuildReconcilesAcrossMultiplePolicyBumps(t *testing.T) 
 	}
 	t.Cleanup(func() { buildCacheBeforePublicationMovesHook = nil })
 
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 	assertions.Equal(3, attempts, "initial publish + 2 reconciliations before settling on attempt 3")
 
@@ -411,8 +402,7 @@ func TestBuildCacheFullRebuildWithoutRelatedJournalRejectsPolicyRace(t *testing.
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
+	seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
 	before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
 	requirements.NoError(err)
 
@@ -481,9 +471,6 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-
 	buildCacheAfterSnapshotHook = func() {
 		tx, txErr := s.DB().BeginTx(t.Context(), nil)
 		require.NoError(t, txErr)
@@ -492,7 +479,7 @@ func TestBuildCacheFullRebuildPolicyReconcileHandlesNoDataChangeRevisionBump(t *
 	}
 	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
 	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
@@ -517,8 +504,7 @@ func TestBuildCacheFullRebuildPolicyReconcileRefusesWhenMessageFactsChange(t *te
 			assertions := assert.New(t)
 
 			c, s := policyCacheFixture(t)
-			_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-			requirements.NoError(err)
+			seedCacheForInspection(t, c.DatabaseDSN(), c.AnalyticsDir())
 			before, err := os.ReadFile(query.CacheStatePath(c.AnalyticsDir()))
 			requirements.NoError(err)
 
@@ -553,9 +539,6 @@ func TestBuildCacheFullRebuildPolicyReconcileAllowsNonRoutingMessageEdit(t *test
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-
 	buildCacheAfterSnapshotHook = func() {
 		// Subject/snippet edits trigger trg_cache_message_facts_update without
 		// moving conversation_id/source_id or changing exportability.
@@ -565,7 +548,7 @@ func TestBuildCacheFullRebuildPolicyReconcileAllowsNonRoutingMessageEdit(t *test
 	}
 	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
 	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
@@ -592,16 +575,13 @@ func TestBuildCacheFullRebuildPolicyReconcilePreservesNonPolicyDerivedDrift(t *t
 	assertions := assert.New(t)
 
 	c, s := policyCacheFixture(t)
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-
 	buildCacheAfterSnapshotHook = func() {
 		require.NoError(t, s.AdvanceDerivedDataRevisionContext(t.Context()))
 		require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
 	}
 	t.Cleanup(func() { buildCacheAfterSnapshotHook = nil })
 
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 
 	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
@@ -631,9 +611,6 @@ func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t 
 		assertions := assert.New(t)
 
 		c, s := policyCacheFixture(t)
-		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-		requirements.NoError(err)
-
 		buildCacheBeforeSnapshotHook = func() {
 			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "full-room", conversationpolicy.Cold))
 		}
@@ -645,7 +622,7 @@ func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t 
 			buildCacheAfterSnapshotHook = nil
 		})
 
-		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 		requirements.NoError(err)
 
 		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
@@ -670,9 +647,6 @@ func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t 
 		assertions := assert.New(t)
 
 		c, s := policyCacheFixture(t)
-		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-		requirements.NoError(err)
-
 		buildCacheBeforeSnapshotHook = func() {
 			require.NoError(t, s.AdvanceDerivedDataRevisionContext(t.Context()))
 		}
@@ -684,7 +658,7 @@ func TestBuildCacheFullRebuildConvergesWhenPolicyMovesBeforeAndDuringSnapshot(t 
 			buildCacheAfterSnapshotHook = nil
 		})
 
-		_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+		_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 		requirements.NoError(err)
 
 		stale := cacheNeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())

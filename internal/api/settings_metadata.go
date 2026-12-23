@@ -91,6 +91,7 @@ var settingsGroups = []SettingGroup{
 			{ID: "discord", Label: "Discord"},
 			{ID: "teams", Label: "Teams"},
 			{ID: "imessage", Label: "iMessage"},
+			{ID: sourceTypeTelegram, Label: "Telegram"},
 		},
 	},
 	{
@@ -225,6 +226,8 @@ var settingsMetadata = map[string]settingMetadata{
 	"telegram.chats":                {"Included Telegram chats", "Chat keys to sync, such as user123 or chat456. Empty means all chats that are not excluded.", sourceTypeTelegram},
 	"telegram.exclude_chats":        {"Excluded Telegram chats", "Chat keys to skip. Exclusions win over included chats.", sourceTypeTelegram},
 	"telegram.channels":             {"Telegram broadcast channels", "When all chats sync, sync broadcast channels too. A channel that you choose always syncs.", sourceTypeTelegram},
+	"telegram.media":                {"Download Telegram media", "Download photos, files, and voice notes of new messages in future Telegram syncs.", sourceTypeTelegram},
+	"telegram.max_media_mb":         {"Telegram maximum size", "Largest Telegram file to download, in MiB.", sourceTypeTelegram},
 	"slack.enabled":                 {"Scheduled Slack sync", "Sync Slack channels on the schedule below.", sourceTypeSlack},
 	"slack.schedule":                {"Slack schedule", "When Slack sync runs.", sourceTypeSlack},
 	"slack.channels":                {"Included Slack channels", "Channel names to sync. One-to-one and group DMs follow their own settings.", sourceTypeSlack},
@@ -341,6 +344,7 @@ var settingsValidation = map[string]SettingValidation{
 	"discord.max_media_mb":            mediaSizeOff("Discord", config.DefaultDiscordMaxMediaBytes),
 	"teams.max_media_mb":              mediaSizeOff("Teams", config.DefaultChatMaxMediaBytes),
 	"imessage.max_media_mb":           mediaSizeOff("iMessage", config.DefaultChatMaxMediaBytes),
+	"telegram.max_media_mb":           mediaSizeOff("Telegram", config.DefaultTelegramMaxMediaBytes),
 
 	"activity.timezone":                {Hint: "UTC or an IANA name such as America/New_York.", Required: true},
 	"activity.max_direct_counterparts": numberRange(1, 10_000),

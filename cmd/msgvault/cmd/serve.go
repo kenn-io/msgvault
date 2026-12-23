@@ -747,7 +747,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+					return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				})
 			}),
 		}); err != nil {
 			logger.Error("failed to schedule telegram sync", "error", err)
@@ -3308,7 +3310,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) {
+		defer func() {
+			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
+		}()
+	} else if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
 		defer func() {
 			force, skip := manualSyncCacheFlagValues(req.Args)
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))

@@ -37,6 +37,23 @@ func icsSource(t *testing.T, st *Store) int64 {
 	return source.ID
 }
 
+func TestICalendarUIDCommas(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	const props = "DTSTAMP:20270301T120000Z\r\nORGANIZER:mailto:owner@example.com\r\nDTSTART:20270302T120000Z\r\nEND:VEVENT\r\n"
+	raw := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" +
+		"BEGIN:VEVENT\r\nUID:series,1@example.com\r\n" + props +
+		"BEGIN:VEVENT\r\nUID:series,2@example.com\r\n" + props +
+		"END:VCALENDAR\r\n"
+	_, err := importICalendarForTest(t, st, source, []byte(raw))
+	require.NoError(t, err)
+	var uids []string
+	for _, id := range emailEvents(t, st, source) {
+		uids = append(uids, calendarRows(t, st, id)[0].Event.ICalUID)
+	}
+	assert.ElementsMatch(t, []string{"series,1@example.com", "series,2@example.com"}, uids)
+}
+
 func TestICalendarDeclaredTimeZone(t *testing.T) {
 	requirements := require.New(t)
 	st := newRFC822IDBackfillBackendStore(t)
@@ -515,4 +532,16 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 			r.Contains(page.Unexpandable[0].Reason, "unsupported")
 		})
 	}
+}
+
+func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	_, err := importICalendarForTest(t, st, source, calendarDocument("CANCEL", "STATUS:CANCELLED\r\nRECURRENCE-ID;VALUE=DATE:20261031"))
+	require.NoError(t, err)
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	dates, err := st.AllDayDates(t.Context(), ids)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-10-31", dates[ids[0]])
 }

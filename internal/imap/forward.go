@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 )
 
 const (
@@ -320,7 +321,7 @@ func writeBase64MIME(dst io.Writer, content []byte) error {
 }
 
 func quotedTextWithHeader(headerSummary, text string) string {
-	const separator = "---------- Forwarded message ----------"
+	const separator = msgsegment.ForwardedSeparator
 	if headerSummary = strings.TrimSpace(headerSummary); headerSummary == "" {
 		headerSummary = separator
 	} else {
@@ -362,8 +363,7 @@ func IsGeneratedForward(raw []byte) bool {
 }
 
 // BuildIMAPDraftReplacement updates the editable note of a generated forward.
-// Plain drafts keep the existing replacement contract; a multipart message
-// must carry the forward marker.
+// Other drafts use the shared replacement path, including rich alternatives.
 func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, messageID string) (ReplyDraft, error) {
 	message, err := mail.ReadMessage(bytes.NewReader(currentRaw))
 	if err != nil {
@@ -380,7 +380,10 @@ func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, me
 	if !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
 		return BuildDraftReplacement(currentRaw, body, now, messageID)
 	}
-	if !strings.EqualFold(mediaType, "multipart/mixed") || message.Header.Get(forwardMarkerHeader) != forwardMarkerValue || params["boundary"] == "" {
+	if message.Header.Get(forwardMarkerHeader) != forwardMarkerValue {
+		return BuildDraftReplacement(currentRaw, body, now, messageID)
+	}
+	if !strings.EqualFold(mediaType, "multipart/mixed") || params["boundary"] == "" {
 		return ReplyDraft{}, errors.New("draft replacement does not support this multipart message")
 	}
 	if !utf8.ValidString(body) || strings.ContainsAny(body, "\x00") {

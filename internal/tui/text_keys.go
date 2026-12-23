@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"slices"
+
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -132,6 +134,11 @@ func (m Model) handleTextTimelineKeys(
 		}
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
+		if m.textState.globalSearchTimeline {
+			// Global hits have no selected conversation to reload.
+			slices.Reverse(m.textState.messages)
+			return m, nil
+		}
 		m.loading = true
 		cmd := m.loadTextMessages()
 		return m, cmd

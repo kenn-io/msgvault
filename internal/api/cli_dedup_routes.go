@@ -34,7 +34,7 @@ type cliDeleteDedupedExecuteOutput struct {
 	Body cliDeleteDedupedExecuteResponse
 }
 
-func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
+func registerCLIDedupHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeduplicate",
 		Method:           http.MethodPost,
@@ -44,6 +44,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeduplicatePlanInput) (*cliDeduplicatePlanOutput, error) {
+		s := servingServer(ctx)
 		if input.Body.PlanProtocol != apiprotocol.DeduplicatePlanProtocol {
 			return nil, s.operationError(
 				opserr.Invalid(errors.New("deduplicate planning requires a compatible CLI; upgrade msgvault and retry")),
@@ -75,6 +76,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeleteDedupedPlanInput) (*cliDeleteDedupedPlanOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.planCLIDeleteDeduped(ctx, input.Body)
 		if err != nil {
 			return nil, err
@@ -91,6 +93,7 @@ func (s *Server) registerCLIDedupHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliDeleteDedupedExecuteInput) (*cliDeleteDedupedExecuteOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.executeCLIDeleteDeduped(ctx, input.Body)
 		if err != nil {
 			return nil, err
