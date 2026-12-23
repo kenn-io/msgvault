@@ -107,7 +107,9 @@ func TestPreserveSnapshotUntilReadableFinalReplacement(t *testing.T) {
 			check.Equal(int64(1), sum.MeetingsUpdated)
 			after, err := st.GetMessageRaw(id)
 			must.NoError(err)
-			check.Contains(meetingcontent.Decode(RawFormat, after, nil).Transcript.Text, "Short")
+			segments := meetingcontent.Decode(RawFormat, after, nil).Transcript.Segments
+			must.Len(segments, 1)
+			check.Equal("Short", segments[0].Text)
 			for _, empty := range [][]byte{[]byte(" \t"), nil} {
 				must.NoError(os.WriteFile(filepath.Join(dir, "transcript.ndjson"), empty, 0600))
 				sum, err = sync()
@@ -116,7 +118,7 @@ func TestPreserveSnapshotUntilReadableFinalReplacement(t *testing.T) {
 			}
 			empty, err := st.GetMessageRaw(id)
 			must.NoError(err)
-			check.Empty(meetingcontent.Decode(RawFormat, empty, nil).Transcript.Text)
+			check.Empty(meetingcontent.Decode(RawFormat, empty, nil).Transcript.Segments)
 			first := fixtureMeeting(t, opts.MeetingsDir, "first-partial", "complete")
 			must.NoError(os.WriteFile(filepath.Join(first, "transcript.ndjson"), []byte("{\"source\":\"system\",\"start_ms\":0,\"end_ms\":1000,\"text\":\"Readable salvage\"}\ninvalid\n"), 0600))
 			sum, err = sync()
@@ -124,7 +126,8 @@ func TestPreserveSnapshotUntilReadableFinalReplacement(t *testing.T) {
 			raw, err = st.GetMessageRaw(messageID(t, st, sum.SourceID, "first-partial"))
 			must.NoError(err)
 			content := meetingcontent.Decode(RawFormat, raw, nil)
-			check.Contains(content.Transcript.Text, "Readable salvage")
+			must.Len(content.Transcript.Segments, 1)
+			check.Equal("Readable salvage", content.Transcript.Segments[0].Text)
 			check.Equal("hex_partial", content.Transcript.Reason)
 			var wire map[string]any
 			must.NoError(json.Unmarshal(after, &wire))
