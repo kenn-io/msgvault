@@ -1124,3 +1124,31 @@ func TestRunCLICommandBoundsStalledCancelRequest(t *testing.T) {
 		assert.Equal(t, 5*time.Minute, time.Since(start))
 	})
 }
+
+func TestRunCLICommandDrainsAfterCancelNotFound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodDelete {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+			}
+			cancel()
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(100 * time.Millisecond):
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/x-ndjson"}}, Body: io.NopCloser(strings.NewReader("{\"type\":\"stdout\",\"data\":\"Import complete.\"}\n{\"type\":\"complete\"}\n"))}, nil
+			}
+		})
+		c, err := New(Config{URL: "http://127.0.0.1:8080", APIKey: "key", AllowInsecure: true, HTTPClient: &http.Client{Transport: transport}})
+		require.NoError(t, err)
+		var summary string
+		err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"import-mbox"}, DrainOnCancel: true}, func(_, data string) error {
+			summary += data
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "Import complete.", summary)
+	})
+}

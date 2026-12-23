@@ -507,7 +507,8 @@ func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/x-ndjson")
-				_, _ = io.WriteString(w, `{"type":"stdout","data":"Import interrupted. Run again to resume.\nImported: 42\n"}
+				_, _ = io.WriteString(w, `{"type":"stdout","data":"Import interrupted. "}
+{"type":"stdout","data":"Run again to resume.\nImported: 42\n"}
 {"type":"outcome","data":"interrupted"}
 {"type":"error","error":"context canceled"}
 `)
@@ -534,4 +535,37 @@ func TestDaemonMailImportInterruptedBeforeSend(t *testing.T) {
 	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-mbox", "me@example.com", "archive"}, nil, false, false)
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
 	assert.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
+}
+
+func TestDaemonMailImportInterruptedBeforeChild(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"outcome","data":"interrupted"}
+{"type":"error","error":"context canceled"}
+`)
+	}))
+	t.Cleanup(srv.Close)
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(configureRemoteDaemonForTest(t, srv.URL))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-mbox", "me@example.com", "archive"}, nil, false, false)
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
+}
+
+func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	lock, ok := acquireBackgroundLaunchLock(cfg.Data.DataDir)
+	require.True(t, ok)
+	defer func() { _ = lock.Unlock() }()
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+	cancel()
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-pst", "me@example.com", "archive"}, nil, false, false)
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
 }

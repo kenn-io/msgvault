@@ -255,7 +255,8 @@ Examples:
 		}
 
 		out := cmd.OutOrStdout()
-		if ctx.Err() != nil {
+		interrupted := ctx.Err() != nil
+		if interrupted {
 			_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 		} else if totalErrors > 0 {
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
@@ -286,7 +287,7 @@ Examples:
 		if cacheErr != nil {
 			return cacheErr
 		}
-		if ctx.Err() != nil {
+		if interrupted {
 			return &mailImportInterruptedError{}
 		}
 		return cacheErr
