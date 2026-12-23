@@ -357,7 +357,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 	return collectAttachments(count, func(i int) (*properties.Attachment, io.WriterTo, error) {
 		att, err := msg.GetAttachment(i)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, err //nolint:wrapcheck // collectAttachments wraps the error with the attachment index.
 		}
 		return &att.Attachment, att, nil
 	}, maxBytes)
@@ -395,7 +395,10 @@ func collectAttachments(count int, get func(int) (*properties.Attachment, io.Wri
 				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 			}
 			attachments = append(attachments, AttachmentEntry{
-				Filename: filename + ".link.txt", MIMEType: "text/plain", Content: []byte(path), Size: int32(len(path)),
+				Filename: filename + ".link.txt",
+				MIMEType: "text/plain",
+				Content:  []byte(path),
+				Size:     int32(len(path)), // #nosec G115 -- Match PST's int32 size metadata; the limit uses the full byte count above.
 			})
 			continue
 		}
