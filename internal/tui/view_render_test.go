@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -473,6 +474,17 @@ func TestViewFitsTerminalHeightAtLongThread(t *testing.T) {
 		assertViewFitsHeight(t, view, terminalHeight)
 		assert.Contains(view, "▶", "cursor row at message %d", i+1)
 		assert.Contains(view, fmt.Sprintf(" %d/40 ", i+1), "position counter")
+	}
+
+	// Shrinking leaves the scroll position stale for the new height.
+	terminalHeight = 10
+	model = resizeModel(t, model, 100, terminalHeight)
+
+	for _, key := range []rune{tea.KeyPgDown, tea.KeyPgUp} {
+		model, _ = sendKey(t, model, tea.KeyPressMsg{Code: key})
+		view := model.View().Content
+		assertViewFitsHeight(t, view, terminalHeight)
+		assert.Contains(view, "▶", "cursor row after %s", tea.KeyPressMsg{Code: key})
 	}
 }
 

@@ -944,11 +944,12 @@ func (m Model) threadView() string {
 	// Same row count the scroll keys use, so the cursor row stays on screen
 	visibleRows := m.visibleRows()
 
-	// Determine visible range
-	endRow := min(m.threadScrollOffset+visibleRows, len(m.threadMessages))
+	// Determine visible range. The stored offset can be stale after a resize.
+	offset := calculateScrollOffset(m.threadCursor, m.threadScrollOffset, visibleRows)
+	endRow := min(offset+visibleRows, len(m.threadMessages))
 
 	// Render visible messages
-	for i := m.threadScrollOffset; i < endRow; i++ {
+	for i := offset; i < endRow; i++ {
 		msg := m.threadMessages[i]
 		isCursor := i == m.threadCursor
 
@@ -1013,7 +1014,7 @@ func (m Model) threadView() string {
 	}
 
 	// Fill remaining space
-	for i := endRow - m.threadScrollOffset; i < visibleRows; i++ {
+	for i := endRow - offset; i < visibleRows; i++ {
 		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
