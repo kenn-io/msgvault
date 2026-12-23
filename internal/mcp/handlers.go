@@ -557,7 +557,7 @@ func translateDaemonRequestError(err error) *toolResult {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "permission_denied", "unsupported_agent_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
@@ -2738,7 +2738,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if err := h.saveDeletionManifest(ctx, manifest); err != nil {
-		return nil, newInternalError("save deletion manifest", err)
+		return dependencyError("save deletion manifest", err)
 	}
 
 	return jsonResult(stageDeletionResponse{

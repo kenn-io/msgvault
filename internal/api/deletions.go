@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 )
 
 // stageDeletionSampleSize caps the dry-run Gmail-ID preview.
@@ -328,6 +329,26 @@ func (c *deletionOperationClaim) commit() { c.state.commitOperation(c.token) }
 
 func (c *deletionOperationClaim) rollback() { c.state.rollbackOperation(c.token) }
 
+// requireCompleteSearchIndex refuses to choose deletion targets by text while
+// messages may be missing from the full-text index. A message that is not
+// indexed also escapes an excluded word, so it would be staged by mistake.
+func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Request, parsed *search.Query) bool {
+	if !parsed.HasAnyTextTerms() {
+		return true
+	}
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return false
+	}
+	if s.ensureCLISearchIndexAsync(bindCLIStoreContext(r.Context(), cliStore), true) == "" {
+		return true
+	}
+	writeError(w, http.StatusConflict, "search_index_incomplete",
+		"The full-text search index is still being checked or rebuilt, so this search could choose the wrong messages. Try again when it finishes.")
+	return false
+}
+
 // resolveAuthorizedDeletionSelection validates the reviewed selection
 // against the preflight grant without consuming it; the returned claim
 // lets the caller reserve/commit/rollback the token around manifest
@@ -366,7 +387,13 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 		}
 		predicate.request.CandidateSnapshotID = selection.CandidateSnapshotID
 	}
-	searchSpec, _, resolved := s.resolveExploreSearch(r.Context(), w, predicate.request)
+	// Rows picked one by one do not depend on what the index is missing.
+	usesIndex := selection.Mode == "all_matching" &&
+		(predicate.request.SearchMode == exploreSearchModeFullText || predicate.request.SearchMode == exploreSearchModeHybrid)
+	if usesIndex && !s.requireCompleteSearchIndex(w, r, search.Parse(predicate.request.Query)) {
+		return nil, nil, 0, false
+	}
+	searchSpec, _, resolved := s.resolveExploreSearchWith(r.Context(), w, predicate.request, usesIndex)
 	if !resolved || !requireCompleteCandidatePool(w, searchSpec) {
 		return nil, nil, 0, false
 	}

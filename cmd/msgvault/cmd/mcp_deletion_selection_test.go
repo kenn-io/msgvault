@@ -234,6 +234,7 @@ func TestMCPDeletionSelectionRefusalAllowlist(t *testing.T) {
 		{"preflight_deletion_selection", "candidate_snapshot_expired", "candidate_snapshot_expired", false},
 		{"preflight_deletion_selection", "internal_error", "operation_refused", false},
 		{"stage_deletion_selection", "operation_token_invalid", "operation_token_invalid", false},
+		{"stage_deletion_selection", "search_index_incomplete", "search_index_incomplete", false},
 		{"stage_deletion_selection", "selection_not_deletable", "selection_not_deletable", false},
 		{"stage_deletion_selection", "stage_deletion_failed", "stage_deletion_failed", true},
 		{"stage_deletion_selection", "unexpected_native_code", "operation_refused", true},

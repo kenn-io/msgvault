@@ -3022,6 +3022,12 @@ func (a *storeAPIAdapter) SearchMessageIDsQueryContext(
 	return a.store.SearchMessageIDsQueryContext(ctx, q, limit)
 }
 
+func (a *storeAPIAdapter) SearchMessageIDsFTSContext(
+	ctx context.Context, q *search.Query, limit int,
+) ([]int64, int64, error) {
+	return a.store.SearchMessageIDsFTSContext(ctx, q, limit)
+}
+
 func (a *storeAPIAdapter) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
 	return a.store.NeedsFTSBackfillContext(ctx)
 }
@@ -3508,9 +3514,12 @@ func (a *storeAPIAdapter) deletionManager() (*deletion.Manager, error) {
 	return mgr, nil
 }
 
-func (a *storeAPIAdapter) SaveCLIDeletionManifest(_ context.Context, manifest *deletion.Manifest) error {
+func (a *storeAPIAdapter) SaveCLIDeletionManifest(ctx context.Context, manifest *deletion.Manifest) error {
 	mgr, err := a.deletionManager()
 	if err != nil {
+		return err
+	}
+	if err := manifest.BindMailboxes(ctx, a.store); err != nil {
 		return err
 	}
 	return mgr.SaveManifest(manifest)

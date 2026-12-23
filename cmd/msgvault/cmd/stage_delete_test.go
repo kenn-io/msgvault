@@ -366,36 +366,38 @@ func TestStageDeleteCommand(t *testing.T) {
 		}
 	})
 
-	t.Run("incomplete_search_index_blocks_staging", func(t *testing.T) {
-		exploreRequests := 0
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/api/v1/health":
-				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"status": "ok", "api_schema_version": "2.18.0"})
-			case "/api/v1/cli/search":
-				writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
-					"results":     []any{},
-					"index_state": "building",
-				})
-			case "/api/v1/explore":
-				exploreRequests++
-				http.Error(w, "unexpected Explore request", http.StatusInternalServerError)
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		defer server.Close()
-		testCtx := withStoreResolverConfig(t, &config.Config{
-			Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+	for _, state := range []string{"building", "checking", "awaiting_owner", "unverified"} {
+		t.Run("incomplete_search_index_blocks_staging/"+state, func(t *testing.T) {
+			exploreRequests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/health":
+					writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{"status": "ok", "api_schema_version": "2.18.0"})
+				case "/api/v1/cli/search":
+					writeStageDeleteJSON(t, w, http.StatusOK, map[string]any{
+						"results":     []any{},
+						"index_state": state,
+					})
+				case "/api/v1/explore":
+					exploreRequests++
+					http.Error(w, "unexpected Explore request", http.StatusInternalServerError)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			testCtx := withStoreResolverConfig(t, &config.Config{
+				Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true},
+			})
+
+			root := newRegisteredStageDeleteTestRoot(t, testCtx)
+			root.SetArgs([]string{"stage-delete", "subject:receipt"})
+			err := root.Execute()
+
+			require.ErrorContains(t, err, "staging from search criteria could")
+			assert.Zero(t, exploreRequests, "an incomplete search index must block staging before Explore")
 		})
-
-		root := newRegisteredStageDeleteTestRoot(t, testCtx)
-		root.SetArgs([]string{"stage-delete", "subject:receipt"})
-		err := root.Execute()
-
-		require.ErrorContains(t, err, "could miss matching messages")
-		assert.Zero(t, exploreRequests, "an incomplete search index must block staging before Explore")
-	})
+	}
 
 	t.Run("list_and_ordinary_query", func(t *testing.T) {
 		t.Run("list_query", func(t *testing.T) {

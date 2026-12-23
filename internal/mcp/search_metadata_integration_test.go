@@ -228,6 +228,15 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	})
 	t.Run("full-text fallback stages with a second bounded request", func(t *testing.T) {
 		assert := assert.New(t)
+		// The daemon refuses to stage by text until its first index check finishes.
+		probe := &handlers{engine: daemon, manifestSaver: &captureDeletionManifestSaver{}}
+		for {
+			result := callToolDirect(t, "stage_deletion", probe.stageDeletion, map[string]any{"query": "bodyneedle"})
+			if !result.isError {
+				break
+			}
+			require.Contains(t, resultText(t, result), "search_index_incomplete")
+		}
 		before := boundedRequests.Load()
 		saver, result := stage(t, map[string]any{"query": "bodyneedle"})
 		assert.ElementsMatch(bodyIDs, saver.manifest.GmailIDs)

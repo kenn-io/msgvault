@@ -89,6 +89,7 @@ func runStageDeleteFromQuery(cmd *cobra.Command, queryText string) error {
 		return fmt.Errorf("check search index readiness: %w", err)
 	}
 	switch indexProbe.IndexState {
+	case "":
 	case "building":
 		return errors.New("the full-text search index is being rebuilt in the background, " +
 			"so staging from search criteria could miss matching messages; " +
@@ -96,6 +97,10 @@ func runStageDeleteFromQuery(cmd *cobra.Command, queryText string) error {
 	case "checking":
 		return errors.New("full-text search index completeness is still being verified, " +
 			"so staging from search criteria could miss matching messages; retry shortly")
+	default:
+		return errors.New("the full-text search index is incomplete or could not be verified, " +
+			"so staging from search criteria could choose the wrong messages; " +
+			"run msgvault rebuild-fts, then retry")
 	}
 
 	searchMode := generated.ExploreHTTPRequestSearchModeFullText

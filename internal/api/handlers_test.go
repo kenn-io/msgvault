@@ -5904,6 +5904,7 @@ func TestHandleGmailIDsByFilterResolvesSearchAndFilterTogether(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=deep", nil)
 	w := httptest.NewRecorder()

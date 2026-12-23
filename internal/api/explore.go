@@ -1538,6 +1538,15 @@ func (s *Server) resolvePagedExploreSearch(
 }
 
 func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+	return s.resolveExploreSearchWith(ctx, w, request, false)
+}
+
+// resolveExploreSearchWith resolves a request's search. With requireIndex, a
+// text search fails when the full-text index cannot answer it, instead of
+// matching subjects and snippets only.
+func (s *Server) resolveExploreSearchWith(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
 	if request.SearchMode == "" {
 		return query.SearchSpec{}, "", true
 	}
@@ -1582,7 +1591,11 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	var reportedTotal int64
 	if matchable {
 		started := time.Now()
-		ids, reportedTotal, err = s.store.SearchMessageIDsQueryContext(ctx, parsed, candidateCap)
+		searchIDs := s.store.SearchMessageIDsQueryContext
+		if requireIndex && parsed.HasAnyTextTerms() {
+			searchIDs = s.store.SearchMessageIDsFTSContext
+		}
+		ids, reportedTotal, err = searchIDs(ctx, parsed, candidateCap)
 		addExploreTiming(w, "lexical", time.Since(started))
 		if err != nil {
 			if s.writeIfContextError(w, err) {
