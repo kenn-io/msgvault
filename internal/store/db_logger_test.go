@@ -365,10 +365,11 @@ func TestLoggedRows_IterationErrorSurfacedOnClose(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	rec := findLogLineByMsg(t, buf, "sql error")
-	require.NotNil(rec, "expected sql error line for cancelled scan; buf=%s", buf.String())
-	errStr, _ := rec["error"].(string)
-	assert.NotEmpty(t, errStr, "error attr missing or empty: %v", rec)
+	records := decodeAll(t, buf)
+	require.Len(records, 1)
+	assert.Equal(t, "DEBUG", records[0]["level"])
+	assert.Equal(t, "sql benign error", records[0]["msg"])
+	assert.Equal(t, context.Canceled.Error(), records[0]["error"])
 }
 
 // TestLogStmt_SlowQueryIncludesArgsShape verifies that a slow
