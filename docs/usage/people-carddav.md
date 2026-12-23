@@ -337,6 +337,10 @@ can cover several identity clusters; CardDAV does not create new links between
 them. Unchanged cards are checked on each sync, so participants arriving later
 are picked up too. Lookup-only books do not create bindings.
 
+When a card has no formatted name (`FN`), msgvault uses its structured name
+(`N`), or its organization (`ORG`) without the department. `N:Diaz;Ann` becomes
+"Ann Diaz", and `ORG:Acme;Sales` becomes "Acme".
+
 A new card is attached to an existing person when one of its addresses
 belongs to one of that person's participants, under the same matching rules,
 instead of becoming a second profile. People already attached to a different
@@ -476,6 +480,10 @@ msgvault replaces that line when it is the card's first plain `FN` line, still
 matches the first upload, and was never imported from the address book. Names
 with parameters, grouped names, repeated names, and names changed since the
 first upload stay on the card.
+
+Publishing writes each phone number saved on the profile as it was entered or
+imported. `020 7946 0018` keeps its spaces and leading zero. Imported vCard 3.0
+numbers with an `;ext=` extension still lose their spaces.
 
 You can run the same publish and unpublish actions from the CLI:
 
@@ -670,7 +678,8 @@ follows:
   the next sync keeps it, and that imported name takes priority over later
   display-name changes.
 - If the remote card has no formatted name and no other profile name would take
-  its place, `keep_remote` clears the display name. This applies to any
+  its place, `keep_remote` sets the display name from the card's structured name
+  or organization, or clears it when the card has neither. This applies to any
   published card, whatever supplied its earlier name.
 
 Typed local profile names remain protected.
