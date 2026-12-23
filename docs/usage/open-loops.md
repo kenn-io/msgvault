@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-08
+last_edited: 2026-12-22
 title: Open loops
 description: See which conversations still wait on your reply, and which replies you are waiting on.
 ---
@@ -77,7 +77,14 @@ These messages neither start nor answer a loop:
   ty, many thanks, got it, noted, received, ack, ok, okay, cheers, perfect, or
   great, or emoji such as 👍 or ✅. "Great, thanks!" leaves the loop open, while
   "Sounds good." answers "Does 3pm work?".
-- Automatic replies, including your own out-of-office reply.
+- A reaction that arrives as its own message with no file attached. This covers
+  emoji reactions sent from Gmail and, in direct chats, texts that only quote
+  the message they react to, such as `Liked “Can you come on Friday?”` or
+  `👍 to “Can you come on Friday?”`. If the person adds their own words after
+  the quote, the text counts as a normal message.
+- Automatic replies, including your own out-of-office reply. msgvault recognizes
+  them by the email headers `Auto-Submitted`, `X-Autorespond`, and
+  `Precedence: auto_reply`.
 - Mailing-list and bulk mail, calendar invitations, and mail from no-reply
   addresses.
 - A message with no text of its own and no file, such as a reply that only
