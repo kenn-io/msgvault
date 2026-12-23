@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func lookupMessage(id string) *ChatMessage {
@@ -62,7 +63,7 @@ func TestTeamsColdLookupMemoPreservesAdmission(t *testing.T) {
 		_, persisted, err := imp.persistMessage(t.Context(), room, source, id, lookupMessage(id), ImportOptions{}, &ImportSummary{}, nil)
 		requirements.NoError(err)
 		requirements.True(persisted)
-		archived, err := st.InspectMessage(id)
+		archived, err := msginspect.Message(st, id)
 		requirements.NoError(err)
 		assertions.Equal("Retained lookup text", archived.BodyText)
 		assertions.Equal(1, archived.RecipientCounts["mention"])
