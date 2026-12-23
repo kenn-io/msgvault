@@ -793,3 +793,17 @@ func TestListAutomaticReplies(t *testing.T) {
 		})
 	}
 }
+
+const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
+	"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n👍 Ann reacted via Gmail https://example.test/reaction\r\n" +
+	"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
+	`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
+
+func TestListGmailReaction(t *testing.T) {
+	f := storetest.New(t)
+	question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: "👍 Ann reacted via Gmail https://example.test/reaction", Raw: gmailReaction, SentAt: ago(4 * day)})
+	result := list(t, f, loops.Options{})
+	require.Len(t, result.Loops, 1)
+	assert.Equal(t, question, result.Loops[0].Anchor.ID)
+}

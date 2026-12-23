@@ -56,6 +56,7 @@ type Message struct {
 	Precedence      string
 	ListUnsubscribe bool
 	HasCalendarPart bool
+	HasReactionPart bool
 	References      []string
 	BodyText        string
 	BodyHTML        string
@@ -144,6 +145,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
+		HasReactionPart: hasReactionPart(root),
 	}
 
 	// Parse date

@@ -8,7 +8,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 3
+const AutomationEvidenceVersion = 4
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -19,6 +19,7 @@ type AutomationSignals struct {
 	ListID          bool
 	ListUnsubscribe bool
 	CalendarPart    bool
+	ReactionPart    bool
 	ReplyToNoReply  bool
 }
 
@@ -50,6 +51,7 @@ func (m *Message) AutomationSignals() AutomationSignals {
 		ListID:          m.ListID != "",
 		ListUnsubscribe: m.ListUnsubscribe,
 		CalendarPart:    m.HasCalendarPart,
+		ReactionPart:    m.HasReactionPart,
 	}
 	switch strings.ToLower(strings.TrimSpace(m.Precedence)) {
 	case "auto_reply":
@@ -69,5 +71,20 @@ func (m *Message) AutomationSignals() AutomationSignals {
 func hasCalendarPart(root *enmime.Part) bool {
 	return root.DepthMatchFirst(func(p *enmime.Part) bool {
 		return strings.EqualFold(p.ContentType, "text/calendar")
+	}) != nil
+}
+
+func hasReactionPart(root *enmime.Part) bool {
+	return root.DepthMatchFirst(func(p *enmime.Part) bool {
+		if !strings.EqualFold(p.ContentType, "text/vnd.google.email-reaction+json") {
+			return false
+		}
+		// A forwarded reaction says nothing about the message carrying it.
+		for ; p != nil; p = p.Parent {
+			if strings.EqualFold(p.Disposition, "attachment") || strings.EqualFold(p.ContentType, "message/rfc822") {
+				return false
+			}
+		}
+		return true
 	}) != nil
 }

@@ -52,7 +52,7 @@ func isAcknowledgementOnly(text string) bool {
 func classify(body string, signals mime.AutomationSignals, attachment, unreadable bool) store.LoopMessageEvidence {
 	text := ownText(body)
 	return store.LoopMessageEvidence{
-		Empty: text == "", Acknowledgement: isAcknowledgementOnly(text), Asks: asks(text),
+		Empty: text == "", Acknowledgement: signals.ReactionPart || isAcknowledgementOnly(text), Asks: !signals.ReactionPart && asks(text),
 		Automated:  signals.AutoSubmitted || signals.CalendarPart || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
 		Attachment: attachment, Unreadable: unreadable,
 	}
