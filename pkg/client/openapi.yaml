@@ -7289,6 +7289,9 @@ components:
           type: boolean
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9329,6 +9332,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
           format: int64
           type: integer
@@ -9548,6 +9554,21 @@ components:
         - page_size
         - messages
       type: object
+    MessageRecipients:
+      properties:
+        bcc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        cc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        to:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+      type: object
     MessageRecord:
       properties:
         account:
@@ -9683,6 +9704,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         sent_at:
           type: string
         size_bytes:
@@ -19564,7 +19588,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.120.0
+  version: 5.121.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

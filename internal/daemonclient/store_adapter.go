@@ -211,6 +211,14 @@ func (c *Client) GetMessage(id int64) (*store.APIMessage, error) {
 
 // GetMessageContext fetches a single message by ID using the supplied context.
 func (c *Client) GetMessageContext(ctx context.Context, id int64) (*store.APIMessage, error) {
+	msg, err := c.getMessageDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return generatedDetailToAPIMessage(msg), nil
+}
+
+func (c *Client) getMessageDetail(ctx context.Context, id int64) (*generated.MessageDetail, error) {
 	resp, err := APIResponseWithNotFound(
 		c,
 		func(client *apiclient.Client) (*generated.GetMessageResp, error) {
@@ -226,7 +234,7 @@ func (c *Client) GetMessageContext(ctx context.Context, id int64) (*store.APIMes
 		return nil, err
 	}
 
-	return generatedDetailToAPIMessage(resp.JSON200), nil
+	return resp.JSON200, nil
 }
 
 // SearchMessages searches messages via the daemon API.
