@@ -600,7 +600,7 @@ const (
 		"before:/after: (YYYY-MM-DD), older_than:/newer_than: (e.g. 7d, 2w, 1m, 1y), larger:/smaller: (e.g. 5M), " +
 		"account:, received: (exact addresses; received: excludes sent mail and calendar events). " +
 		"from: matches full email addresses exactly, domains by suffix, and other values within sender names, addresses, or phone numbers. Bare domains on to: match any address at that domain. " +
-		"from:me matches messages the archive owner sent; to:me matches the owner's confirmed identities on the To line, not Cc or Bcc. " +
+		"from:me matches messages the archive owner sent. Each of to:me, cc:me, and bcc:me matches the owner's confirmed identities in that field. " +
 		"Different operators are ANDed; " +
 		"repeated from: values are ANDed; repeated account: or received: values are ORed. " +
 		"Not supported: negation (-) or parentheses grouping."

@@ -941,7 +941,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, matchArgs := recipientAddressMatch(group.role, addr)
+			match, matchArgs := recipientAddressMatch(addr)
 			if !rowIDs {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
 					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
@@ -1093,7 +1093,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, matchArgs := recipientAddressMatch(group.role, addr)
+			match, matchArgs := recipientAddressMatch(addr)
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
@@ -1357,8 +1357,8 @@ func (s *Store) searchMessagesQueryNoFTS(
 }
 
 // recipientAddressMatch matches one to:, cc:, or bcc: value against p2.
-func recipientAddressMatch(role, addr string) (string, []any) {
-	if role == "to" && addr == search.Me {
+func recipientAddressMatch(addr string) (string, []any) {
+	if addr == search.Me {
 		return "p2.id IN (" + OwnerParticipantIDsSQL() + ")", nil
 	}
 	eligible := FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")

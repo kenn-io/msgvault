@@ -2418,7 +2418,7 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
 		switch {
-		case recipientType == "to" && address == search.Me:
+		case address == search.Me:
 			parts = append(parts, "p_addr.id IN ("+store.OwnerParticipantIDsSQL()+")")
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
@@ -2467,7 +2467,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
 		switch {
-		case recipientType == "to" && address == search.Me:
+		case address == search.Me:
 			parts = append(parts, "p_addr.id IN ("+store.OwnerParticipantIDsSQL()+")")
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)

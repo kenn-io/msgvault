@@ -6,7 +6,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 )
 
-// Me denotes the archive owner in from: and to: filters.
+// Me denotes the archive owner in sender and recipient filters.
 const Me = "me"
 
 // SenderDomainCondition matches the recorded domain on an explicit From row.

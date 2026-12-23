@@ -64,8 +64,8 @@ Use show-thread <message-id> to read a conversation chronologically.
 Supported operators:
   from:        Sender name, address, or domain; from:me matches messages you sent
   to:          Recipient email address; to:me matches your confirmed identities
-  cc:          CC recipient
-  bcc:         BCC recipient
+  cc:          CC recipient; cc:me matches your confirmed identities
+  bcc:         BCC recipient; bcc:me matches your confirmed identities
   subject:     Subject text search
   label:       Gmail label (or l: shorthand)
   list:        List-Id literal substring (or list-id: alias)

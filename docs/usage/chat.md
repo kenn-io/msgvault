@@ -982,8 +982,9 @@ Supported operators are `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `label:` (or
 (YYYY-MM-DD), `older_than:`/`newer_than:` (for example `7d`, `2w`, `1m`, `1y`),
 `larger:`/`smaller:` (for example `5M`), and `received:`/`account:` (an exact
 confirmed address). Bare domains on `from:`/`to:` match any address at that
-domain. In newer `main` builds, `from:me` matches messages you sent, and `to:me`
-matches your confirmed identities on the To line. See
+domain. In newer `main` builds, `from:me` matches messages you sent.
+`to:me`, `cc:me`, and `bcc:me` match your confirmed identities in the
+corresponding field. See
 [messages you sent or received](searching.md#find-messages-you-sent-or-received).
 Different operators are ANDed together. Repeated List-Id operators
 require every literal substring, whereas repeated `account:` or `received:`

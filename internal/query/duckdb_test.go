@@ -1531,11 +1531,14 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	_, err := tdb.DB.ExecContext(t.Context(), `
 		INSERT INTO account_identities (source_id, address) VALUES (1, 'recipient@example.net');
 		INSERT INTO participants (id, email_address, display_name, domain)
-		VALUES (4, 'recipient@example.net', 'Test Recipient', 'example.net');
+		VALUES (4, 'recipient@example.net', 'Test Recipient', 'example.net'),
+		       (6, 'james@example.org', 'James', 'example.org');
 		INSERT INTO participants (id, phone_number, display_name)
 		VALUES (5, '+15551234567', 'Phone Recipient');
 		INSERT INTO message_recipients (message_id, participant_id, recipient_type, display_name)
-		VALUES (1, 4, 'to', 'Test Recipient'),
+		VALUES (1, 6, 'cc', 'James'),
+		       (1, 6, 'bcc', 'James'),
+		       (1, 4, 'to', 'Test Recipient'),
 		       (2, 4, 'cc', 'Test Recipient'),
 		       (3, 4, 'bcc', 'Test Recipient'),
 		       (1, 5, 'to', 'Phone Recipient'),
@@ -1549,6 +1552,9 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	recipientID := builder.AddParticipant("recipient@example.net", "example.net", "Test Recipient")
 	phoneRecipientID := builder.AddPhoneParticipant("+15551234567", "Phone Recipient")
 	builder.AddOwnerParticipant(1, recipientID)
+	james := builder.AddParticipant("james@example.org", "example.org", "James")
+	builder.AddCc(1, james, "James")
+	builder.AddRecipient(1, james, "bcc", "James")
 	builder.AddTo(1, recipientID, "Test Recipient")
 	builder.AddCc(2, recipientID, "Test Recipient")
 	builder.AddRecipient(3, recipientID, "bcc", "Test Recipient")
@@ -1562,6 +1568,9 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		want  []int64
 	}{
 		{query: "to:me", want: []int64{1}},
+		{query: "cc:me", want: []int64{2}},
+		{query: "bcc:me", want: []int64{3}},
+		{query: "-cc:me", want: []int64{1, 3, 4, 5}},
 		{query: "-to:me", want: []int64{2, 3, 4, 5}},
 		{query: "to:recipient@example.net", want: []int64{1}},
 		{query: "cc:recipient@example.net", want: []int64{2}},

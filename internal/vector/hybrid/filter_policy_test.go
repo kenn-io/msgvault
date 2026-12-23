@@ -79,7 +79,7 @@ func TestToMeFilter(t *testing.T) {
 	require.NoError(t, err)
 	owner, err := st.EnsureParticipant("alex@example.com", "Alex", "example.com")
 	require.NoError(t, err)
-	q := search.Parse("to:me -to:me")
+	q := search.Parse("to:me cc:me bcc:me -to:me -cc:me")
 	f, err := BuildFilter(ctx, st.DB(), st.Rebind, q)
 	require.NoError(t, err)
 	assert.Equal(t, [][]int64{{noMatchSentinel}}, f.ToGroups)
@@ -89,5 +89,8 @@ func TestToMeFilter(t *testing.T) {
 	f, err = BuildFilter(ctx, st.DB(), st.Rebind, q)
 	require.NoError(t, err)
 	assert.Equal(t, [][]int64{{owner}}, f.ToGroups)
+	assert.Equal(t, [][]int64{{owner}}, f.CcGroups)
+	assert.Equal(t, [][]int64{{owner}}, f.BccGroups)
 	assert.Equal(t, [][]int64{{owner}}, f.Exclude.ToGroups)
+	assert.Equal(t, [][]int64{{owner}}, f.Exclude.CcGroups)
 }

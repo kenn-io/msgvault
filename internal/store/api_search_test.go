@@ -386,6 +386,10 @@ func TestSearchMessagesQueryMe(t *testing.T) {
 	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "to", []int64{james}, []string{"James Hall"}))
 	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "from", []int64{james}, []string{"James Hall"}))
 	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{owner}, []string{"Alex"}))
+	for _, role := range []string{"cc", "bcc"} {
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, role, []int64{james}, []string{"James Hall"}))
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, role, []int64{owner}, []string{"Alex"}))
+	}
 	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), received)
 	require.NoError(t, err)
 
@@ -402,6 +406,9 @@ func TestSearchMessagesQueryMe(t *testing.T) {
 	}
 	check("from:me", sent)
 	check("to:me", received)
+	check("cc:me", received)
+	check("bcc:me", received)
+	check("-cc:me", sent)
 	check("FROM:ME", sent)
 	check("-from:me", received)
 	check("-to:me", sent)

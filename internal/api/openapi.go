@@ -509,7 +509,7 @@ import (
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
 // 5.119.0 refuses calendar conflict checks that name fewer than two calendars.
-// 5.120.0 resolves from:me and to:me using sent attribution and owner identities.
+// 5.120.0 resolves from:me, to:me, cc:me, and bcc:me using sent attribution and owner identities.
 const APISchemaVersion = "5.120.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
