@@ -109,6 +109,20 @@ func TestTextTimeDrillListsOnlyThatPeriod(t *testing.T) {
 	assert.Equal("Time: 2026-01", model.textBreadcrumb())
 }
 
+func TestTextEnterBeforeRowsLoadStaysPut(t *testing.T) {
+	for _, k := range []tea.KeyPressMsg{key('t'), keyTab(), keyShiftTab()} {
+		model := textPress(t, textDrillModel(t), keyTab())
+		model = textPress(t, model, keyTab())
+		require.NotEmpty(t, textAggregateKeys(model))
+
+		model, _ = sendKey(t, model, k)
+		model, cmd := sendKey(t, model, keyEnter())
+
+		assert.Nil(t, cmd, "%s", k)
+		assert.Empty(t, model.textState.breadcrumbs, "%s", k)
+	}
+}
+
 func textAggregateKeys(model Model) []string {
 	var keys []string
 	for _, row := range model.textState.aggregateRows {

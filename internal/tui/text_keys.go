@@ -92,6 +92,7 @@ func (m Model) handleTextListKeys(
 	case "t":
 		m.textState.viewType = query.TextViewTime
 		m.textState.level = textLevelAggregate
+		m.textState.aggregateRows = nil
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
 		m.loading = true
@@ -319,6 +320,7 @@ func (m *Model) cycleTextViewType(forward bool) {
 		m.textState.level = textLevelAggregate
 		m.textState.filter.SortField = query.TextSortByCount
 	}
+	m.textState.aggregateRows = nil
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
 }
