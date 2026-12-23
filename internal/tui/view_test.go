@@ -85,7 +85,20 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 }
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
-	assert.NoError(t, (Model{searchMode: searchModeSemantic}).searchInputValidationError("alpha | gamma"))
+	m := Model{searchMode: searchModeSemantic}
+	assert.NoError(t, m.searchInputValidationError("alpha | gamma"))
+	assert.ErrorContains(t, m.searchInputValidationError("from:alice trip is:unread"), "label:UNREAD")
+}
+
+func TestInlineSearchJoinedErrors(t *testing.T) {
+	m := NewBuilder().WithSize(400, 30).Build()
+	err := search.Parse("is:unread in:inbox").Err()
+	require.Error(t, err)
+	m.inlineSearchError = err.Error()
+	line := stripANSI(m.inlineSearchLine("Search", "S"))
+	assert.NotContains(t, line, "\n")
+	assert.Contains(t, line, "label:UNREAD; in: is not supported")
+	assert.Contains(t, line, "label:INBOX")
 }
 
 func TestMeetingSearchPipeOR(t *testing.T) {

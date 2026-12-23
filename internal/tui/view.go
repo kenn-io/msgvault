@@ -1197,8 +1197,9 @@ func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	query := max(min(lipgloss.Width(input.Value()), input.Width()), 1)
 	prefix := shortTag + "/" + input.Prompt + "  "
 	// A long query gives up input cells before the error loses its fix.
-	fix := lipgloss.Width(searchErrorTail(m.inlineSearchError, 0))
-	errText := searchErrorTail(m.inlineSearchError, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
+	message := strings.ReplaceAll(m.inlineSearchError, "\n", "; ")
+	fix := lipgloss.Width(searchErrorTail(message, 0))
+	errText := searchErrorTail(message, max(line-lipgloss.Width(prefix)-query-1, min(fix, line/2)))
 	width := min(line-lipgloss.Width(prefix+errText)-1, query) // keep the error beside the query
 	input.SetWidth(max(width, 1))
 	input.SetCursor(input.Position()) // scroll the narrower input to the cursor

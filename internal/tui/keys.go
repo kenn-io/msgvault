@@ -1844,6 +1844,9 @@ func (m Model) searchInputValidationError(queryStr string) error {
 	}
 	parsed := search.ParseWithOR(queryStr, m.searchMode != searchModeSemantic)
 	if m.searchMode == searchModeSemantic {
+		if len(parsed.UnsupportedOperators) > 0 {
+			return parsed.Err()
+		}
 		if parsed.Err() == nil && len(parsed.TextTerms) == 0 {
 			return errors.New("semantic search requires free text")
 		}

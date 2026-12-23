@@ -1,6 +1,7 @@
 package search
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -1101,5 +1102,34 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 			got := p.Parse(tt.query)
 			assertQueryEqual(t, *got, tt.want)
 		})
+	}
+}
+
+func TestParseUnsupportedOperators(t *testing.T) {
+	for _, tc := range []struct{ input, hint string }{
+		{"is:unread", "use a Gmail label, such as label:UNREAD"},
+		{"in:inbox party", "label:INBOX"},
+		{"category:updates", "label:CATEGORY_UPDATES"},
+		{"older:2020", "before:"},
+		{"newer:2020", "after:"},
+		{"size:10", "larger:"},
+		{"deliveredto:alice", "received:"},
+		{"rfc822msgid:abc", `quote "rfc822msgid:abc" (in a shell, '"rfc822msgid:abc"')`},
+		{"IS:unread", "label:UNREAD"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			q := Parse(tc.input)
+			op, _, _ := splitOperatorToken(tc.input)
+			require.ErrorContains(t, q.Err(), op+": is not supported")
+			assert.ErrorContains(t, q.Err(), tc.hint)
+			assert.Equal(t, strings.Fields(tc.input), q.TextTerms)
+		})
+	}
+	q := Parse("-in:spam")
+	assert.Equal(t, []string{"in:spam"}, q.Exclude.TextTerms)
+	assert.ErrorContains(t, q.Err(), `quote -"in:spam" (in a shell, -- '-"in:spam"')`)
+	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "label:UNREAD")
+	for _, input := range []string{`"is:unread"`, `-"in:spam"`, "the answer is: yes", `is:" "`, "foo:bar", "10:30", "https://example.com"} {
+		assert.NoError(t, Parse(input).Err(), input)
 	}
 }

@@ -660,9 +660,11 @@ func TestSearchMessageBodies(t *testing.T) {
 			name  string
 			query string
 			op    string
+			want  string
 		}{
-			{name: "bad date", query: "needle before:not-a-date", op: "before:"},
-			{name: "bad size", query: "needle larger:5X", op: "larger:"},
+			{name: "unsupported", query: "needle is:unread", op: "is:", want: "label:UNREAD"},
+			{name: "bad date", query: "needle before:not-a-date", op: "before:", want: "invalid value"},
+			{name: "bad size", query: "needle larger:5X", op: "larger:", want: "invalid value"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -681,7 +683,7 @@ func TestSearchMessageBodies(t *testing.T) {
 					newTestHandlers(invalid).searchMessageBodies,
 					map[string]any{"query": tc.query, "account": "alice@example.com"})
 				txt := resultText(t, r)
-				assert.Contains(txt, "invalid value")
+				assert.Contains(txt, tc.want)
 				assert.Contains(txt, tc.op)
 				assert.False(invalid.listAccountsCalled, "invalid query must not resolve account filters")
 				assert.False(searchRan, "invalid query must not reach body search")
@@ -3328,6 +3330,11 @@ func TestStageDeletion(t *testing.T) {
 		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
 	})
 
+	t.Run("unsupported operator", func(t *testing.T) {
+		h := &handlers{engine: eng, dataDir: t.TempDir()}
+		r := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "-in:spam"})
+		assert.Contains(t, resultText(t, r), "label:INBOX")
+	})
 	t.Run("query and filters rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}

@@ -71,17 +71,13 @@ type Query struct {
 	// MessageFilter deletion context.
 	DeletionScope DeletionScope
 
-	// UnsupportedOperators records recognized Gmail operators that msgvault
-	// does not implement locally. The original token is still kept as a text
-	// term for backwards-compatible callers; front doors that need strict
-	// validation can reject the query before searching.
+	// UnsupportedOperators identifies Gmail filters rejected by Err.
+	// Their tokens remain text terms for callers that skip validation.
 	UnsupportedOperators []UnsupportedOperator
 
 	// parseErrs accumulates validation errors for known operators that
 	// were given unparseable values (e.g. before:2025-13-45, larger:5X).
-	// Bare text and unknown operators never populate this; they are kept
-	// as text terms. Callers that need strict validation should check
-	// Err before searching.
+	// Err combines these with unsupported operators and branch errors.
 	parseErrs []error
 }
 
@@ -207,6 +203,9 @@ func (q *Query) Err() error {
 		return nil
 	}
 	errs := append([]error(nil), q.parseErrs...)
+	for _, op := range q.UnsupportedOperators {
+		errs = append(errs, op.validationError())
+	}
 	for _, branch := range q.Alternatives {
 		errs = append(errs, branch.Err())
 	}
@@ -224,6 +223,39 @@ func operatorValueError(op, value, expected string) error {
 type UnsupportedOperator struct {
 	Name  string
 	Token string
+}
+
+var unsupportedHints = map[string]string{
+	"is":          "use a Gmail label, such as label:UNREAD",
+	"in":          "use a Gmail label, such as label:INBOX",
+	"category":    "use a Gmail label, such as label:CATEGORY_UPDATES",
+	"older":       "use before:",
+	"newer":       "use after:",
+	"size":        "use larger:",
+	"deliveredto": "use received:",
+	"rfc822msgid": "",
+}
+
+func (q *Query) recordUnsupported(op, value, token string) {
+	if _, ok := unsupportedHints[op]; ok && strings.TrimSpace(value) != "" {
+		q.UnsupportedOperators = append(q.UnsupportedOperators, UnsupportedOperator{Name: op, Token: token})
+	}
+}
+
+func (op UnsupportedOperator) validationError() error {
+	token, negated := strings.CutPrefix(op.Token, "-")
+	literal := formatSearchValue(token, true)
+	prefix := ""
+	if negated {
+		literal = "-" + literal
+		prefix = "-- "
+	}
+	shell := prefix + "'" + strings.ReplaceAll(literal, "'", `'\''`) + "'"
+	hint := unsupportedHints[op.Name]
+	if hint != "" {
+		hint = ", or " + hint
+	}
+	return fmt.Errorf("%s: is not supported; to search for that text, quote %s (in a shell, %s)%s", op.Name, literal, shell, hint)
 }
 
 // IsEmpty returns true if the query has no search criteria.
@@ -666,6 +698,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 					q.parseErrs = append(q.parseErrs, err)
 				}
 			} else {
+				q.recordUnsupported(op, value, token)
 				q.TextTerms = append(q.TextTerms, token)
 			}
 			continue
@@ -710,6 +743,7 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 			mergeIntoExclusions(&q.Exclude, &scratch)
 			return
 		}
+		q.recordUnsupported(op, value, "-"+body)
 		q.Exclude.TextTerms = append(q.Exclude.TextTerms, body)
 		return
 	}
