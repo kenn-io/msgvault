@@ -22,6 +22,12 @@ func IsOutOfMemory(err error) bool {
 	return ok && resourceErr.Type == duckdb.ErrorTypeOutOfMemory
 }
 
+var statementKinds = map[duckdb.StmtType]StatementKind{
+	duckdb.STATEMENT_TYPE_SELECT:  StatementSelect,
+	duckdb.STATEMENT_TYPE_EXPLAIN: StatementExplain,
+	duckdb.STATEMENT_TYPE_MULTI:   StatementPivot,
+}
+
 // ClassifyStatement returns the kind of the one statement in query, as DuckDB
 // parses it, without running it.
 func ClassifyStatement(conn *sql.Conn, query string) (StatementKind, error) {
@@ -49,14 +55,7 @@ func ClassifyStatement(conn *sql.Conn, query string) (StatementKind, error) {
 		if err != nil {
 			return fmt.Errorf("classify statement: %w", err)
 		}
-		switch native {
-		case duckdb.STATEMENT_TYPE_SELECT:
-			kind = StatementSelect
-		case duckdb.STATEMENT_TYPE_EXPLAIN:
-			kind = StatementExplain
-		case duckdb.STATEMENT_TYPE_MULTI:
-			kind = StatementPivot
-		}
+		kind = statementKinds[native] // StatementOther when not listed
 		return nil
 	})
 	return kind, err
