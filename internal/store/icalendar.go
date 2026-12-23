@@ -252,7 +252,6 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			err = lookup(calevent.ICSMessageID("", item.component.UID, occurrence), item.component.OrganizerEmail)
 			firstGuest = err == nil && !sender.Valid
 		}
-
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read prior ICS identity: %w", err)

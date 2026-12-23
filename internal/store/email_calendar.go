@@ -60,10 +60,6 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 	if err := upsertMessageRawWithFormat(q, messageID, rawData, format); err != nil || format != emailLinkageRawFormat || !hasCalendarToken(rawData) {
 		return err
 	}
-	return markEmailCalendarPending(q, messageID)
-}
-
-func markEmailCalendarPending(q querier, messageID int64) error {
 	_, err := q.Exec(`INSERT INTO email_calendar_pending (message_id) VALUES (?) ON CONFLICT (message_id) DO NOTHING`, messageID)
 	return err
 }
@@ -188,8 +184,8 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 		}
 		if IsEmailMessageType(kind) && len(parsed.CalendarParts) > 0 {
 			if unsent {
-				// A folder change alone can send a draft without rewriting its MIME.
-				return markEmailCalendarPending(q, item.MessageID)
+				// Keep the pending flag: a folder change alone can send a draft without rewriting its MIME.
+				return nil
 			}
 			var err error
 			summary, err = s.persistEmailCalendarPartsWith(ctx, tx, item.MessageID, sourceID, parsed)
