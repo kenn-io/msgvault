@@ -205,6 +205,10 @@ func (m *Model) loadTextMessages() tea.Cmd {
 	convID := m.textState.selectedConvID
 	filter := m.textState.filter
 	filter.SourceID = m.textState.sourceID
+	// A contact filter picks which conversations to list. Applied to their
+	// messages it would match only the contact's own.
+	filter.ContactPhone = ""
+	filter.ContactName = ""
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
 	var load tea.Cmd
