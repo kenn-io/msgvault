@@ -287,3 +287,21 @@ func TestInvoiceMerchantPrefersProvider(t *testing.T) {
 		assert.Equal(t, tc.want, result.Records[0].Fields["merchant"].Value)
 	}
 }
+
+func TestInvoiceUnusableProvider(t *testing.T) {
+	for _, name := range []string{`"   "`, "null"} {
+		body := fmt.Sprintf(`{"@context":"https://schema.org","@type":"Invoice","provider":{"name":%s},"broker":{"name":"City Bookings"}}`, name)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, "City Bookings", result.Records[0].Fields["merchant"].Value, name)
+	}
+}
+
+func TestEmptyOrderNumberDropped(t *testing.T) {
+	result := Extract(Input{HTML: markup(`{"@context":"https://schema.org","@type":"Order","orderNumber":""}`)})
+	require.Len(t, result.Records, 1)
+	record := result.Records[0]
+	assert.Contains(t, record.Fields, "order_number")
+	assert.Nil(t, record.Fields["order_number"].Value)
+	assert.Equal(t, 1, record.Dropped)
+}
