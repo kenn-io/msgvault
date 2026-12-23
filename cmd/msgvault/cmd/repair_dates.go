@@ -31,6 +31,8 @@ more than 30 days in the future. For each candidate, resolve a canonical sent
 time from the Date header, the oldest plausible Received timestamp, or stored
 source metadata. Outlook PST messages imported by v0.28.0 or earlier, whose
 stored dates are thousands of years in the future, get their real date back.
+The archived raw message does not change, so its Date header can still show
+the wrong year.
 
 The default is a read-only report. Pass --apply to update the archive, write an
 audit ledger under the data directory, and rebuild the analytics cache for
