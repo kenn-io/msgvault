@@ -29,12 +29,7 @@ func TestHelperProcess(t *testing.T) {
 	}
 	switch os.Getenv("GO_HELPER_MODE") {
 	case "mail-checkpoint":
-		_, _ = fmt.Fprintln(os.Stdout, "ready")
-		if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
-			os.Exit(1)
-		}
-		_, _ = fmt.Fprintln(os.Stdout, "checkpoint saved")
-		os.Exit(130)
+		runMailCheckpointHelper()
 	case "paused":
 		os.Exit(ExitCodeSyncPaused)
 	case "interrupted":
@@ -64,7 +59,33 @@ func TestHelperProcess(t *testing.T) {
 	}
 }
 
+func runMailCheckpointHelper() {
+	fmt.Println("ready")
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		os.Exit(1)
+	}
+	if os.Getenv("GO_IMPORT_COMPLETE") == "1" {
+		fmt.Println("Import complete.")
+		os.Exit(0)
+	}
+	fmt.Println("checkpoint saved")
+	os.Exit(130)
+}
+
+func TestDaemonCLICompletedImportAfterCancel(t *testing.T) {
+	t.Setenv("GO_IMPORT_COMPLETE", "1")
+	stdout, err := cancelMailImport(t)
+	require.Contains(t, stdout, "Import complete.")
+	require.NoError(t, err)
+}
+
 func TestDaemonCLIImportCancellation(t *testing.T) {
+	stdout, err := cancelMailImport(t)
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+	require.Contains(t, stdout, "checkpoint saved")
+}
+
+func cancelMailImport(t *testing.T) (string, error) {
 	previous := daemonCLIExecutableResolver
 	daemonCLIExecutableResolver = os.Executable
 	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
@@ -80,8 +101,7 @@ func TestDaemonCLIImportCancellation(t *testing.T) {
 		}
 		return nil
 	})
-	require.EqualError(t, err, cliSubprocessExitSentinel)
-	require.Contains(t, stdout.String(), "checkpoint saved")
+	return stdout.String(), err
 }
 
 func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
