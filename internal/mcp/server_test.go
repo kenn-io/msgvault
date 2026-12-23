@@ -2836,6 +2836,11 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
+		{strings.Repeat("a", 236) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
+		{strings.Repeat("a", 237) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
+		{strings.Repeat("a", 300), strings.Repeat("a", 240)},
+		{strings.Repeat("報", 100) + ".pdf", strings.Repeat("報", 78) + ".pdf"},
+		{"v1." + strings.Repeat("a", 300), "v1." + strings.Repeat("a", 237)},
 		{"", ""},
 	}
 	for _, tc := range tests {

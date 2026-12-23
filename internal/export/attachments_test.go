@@ -454,6 +454,30 @@ func TestAttachmentsToDirWithOpenerRejectsCloseVerificationError(t *testing.T) {
 	assert.Empty(entries, "a stream that fails terminal verification must not leave exported content")
 }
 
+func TestAttachmentsToDirShortensLongNames(t *testing.T) {
+	root, out := t.TempDir(), t.TempDir()
+	first := createAttachmentFile(t, root, []byte("first"))
+	second := createAttachmentFile(t, root, []byte("second"))
+	long := strings.Repeat("報告", 150)
+
+	for range 2 {
+		result := AttachmentsToDir(out, root, []query.AttachmentInfo{
+			{Filename: long + " 1.pdf", ContentHash: first},
+			{Filename: long + " 2.pdf", ContentHash: second},
+		})
+		require.Empty(t, result.Errors)
+		require.Len(t, result.Files, 2)
+		for i, want := range []string{"first", "second"} {
+			path := result.Files[i].Path
+			assert.Equal(t, ".pdf", filepath.Ext(path))
+			assert.Contains(t, filepath.Base(path), "報告報告")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+		}
+	}
+}
+
 func TestAttachmentsToDir_FilePermissions(t *testing.T) {
 	attachDir := t.TempDir()
 	outputDir := t.TempDir()

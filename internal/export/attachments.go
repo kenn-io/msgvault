@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 
@@ -225,7 +226,12 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 	}
 }
 
-// SanitizeFilename removes or replaces characters that are invalid in filenames.
+// maxFilenameBytes leaves room below the usual 255-byte limit for what callers
+// add to a name, such as "_1" or ".eml".
+const maxFilenameBytes = 240
+
+// SanitizeFilename replaces characters that are invalid in filenames and
+// shortens a name that is too long for most file systems, keeping its extension.
 func SanitizeFilename(s string) string {
 	var result []rune
 	for _, r := range s {
@@ -236,7 +242,22 @@ func SanitizeFilename(s string) string {
 			result = append(result, r)
 		}
 	}
-	return string(result)
+	return shortenFilename(string(result))
+}
+
+func shortenFilename(name string) string {
+	if len(name) <= maxFilenameBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 20 {
+		ext = "" // a dot inside the text, not a file type
+	}
+	end := maxFilenameBytes - len(ext)
+	for !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end] + ext
 }
 
 // StoragePath returns the content-addressed file path for an attachment:
