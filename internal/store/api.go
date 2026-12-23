@@ -1356,7 +1356,7 @@ func recipientAddressMatch(role, addr string) (string, []any) {
 	if address, err := search.ParseAccountAddress(addr); err == nil {
 		return "LOWER(p2.email_address) = ? AND " + eligible, []any{address}
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '' AND ` + eligible, []any{"%" + escapeLike(strings.ToLower(addr)) + "%"}
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\' AND ` + eligible, []any{"%" + escapeLike(strings.ToLower(addr)) + "%"}
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are
