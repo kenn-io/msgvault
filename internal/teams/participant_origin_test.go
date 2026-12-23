@@ -24,7 +24,7 @@ func TestTeamsTeamRosterFetchDoesNotAdmitRichIdentity(t *testing.T) {
 		_, _ = w.Write([]byte(`{"value":[{"id":"synthetic-member","userId":"synthetic-object","email":"teams-roster@example.test","displayName":"Fetched team name"}]}`))
 	}))
 	defer srv.Close()
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, unlimited))
 	roster := imp.resolveTeamRoster(t.Context(), "synthetic-team")
 	requirements.NoError(roster.err)
 	assertions.Equal(1, roster.memberCount)
