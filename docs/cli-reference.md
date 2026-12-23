@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-23"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -5645,7 +5645,7 @@ opt in to cross-source deduplication.
 | `--dry-run` | Scan and report only; do not hide duplicates |
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
-| `--content-hash` | Compare normalized raw MIME content for email only |
+| `--content-hash` | Also compare normalized raw MIME content (email only) |
 | `--across-conversations` | Preview or hide reviewed archive-only Beeper chat duplicates within one account |
 | `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
