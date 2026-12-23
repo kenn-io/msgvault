@@ -259,11 +259,9 @@ func TestEmailRemovedSourceCannotInheritCheckpoint(t *testing.T) {
 				err = st.RemoveSource(src.ID)
 			}
 			require.NoError(err)
-			recreated, err := st.GetOrCreateSource(src.SourceType, src.Identifier)
+			testutil.InsertSourceWithID(t, st, src.ID, src.SourceType, src.Identifier)
+			recreated, err := st.GetSourceByID(src.ID)
 			require.NoError(err)
-			if !st.IsPostgreSQL() {
-				assert.Equal(src.ID, recreated.ID, "the SQLite fixture reuses the removed ID")
-			}
 			id := archiveEmail(t, st, recreated, "new", "stale")
 			sum, ran, err := RunIfStale(t.Context(), st, recreated.SourceType, recreated.Identifier, recreated.ID, nil)
 			require.NoError(err)

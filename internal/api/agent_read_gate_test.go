@@ -117,11 +117,22 @@ func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "glacier allowed", "allowed body")
 			requirements.NoError(err)
-			outside, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "glacier private", "private body")
+			outside, outsideID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "outside@example.test", "outside", "glacier private", "private body")
 			requirements.NoError(err)
 			participant, err := st.EnsureParticipant(src.Identifier, "Synthetic", "example.com")
 			requirements.NoError(err)
 			requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
+			requirements.NoError(st.ReplaceMessageRecipients(outsideID, "from", []int64{participant}, nil))
+			if route == "subaggregate" {
+				for _, row := range []struct {
+					sourceID, messageID int64
+					label               string
+				}{{src.ID, id, "Allowed"}, {outside.ID, outsideID, "Private"}} {
+					label, err := st.EnsureLabel(t.Context(), row.sourceID, row.label, row.label, "user")
+					requirements.NoError(err)
+					requirements.NoError(st.AddMessageLabels(t.Context(), row.messageID, []int64{label}))
+				}
+			}
 			ready, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			protected := &agentReadGateStore{agentReadGateTestStore: st, Store: st, onSources: func() { once.Do(func() { close(ready); <-resume }) }}
@@ -150,12 +161,19 @@ func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 			<-ready
 			mutationDone := make(chan error, 1)
 			go func() {
-				done, ok := gate.BeginRequestWorkContext(t.Context(), "source merge")
+				done, ok := gate.BeginRequestWorkContext(t.Context(), "source change")
 				if !ok {
 					mutationDone <- context.Canceled
 					return
 				}
 				defer done()
+				// A merge can leave the requested message and its thread intact.
+				switch route {
+				case "message", "store message", "thread":
+					_, _, err := st.RemoveSourceSerialized(t.Context(), src.ID)
+					mutationDone <- err
+					return
+				}
 				_, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: outside.ID, IntoSourceID: src.ID})
 				mutationDone <- err
 			}()
@@ -165,15 +183,41 @@ func TestAgentReadSourceMergeSnapshot(t *testing.T) {
 			response := <-readDone
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			assertions.NotContains(response.Body.String(), "glacier private")
-			if route == "stats" {
+			switch route {
+			case "stats":
 				var result TotalStatsResponse
 				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
 				assertions.Equal(int64(1), result.MessageCount)
-			} else if route != "aggregate" && route != "subaggregate" {
+			case "aggregate", "subaggregate":
+				var result AggregateResponse
+				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+				requirements.Len(result.Rows, 1)
+				key := src.Identifier
+				if route == "subaggregate" {
+					key = "Allowed"
+				}
+				assertions.Equal(key, result.Rows[0].Key)
+				assertions.Equal(int64(1), result.Rows[0].Count)
+			case "message", "store message":
+				var result MessageDetail
+				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+				assertions.Equal(id, result.ID)
+				assertions.Equal("glacier allowed", result.Subject)
+				assertions.Equal("allowed body", result.Body)
+			case "thread":
+				var result query.ThreadPage
+				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+				requirements.Len(result.Messages, 1)
+				assertions.Equal(id, result.Messages[0].ID)
+				assertions.Equal("glacier allowed", result.Messages[0].Subject)
+			case "domain":
+				var result FilteredMessagesResponse
+				requirements.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+				requirements.Len(result.Messages, 1)
+				assertions.Equal(id, result.Messages[0].ID)
+				assertions.Equal("glacier allowed", result.Messages[0].Subject)
+			default:
 				assertions.Contains(response.Body.String(), "glacier allowed")
-			}
-			if route == "message" || route == "store message" {
-				assertions.Contains(response.Body.String(), "allowed body")
 			}
 			if route == "list" {
 				assertions.Contains(get().Body.String(), "glacier private")
