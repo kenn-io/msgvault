@@ -581,18 +581,20 @@ func TestParseFile_NestedCachedAttachment(t *testing.T) {
 }
 
 func TestParseFile_AttachedMessageAndQuotedBoundary(t *testing.T) {
-	for _, tc := range []struct{ name, wrapper, boundary string }{
-		{"quoted space", "", "inner boundary"},
-		{"attached email", "Content-Type: message/rfc822\r\n\r\n", "inner"},
+	const wrapper = "Content-Type: message/rfc822\r\n\r\n"
+	for _, tc := range []struct{ name, wrapper, boundary, key string }{
+		{"quoted space", "", "inner boundary", "1.2"},
+		{"attached email", wrapper, "inner", "1.2"},
+		{"email inside attached email", wrapper + wrapper, "inner", "1.1.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := "Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n" + tc.wrapper +
 				placeholderMIME("\r\n", tc.boundary, "invoice.pdf", 7) + "\r\n--outer--\r\n"
-			path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"1.2/invoice.pdf": []byte("invoice")})
+			path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{tc.key + "/invoice.pdf": []byte("invoice")})
 			msg, err := ParseFile(path, 1<<20)
 			require.NoError(t, err)
 			require.Equal(t, 1, msg.RestoredAttachments)
-			assert.Equal(t, "1.2", msg.RestorationParts[0].Key)
+			assert.Equal(t, tc.key, msg.RestorationParts[0].Key)
 			assert.Contains(t, string(msg.Raw), tc.wrapper+"From: alice@example.com")
 			assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==")
 		})

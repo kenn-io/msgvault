@@ -255,7 +255,7 @@ func splitParts(raw []byte) ([][]byte, error) {
 	// Keep the attached email's envelope in the preamble. Its multipart
 	// children use the enclosing message part's path.
 	childStart := 0
-	for !hasPlaceholder(lines[:hdr]) && isAttachedMessage(lines[:hdr]) {
+	if !hasPlaceholder(lines[:hdr]) && isAttachedMessage(lines[:hdr]) {
 		for _, line := range lines[:hdr+1] {
 			childStart += len(line) + 1
 		}
