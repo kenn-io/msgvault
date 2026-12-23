@@ -518,6 +518,7 @@ import (
 // 5.126.0 lets CLI search and stats select one exact source by ID.
 // 5.127.0 adds the telegram.media and telegram.max_media_mb settings.
 // 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
+// 5.129.0 adds the sender's participant ID to activity entries.
 // 5.130.0 reports in visual status whether the built-in model runs locally.
 const APISchemaVersion = "5.130.0"
 
