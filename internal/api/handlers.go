@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1067,6 +1068,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
+		}
+		if id := structuredFilter.SourceID; id != nil {
+			st, apiErr := s.cliStore()
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return
+			}
+			if _, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: *id, SourceIDSet: true}); err != nil {
+				writeAPIHTTPError(w, s.cliScopeError(err))
+				return
+			}
 		}
 		page, _, err := queryInt(r, "page")
 		if err != nil {

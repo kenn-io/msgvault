@@ -3980,16 +3980,13 @@ func statsResponseFromStore(stats *store.Stats) StatsResponse {
 }
 
 func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection string) (cliScope, error) {
-	values, explicit := r.URL.Query()["source_id"]
-	var id int64
+	id, explicit, err := queryInt64(r, "source_id")
+	if err != nil || (!explicit && r.URL.Query().Has("source_id")) {
+		return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
+	}
 	if explicit {
-		if len(values) != 1 || account != "" || collection != "" {
+		if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
 			return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
-		}
-		var err error
-		id, err = strconv.ParseInt(values[0], 10, 64)
-		if err != nil || id <= 0 {
-			return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
 		}
 	} else {
 		scope, err := resolveCLIStatsScope(r.Context(), st, account, collection)
@@ -3999,8 +3996,9 @@ func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection strin
 			return scope, err
 		}
 		id = numeric
+		account = ""
 	}
-	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: id})
+	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})
 	if err != nil {
 		return cliScope{}, err
 	}

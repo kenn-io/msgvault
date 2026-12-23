@@ -7680,7 +7680,9 @@ func TestHandleSearch_VectorAccountParamReachesFilter(t *testing.T) {
 
 func TestHandleSearch_VectorSourceIDParamReachesFilterExactly(t *testing.T) {
 	t.Parallel()
-	store := &mockStore{messages: []APIMessage{{ID: 42, Subject: "Lunch", SourceID: 77}}}
+	store := testutil.NewTestStore(t)
+	src, err := store.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(t, err)
 	backend := &fakeVectorBackend{
 		active: &vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
@@ -7700,12 +7702,12 @@ func TestHandleSearch_VectorSourceIDParamReachesFilterExactly(t *testing.T) {
 	})
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
-		"/api/v1/search?q=lunch&mode=vector&source_id=77", nil)
+		fmt.Sprintf("/api/v1/search?q=lunch&mode=vector&source_id=%d", src.ID), nil)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
-	assert.Equal(t, []int64{77}, backend.searchFilter.SourceIDs, "SourceIDs")
+	assert.Equal(t, []int64{src.ID}, backend.searchFilter.SourceIDs, "SourceIDs")
 }
 
 func TestHandleSearch_FTSRejectsStructuredSemanticFilters(t *testing.T) {
@@ -10063,13 +10065,33 @@ func TestHandleCLIExactSource(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
 	require.NoError(t, err)
-	_, err = st.GetOrCreateSource("maildir", src.Identifier)
+	other, err := st.GetOrCreateSource("maildir", src.Identifier)
+	require.NoError(t, err)
+	want := map[int64][]string{src.ID: {"invoice one"}, other.ID: {"invoice two", "invoice three"}}
+	for id, subjects := range want {
+		for _, subject := range subjects {
+			conv, err := st.EnsureConversation(t.Context(), id, subject, "")
+			require.NoError(t, err)
+			_, err = st.UpsertMessage(&store.Message{
+				SourceID: id, ConversationID: conv, SourceMessageID: subject,
+				MessageType: "email", Subject: sql.NullString{String: subject, Valid: true},
+			})
+			require.NoError(t, err)
+		}
+	}
+	_, err = st.BackfillFTS(nil)
 	require.NoError(t, err)
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	defer func() { _ = engine.Close() }()
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Engine: engine, Logger: testLogger()})
 	defer func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) }()
 	router := srv.Router()
+	for _, mode := range []string{"vector", "hybrid"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=invoice&mode="+mode+"&source_id=999999", nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "source not found")
+	}
 	for _, path := range []string{"/api/v1/cli/stats?", "/api/v1/cli/search?q=invoice&"} {
 		get := func(selector string) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
@@ -10079,9 +10101,25 @@ func TestHandleCLIExactSource(t *testing.T) {
 		w := get("account=" + src.Identifier)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "--source-id")
-		w = get(fmt.Sprintf("source_id=%d", src.ID))
-		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		assert.Contains(t, w.Body.String(), `"scope_source_count":1`)
+		for id, subjects := range want {
+			w = get(fmt.Sprintf("source_id=%d", id))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			if path == "/api/v1/cli/stats?" {
+				var resp cliStatsResponse
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, 1, resp.ScopeSourceCount)
+				assert.Equal(t, int64(len(subjects)), resp.Stats.TotalMessages)
+			} else {
+				var resp cliSearchResponse
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+				assert.Equal(t, 1, resp.ScopeSourceCount)
+				var got []string
+				for _, msg := range resp.Results {
+					got = append(got, msg.Subject)
+				}
+				assert.ElementsMatch(t, subjects, got)
+			}
+		}
 		assert.Equal(t, http.StatusBadRequest, get("source_id=0").Code)
 		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
 	}
