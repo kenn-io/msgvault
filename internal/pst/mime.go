@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -192,12 +193,12 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 // writeSynthesizedHeaders writes RFC 5322 headers synthesized from MAPI
 // properties when TransportMessageHeaders is absent.
 func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
-	if strings.Contains(msg.SenderEmail, "@") {
-		writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
+	if email := unquoteBareAddress(msg.SenderEmail); strings.Contains(email, "@") {
+		writeHeader(buf, "From", formatAddr(msg.SenderName, email))
 	} else {
 		name := strings.TrimSpace(msg.SenderName)
 		if name == "" {
-			name = msg.SenderEmail
+			name = email
 		}
 		writeHeader(buf, "From", formatNamedParticipant(name))
 	}
@@ -338,7 +339,7 @@ func formatNamedParticipant(name string) string {
 	if addr, err := mail.ParseAddress(unquoteBareAddress(name)); err == nil {
 		return formatMailbox(addr.Name, addr.Address)
 	}
-	return formatUnparsedParticipant(name)
+	return formatUnparsedParticipant(sanitizeHeaderValue(name))
 }
 
 func formatUnparsedParticipant(name string) string {
@@ -348,6 +349,17 @@ func formatUnparsedParticipant(name string) string {
 	label, address, _ := strings.Cut(name, "<")
 	if addr, err := mail.ParseAddress("<" + address); err == nil {
 		return formatMailbox(strings.TrimSpace(label), addr.Address)
+	}
+	return synthesizeMailbox(name)
+}
+
+var addressWord = regexp.MustCompile(`\S@\S`)
+
+// synthesizeMailbox gives a name a placeholder address, leaving text that
+// already holds an address as it is.
+func synthesizeMailbox(name string) string {
+	if addressWord.MatchString(name) {
+		return name
 	}
 	return formatMailbox(name, name+"@pst.invalid")
 }

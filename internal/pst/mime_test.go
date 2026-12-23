@@ -156,6 +156,7 @@ func TestBuildRFC5322_SynthesizedHeaders(t *testing.T) {
 func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
 	tests := []struct{ desc, name, email, wantName, wantEmail string }{
 		{"quoted address", `"sender@example.test"`, "", "", "sender@example.test"},
+		{"quoted sender email", "", "'bob@example.test'", "", "bob@example.test"},
 		{"padded name", " Casey ", "", "Casey", "casey@pst.invalid"},
 		{"semicolon", "Casey; Park", "", "Casey; Park", "casey; park@pst.invalid"},
 		{"Exchange alias", "", "CPARK", "CPARK", "cpark@pst.invalid"},
@@ -423,7 +424,7 @@ func TestPstDisplayAddresses(t *testing.T) {
 	assert.Equal(t, "EXAMPLECasey", parsed.To[6].Name)
 	assert.NotEqual(t, parsed.To[5].Email, parsed.To[6].Email)
 
-	for _, display := range []string{"Park, Casey <casey@example.test>; bob@example.test", "casey@example.test, bob@example.test"} {
+	for _, display := range []string{"Park, Casey <casey@example.test>; bob@example.test", "casey@example.test, bob@example.test", "casey@example.test, Bob <bob@example.test>"} {
 		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: display}, nil)
 		require.NoError(t, err)
 		parsed, err := msgmime.Parse(raw)
@@ -431,6 +432,19 @@ func TestPstDisplayAddresses(t *testing.T) {
 		require.Len(t, parsed.To, 2)
 		assert.Equal(t, "casey@example.test", parsed.To[0].Email)
 		assert.Equal(t, "bob@example.test", parsed.To[1].Email)
+	}
+
+	for _, tt := range []struct{ display, want string }{
+		{"Park, Casey <casey@example.test>, Bob <bob@example.test>", "Park, Casey <casey@example.test>, Bob <bob@example.test>"},
+		{"Alice [alice@example.com]", "Alice [alice@example.com]"},
+		{"a@x.example (\r\n\r\n), b@y.example", "a@x.example (), b@y.example"},
+	} {
+		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: tt.display}, nil)
+		require.NoError(t, err)
+		headers, body, _ := strings.Cut(string(raw), "\r\n\r\n")
+		assert.Contains(t, headers, "To: "+tt.want+"\r\n")
+		assert.Contains(t, headers, "X-Msgvault-Synthesized: true")
+		assert.Empty(t, body)
 	}
 }
 

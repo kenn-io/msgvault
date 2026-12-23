@@ -783,7 +783,7 @@ func importPstWithBatchSize(
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
 			if err == nil && attachmentKind != "" && len(attachments) > 0 && opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
 				// MIME encoding can push a partial read over the limit. Keep the message text.
-				attachments = nil
+				attachments, attachmentKind = nil, strings.Replace(attachmentKind, "_unreadable", "_mixed", 1)
 				raw, err = pstreader.BuildRFC5322(entry, nil)
 			}
 			if err != nil {

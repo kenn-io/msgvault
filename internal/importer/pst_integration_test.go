@@ -1311,7 +1311,8 @@ func TestImportPst_PartialAttachmentRead(t *testing.T) {
 	})
 	t.Run("encoded message exceeds limit", func(t *testing.T) {
 		st := openIntegrationStore(t)
-		run(t, []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, partial, PstImportOptions{MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()}, st)
+		omissions := run(t, []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, partial, PstImportOptions{MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()}, st)
+		assert.Contains(t, omissions[0], "over the size limit")
 		var hasAttachments bool
 		var body string
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.has_attachments, b.body_text FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id=?`, supportImportantID).Scan(&hasAttachments, &body))
