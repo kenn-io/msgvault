@@ -54,6 +54,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -3610,7 +3611,7 @@ func TestCLIAttachmentServesPackedBlob(t *testing.T) {
 		CreatedAt:   time.Now(),
 	}, []store.PackIndexEntry{entry}), "RecordPackedBlobs")
 
-	bs, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	bs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(t, err)
 	// Close cached pack readers before t.TempDir cleanup; Windows cannot
 	// delete the .mvpack file while a reader holds it open.
@@ -9231,7 +9232,7 @@ func TestHandleGetAttachmentContent_HashlessAliasFallback(t *testing.T) {
 			seedAttachmentFile(t, cfg, hash, content)
 			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`DELETE FROM messages WHERE id=?`), donor)
 			require.NoError(err)
-			bs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())
+			bs, err := attachmentstore.New(packcatalog.New(f.Store), cfg.AttachmentsDir())
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(bs.Close()) })
 			_, _, err = bs.OpenStream(t.Context(), hash)

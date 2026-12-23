@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
@@ -302,7 +303,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = lockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
@@ -359,24 +360,24 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheLocked(
+		_, refreshErr := cachebuild.BuildLocked(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
 			true,
 			false,
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		)
 		return errors.Join(
 			refreshErr,
-			wrapError(unlockCache(), "release analytics cache lock"),
+			cachebuild.WrapError(unlockCache(), "release analytics cache lock"),
 		)
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
 		return errors.Join(
 			fmt.Errorf("remove account: %w", removeErr),
-			wrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
+			cachebuild.WrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
 		)
 	}
 

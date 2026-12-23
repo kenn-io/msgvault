@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -63,7 +64,7 @@ func storedBeeperVoiceNote(t *testing.T) (*store.Store, *attachmentstore.Store) 
 		State: attachmentpolicy.StateStored, Role: store.AttachmentRoleStandalone,
 		RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), dir)
+	blobs, err := attachmentstore.New(packcatalog.New(f.Store), dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	return f.Store, blobs

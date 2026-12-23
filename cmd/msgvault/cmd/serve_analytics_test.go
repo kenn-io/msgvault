@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -70,7 +71,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 
 			old := executeBuildCacheSubprocessMode
 			executeBuildCacheSubprocessMode = func(ctx context.Context, mode buildCacheMode) error {
-				_, err := buildCacheDerivedOnly(ctx, c.DatabaseDSN(), c.AnalyticsDir())
+				_, err := cachebuild.BuildDerivedOnly(ctx, c.DatabaseDSN(), c.AnalyticsDir())
 				return err
 			}
 			t.Cleanup(func() { executeBuildCacheSubprocessMode = old })
@@ -84,7 +85,7 @@ func TestIdentityRefreshActivatesManuallyBuiltCache(t *testing.T) {
 			response := request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 			require.Contains(response.Body.String(), "identity_cache_build_required")
-			_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			require.NoError(err)
 			response = request(http.MethodPost, "/api/v1/identity/cache-refresh", "")
 			require.Equal(http.StatusOK, response.Code, response.Body.String())
@@ -206,7 +207,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	stubBuildCacheSubprocess(t, func(ctx context.Context, fullRebuild bool) error {
-		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), fullRebuild)
+		_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), fullRebuild)
 		return err
 	})
 
@@ -306,7 +307,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 	c, s := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
@@ -320,7 +321,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 		close(started)
 		select {
 		case <-release:
-			_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+			_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
@@ -501,7 +502,7 @@ func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(err)
 	started, release := make(chan struct{}), make(chan struct{})
 	oldOpen := openDaemonDuckDBEngineForRun
@@ -592,7 +593,7 @@ func TestOpenDaemonAnalyticsEngineFullRebuildHook(t *testing.T) {
 					calls++
 					assert.Equal(t, intent == startupCacheBuildIntentFull, full)
 					assert.Equal(t, mode == config.AnalyticsEngineAuto && full, fired)
-					_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+					_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
 					return err
 				}
 				if intent == startupCacheBuildIntentNone {
@@ -681,7 +682,7 @@ INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_typ
 INSERT INTO participants (id,email_address,display_name) VALUES (1,'person@example.test','Person');
 INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (1,1);`)
 	require.NoError(t, err)
-	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='Two renamed' WHERE id=2;
 INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (2,1);`)
@@ -717,7 +718,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	c.Analytics.AutoBuildCache = true
 	offlineChangeArchive(t, c, st)
 	// Another builder holds the builder lock; inspecting the cache must not wait for it.
-	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
+	lock, err := cachebuild.AcquireCacheBuildLock(t.Context(), c.AnalyticsDir())
 	require.NoError(err)
 	released := make(chan struct{})
 	building := make(chan struct{})
@@ -728,7 +729,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+		_, err := cachebuild.Build(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
 		return err
 	})
 	// Hold the full freshness check so the provisional cache is the only one installed.
@@ -736,7 +737,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	proceed := make(chan struct{})
 	var calls atomic.Int32
 	old := inspectStartupCacheForRun
-	inspectStartupCacheForRun = func(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
+	inspectStartupCacheForRun = func(ctx context.Context, dbPath, analyticsDir string, full bool) cachebuild.Staleness {
 		if calls.Add(1) == 2 {
 			close(installed)
 			select {
@@ -777,6 +778,6 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	code, page = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
 	assert.Equal(http.StatusOK, code)
 	assert.Len(page.Rows, 2)
-	assert.False(cacheNeedsBuildForScheduledRefresh(t.Context(), c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+	assert.False(cachebuild.NeedsBuildForScheduledRefresh(t.Context(), c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }
