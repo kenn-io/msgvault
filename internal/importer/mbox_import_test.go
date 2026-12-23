@@ -1463,3 +1463,47 @@ func TestImportMbox_InterruptedImagesStayPending(t *testing.T) {
 		})
 	}
 }
+
+func TestImportMbox_SkipsMailDeletedInThunderbird(t *testing.T) {
+	st, tmp := testutil.NewTestStore(t), t.TempDir()
+	path := filepath.Join(tmp, "export.mbox")
+	const envelope = "From alice@example.com Mon Jan 1 12:00:00 2024\nFrom: alice@example.com\n"
+	data := envelope + "Subject: Deleted\nX-Mozilla-Status: 0009\nX-Gmail-Labels: Removed\n\nBye\n" +
+		envelope + "Subject: Live\nX-Mozilla-Status: 0001\n\nHello\n"
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	opts := MboxImportOptions{
+		SourceType: "mbox", Identifier: "alice@example.com", NoResume: true, AttachmentsDir: filepath.Join(tmp, "attachments"),
+	}
+	src, err := st.GetOrCreateSource(opts.SourceType, opts.Identifier)
+	require.NoError(t, err)
+
+	// An older importer recorded the marker but stopped before writing the message.
+	msg, err := mbox.NewReader(strings.NewReader(data)).Next()
+	require.NoError(t, err)
+	runID, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	markerID := fmt.Sprintf("mbox:%q#1#%x#saving", path, sha256.Sum256(msg.Raw))
+	require.NoError(t, st.RecordSyncRunItemContext(t.Context(), store.SyncRunItem{
+		SyncRunID: runID, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+		SourceMessageID: markerID,
+	}))
+	require.NoError(t, st.FailSync(runID, "interrupted"))
+
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), summary.MessagesProcessed)
+	assert.Zero(t, summary.MessagesSkipped)
+	assert.Equal(t, int64(1), summary.MessagesDeleted)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels WHERE name = 'Removed'").Scan(&count))
+	assert.Zero(t, count)
+	var subject string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*), MIN(subject) FROM messages").Scan(&count, &subject))
+	assert.Equal(t, 1, count)
+	assert.Equal(t, "Live", subject)
+
+	items, err := st.ListUnresolvedSyncItemErrors(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+}

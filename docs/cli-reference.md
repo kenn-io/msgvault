@@ -3038,6 +3038,8 @@ containing one or more `.mbox` or `.mbx` files.
 Resuming rereads the entire MBOX or every ZIP member and skips mail already archived.
 If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
 
+Messages marked deleted in Thunderbird, including the old copies of moved mail, are not imported; the summary counts them when there are any.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--source-type` | `mbox` | Source type recorded in database (e.g., `hey` or `google-groups`) |

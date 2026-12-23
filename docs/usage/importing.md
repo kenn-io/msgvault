@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-21"
+last_edited: "2026-12-22"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -149,6 +149,23 @@ Most email providers let you export your mail as MBOX files:
 - **HEY.com.** Export from Settings to download a `.zip` archive of MBOX files.
 - **Thunderbird.** Use the ImportExportTools NG add-on to export folders as MBOX.
 - **Fastmail, ProtonMail, Yahoo.** Check your provider's export or download settings.
+
+### Mail deleted in Thunderbird
+
+Thunderbird keeps deleted mail in the folder's MBOX file, marked as deleted,
+until you compact the folder. `import-mbox` does not import those messages. When
+it finds any, the completion summary counts them:
+
+```
+  Deleted in Thunderbird: 3 messages (not imported)
+```
+
+Thunderbird also marks the old copy of a message you moved to another folder.
+To archive moved mail, import the folder it moved to. Delete usually moves a
+message to Trash, and that copy is not marked. Leave the Trash file out if you
+don't want deleted mail archived.
+
+Copies archived by an earlier import stay in the archive.
 
 ### Google Groups
 

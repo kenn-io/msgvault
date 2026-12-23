@@ -151,6 +151,7 @@ Examples:
 			totalAdded         int64
 			totalUpdated       int64
 			totalSkipped       int64
+			totalDeleted       int64
 			totalLabelsUpdated int64
 			totalErrors        int64
 			totalBytes         int64
@@ -186,6 +187,7 @@ Examples:
 			totalAdded += summary.MessagesAdded
 			totalUpdated += summary.MessagesUpdated
 			totalSkipped += summary.MessagesSkipped
+			totalDeleted += summary.MessagesDeleted
 			totalLabelsUpdated += summary.LabelsUpdated
 			totalErrors += summary.Errors
 			totalBytes += summary.BytesProcessed
@@ -269,6 +271,9 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", totalAdded)
 		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", totalUpdated)
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", totalSkipped)
+		if totalDeleted > 0 {
+			_, _ = fmt.Fprintf(out, "  Deleted in Thunderbird: %d messages (not imported)\n", totalDeleted)
+		}
 		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
 		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))

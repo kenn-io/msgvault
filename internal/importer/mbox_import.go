@@ -79,6 +79,7 @@ type MboxImportSummary struct {
 	MessagesAdded     int64
 	MessagesUpdated   int64
 	MessagesSkipped   int64
+	MessagesDeleted   int64
 	LabelsUpdated     int64
 	Errors            int64
 	HardErrors        bool
@@ -255,8 +256,7 @@ func ImportMbox(
 	// imported again, so a clean read proves the file complete.
 	// unresolvedHere maps each failure in this file to its kind.
 	unresolvedHere := make(map[string]string)
-	type savingMarker struct{ id, kind string }
-	savingHere := make(map[string]savingMarker)
+	savingHere := make(map[string]mboxSavingMarker)
 	for _, item := range unresolvedBefore {
 		if strings.HasPrefix(item.ErrorKind, "mbox_") && strings.HasSuffix(item.SourceMessageID, "#saving") {
 			part := strings.TrimSuffix(item.SourceMessageID, "#saving")
@@ -264,7 +264,7 @@ func ImportMbox(
 			hash := part[index+1:]
 			decoded, hashErr := hex.DecodeString(hash)
 			if index >= 0 && hashErr == nil && len(decoded) == sha256.Size {
-				savingHere[hash] = savingMarker{item.SourceMessageID, item.ErrorKind}
+				savingHere[hash] = mboxSavingMarker{item.SourceMessageID, item.ErrorKind}
 			}
 		}
 		if mboxItemInFile(item.SourceMessageID, itemPrefix) {
@@ -460,7 +460,7 @@ func ImportMbox(
 				}
 				_, exists := existingAny[p.SourceMsg]
 				_, repair := savingHere[p.RawHash]
-				if exists || repair {
+				if exists || repair || mime.DeletedInThunderbird(p.Msg.Raw) {
 					continue
 				}
 				labels, err := resolveLabels(i)
@@ -515,6 +515,36 @@ func ImportMbox(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
+			exists, markerHash := false, p.RawHash
+			if batchOK {
+				_, exists = existingWithRaw[p.SourceMsg]
+			} else {
+				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
+				if err != nil {
+					cp.ErrorsCount++
+					summary.Errors++
+					log.Warn("existence check failed; attempting ingest anyway", "error", err)
+					markerHash = "" // It may be archived, so a skip leaves its marker.
+				} else {
+					_, exists = one[p.SourceMsg]
+					// Merge into existingWithRaw so label update can find the message ID.
+					if existingWithRaw == nil {
+						existingWithRaw = make(map[string]int64)
+					}
+					maps.Copy(existingWithRaw, one)
+				}
+			}
+
+			if !exists && mime.DeletedInThunderbird(p.Msg.Raw) {
+				summary.MessagesDeleted++
+				if runErr = resolveMboxSaving(savingHere, markerHash, savingHere[markerHash].id, p.Seq, recordItem, failSync); runErr != nil {
+					return true
+				}
+				if !checkpointBlocked {
+					lastCheckpointOffset = p.NextOffset
+				}
+				continue
+			}
 
 			messageLabelIDs, labelErr := resolveLabels(i)
 			if labelErr != nil {
@@ -532,25 +562,6 @@ func ImportMbox(
 				}
 				checkpointBlocked, hardErrors = true, true
 				continue
-			}
-
-			exists := false
-			if batchOK {
-				_, exists = existingWithRaw[p.SourceMsg]
-			} else {
-				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
-				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					log.Warn("existence check failed; attempting ingest anyway", "error", err)
-				} else {
-					_, exists = one[p.SourceMsg]
-					// Merge into existingWithRaw so label update can find the message ID.
-					if existingWithRaw == nil {
-						existingWithRaw = make(map[string]int64)
-					}
-					maps.Copy(existingWithRaw, one)
-				}
 			}
 
 			marker, needsRepair := savingHere[p.RawHash]
@@ -660,12 +671,9 @@ func ImportMbox(
 			}
 			_, missingImages := errors.AsType[*remoteImageCompletionError](err)
 			if markSaving && (err == nil || !needsRepair && OnlyErrorsOf(err, context.Canceled) && !missingImages) && settlesOnRetry(kind, opts.RemoteImages, opts.AttachmentsDir) {
-				if recordErr := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); recordErr != nil {
-					runErr = fmt.Errorf("resolve mbox saving item: %w", recordErr)
-					failSync(runErr.Error())
+				if runErr = resolveMboxSaving(savingHere, p.RawHash, marker.id, p.Seq, recordItem, failSync); runErr != nil {
 					return true
 				}
-				delete(savingHere, p.RawHash)
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
@@ -864,6 +872,27 @@ func ImportMbox(
 	}
 
 	return summary, nil
+}
+
+// mboxSavingMarker is an unresolved item left by an interrupted save.
+type mboxSavingMarker struct{ id, kind string }
+
+// resolveMboxSaving records the saving item id resolved and drops the marker for
+// hash, failing the sync if it cannot. An empty id does nothing.
+func resolveMboxSaving(
+	markers map[string]mboxSavingMarker, hash, id string, seq int64,
+	record func(id, status, kind string, seq int64) error, failSync func(string),
+) error {
+	if id == "" {
+		return nil
+	}
+	if err := record(id, store.SyncRunItemStatusResolved, "", seq); err != nil {
+		err = fmt.Errorf("resolve mbox saving item: %w", err)
+		failSync(err.Error())
+		return err
+	}
+	delete(markers, hash)
+	return nil
 }
 
 // mboxItemInFile reports whether an item ID names a message position in the file with prefix.
