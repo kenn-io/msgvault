@@ -477,3 +477,14 @@ func TestPersonRecentMeetingsLinkedInvitations(t *testing.T) {
 	assert.Len(t, page.Items, 1)
 	assert.False(t, page.Truncated)
 }
+
+func TestPersonRecentMeetingsTokyoAllDay(t *testing.T) {
+	st := openTestStore(t)
+	calendarFixture(t, st, "tokyo", `{"id":"tokyo","start":{"date":"2026-06-01","timeZone":"Asia/Tokyo"},"end":{"date":"2026-06-02","timeZone":"Asia/Tokyo"},"attendees":[{"email":"guest@example.org"}]}`)
+	date := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, date.Add(-24*time.Hour), date.Add(24*time.Hour), 2)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, date, page.Items[0].Start)
+	assert.Equal(t, &date, page.LastInvitedAt)
+}

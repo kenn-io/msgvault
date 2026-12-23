@@ -496,6 +496,12 @@ func (s *Store) listPersonInvitedOccurrences(
 		if ref == "" {
 			ref = fmt.Sprintf("evt:%d", occ.MessageID)
 		}
+		start := occ.Start.UTC()
+		if occ.AllDay {
+			if date, err := time.Parse(time.DateOnly, occ.StartDate); err == nil {
+				start = date
+			}
+		}
 		// Link decisions use the original occurrence, even when an edit moved it.
 		identity := occ.original
 		if occ.row.Event.Kind == calendarSingleKind {
@@ -503,7 +509,7 @@ func (s *Store) listPersonInvitedOccurrences(
 		}
 		out = append(out, PersonMeetingSummary{
 			Ref:      ref,
-			Start:    occ.Start.UTC(),
+			Start:    start,
 			Title:    occ.Subject,
 			Invited:  true,
 			endpoint: endpointFromRef(MeetingLinkRef{Kind: meetingRefEvent, MessageID: occ.MessageID, Identity: identity}),
