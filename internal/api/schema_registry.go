@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"maps"
 	"reflect"
@@ -113,6 +113,8 @@ func (r *schemaRegistry) RegisterTypeAlias(t, alias reflect.Type) {
 	panic(fmt.Sprintf("schema type aliases are not supported: %s to %s", t, alias))
 }
 
-func (r *schemaRegistry) MarshalJSON() ([]byte, error) { return json.Marshal(r.schemas) }
+func (r *schemaRegistry) MarshalJSON() ([]byte, error) {
+	return jsonv2.Marshal(r.schemas, jsonv2.Deterministic(true))
+}
 
 func (r *schemaRegistry) MarshalYAML() (any, error) { return r.schemas, nil }
