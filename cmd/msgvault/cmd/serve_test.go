@@ -846,6 +846,43 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 	}, events, "shutdown order")
 }
 
+type funcServeAPIServer func(context.Context) error
+
+func (f funcServeAPIServer) Shutdown(ctx context.Context) error { return f(ctx) }
+
+type activeServeGate struct{ recordingServeGate }
+
+func (activeServeGate) Holder() (string, time.Time, bool) { return "sync", time.Time{}, true }
+
+func TestShutdownServeRuntimeKeepsHTTPShutdownErrors(t *testing.T) {
+	failure := errors.New("close listener")
+	t.Run("time limit passes during scheduler cleanup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			done, cancel := context.WithTimeout(t.Context(), serveAPIShutdownTimeout+2*time.Second)
+			defer cancel()
+			events := []string{}
+			server := funcServeAPIServer(func(context.Context) error { return failure })
+			err := shutdownServeRuntime(t.Context(), io.Discard, server,
+				recordingServeScheduler{events: &events, ctx: done}, nil, false)
+			require.ErrorIs(t, err, failure)
+			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		})
+	})
+	t.Run("joined with a cut off request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			events := []string{}
+			server := funcServeAPIServer(func(ctx context.Context) error {
+				<-ctx.Done()
+				return errors.Join(failure, ctx.Err())
+			})
+			err := shutdownServeRuntime(t.Context(), io.Discard, server, nil,
+				activeServeGate{recordingServeGate{events: &events}}, false)
+			require.ErrorIs(t, err, failure)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		})
+	})
+}
+
 type inProcessListener struct {
 	connections chan net.Conn
 	closed      chan struct{}

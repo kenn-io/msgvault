@@ -1886,6 +1886,14 @@ func daemonStartupDatabaseLabel(dsn string) string {
 	return dsn
 }
 
+// withStopCause adds why ctx was canceled to err and keeps err.
+func withStopCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); err != nil && !errors.Is(err, cause) {
+		return errors.Join(cause, err)
+	}
+	return err
+}
+
 func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
 	deadline := time.Now().Add(serveAPIShutdownTimeout)
 	var active bool
@@ -1947,7 +1955,7 @@ func shutdownServeRuntime(
 	}
 	var shutdownErr error
 	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
+		shutdownErr = withStopCause(shutdownCtx, apiServer.Shutdown(shutdownCtx))
 	}
 
 	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
@@ -1966,7 +1974,7 @@ func shutdownServeRuntime(
 	}
 	_, _ = fmt.Fprintln(out, "Shutdown complete.")
 	if shutdownErr != nil {
-		return fmt.Errorf("API server shutdown: %w", cmp.Or(context.Cause(shutdownCtx), shutdownErr))
+		return fmt.Errorf("API server shutdown: %w", shutdownErr)
 	}
 	return nil
 }
