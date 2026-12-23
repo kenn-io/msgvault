@@ -434,7 +434,7 @@ func TestSnapshotUsesItsOwnMentions(t *testing.T) {
 }
 
 func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
-	const raw = `{"flags":16384,"message_snapshots":[{"message":{"flags":8192,"attachments":[{"id":"401","filename":"voice.ogg","content_type":"audio/ogg","duration_secs":2.5}]}}]}`
+	const raw = `{"flags":16384,"message_snapshots":[{"message":{"flags":8192,"attachments":[{"id":"401","filename":"voice.ogg","content_type":"audio/ogg","duration_secs":2.5,"waveform":"AQID"}]}}]}`
 	var message Message
 	require.NoError(t, json.Unmarshal([]byte(raw), &message))
 	mapped, err := mapMessage(&message, 10, 20)
@@ -445,4 +445,5 @@ func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
 	require.Len(t, mapped.Attachments, 1)
 	assert.Equal(t, "discord:401", mapped.Attachments[0].SourceAttachmentID)
 	assert.Equal(t, "audio/ogg", mapped.Attachments[0].MimeType)
+	assert.JSONEq(t, `{"discord":{"waveform":"AQID"}}`, mapped.Attachments[0].Metadata)
 }

@@ -565,7 +565,11 @@ func mapAttachments(attachments []Attachment, messageFlags int) []store.Attachme
 			DurationMS:         int64(math.Round(attachment.Duration * 1000)),
 			State:              attachmentpolicy.StatePending,
 		}
-		if messageFlags&discordVoiceMessageFlag != 0 {
+		flags := messageFlags
+		if attachment.snapshotFlags != nil {
+			flags = *attachment.snapshotFlags
+		}
+		if flags&discordVoiceMessageFlag != 0 {
 			ref.Metadata = discordAttachmentMetadataJSON(attachment)
 		}
 		if attachment.Width != nil {

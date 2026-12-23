@@ -191,8 +191,14 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	}
 	*m = Message(decoded)
 	// All media paths use Attachments, including signed URL refreshes.
-	for _, snapshot := range m.MessageSnapshots {
-		m.Attachments = append(m.Attachments, snapshot.Message.Attachments...)
+	for i := range m.MessageSnapshots {
+		snapshot := &m.MessageSnapshots[i].Message
+		for _, attachment := range snapshot.Attachments {
+			if attachment.snapshotFlags == nil {
+				attachment.snapshotFlags = &snapshot.Flags
+			}
+			m.Attachments = append(m.Attachments, attachment)
+		}
 	}
 	m.Raw = append(jsontext.Value(nil), data...)
 	return nil
@@ -220,6 +226,8 @@ type Attachment struct {
 	Duration    float64 `json:"duration_secs"`
 	Waveform    string  `json:"waveform"`
 	Flags       int     `json:"flags"`
+
+	snapshotFlags *int // Keep the original message's flags across nested forwards.
 }
 
 type Embed struct {
