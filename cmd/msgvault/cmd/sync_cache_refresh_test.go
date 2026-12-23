@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -125,5 +126,30 @@ func TestManualSyncRefreshChecksFilesBeforeThrottling(t *testing.T) {
 			}
 			assert.EqualValues(wantCount, result.Rows[0][0])
 		})
+	}
+}
+
+func TestDeletionMarkQueuesCacheRefresh(t *testing.T) {
+	for _, args := range [][]string{
+		{"deletion", "mark", "--ids", "101"},
+		{"deletion", "mark", "--ids", "101", "--undo"},
+	} {
+		cfg := lifecycleTestConfig(t.TempDir())
+		cfg.Analytics.AutoBuildCache = false
+		var modes []buildCacheMode
+		jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+			modes = append(modes, mode)
+			return nil
+		})
+		adapter := &storeAPIAdapter{config: cfg, cacheJobs: jobs}
+		err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: args}, nil,
+			func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+				return nil
+			})
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+		require.True(t, jobs.waitContext(ctx))
+		cancel()
+		assert.Equal(t, []buildCacheMode{buildCacheModeAuto}, modes, "%v", args)
 	}
 }

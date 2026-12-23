@@ -13,8 +13,9 @@ func newDeletionMarkCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mark",
 		Short: "Mark archived messages deleted at their source without purging them",
-		Long: `Mark messages deleted at the source by internal message ID. Search stops
-showing them at once, and 'msgvault gc' purges them later, so many removals
+		Long: `Mark messages deleted at the source by internal message ID. Fast search and
+sender totals update after the daemon refreshes the cache in the background.
+'msgvault gc' purges marked messages later, so many removals
 share one database compaction. --undo clears the mark. The command changes
 nothing unless every ID names an archived message, and it never contacts
 message providers. Note that re-syncing live sources whose sync restores
@@ -49,9 +50,9 @@ inline) clears the mark before 'msgvault gc' runs.`,
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Marked %d message(s) deleted at the source.\n", len(messageIDs))
 			}
 			if err != nil {
-				err = fmt.Errorf("write output: %w", err)
+				return fmt.Errorf("write output: %w", err)
 			}
-			return errors.Join(err, rebuildCacheAfterWrite(cmd.Context(), state.cfg.DatabaseDSN(), state))
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&ids, "ids", "", "comma-separated internal message IDs to mark")

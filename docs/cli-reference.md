@@ -7441,7 +7441,8 @@ and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 ## deletion mark
 
 Mark messages deleted at the source by internal message ID, without purging
-them. Marked messages leave search at once, and `msgvault gc` purges them
+them. Fast search and sender totals update after the daemon refreshes the
+cache in the background. `msgvault gc` purges marked messages
 later, so removals made over time share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
 message, and it never contacts message providers. Re-syncing live sources whose
