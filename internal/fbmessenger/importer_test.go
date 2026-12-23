@@ -1113,6 +1113,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 		RootDir:          absRoot,
 		ThreadIndex:      2,
 		LastMessageIndex: 0,
+		UnreadDates:      3, UnreadDateExample: "unknown date",
 	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
@@ -1128,6 +1129,8 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	second := importFixture(t, st, root)
 	after := snapshotRowCounts(t, st)
 
+	assert.Equal(3, second.UnreadDates)
+	assert.Equal("unknown date", second.UnreadDateExample)
 	assert.True(second.WasResumed, "second run WasResumed")
 	assert.Equal(1, second.ThreadsProcessed, "second run ThreadsProcessed (only last thread)")
 	// Idempotence: row counts must not change (source_message_id
@@ -1623,5 +1626,15 @@ func BenchmarkImportDYI(b *testing.B) {
 		require.NoError(b, err)
 		assert.Equal(b, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
 		b.StartTimer()
+	}
+}
+
+func TestImportDYI_NoMatchingFormat(t *testing.T) {
+	for format, root := range map[string]string{"json": "testdata/html_simple", "html": "testdata/json_simple"} {
+		t.Run(format, func(t *testing.T) {
+			_, err := ImportDYI(t.Context(), testutil.NewTestStore(t), ImportOptions{Me: Address("Bob").Email, RootDir: root, Format: format, AttachmentsDir: t.TempDir()})
+			require.ErrorContains(t, err, filepath.Base(root))
+			assert.ErrorContains(t, err, "match format")
+		})
 	}
 }

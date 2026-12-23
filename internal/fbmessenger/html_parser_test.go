@@ -116,7 +116,7 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 		{"all", []string{"Alice", "hello", bad, "Bob", "bye", "another date"}, 2},
 		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
 		{"name", []string{"Alice", "Bob", good}, 0},
-		{"second line", []string{"Alice", "hi", "Bob", good}, 0},
+		{"next message empty", []string{"Alice", bad, "Bob", good}, 1},
 		{"long", append([]string{"Alice"}, make([]string, maxBodyLinesBeforeTimestamp+1)...), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

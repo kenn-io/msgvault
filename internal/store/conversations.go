@@ -858,6 +858,19 @@ func (s *Store) ListConversationIDsContext(ctx context.Context, sourceID int64) 
 	return ids, nil
 }
 
+// ConversationHasRawFormatContext reports whether a conversation contains raw data in either format.
+func (s *Store) ConversationHasRawFormatContext(ctx context.Context, sourceID int64, key, first, second string) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+		SELECT EXISTS (
+			SELECT 1 FROM conversations c
+			JOIN messages m ON m.conversation_id = c.id
+			JOIN message_raw r ON r.message_id = m.id
+			WHERE c.source_id = ? AND c.source_conversation_id = ? AND r.raw_format IN (?, ?)
+		)`), sourceID, key, first, second).Scan(&found)
+	return found, err
+}
+
 // ListSourceConversationIDsContext returns nonempty provider conversation IDs
 // archived under sourceID, including conversations without messages.
 func (s *Store) ListSourceConversationIDsContext(ctx context.Context, sourceID int64) ([]string, error) {

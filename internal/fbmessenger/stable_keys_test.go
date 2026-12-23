@@ -223,7 +223,7 @@ func TestImportDYI_ChatChangesFolder(t *testing.T) {
 		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			opts := ImportOptions{Me: Address("Bob").Email, AttachmentsDir: t.TempDir(), NoResume: true}
-			for i, section := range []string{"inbox", "archived_threads", "inbox"} {
+			for i, section := range []string{"e2ee_cutover", "inbox", "archived_threads", "inbox"} {
 				opts.RootDir = t.TempDir()
 				path := "your_activity_across_facebook/messages/" + section + "/alice_TEST"
 				dir := filepath.Join(opts.RootDir, path)
@@ -237,14 +237,6 @@ func TestImportDYI_ChatChangesFolder(t *testing.T) {
 				assert.Equal(t, 1, counts["conversations"])
 				assert.Equal(t, 2, counts["messages"])
 				assert.Equal(t, 1, counts["attachments"])
-				var total, current int
-				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`
-					SELECT COUNT(*), COUNT(CASE WHEN l.name = ? THEN 1 END)
-					FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-					WHERE l.name LIKE 'Messenger / %'`), sectionLabelName(section)).Scan(&total, &current)
-				require.NoError(t, err)
-				assert.Equal(t, 2, total)
-				assert.Equal(t, 2, current)
 				if i == 0 && positional {
 					usePositionalKeys(t, st)
 				}

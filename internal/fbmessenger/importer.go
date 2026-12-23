@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,9 +35,11 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 // directory; ThreadIndex and LastMessageIndex describe the most
 // recent committed position.
 type fbmessengerCheckpoint struct {
-	RootDir          string `json:"root_dir"`
-	ThreadIndex      int    `json:"thread_index"`
-	LastMessageIndex int    `json:"last_message_index"`
+	UnreadDates       int    `json:"unread_dates,omitempty"`
+	UnreadDateExample string `json:"unread_date_example,omitempty"`
+	RootDir           string `json:"root_dir"`
+	ThreadIndex       int    `json:"thread_index"`
+	LastMessageIndex  int    `json:"last_message_index"`
 }
 
 // ImportOptions configures ImportDYI.
@@ -146,6 +149,13 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: no Messenger threads found in %s; pass the export root, the folder that contains your_facebook_activity, your_activity_across_facebook, or messages", absRoot)
 	}
 
+	matchesFormat := func(td ThreadDir) bool {
+		return !(format == formatJSON && td.Format == "html" || format == "html" && td.Format == formatJSON)
+	}
+	if !slices.ContainsFunc(threads, matchesFormat) {
+		return nil, fmt.Errorf("fbmessenger: no Messenger threads in %s match format %q", absRoot, format)
+	}
+
 	// Create source and start sync run.
 	source, err := st.GetOrCreateSource("facebook_messenger", opts.Me)
 	if err != nil {
@@ -181,6 +191,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 				// thread 0 is reflected in the summary.
 				startThreadIdx = prior.ThreadIndex
 				summary.WasResumed = true
+				summary.UnreadDates = prior.UnreadDates
+				summary.UnreadDateExample = prior.UnreadDateExample
 				cp.MessagesProcessed = prev.MessagesProcessed
 				cp.MessagesAdded = prev.MessagesAdded
 				cp.MessagesUpdated = prev.MessagesUpdated
@@ -243,6 +255,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 			"checkpoint", startThreadIdx, "threads", len(threads))
 		startThreadIdx = 0
 		summary.WasResumed = false
+		summary.UnreadDates = 0
+		summary.UnreadDateExample = ""
 	}
 
 	// Threads written before a failure or cancel stay committed, so refresh
@@ -281,39 +295,38 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
 			break
 		}
+		if !matchesFormat(td) {
+			continue
+		}
 		effective := td.Format
-		// E2EE threads bypass the format filter entirely.
-		if effective != "e2ee_json" {
-			switch format {
-			case formatJSON:
-				if effective == "html" {
-					continue
-				}
-				effective = formatJSON
-			case "html":
-				if effective == formatJSON {
-					continue
-				}
+		if effective == "both" && format != "both" {
+			effective = formatJSON
+			if format == "html" {
 				effective = "html"
-			case "both":
-				// Keep as-is; "both" threads get both parsed.
-			case formatAuto:
-				if effective == "both" {
-					effective = formatJSON
-				}
 			}
 		}
 
 		summary.ThreadsProcessed++
 		threadKey := td.Section + "/" + td.Name
 		if td.FilePath == "" && folders[td.Name] == 1 && !stored[threadKey] {
-			// Flat encrypted files also use e2ee_cutover IDs, so a
-			// match there doesn't establish that a folder moved.
 			for _, section := range knownSections {
-				if key := section + "/" + td.Name; section != "e2ee_cutover" && stored[key] {
-					threadKey = key
-					break
+				key := section + "/" + td.Name
+				if !stored[key] {
+					continue
 				}
+				// Flat encrypted files share this section with ordinary folders.
+				if section == "e2ee_cutover" {
+					folder, err := st.ConversationHasRawFormatContext(ctx, source.ID, key, "fbmessenger_json", "fbmessenger_html")
+					if err != nil {
+						syncErr = err
+						return nil, err
+					}
+					if !folder {
+						continue
+					}
+				}
+				threadKey = key
+				break
 			}
 		}
 		err := importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
@@ -471,10 +484,13 @@ func importThread(
 	}
 
 	for _, pair := range toImport {
-		if summary.UnreadDates == 0 && pair.thread.UnreadDates > 0 {
-			summary.UnreadDateExample = buildSnippet(pair.thread.UnreadDateExample)
-		}
-		summary.UnreadDates += pair.thread.UnreadDates
+		// Mid-thread checkpoints replay this thread, including its unread dates.
+		defer func() {
+			if summary.UnreadDates == 0 && pair.thread.UnreadDates > 0 {
+				summary.UnreadDateExample = buildSnippet(pair.thread.UnreadDateExample)
+			}
+			summary.UnreadDates += pair.thread.UnreadDates
+		}()
 		if err := writeThreadToStore(ctx, st, sourceID, td, threadKey, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
 			return err
 		}
@@ -535,13 +551,6 @@ func writeThreadToStore(
 	// Determine label IDs for this thread.
 	parentLabelID := labelIDs["Messenger"]
 	sectionLabelID := labelIDs[sectionLabelName(td.Section)]
-
-	var otherLabels []int64
-	for _, label := range sectionLabelNames() {
-		if label.section != td.Section {
-			otherLabels = append(otherLabels, labelIDs[label.name])
-		}
-	}
 
 	// Keep attachment identities stable across moves. AbsPath still
 	// points to the file in the current export.
@@ -739,9 +748,6 @@ func writeThreadToStore(
 		_ = st.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames)
 
 		// Labels.
-		if err := st.RemoveMessageLabels(ctx, messageID, otherLabels); err != nil {
-			return fmt.Errorf("remove previous Messenger section labels: %w", err)
-		}
 		if parentLabelID != 0 {
 			_ = st.LinkMessageLabel(ctx, messageID, parentLabelID)
 		}
@@ -866,9 +872,11 @@ func saveFbmessengerCheckpoint(
 	cp *store.Checkpoint, summary *ImportSummary,
 ) error {
 	b, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:          absRoot,
-		ThreadIndex:      threadIdx,
-		LastMessageIndex: lastMsgIdx,
+		RootDir:           absRoot,
+		ThreadIndex:       threadIdx,
+		LastMessageIndex:  lastMsgIdx,
+		UnreadDates:       summary.UnreadDates,
+		UnreadDateExample: summary.UnreadDateExample,
 	}, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("marshal fbmessenger checkpoint: %w", err)

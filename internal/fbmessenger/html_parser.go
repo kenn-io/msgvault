@@ -354,17 +354,11 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			}
 		}
 		if end == -1 {
-			// Only a sender or EOF ends a block. A name just before
-			// a readable date can itself be the message text.
 			stop := len(remaining)
-			nameBeforeDate := false
 			if nextSender != -1 {
 				stop = nextSender
-				if stop+1 < len(remaining) {
-					_, nameBeforeDate = parseHTMLTimestamp(remaining[stop+1])
-				}
 			}
-			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp && !nameBeforeDate {
+			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp {
 				if thread.UnreadDates == 0 {
 					thread.UnreadDateExample = remaining[stop-1]
 				}
