@@ -595,6 +595,11 @@ func TestICalendarSeriesFirstGuest(t *testing.T) {
 			var series int
 			require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT e.series_provider_id) FROM messages m JOIN calendar_events e ON e.message_id=m.id WHERE m.source_id=?`, source).Scan(&series))
 			assert.Equal(t, 1, series)
+			if tc.name == "new move" {
+				var conversations int
+				require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id=?`, source).Scan(&conversations))
+				assert.Equal(t, 1, conversations)
+			}
 		})
 	}
 }

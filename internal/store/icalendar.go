@@ -215,6 +215,11 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 	return out, nil
 }
 
+// Only a complete file may match an event archived before it named an organizer.
+func (p PreparedICS) matchesFirstGuest() bool {
+	return !p.fromEmail && !p.current && !p.multipleMasters && p.component.OrganizerEmail != ""
+}
+
 // The highest SEQUENCE wins, then the latest DTSTAMP; a cancellation wins a tie.
 func icsRevisionNewer(c calevent.ICSComponent, old calevent.ICSMetadata) bool {
 	if c.Sequence != old.Sequence {
@@ -240,11 +245,11 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var format string
 		var sender sql.NullInt64
 		lookup := func(key, organizer string) error {
-			return q.QueryRow(`SELECT m.id,m.metadata,m.sender_id,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) AND (?='' OR m.sender_id IS NULL OR EXISTS (SELECT 1 FROM participants p WHERE p.id=m.sender_id AND LOWER(p.email_address)=LOWER(?))) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, key, key, organizer, organizer, key).Scan(&id, &metadata, &sender, &format, &sourceMessageID)
+			return q.QueryRow(`SELECT m.id,m.metadata,m.sender_id,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE `+icsMessageMatch, sourceID, sourceID, key, key, organizer, organizer, key).Scan(&id, &metadata, &sender, &format, &sourceMessageID)
 		}
 		err := lookup(e.ProviderEventID, "")
 		firstGuest := false
-		if errors.Is(err, sql.ErrNoRows) && !item.fromEmail && !item.current && !item.multipleMasters && item.component.OrganizerEmail != "" {
+		if errors.Is(err, sql.ErrNoRows) && item.matchesFirstGuest() {
 			occurrence := ""
 			if e.Original != nil {
 				occurrence = e.Original.Key()
@@ -276,7 +281,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 			continue
 		}
-		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
+		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, item, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
 		if err != nil {
 			return err
 		}
@@ -313,8 +318,14 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 	return nil
 }
 
+// icsMessageMatch selects the message archived under a source message ID whose
+// sender, if any, is the given organizer.
+const icsMessageMatch = `m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) AND (?='' OR m.sender_id IS NULL OR EXISTS (SELECT 1 FROM participants p WHERE p.id=m.sender_id AND LOWER(p.email_address)=LOWER(?))) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`
+
+// A new occurrence of a series gaining its first guest joins that series.
 const icsFamilyQuery = `SELECT COALESCE(
  (SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=? AND m.source_id=?),
+ (SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE ? AND ` + icsMessageMatch + `),
  (SELECT source_conversation_id FROM conversations WHERE source_id=? AND source_conversation_id=?),
  (SELECT c.source_conversation_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=(
   SELECT id FROM (
@@ -323,9 +334,9 @@ const icsFamilyQuery = `SELECT COALESCE(
    SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN source_merge_archive_only_messages a ON a.message_id=e.message_id JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
   ) candidates ORDER BY id LIMIT 1)), ?)`
 
-func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, error) {
+func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, item PreparedICS, familyKey string) (string, error) {
 	q := boundQuerier{ctx: ctx, q: tx}
-	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, sourceID, familyKey, familyKey, sourceID, familyKey, sourceID, familyKey).Scan(&familyKey); err != nil {
+	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, item.matchesFirstGuest(), sourceID, sourceID, calevent.ICSMessageID("", item.component.UID, ""), calevent.ICSMessageID("", item.component.UID, ""), item.component.OrganizerEmail, item.component.OrganizerEmail, calevent.ICSMessageID("", item.component.UID, ""), sourceID, familyKey, familyKey, sourceID, familyKey, sourceID, familyKey).Scan(&familyKey); err != nil {
 		return "", fmt.Errorf("resolve ICS family conversation: %w", err)
 	}
 	return familyKey, nil
