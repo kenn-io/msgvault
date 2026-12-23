@@ -58,7 +58,6 @@ func NewKata(options ClientOptions) (*KataClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport.allowUnknownMembers = true
 	return &KataClient{transport: transport}, nil
 }
 
