@@ -4,11 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"testing"
 	"time"
@@ -19,88 +17,54 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
+// testQuickStartRestartsAutomaticDaemon checks that a daemon the user starts has
+// no idle limit, and that one msgvault starts by itself exits at its limit. The
+// daemon records the limit its idle timer uses, so no check waits for time to
+// pass.
 func testQuickStartRestartsAutomaticDaemon(t *testing.T, binary string) {
 	t.Helper()
 	assert, require := assert.New(t), require.New(t)
 	home := t.TempDir()
 	port := freeTCPPort(t)
 	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", port)), 0o600))
-	run := func(ctx context.Context, args ...string) string {
+	run := func(ctx context.Context, env []string, args ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, binary, append([]string{"--home", home}, args...)...)
-		command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"), "MSGVAULT_DAEMON_IDLE_TIMEOUT=2s"}
+		command.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE")}, env...)
 		output, err := command.CombinedOutput()
 		require.NoError(err, "%s", output)
 		return string(output)
 	}
+	automatic := []string{daemonIdleTimeoutEnv + "=20m"}
 	// Cleanup must stop the child after the test context is canceled.
-	t.Cleanup(func() { run(context.WithoutCancel(t.Context()), "daemon", "stop") })
-	waitForIdleWindow := func() {
+	t.Cleanup(func() { run(context.WithoutCancel(t.Context()), automatic, "daemon", "stop") })
+	assertIdleLimit := func(limit, lifetime string) {
 		t.Helper()
-		// The detached child's real clock must pass the idle window without HTTP polling.
-		select {
-		case <-time.After(5 * time.Second):
-		case <-t.Context().Done():
-			require.NoError(t.Context().Err())
-		}
-	}
-	assertStillAnswers := func(output string) {
-		t.Helper()
-		match := regexp.MustCompile(`msgvault running at (http://\S+)`).FindStringSubmatch(output)
-		require.Len(match, 2, "%s", output)
-		waitForIdleWindow()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, match[1]+"/health", nil)
+		assert.Contains(run(t.Context(), automatic, "daemon", "status"), lifetime)
+		records, err := daemonRuntimeStore(home).List()
 		require.NoError(err)
-		response, err := (&http.Client{Timeout: 2 * time.Second}).Do(request)
-		require.NoError(err)
-		assert.Equal(http.StatusOK, response.StatusCode)
-		assert.NoError(response.Body.Close())
-	}
-	keepActive := func(fn func()) {
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			ticker := time.NewTicker(200 * time.Millisecond)
-			defer ticker.Stop()
-			client := &http.Client{Timeout: time.Second}
-			defer client.CloseIdleConnections()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
-					if err == nil {
-						if response, err := client.Do(request); err == nil {
-							_ = response.Body.Close()
-						}
-					}
-				}
-			}
-		}()
-		defer func() { cancel(); <-done }()
-		fn()
+		require.Len(records, 1)
+		assert.Equal(limit, records[0].Metadata[runtimeIdleTimeout])
 	}
 
-	// Keep the automatic daemon active while separate CLI processes start and exit.
-	var restarted string
-	keepActive(func() {
-		run(t.Context(), "init-db")
-		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
-		restarted = run(t.Context(), "daemon", "restart")
-	})
-	assertStillAnswers(restarted)
-	run(t.Context(), "daemon", "stop")
-	keepActive(func() {
-		run(t.Context(), "search", "example")
-		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
-	})
-	waitForIdleWindow()
-	assert.Contains(run(t.Context(), "daemon", "status"), "No msgvault daemon is running.")
-	assertStillAnswers(run(t.Context(), "daemon", "start"))
+	run(t.Context(), automatic, "init-db")
+	assertIdleLimit("20m0s", "Exits after 20m idle (started automatically)")
+	run(t.Context(), automatic, "daemon", "restart")
+	assertIdleLimit("0s", "Stays running until msgvault daemon stop")
+	run(t.Context(), automatic, "daemon", "stop")
+
+	run(t.Context(), automatic, "search", "example")
+	assertIdleLimit("20m0s", "Exits after 20m idle (started automatically)")
+	run(t.Context(), automatic, "daemon", "stop")
+
+	// The process msgvault starts by itself returns on its own at its limit.
+	run(t.Context(), []string{serveBackgroundChildEnv + "=1", daemonIdleTimeoutEnv + "=1ms"}, "serve")
+	assert.Contains(run(t.Context(), automatic, "daemon", "status"), "No msgvault daemon is running.")
+
+	run(t.Context(), automatic, "daemon", "start")
+	assertIdleLimit("0s", "Stays running until msgvault daemon stop")
 }
 
 // buildNativeCLI builds the real msgvault CLI into t.TempDir() and returns its path.

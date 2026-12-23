@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,9 @@ import (
 )
 
 const codexIsolationFixtureVersion = "codex-cli 0.149.0"
+
+// codexFixtureDeadline bounds waits that only a failing test reaches.
+const codexFixtureDeadline = 30 * time.Second
 
 type isolationCountingStarter struct {
 	starts atomic.Int64
@@ -71,7 +75,61 @@ type codexIsolationExecutableFixture struct {
 	version string
 	mode    string
 	marker  string
+	address string
 	secret  string
+}
+
+// codexFixtureLifeline is a connection that a fixture process holds open for as
+// long as it lives. The process exits by itself only when the test ends, so an
+// earlier end of the connection means that the process was killed.
+type codexFixtureLifeline struct {
+	address  string
+	accepted chan net.Conn
+}
+
+func newCodexFixtureLifeline(t *testing.T) *codexFixtureLifeline {
+	t.Helper()
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	lifeline := &codexFixtureLifeline{address: listener.Addr().String(), accepted: make(chan net.Conn, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if connection, err := listener.Accept(); err == nil {
+			lifeline.accepted <- connection
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+		select {
+		case connection := <-lifeline.accepted:
+			_ = connection.Close()
+		default:
+		}
+	})
+	return lifeline
+}
+
+// connected waits for the fixture process to start and returns its connection.
+func (l *codexFixtureLifeline) connected(t *testing.T) net.Conn {
+	t.Helper()
+	select {
+	case connection := <-l.accepted:
+		t.Cleanup(func() { _ = connection.Close() })
+		return connection
+	case <-time.After(codexFixtureDeadline):
+		require.FailNow(t, "the fixture process did not connect")
+		return nil
+	}
+}
+
+func assertCodexFixtureKilled(t *testing.T, connection net.Conn, message string) {
+	t.Helper()
+	require.NoError(t, connection.SetReadDeadline(time.Now().Add(codexFixtureDeadline)))
+	_, err := connection.Read(make([]byte, 1))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, os.ErrDeadlineExceeded, message)
 }
 
 func buildCodexIsolationExecutableFixture(
@@ -88,6 +146,7 @@ func buildCodexIsolationExecutableFixture(
 		"-X=main.versionBase64=" + base64.StdEncoding.EncodeToString([]byte(fixture.version)),
 		"-X=main.mode=" + fixture.mode,
 		"-X=main.markerBase64=" + base64.StdEncoding.EncodeToString([]byte(fixture.marker)),
+		"-X=main.address=" + fixture.address,
 		"-X=main.secret=" + fixture.secret,
 	}
 	// This read makes Go's test cache rerun the test when the child's inputs change.
@@ -259,7 +318,7 @@ func TestCodexVersionExecutesAcceptedSnapshotAfterSourceSwap(t *testing.T) {
 		"#!/bin/sh\nprintf swapped > '"+swappedMarker+"'\nprintf 'codex-cli 0.149.0\\n'\n",
 	), 0o700))
 
-	version, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
+	version, err := codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout)
 	must.NoError(err)
 	checks.Equal(codexIsolationFixtureVersion, version)
 	checks.FileExists(verifiedMarker)
@@ -306,10 +365,10 @@ func TestCodexStartExecutesReverifiedSnapshotAfterSourceSwap(t *testing.T) {
 func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	lateMarker := filepath.Join(t.TempDir(), "late-hanging-marker")
+	lifeline := newCodexFixtureLifeline(t)
 	const secret = "HANGING_VERSION_SECRET"
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
-		version: codexIsolationFixtureVersion, mode: "hang", marker: lateMarker, secret: secret,
+		version: codexIsolationFixtureVersion, mode: "hang", address: lifeline.address, secret: secret,
 	})
 	attestation, err := prepareReleasedCodexIsolation(
 		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
@@ -317,12 +376,11 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
+	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout)
 	must.Error(err)
 	checks.NotContains(err.Error(), secret)
 	checks.NotContains(err.Error(), executable)
-	time.Sleep(700 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
-	checks.NoFileExists(lateMarker, "timed-out version process group must be terminated")
+	assertCodexFixtureKilled(t, lifeline.connected(t), "timed-out version process group must be terminated")
 }
 
 // TestCodexVersionTimeoutClosesDescendantStdout catches a successful parent
@@ -330,9 +388,9 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 func TestCodexVersionTimeoutClosesDescendantStdout(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	lateMarker := filepath.Join(t.TempDir(), "late-descendant-marker")
+	lifeline := newCodexFixtureLifeline(t)
 	executable, contents := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
-		version: codexIsolationFixtureVersion, mode: "descendant", marker: lateMarker,
+		version: codexIsolationFixtureVersion, mode: "descendant", address: lifeline.address,
 	})
 	attestation, err := prepareReleasedCodexIsolation(
 		executable, CodexExecutionBoundaryV1, codexIsolationFixtureRegistry(contents),
@@ -340,21 +398,19 @@ func TestCodexVersionTimeoutClosesDescendantStdout(t *testing.T) {
 	must.NoError(err)
 	t.Cleanup(func() { must.NoError(attestation.Close()) })
 
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable())
+	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexFixtureDeadline)
 	must.Error(err)
-	checks.NotContains(err.Error(), lateMarker)
-	time.Sleep(time.Second) //nolint:kennlint // sleeptest: waits past the fixture process's late write
-	checks.NoFileExists(lateMarker, "stdout-holding descendant must be terminated")
+	checks.NotContains(err.Error(), executable)
+	assertCodexFixtureKilled(t, lifeline.connected(t), "stdout-holding descendant must be terminated")
 }
 
 // TestCodexAppServerCleanupTerminatesDescendantProcess catches app-server
 // cleanup killing only the parent while a descendant retains the stderr pipe.
 func TestCodexAppServerCleanupTerminatesDescendantProcess(t *testing.T) {
-	checks := assert.New(t)
 	must := require.New(t)
-	lateMarker := filepath.Join(t.TempDir(), "late-app-server-descendant-marker")
+	lifeline := newCodexFixtureLifeline(t)
 	executable, _ := buildCodexIsolationExecutableFixture(t, codexIsolationExecutableFixture{
-		version: codexIsolationFixtureVersion, mode: "app-server-descendant", marker: lateMarker,
+		version: codexIsolationFixtureVersion, mode: "app-server-descendant", address: lifeline.address,
 	})
 	process, err := execCommandStarter{}.Start(
 		t.Context(), CodexExecutable{sourcePath: executable, verifiedPath: executable},
@@ -364,20 +420,9 @@ func TestCodexAppServerCleanupTerminatesDescendantProcess(t *testing.T) {
 	client := &CodexRPCClient{Process: process}
 	must.NoError(client.initialize())
 
-	readyMarker := lateMarker + ".ready"
-	deadline := time.Now().Add(time.Second)
-	for {
-		if _, statErr := os.Stat(readyMarker); statErr == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			must.FailNow("app-server fixture did not start its descendant")
-		}
-		time.Sleep(10 * time.Millisecond) //nolint:kennlint // sleeptest: polls for the fixture process's ready file
-	}
+	descendant := lifeline.connected(t)
 	must.NoError(finishCodexProcess(t.Context(), process, client, true))
-	time.Sleep(1500 * time.Millisecond) //nolint:kennlint // sleeptest: waits past the fixture process's late write
-	checks.NoFileExists(lateMarker, "app-server cleanup must terminate stderr-holding descendants")
+	assertCodexFixtureKilled(t, descendant, "app-server cleanup must terminate stderr-holding descendants")
 }
 
 // TestCodexReleasedFixtureRequiresExactVersion catches a matching digest being

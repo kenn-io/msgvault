@@ -250,7 +250,7 @@ func inspectCodexIsolationCandidate(
 	}
 	version, err = codexExecutableVersion(ctx, CodexExecutable{
 		sourcePath: resolved, verifiedPath: verified.path,
-	})
+	}, codexVersionTimeout)
 	if err != nil {
 		return "", "", "", err
 	}
