@@ -233,7 +233,8 @@ func (imp *Importer) applyDecrypted(ctx context.Context, sourceID, convID int64,
 	}
 	// Copies share plaintext, so only a message's index can move to an earlier
 	// copy. Edits and reactions keep their first claim, so none applies twice.
-	message := (plain.Type == event.EventMessage || plain.Type == event.EventSticker) && parseContent(plain) && plain.Content.AsMessage().RelatesTo.GetReplaceID() == ""
+	messageType := plain.Type == event.EventMessage || plain.Type == event.EventSticker || plain.Type == event.EventUnstablePollStart
+	message := messageType && parseContent(plain) && messageContent(plain).RelatesTo.GetReplaceID() == ""
 	if message {
 		if err := imp.preferEarlierMessage(ctx, sourceID, convID, item, stamp, conversation, opts); err != nil {
 			return false, false, err
@@ -243,7 +244,7 @@ func (imp *Importer) applyDecrypted(ctx context.Context, sourceID, convID int64,
 	if err != nil || !allowed {
 		return false, false, err
 	}
-	supported := plain.Type == event.EventMessage || plain.Type == event.EventSticker || plain.Type == event.EventReaction
+	supported := messageType || plain.Type == event.EventReaction
 	if !supported || (plain.Type == event.EventReaction && deleted) {
 		sum.EventsSkipped++
 		return true, false, imp.store.DeleteMatrixPlaceholder(ctx, sourceID, item.MessageID)

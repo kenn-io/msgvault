@@ -251,6 +251,21 @@ func TestImportFullSyncKeepsRecoveredReactionRedacted(t *testing.T) {
 	check.Zero(reactions)
 }
 
+func TestImportRecoversPollAndEdit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{
+		f.backup.encrypted(t, "$poll", 10, event.EventUnstablePollStart, map[string]any{"org.matrix.msc1767.text": "Friday or Saturday?"}),
+		f.backup.encrypted(t, "$edit", 20, event.EventUnstablePollStart, map[string]any{
+			"m.relates_to":  map[string]any{"rel_type": "m.replace", "event_id": "$poll"},
+			"m.new_content": map[string]any{"org.matrix.msc1767.text": "Saturday or Sunday?"},
+		}),
+	}
+	sum, err := f.run(t, true, false)
+	require.NoError(t, err)
+	assert.Zero(t, sum.PendingEncrypted)
+	assert.Equal(t, "Saturday or Sunday?", f.body(t, "$poll"))
+}
+
 func TestImportRecoversMessagesAndEdits(t *testing.T) {
 	t.Run("messages and edits", func(t *testing.T) {
 		req := require.New(t)

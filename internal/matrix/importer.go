@@ -770,19 +770,10 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 
 type pollText struct {
 	event.MSC1767Message
-	Poll event.PollStart `json:"org.matrix.msc3381.poll.start"`
 }
 
 func (p *pollText) message() *event.MessageEventContent {
-	body := p.GetText()
-	if strings.TrimSpace(body) == "" {
-		lines := []string{p.Poll.Question.GetText()}
-		for _, answer := range p.Poll.Answers {
-			lines = append(lines, answer.GetText())
-		}
-		body = strings.Join(lines, "\n")
-	}
-	return &event.MessageEventContent{MsgType: event.MsgText, Body: strings.TrimSpace(body)}
+	return &event.MessageEventContent{MsgType: event.MsgText, Body: strings.TrimSpace(p.GetText())}
 }
 
 // Render polls without changing Content.Parsed: mautrix merges parsed
@@ -1145,10 +1136,6 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	if err != nil {
 		return err
 	}
-	senderID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
-	if err != nil {
-		return err
-	}
 	if existingID := existing[evt.ID.String()]; existingID != 0 && !evt.Mautrix.WasEncrypted {
 		// Matrix events never change, so only a reply link or the media an
 		// interrupted run did not record may still be missing.
@@ -1164,6 +1151,10 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 			return imp.rememberPendingReply(ctx, existingID, content.RelatesTo.GetReplyTo())
 		}
 		return nil
+	}
+	senderID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
+	if err != nil {
+		return err
 	}
 	when := time.UnixMilli(evt.Timestamp).UTC()
 	msg := &store.Message{
