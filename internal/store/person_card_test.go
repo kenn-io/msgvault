@@ -447,3 +447,33 @@ func TestResolveEmailMatchesContextCombinesCuratedObservedAndLinkedClusters(t *t
 	require.NoError(t, err)
 	assert.Equal(t, []int64{svcPerson.ID}, svcMatch.PersonIDs)
 }
+
+func TestPersonRecentMeetingsDistinctBeforeLimit(t *testing.T) {
+	f := newMeetingQueryFixture(t)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	review := start.Add(24 * time.Hour)
+	f.persistMeeting(t, f.sourceOne, "visit", "Site visit", &start, "{}")
+	a := f.persistMeeting(t, f.sourceOne, "notes", "Review notes", &review, "{}")
+	b := f.persistMeeting(t, f.sourceOne, "recording", "Review recording", &review, "{}")
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: a}, MeetingLinkRef{Kind: "msg", MessageID: b}, "link")
+	require.NoError(t, err)
+	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, nil, start.Add(-time.Hour), review.Add(time.Hour), 2)
+	require.NoError(t, err)
+	assert.False(t, page.Truncated)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, "Site visit", page.Items[1].Title)
+}
+
+func TestPersonRecentMeetingsLinkedInvitations(t *testing.T) {
+	st := openTestStore(t)
+	const raw = `{"id":"review","start":{"dateTime":"2026-01-02T10:00:00Z"},"end":{"dateTime":"2026-01-02T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`
+	_, a := calendarFixture(t, st, "a", raw, "a@example.org")
+	_, b := calendarFixture(t, st, "b", raw, "b@example.org")
+	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: a}, MeetingLinkRef{Kind: "evt", MessageID: b}, "link")
+	require.NoError(t, err)
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start, start.Add(24*time.Hour), 2)
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 1)
+	assert.False(t, page.Truncated)
+}

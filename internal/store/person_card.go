@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,13 +21,13 @@ var (
 
 // PersonMeetingSummary is one bounded meeting or calendar occurrence linked to a person.
 type PersonMeetingSummary struct {
-	Ref            string
-	Start          time.Time
-	Title          string
-	Invited        bool
-	Participated   bool
-	Cancelled      bool
-	eventMessageID int64
+	Ref          string
+	Start        time.Time
+	Title        string
+	Invited      bool
+	Participated bool
+	Cancelled    bool
+	endpoint     meetingDecisionEndpoint
 }
 
 // PersonRecentMeetings holds bounded recent meetings for a person plus exact
@@ -155,7 +154,7 @@ func (s *Store) ListPersonRecentMeetingsContext(
 			FROM scoped_meetings
 			ORDER BY occurred_key DESC, message_id DESC
 			LIMIT ?`
-		args := append(slices.Clone(stmt.args), limit+1)
+		args := append(slices.Clone(stmt.args), maxTimelineBurstLimit+1)
 		rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(query), args...)
 		if err != nil {
 			return PersonRecentMeetings{}, fmt.Errorf("list person participated meetings: %w", err)
@@ -170,7 +169,7 @@ func (s *Store) ListPersonRecentMeetingsContext(
 				return PersonRecentMeetings{}, fmt.Errorf("scan person participated meeting: %w", err)
 			}
 			count++
-			if count > limit {
+			if count > maxTimelineBurstLimit {
 				truncated = true
 				continue
 			}
@@ -179,6 +178,7 @@ func (s *Store) ListPersonRecentMeetingsContext(
 				Start:        occurred.Time.UTC(),
 				Title:        title,
 				Participated: true,
+				endpoint:     meetingDecisionEndpoint{Kind: meetingRefMessage, ID: msgID},
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -256,27 +256,17 @@ func (s *Store) coalescePersonMeetings(ctx context.Context, out []PersonMeetingS
 	if len(out) <= 1 {
 		return out, false, nil
 	}
-	var seeds []meetingDecisionEndpoint
-	for _, m := range out {
-		if !m.Participated {
-			continue
-		}
-		if idStr, ok := strings.CutPrefix(m.Ref, "meeting:"); ok {
-			if id, err := strconv.ParseInt(idStr, 10, 64); err == nil && id > 0 {
-				seeds = append(seeds, meetingDecisionEndpoint{ID: id, Kind: meetingRefMessage})
-			}
-		}
-	}
-	if len(seeds) == 0 {
-		return out, false, nil
-	}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer release()
 
-	budget := max(len(seeds)*calrecur.SeriesReadBudget, calrecur.RequestReadBudget)
+	budget := calrecur.RequestReadBudget
+	seeds := make([]meetingDecisionEndpoint, len(out))
+	for i, m := range out {
+		seeds[i] = m.endpoint
+	}
 	graph, err := s.loadMeetingDecisionGraph(ctx, seeds, &budget, false)
 	if errors.Is(err, ErrQueryTooBroad) || errors.Is(err, calrecur.ErrBudgetExceeded) {
 		return out, true, nil
@@ -292,69 +282,15 @@ func (s *Store) coalescePersonMeetings(ctx context.Context, out []PersonMeetingS
 	}
 	root, _ := graph.reduce()
 
-	// Standalone single and exception calendar rows are emitted by
-	// expandCalendarRows as bare evt:<id>, while loadMeetingDecisionGraph keys
-	// them as evt:<id>@<occurrenceKey>. Map bare event message IDs to their
-	// reduced root (only when unambiguous) so bare evt:<id> entries match
-	// without extra queries, while recurring evt:<seriesID>@<key> entries always
-	// match their exact occurrence key.
-	bareEventRoot := make(map[int64]string, len(graph.nodes))
-	bareEventAmbiguous := make(map[int64]bool)
-	for nodeKey := range graph.nodes {
-		ref, err := ParseMeetingLinkRef(nodeKey)
-		if err != nil || ref.Kind != meetingRefEvent {
-			continue
-		}
-		r := root(nodeKey)
-		if prev, exists := bareEventRoot[ref.MessageID]; exists && prev != r {
-			bareEventAmbiguous[ref.MessageID] = true
-			continue
-		}
-		bareEventRoot[ref.MessageID] = r
-	}
-
-	groupKey := func(m PersonMeetingSummary) (string, bool) {
-		if m.Participated {
-			if idStr, ok := strings.CutPrefix(m.Ref, "meeting:"); ok {
-				if id, err := strconv.ParseInt(idStr, 10, 64); err == nil && id > 0 {
-					ep := meetingDecisionEndpoint{ID: id, Kind: meetingRefMessage}
-					if _, ok := graph.nodes[ep.ref()]; ok {
-						return root(ep.ref()), true
-					}
-				}
-			}
-			return "", false
-		}
-		ref, err := ParseMeetingLinkRef(m.Ref)
-		if err != nil {
-			return "", false
-		}
-		ep := endpointFromRef(ref)
-		if _, ok := graph.nodes[ep.ref()]; ok {
-			return root(ep.ref()), true
-		}
-		if m.eventMessageID > 0 && m.eventMessageID != ref.MessageID {
-			excEP := meetingDecisionEndpoint{ID: m.eventMessageID, Kind: meetingRefEvent, Key: ep.Key}
-			if _, ok := graph.nodes[excEP.ref()]; ok {
-				return root(excEP.ref()), true
-			}
-		}
-		if ref.Kind == meetingRefEvent && ref.Identity == (calrecur.Identity{}) && !bareEventAmbiguous[ref.MessageID] {
-			if r, ok := bareEventRoot[ref.MessageID]; ok {
-				return r, true
-			}
-		}
-		return "", false
-	}
-
 	merged := make([]PersonMeetingSummary, 0, len(out))
 	byRoot := make(map[string]int, len(seeds))
-	for _, m := range out {
-		key, linked := groupKey(m)
-		if !linked {
+	for i, m := range out {
+		key := seeds[i].ref()
+		if _, linked := graph.nodes[key]; !linked {
 			merged = append(merged, m)
 			continue
 		}
+		key = root(key)
 		if idx, exists := byRoot[key]; exists {
 			existing := &merged[idx]
 			if !existing.Participated && m.Participated {
@@ -560,12 +496,17 @@ func (s *Store) listPersonInvitedOccurrences(
 		if ref == "" {
 			ref = fmt.Sprintf("evt:%d", occ.MessageID)
 		}
+		// Link decisions use the original occurrence, even when an edit moved it.
+		identity := occ.original
+		if occ.row.Event.Kind == calendarSingleKind {
+			identity = calrecur.Identity{Instant: occ.Start, Date: occ.StartDate, AllDay: occ.AllDay}
+		}
 		out = append(out, PersonMeetingSummary{
-			Ref:            ref,
-			Start:          occ.Start.UTC(),
-			Title:          occ.Subject,
-			Invited:        true,
-			eventMessageID: occ.MessageID,
+			Ref:      ref,
+			Start:    occ.Start.UTC(),
+			Title:    occ.Subject,
+			Invited:  true,
+			endpoint: endpointFromRef(MeetingLinkRef{Kind: meetingRefEvent, MessageID: occ.MessageID, Identity: identity}),
 		})
 	}
 	return out, len(page.Unexpandable) > 0, nil
