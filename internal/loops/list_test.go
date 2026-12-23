@@ -261,10 +261,10 @@ func TestListAutomaticReplyKeepsRequestOpen(t *testing.T) {
 			reply := f.PersistEmail(storetest.EmailSpec{Thread: "proposal", From: alex, To: []string{me}, Subject: "Re: Proposal", Body: tc.body, SentAt: ago(4 * day),
 				Raw: "From: " + alex + "\r\nTo: " + me + "\r\n" + tc.header + "Subject: Re: Proposal\r\n\r\n" + content + "\r\n"})
 
-			// MIME evidence version 2 ignored X-Autoreply and read receipts. A
+			// MIME evidence version 5 ignored X-Autoreply and read receipts. A
 			// list must replace those retained facts instead of reusing them.
 			if tc.oldEvidence {
-				const previousVersion = 4<<20 | preprocess.LoopEvidenceTextVersion<<10 | 2
+				const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | 5
 				_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
 				require.NoError(err)
 				require.False(hit)
