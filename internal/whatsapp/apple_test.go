@@ -53,14 +53,16 @@ func TestDetectDatabaseKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 
-			db, err := sql.Open("sqlite3", ":memory:")
+			dsn := ":memory:"
+			if tt.schema == "" {
+				dsn = "file:" + crypt15Fixture + "?mode=ro"
+			}
+			db, err := sql.Open("sqlite3", dsn)
 			require.NoError(err)
 			defer func() { require.NoError(db.Close()) }()
-			_, err = db.ExecContext(t.Context(), tt.schema)
-			require.NoError(err)
-
-			if tt.schema == "" {
-				require.NoError(db.Close())
+			if tt.schema != "" {
+				_, err = db.ExecContext(t.Context(), tt.schema)
+				require.NoError(err)
 			}
 			got, err := detectDatabaseKind(t.Context(), db)
 			if tt.wantErr != "" {
