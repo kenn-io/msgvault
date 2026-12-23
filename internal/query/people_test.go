@@ -11,7 +11,7 @@ import (
 
 func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix, substring int64, when time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	exact = b.AddParticipant("exact@example.test", "example.test", "Alice")
 	prefix = b.AddParticipant("prefix@example.test", "example.test", "Alice Example")
@@ -29,7 +29,7 @@ func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix,
 }
 
 func TestSearchPeopleRelayedSender(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	b.AddSource("owner@example.test")
 	author := b.AddParticipant("", "", "Alice")
 	b.AddParticipantIdentifier(author, "github", "alice", "alice", true)
@@ -74,7 +74,7 @@ func TestSearchPeopleRanksExactPrefixAndSubstring(t *testing.T) {
 
 func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	var participants []int64
 	// Vary recency so equal text matches have a visible order.
@@ -112,7 +112,7 @@ func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 
 func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room 4B")
@@ -147,7 +147,7 @@ func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 func TestLinkedRoomActivityStaysWithPerson(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
@@ -169,7 +169,7 @@ func TestSearchPeopleKeepsSameNamePeopleSeparateAndUnifiesExplicitIdentifiers(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "apple_messages")
 	first := b.AddParticipant("shared-one@example.com", "example.com", "Shared Name")
@@ -263,7 +263,7 @@ func TestSearchPeopleAggregatesLinkedIdentitiesAsOneCanonicalRow(t *testing.T) {
 }
 
 func TestPeopleMeetingCountsAcrossFilters(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	firstSource := b.AddSourceWithType("first@example.test", "granola")
 	secondSource := b.AddSourceWithType("second@example.test", "zoom")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
@@ -410,7 +410,7 @@ func TestGetPersonDraftOnlyLinkedAlias(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "gmail")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -441,7 +441,7 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "synctech_sms")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -487,7 +487,7 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 
 func linkedPeopleFixture(t *testing.T) (*TestDataBuilder, int64, int64, int64, int64, time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice@other.example", "other.example", "")
@@ -514,7 +514,7 @@ func testPersonMeetingCountsUseLiveMembershipWithRetainedCache(t *testing.T) {
 	for _, linkedAtBuild := range []bool{false, true} {
 		t.Run(fmt.Sprintf("linked_at_build=%v", linkedAtBuild), func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			primary := b.AddParticipant("primary@example.test", "example.test", "Primary")
@@ -637,7 +637,7 @@ func TestSearchPeopleShowsPartialIdentityLabelsHonestly(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	person := b.AddParticipant("", "", "   ")
 	b.AddParticipantIdentifier(person, "matrix", "@user:example.invalid", "", true)
@@ -656,7 +656,7 @@ func TestSearchDomainsSpansSourcesAndModalitiesWithoutOrganizationClaims(t *test
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	first := b.AddParticipant("one@example.com", "example.com", "One")
@@ -693,7 +693,7 @@ func TestSearchDomainsCountsLinkedAliasesAsOnePerson(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice2@example.com", "example.com", "")
@@ -724,7 +724,7 @@ func TestSearchDomainsCountsClusterWithCanonicalOnAnotherDomain(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	// Created first, so the work address is the smallest ID — the canonical.
 	aliceWork := b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
@@ -752,7 +752,7 @@ func TestGetPersonAndDomainAreExactAndBounded(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	b.AddParticipantIdentifier(person, "email", "person@example.com", "Person <person@example.com>", true)
@@ -787,7 +787,7 @@ func TestPersonSummaryCountsMeetingTranscriptsWithoutLoadingMeetingRows(t *testi
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "granola")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice Example")
 	when := time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC)
@@ -815,7 +815,7 @@ func TestGetPersonWithClusterMemberIDsSpansIdentifiersAndMetricsAcrossCluster(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	primary := b.AddParticipant("primary@example.com", "example.com", "Primary")
@@ -887,7 +887,7 @@ func TestGetPersonClusterLabelPrefersNamedMember(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 
 	primary := b.AddParticipant("old@example.com", "example.com", "")
@@ -937,7 +937,7 @@ func TestContextualPersonAndDomainSummariesUseTheExactCanonicalPopulation(t *tes
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mail := b.AddSourceWithType("mail@example.com", "gmail")
 	chat := b.AddSourceWithType("chat@example.com", "matrix")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
@@ -983,7 +983,7 @@ func TestGetPersonSummaryWithClusterMemberIDsCountsAliasOnlyActivity(t *testing.
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
@@ -1040,7 +1040,7 @@ func TestSearchPeopleProjectsResolvedCanonicalSearchCandidates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	first := b.AddParticipant("first@example.com", "example.com", "Shared Name")
 	second := b.AddParticipant("second@example.com", "example.com", "Shared Name")
@@ -1113,7 +1113,7 @@ func TestGetPersonSummarySecondaryParticipantFilterExpandsClusters(t *testing.T)
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	subject := b.AddParticipant("subject@example.com", "example.com", "Subject")
 	canonical := b.AddParticipant("peer@example.com", "example.com", "Peer")
@@ -1157,7 +1157,7 @@ func TestGetDomainSummaryMatchesDomainListPersonCount(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	dave := b.AddParticipant("dave@roster.example", "roster.example", "Dave")
@@ -1231,7 +1231,7 @@ func TestGetDomainSummaryParticipantFilterExpandsClusters(t *testing.T) {
 
 func TestSearchPeopleHonorsRequestedSortAndDefaultRelevance(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	hotID := b.AddParticipant("hot@example.test", "example.test", "Alex A Hot")
@@ -1294,7 +1294,7 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	canonicalID := b.AddParticipant("person@example.test", "example.test", "Person")
