@@ -205,7 +205,13 @@ func normalizeMessage(message ImportedMessage) (NormalizedRequest, error) {
 		{"message.body_text", message.BodyText, BodyFormatText, &normalized.BodyText},
 	}
 	for _, body := range bodies {
-		value := strings.TrimSpace(body.value)
+		value := body.value
+		if body.format == BodyFormatMarkdown {
+			// Leading indentation can turn a Markdown block into code.
+			value = strings.TrimRightFunc(value, unicode.IsSpace)
+		} else {
+			value = strings.TrimSpace(value)
+		}
 		if value == "" {
 			continue
 		}

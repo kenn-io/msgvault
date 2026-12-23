@@ -83,6 +83,11 @@ func TestRequestNormalizeBodies(t *testing.T) {
 		wantBody   string
 	}{
 		{
+			name:       "blank markdown",
+			edit:       func(m *ImportedMessage) { m.BodyMarkdown = "  \t\n" },
+			wantFormat: BodyFormatNone,
+		},
+		{
 			name:       "html",
 			edit:       func(m *ImportedMessage) { m.BodyMarkdown, m.BodyHTML = "", " <p>Hi</p> " },
 			wantFormat: BodyFormatHTML,
