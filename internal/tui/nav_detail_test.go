@@ -426,7 +426,8 @@ func TestDetailNavigationFromThreadView(t *testing.T) {
 }
 
 // Find searches message text before it is wrapped, so the window width does
-// not change what a phrase or address matches, even when it spans screen lines.
+// not change what a phrase or address matches, even when it spans screen lines
+// or one of the email's own line breaks.
 func TestDetailFindAcrossWrappedLines(t *testing.T) {
 	forceColorProfile(t)
 	address := "https://example.com/reports/quarterly/regional-results-summary?ref=newsletter"
@@ -450,6 +451,7 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 		{query: "signed renewal agreement", count: 1},
 		{query: address, count: 1},
 		{query: "renewal agreement", count: 2},
+		{query: "morning. The full figures", count: 1},
 	}
 	for _, width := range []int{200, 24} {
 		for _, tt := range tests {
@@ -484,4 +486,17 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Wrapping drops the spaces at a break, which must not change how many matches
+// a query of spaces has, or leave a highlight open at the end of a line.
+func TestDetailFindSpacesDroppedAtWrap(t *testing.T) {
+	count := func(width int) int {
+		model := NewBuilder().
+			WithDetail(&query.MessageDetail{ID: 1, Subject: "Budget", BodyText: "please send quarterly budget"}).
+			WithLevel(levelMessageDetail).WithSize(width, 40).WithPageSize(35).Build()
+		return len(model.detailFindMatches(" "))
+	}
+	assert.Equal(t, count(100), count(24))
+	assert.Equal(t, highlightStyle.Render("ab"), applyIntervals("ab", []highlightInterval{{0, 3}}))
 }

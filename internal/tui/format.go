@@ -118,6 +118,11 @@ func applyIntervals(text string, intervals []highlightInterval) string {
 			}
 		}
 	}
+	// A range may run past the text, over spaces dropped at a wrap.
+	if inHighlight {
+		result.WriteString(suffix)
+		result.WriteString(sgrHistory.String())
+	}
 	return result.String()
 }
 

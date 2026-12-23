@@ -809,44 +809,59 @@ type detailSpan struct {
 }
 
 // detailFindMatches returns each occurrence of query in the message view as the
-// spans it covers, one per screen line. It searches text before it is wrapped,
-// so the window width does not change what matches.
+// spans it covers, one per screen line. It searches header lines one by one and
+// the body as a single string, reading its line breaks as spaces, so neither the
+// email's line breaks nor the window width splits a phrase.
 func (m Model) detailFindMatches(query string) [][]detailSpan {
 	header, body := m.detailText()
 	needle := []rune(strings.ToLower(query))
 	var matches [][]detailSpan
-	line := 0
-	for i, source := range append(header, strings.Split(body, "\n")...) {
-		parts := []string{source}
-		if i >= len(header) {
-			parts = wrapText(source, m.width-2)
+	for line, source := range header {
+		for _, found := range termIntervals([]rune(strings.ToLower(ansi.Strip(source))), needle) {
+			matches = append(matches, []detailSpan{{found, line}})
 		}
-		text := []rune(strings.ToLower(ansi.Strip(source)))
-		// Locate each screen line in its source line. wrapText drops
-		// only the spaces at a break.
-		segments := make([]highlightInterval, len(parts))
-		end := 0
+	}
+
+	// Locate each body screen line in the body text. wrapText drops only the
+	// spaces at a break; each segment keeps them so they stay countable.
+	var text []rune
+	var segments []highlightInterval
+	for i, source := range strings.Split(body, "\n") {
+		if i > 0 {
+			text = append(text, ' ')
+		}
+		start := len(text)
+		text = append(text, []rune(strings.ToLower(ansi.Strip(source)))...)
+		parts := wrapText(source, m.width-2)
 		for j, part := range parts {
-			start := end
-			for j > 0 && start < len(text) && text[start] == ' ' {
-				start++
-			}
-			end = start + utf8.RuneCountInString(ansi.Strip(part))
-			segments[j] = highlightInterval{start, end}
-		}
-		for _, found := range termIntervals(text, needle) {
-			var spans []detailSpan
-			for j, segment := range segments {
-				start, end := max(found.start, segment.start), min(found.end, segment.end)
-				if start < end {
-					spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, line + j})
+			end := len(text)
+			if j < len(parts)-1 {
+				end = start + utf8.RuneCountInString(ansi.Strip(part))
+				for end < len(text) && text[end] == ' ' {
+					end++
 				}
 			}
-			if len(spans) > 0 {
-				matches = append(matches, spans)
+			segments = append(segments, highlightInterval{start, end})
+			start = end
+		}
+	}
+
+	first := 0
+	for _, found := range termIntervals(text, needle) {
+		for first < len(segments) && segments[first].end <= found.start {
+			first++
+		}
+		var spans []detailSpan
+		for j := first; j < len(segments) && segments[j].start < found.end; j++ {
+			segment := segments[j]
+			start, end := max(found.start, segment.start), min(found.end, segment.end)
+			if start < end {
+				spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, len(header) + j})
 			}
 		}
-		line += len(parts)
+		if len(spans) > 0 {
+			matches = append(matches, spans)
+		}
 	}
 	return matches
 }
