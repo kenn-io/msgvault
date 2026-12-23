@@ -251,6 +251,8 @@ type fakeHistoryServer struct {
 	fileErr  map[int64]error
 	getFiles int
 	onFile   func(id int64)
+
+	documentRef []byte
 }
 
 func (f *fakeHistoryServer) invoker(t *testing.T) tg.Invoker {

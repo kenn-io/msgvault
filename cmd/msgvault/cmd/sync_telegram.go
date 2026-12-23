@@ -144,8 +144,7 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, fl
 			_, _ = fmt.Fprintln(out)
 			resume := fmt.Sprintf("Run %s to continue.", telegramResumeCommand(flags))
 			if summary.MediaFailed > 0 {
-				resume += " Failed downloads are not retried."
-				_, _ = fmt.Fprintf(out, "%d media %s failed to download.\n", summary.MediaFailed, plural(summary.MediaFailed, "file", "files"))
+				_, _ = fmt.Fprintf(out, "%d media %s failed to download. Failed downloads are not retried.\n", summary.MediaFailed, plural(summary.MediaFailed, "file", "files"))
 			}
 			switch {
 			case summary.Paused != nil:

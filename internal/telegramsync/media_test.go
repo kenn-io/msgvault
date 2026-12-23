@@ -50,6 +50,9 @@ func (f *fakeHistoryServer) getFile(t *testing.T, req *tg.UploadGetFileRequest) 
 		assert.Equal(t, "y", loc.ThumbSize)
 		id = loc.ID
 	case *tg.InputDocumentFileLocation:
+		if f.documentRef != nil && !bytes.Equal(loc.FileReference, f.documentRef) {
+			return nil, tgerr.New(400, "FILE_REFERENCE_EXPIRED")
+		}
 		assert.Empty(t, loc.ThumbSize)
 		id = loc.ID
 	}
@@ -244,6 +247,7 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	require.True(t, ok)
 	doc.FileReference = []byte{3}
 	server = newFakeMediaServer(mediaMessage(1, refreshed), mediaMessage(2, documentMedia(5)))
+	server.documentRef = doc.FileReference
 	server.files[documentID] = []byte("%PDF-")
 	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)

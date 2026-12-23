@@ -46,7 +46,7 @@ func TestSyncTelegramUsesConfigForEveryAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, paused)
 	assert.ElementsMatch(t, []int64{42, 43}, synced)
-	assert.Contains(t, out.String(), "Telegram user42: 1 chat, 2 new messages, 1 media file\n2 media files failed to download.\n")
+	assert.Contains(t, out.String(), "Telegram user42: 1 chat, 2 new messages, 1 media file\n2 media files failed to download. Failed downloads are not retried.\n")
 	assert.Contains(t, out.String(), "Telegram Ada Example (user43): 1 chat, 2 new messages, 1 media file\n")
 
 	synced = nil
@@ -67,7 +67,7 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 		summary telegramsync.SyncSummary
 		want    string
 	}{
-		{name: "failed download", summary: telegramsync.SyncSummary{MediaFailed: 1, Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue. Failed downloads are not retried.\n"},
+		{name: "failed download", summary: telegramsync.SyncSummary{MediaFailed: 1, Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\n"},
 		{name: "no flags", summary: telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, want: "Run msgvault sync-telegram to continue.\n"},
 		{name: "account and limit", flags: telegramSyncFlags{account: "user42", limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Paused at --limit. Run msgvault sync-telegram --account user42 --limit 5 to continue.\n"},
 		{name: "date", flags: telegramSyncFlags{after: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), limit: 5}, summary: telegramsync.SyncSummary{LimitReached: true}, want: "Run msgvault sync-telegram --after 2026-11-01 --limit 5 to continue.\n"},
@@ -89,6 +89,9 @@ func TestSyncTelegramPauseRepeatsFlagsAndSignalsDaemonPaused(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, paused)
 			assert.Contains(t, out.String(), tt.want)
+			if tt.summary.MediaFailed > 0 {
+				assert.Contains(t, out.String(), "1 media file failed to download. Failed downloads are not retried.\n")
+			}
 		})
 	}
 
