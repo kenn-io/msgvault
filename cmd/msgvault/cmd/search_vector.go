@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/query"
 )
 
 // runHybridSearch executes vector or hybrid search through the configured
@@ -50,9 +51,14 @@ func runHybridSearch(cmd *cobra.Command, queryStr, mode string, explain bool) (r
 	)
 	started := time.Now()
 
+	var filter query.MessageFilter
+	if searchSourceID != 0 {
+		filter.SourceID = &searchSourceID
+	}
 	resp, err := s.GetCLIHybridSearch(cmd.Context(), daemonclient.CLIHybridSearchRequest{
 		Query:        queryStr,
 		Account:      searchAccount,
+		Filter:       filter,
 		Collection:   searchCollection,
 		MessageTypes: searchMessageTypes,
 		Mode:         mode,

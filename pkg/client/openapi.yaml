@@ -19591,7 +19591,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.125.0
+  version: 5.126.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23719,6 +23719,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:
@@ -23751,6 +23757,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:

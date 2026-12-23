@@ -515,7 +515,8 @@ import (
 // 5.123.0 includes task owner emails and written deadlines on person cards.
 // 5.124.0 exposes observed participant addresses in people summaries.
 // 5.125.0 includes all-day dates in Explore and calendar metadata in conversations.
-const APISchemaVersion = "5.125.0"
+// 5.126.0 lets CLI search and stats select one exact source by ID.
+const APISchemaVersion = "5.126.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
