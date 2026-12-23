@@ -276,6 +276,19 @@ func TestPayloadTextExtraction(t *testing.T) {
 		assert.Equal(t, "Deploy failed\nDeploy to payments\nMigration 0042 timed out\nBuild failed. tests timed out", payloadText(&m, lookup))
 	})
 
+	t.Run("fallback card formats only opted-in text", func(t *testing.T) {
+		bob := func(string) string { return "Bob" }
+		m := Message{Attachments: []LegacyAttachment{{
+			Fallback: "Alert", Title: "Limits < 16 C or > 26 C", Text: "Ask <@U123>",
+		}}}
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk <@U123>", payloadText(&m, bob))
+		assert.Empty(t, m.MentionedUserIDs())
+
+		m.Attachments[0].MrkdwnIn = []string{"text"}
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk @Bob", payloadText(&m, bob))
+		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
+	})
+
 	t.Run("composed parts when no fallback", func(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{{
 			Pretext: "Deploy finished",

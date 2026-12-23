@@ -243,12 +243,19 @@ func attachmentSources(a *LegacyAttachment) []payloadSource {
 	}
 	if fallback == "" {
 		add("mrkdwn", a.Pretext)
+		add("mrkdwn", a.Title)
+		add("mrkdwn", a.Text)
 	} else {
 		add("plain_text", fallback)
-	}
-	for _, text := range []string{a.Title, a.Text} {
-		if strings.TrimSpace(text) != "" {
-			src = append(src, payloadSource{Type: "mrkdwn", Text: text, fallback: fallback})
+		start := len(src)
+		add("plain_text", a.Title)
+		if slices.Contains(a.MrkdwnIn, "text") {
+			add("mrkdwn", a.Text)
+		} else {
+			add("plain_text", a.Text)
+		}
+		for i := start; i < len(src); i++ {
+			src[i].fallback = fallback
 		}
 	}
 	valueType := "plain_text"
