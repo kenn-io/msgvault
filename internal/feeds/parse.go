@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
-	"github.com/mmcdole/gofeed/rss"
 	"net/url"
 	"regexp"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/atom"
 	gofeedjson "github.com/mmcdole/gofeed/json"
+	"github.com/mmcdole/gofeed/rss"
 	"golang.org/x/net/html/charset"
 )
 
@@ -37,10 +37,10 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	dropNUL(feed)
 	switch original := feed.OriginalFeed().(type) {
 	case *rss.Feed:
-		for i, entry := range original.Items {
-			if entry != nil && i < len(feed.Items) && feed.Items[i] != nil {
-				item := feed.Items[i]
-				checkDate(item, entry.PubDate, entry.PubDateParsed, &item.PublishedParsed)
+		for _, item := range feed.Items {
+			if item != nil {
+				checkDate(item, item.Published, item.PublishedParsed, &item.PublishedParsed)
+				checkDate(item, item.Updated, item.UpdatedParsed, &item.UpdatedParsed)
 			}
 		}
 	case *atom.Feed:
@@ -151,15 +151,14 @@ type atomTitleType struct {
 
 func (title atomTitleType) isHTML() bool {
 	switch strings.ToLower(strings.TrimSpace(title.Type)) {
-	case "html", "xhtml", "text/html", "application/xhtml+xml":
+	case "html", "xhtml":
 		return true
 	}
 	return false
 }
 
-// markAtomTextTypes converts HTML feed titles and marks HTML entry titles and summaries whose type is text (RFC 4287
-// §3.1.1: the type defaults to text). A document gofeed's decoder can't read
-// leaves summaries as HTML.
+// markAtomTextTypes converts the feed title to text and marks entries
+// with HTML titles or plain text summaries. Atom defaults to plain text.
 func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
 	var doc atomTextTypes
 	if err := newFeedDecoder(body).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {

@@ -14,11 +14,12 @@ func TestAtomTitles(t *testing.T) {
 <entry><title type="html">It&amp;#8217;s here &amp;amp; now</title><media:title>Other</media:title></entry>
 <entry><title type="html"><![CDATA[<b>A</b> &amp; B]]></title></entry>
 <entry><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">One <b>two</b></div></title></entry>
-<entry><title>A &amp;amp; B</title></entry></feed>`))
+<entry><title>A &amp;amp; B</title></entry>
+<entry><title type="html"><![CDATA[I <3 Go -> now]]></title></entry></feed>`))
 	require.NoError(t, err)
-	require.Len(t, feed.Items, 4)
+	require.Len(t, feed.Items, 5)
 	assert.Equal(t, "News & views", feed.Title)
-	for i, want := range []string{"It’s here & now", "A & B", "One two", "A &amp; B"} {
+	for i, want := range []string{"It’s here & now", "A & B", "One two", "A &amp; B", "I <3 Go -> now"} {
 		assert.Equal(t, want, itemMessage("https://example.org", "", feed, feed.Items[i], time.Time{}).Title)
 	}
 }
@@ -28,10 +29,12 @@ func TestMediaDescription(t *testing.T) {
 <entry><media:group><media:description>First line
 Second &amp; last</media:description></media:group></entry>
 <entry><summary>Summary</summary><media:description>Ignored</media:description></entry>
-<entry><media:description> </media:description><media:description type="html">&lt;b&gt;Video&lt;/b&gt;</media:description></entry></feed>`))
+<entry><media:description> </media:description><media:description type="html">&lt;b&gt;Video&lt;/b&gt;</media:description></entry>
+<entry><media:content><media:description>Nested</media:description></media:content></entry></feed>`))
 	require.NoError(t, err)
-	require.Len(t, feed.Items, 3)
-	for i, want := range []string{"First line\nSecond & last", "Summary", "<b>Video</b>"} {
+	require.Len(t, feed.Items, 4)
+	assert.NotEqual(t, itemKey("feed", feed.Items[0], ""), itemKey("feed", feed.Items[3], ""))
+	for i, want := range []string{"First line\nSecond & last", "Summary", "<b>Video</b>", "Nested"} {
 		body, plain := itemBody(feed.Items[i])
 		assert.Equal(t, want, body)
 		assert.Equal(t, i != 2, plain)
@@ -42,6 +45,7 @@ func TestSeptemberDates(t *testing.T) {
 	const date = "Fri, 05 Sept 2025 12:00:00 +0200"
 	for _, doc := range []string{
 		`<rss version="2.0"><channel><item><title>Post</title><pubDate>` + date + `</pubDate></item></channel></rss>`,
+		`<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item><dc:date>` + date + `</dc:date></item></channel></rss>`,
 		`<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Post</title><published>` + date + `</published><updated>2025-10-01T00:00:00Z</updated></entry></feed>`,
 	} {
 		feed, err := parseFeed([]byte(doc))

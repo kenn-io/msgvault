@@ -1,6 +1,7 @@
 package feeds
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"github.com/mmcdole/gofeed/extensions"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
+	"golang.org/x/net/html"
 )
 
 const (
@@ -37,7 +39,8 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 		key = link
 	}
 	if key == "" {
-		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, item.Description)
+		media, _ := itemMediaDescription(item)
+		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, cmp.Or(item.Description, media))
 	}
 	key = hashParts(feedURL)[:feedPrefixChars] + ":" + key
 	if utf8.RuneCountInString(key) > maxExternalIDChars {
@@ -94,7 +97,19 @@ func itemMessage(
 	return message
 }
 
-func plainTitle(title string) string { return strings.Join(strings.Fields(mime.StripHTML(title)), " ") }
+func plainTitle(title string) string {
+	// Protect literal less-than signs from StripHTML's tag matcher.
+	tokens := html.NewTokenizer(strings.NewReader(title))
+	var source strings.Builder
+	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		raw := string(tokens.Raw())
+		if kind == html.TextToken {
+			raw = strings.ReplaceAll(raw, "<", "&lt;")
+		}
+		source.WriteString(raw)
+	}
+	return strings.Join(strings.Fields(mime.StripHTML(source.String())), " ")
+}
 
 // itemBody is the item's content, summary, or media description, and whether it is plain
 // text rather than HTML. RSS bodies are HTML; parseFeed marks the Atom and
@@ -106,16 +121,32 @@ func itemBody(item *gofeed.Item) (string, bool) {
 	if summary := strings.TrimSpace(item.Description); summary != "" {
 		return summary, item.Custom[customDescriptionIsText] != ""
 	}
+	return itemMediaDescription(item)
+}
+
+func itemMediaDescription(item *gofeed.Item) (string, bool) {
 	media := item.Extensions["media"]
 	for _, group := range media["group"] {
-		if body, plain := mediaDescription(group.Children["description"]); body != "" {
+		if body, plain := mediaDescription(group.Children); body != "" {
 			return body, plain
 		}
 	}
-	return mediaDescription(media["description"])
+	return mediaDescription(media)
 }
 
-func mediaDescription(descriptions []ext.Extension) (string, bool) {
+func mediaDescription(media map[string][]ext.Extension) (string, bool) {
+	if body, plain := descriptionText(media["description"]); body != "" {
+		return body, plain
+	}
+	for _, content := range media["content"] {
+		if body, plain := descriptionText(content.Children["description"]); body != "" {
+			return body, plain
+		}
+	}
+	return "", false
+}
+
+func descriptionText(descriptions []ext.Extension) (string, bool) {
 	for _, d := range descriptions {
 		if body := strings.TrimSpace(d.Value); body != "" {
 			return body, !strings.EqualFold(d.Attrs["type"], "html")
