@@ -268,11 +268,12 @@ func TestPayloadTextExtraction(t *testing.T) {
 		assert.Equal(t, "[no preview available]", payloadText(&m, lookup))
 	})
 
-	t.Run("fallback wins per attachment", func(t *testing.T) {
+	t.Run("fallback keeps distinct title and text per attachment", func(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{
-			{Fallback: "Build #42 failed", Title: "ignored", Text: "ignored too"},
+			{Fallback: "Deploy failed", Title: "Deploy to payments", Text: "Migration 0042 timed out"},
+			{Fallback: "Build failed. tests timed out", Title: "Build failed", Text: "tests timed out"},
 		}}
-		assert.Equal(t, "Build #42 failed", payloadText(&m, lookup))
+		assert.Equal(t, "Deploy failed\nDeploy to payments\nMigration 0042 timed out\nBuild failed. tests timed out", payloadText(&m, lookup))
 	})
 
 	t.Run("composed parts when no fallback", func(t *testing.T) {
