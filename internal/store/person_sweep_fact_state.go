@@ -18,11 +18,12 @@ const maxPersonSweepFactStateItems = 1000
 
 var _ peoplesweep.AssemblySource = (*Store)(nil)
 
-// LoadPersonFactState returns the complete provider-visible projection and
-// unresolved-claim state for the exact current catalog. All component reads
+// LoadPersonFactState returns the provider-visible projection and
+// unresolved-claim state for the exact current catalog. It leaves out every
+// extracted value and claim without evidence inside scope. All component reads
 // share one snapshot so a packet never combines different ledger revisions.
 func (s *Store) LoadPersonFactState(
-	ctx context.Context, personID int64, catalog personfacts.Catalog,
+	ctx context.Context, personID int64, catalog personfacts.Catalog, scope peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
 	if personID <= 0 {
 		return peoplesweep.PersonFactState{}, ErrPersonNotFound
@@ -61,6 +62,18 @@ func (s *Store) LoadPersonFactState(
 				return errors.New("person sweep current projection exceeds the state limit")
 			}
 			for _, value := range current {
+				// A value the owner entered did not come from an archive source.
+				if !value.Declared {
+					evidence, err := s.loadProjectionEvidenceTx(ctx, tx, personID, value.Ref)
+					if err != nil {
+						return fmt.Errorf("load evidence of person sweep value for target %q: %w", target.Key, err)
+					}
+					// The status sweep retires a value whose evidence is gone, so
+					// only the scope matters here.
+					if !slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool { return scope.Allows(e.Input) }) {
+						continue
+					}
+				}
 				effectiveAt := value.ActiveFrom.UTC()
 				state.Current = append(state.Current, peoplesweep.ProjectedValue{
 					TargetKey: target.Key, Value: append(jsontext.Value(nil), value.Normalized.JSON...),
@@ -69,7 +82,7 @@ func (s *Store) LoadPersonFactState(
 			}
 
 			remaining := maxPersonSweepFactStateItems - len(state.Unresolved)
-			claims, err := s.loadPersonSweepUnresolvedClaimsTx(ctx, tx, personID, target, remaining)
+			claims, err := s.loadPersonSweepUnresolvedClaimsTx(ctx, tx, personID, target, remaining, scope)
 			if err != nil {
 				return err
 			}
@@ -102,6 +115,7 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 	personID int64,
 	target personfacts.TargetDescriptor,
 	limit int,
+	scope peoplesweep.FactScope,
 ) ([]personfacts.Claim, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+personFactClaimColumns+`
 		FROM person_fact_claims c
@@ -169,35 +183,52 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 			return nil, errors.New("unresolved person sweep claim evidence failed identity validation")
 		}
 
-		rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE EXISTS(SELECT 1 FROM person_fact_claim_evidence ce WHERE ce.evidence_id=e.id AND ce.claim_id=?)`, claim.ID)
+		evidence, err := s.loadSweepEvidenceTx(ctx, tx, `EXISTS (SELECT 1 FROM person_fact_claim_evidence ce
+			WHERE ce.evidence_id = e.id AND ce.claim_id = ?)`, claim.ID)
 		if err != nil {
 			return nil, err
 		}
-		var evidence []personfacts.Evidence
-		for rows.Next() {
-			e, scanErr := scanPersonFactEvidence(rows)
-			if scanErr != nil {
-				err = scanErr
-				break
-			}
-			evidence = append(evidence, e)
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		_ = rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		if err = s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
-			return nil, err
-		}
-		for _, e := range evidence {
-			if e.Supported {
-				eligibleClaims = append(eligibleClaims, *claim)
-				break
-			}
+		if slices.ContainsFunc(evidence, func(e personfacts.Evidence) bool { return e.Supported && scope.Allows(e.Input) }) {
+			eligibleClaims = append(eligibleClaims, *claim)
 		}
 	}
 	return eligibleClaims, nil
+}
+
+// loadProjectionEvidenceTx returns the evidence behind the claims that produced
+// one current value.
+func (s *Store) loadProjectionEvidenceTx(
+	ctx context.Context, tx *loggedTx, personID int64, ref personfacts.ProjectionRef,
+) ([]personfacts.Evidence, error) {
+	return s.loadSweepEvidenceTx(ctx, tx, `e.person_id = ? AND EXISTS (
+		SELECT 1 FROM person_fact_decisions d
+		JOIN person_fact_claim_evidence ce ON ce.claim_id = d.claim_id
+		WHERE d.person_id = e.person_id AND ce.evidence_id = e.id
+		  AND d.projection_kind = ? AND d.projection_row_id = ?)`, personID, ref.Kind, ref.RowID)
+}
+
+func (s *Store) loadSweepEvidenceTx(
+	ctx context.Context, tx *loggedTx, predicate string, args ...any,
+) ([]personfacts.Evidence, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT `+personFactEvidenceColumns+` FROM person_fact_evidence e WHERE `+predicate, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load person sweep evidence: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var evidence []personfacts.Evidence
+	for rows.Next() {
+		e, err := scanPersonFactEvidence(rows)
+		if err != nil {
+			return nil, err
+		}
+		evidence = append(evidence, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate person sweep evidence: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close person sweep evidence: %w", err)
+	}
+	return evidence, s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence)
 }

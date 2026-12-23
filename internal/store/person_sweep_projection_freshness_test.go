@@ -98,7 +98,7 @@ func (emptyFreshnessContext) RetrievePersonSweepContext(
 type emptyProjectionSource struct{ peoplesweep.AssemblySource }
 
 func (emptyProjectionSource) LoadPersonFactState(
-	context.Context, int64, personfacts.Catalog,
+	context.Context, int64, personfacts.Catalog, peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
 	return peoplesweep.PersonFactState{}, nil
 }
@@ -125,6 +125,8 @@ func packetFromRequest(t *testing.T, request peoplesweep.StructuredRequest) peop
 	require.NotNil(t, wire.CurrentProjection, "wire packet must carry current_projection")
 	return peoplesweep.EvidencePacket{CurrentProjection: wire.CurrentProjection}
 }
+
+var conversationFactScope = peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}}
 
 func projectedValues(t *testing.T, projection []peoplesweep.ProjectedValue) []string {
 	t.Helper()
@@ -196,7 +198,7 @@ func newProjectionFreshnessSweep(t *testing.T) (personSweepJournalFixture, peopl
 		WorkerID: "freshness-worker"}
 	runFreshnessSweep(t, worker, f.alicePersonID)
 	require.Len(t, runner.requests, 1)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(t, err)
 	require.Contains(t, projectedValues(t, state.Current), "Lisbon", "first real sweep must project the seeded claim")
 	return f, worker, catalog
@@ -261,7 +263,7 @@ func TestPersonSweepProviderPacketExcludesValueRetractedThisRun(t *testing.T) {
 	assertFreshnessAttemptCounts(t, f, result.People[0].AttemptID, 1, 1)
 	require.Len(runner.requests, 1)
 	assert.NotContains(projectedValues(t, packetFromRequest(t, runner.requests[0]).CurrentProjection), "Lisbon")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -455,7 +457,7 @@ func TestPersonSweepDeletionOnlyRunMakesNoProviderCall(t *testing.T) {
 		AND program_fingerprint = ? AND catalog_fingerprint = ?`), f.alicePersonID,
 		peoplesweep.SourceConversationText, peoplesweep.ProgramFingerprint(), catalog.Fingerprint).Scan(&sequence))
 	assert.Equal(through, sequence)
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -492,9 +494,9 @@ type leaseLosingFreshnessSource struct {
 }
 
 func (s leaseLosingFreshnessSource) LoadPersonFactState(
-	ctx context.Context, personID int64, catalog personfacts.Catalog,
+	ctx context.Context, personID int64, catalog personfacts.Catalog, scope peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
-	state, err := s.AssemblySource.LoadPersonFactState(ctx, personID, catalog)
+	state, err := s.AssemblySource.LoadPersonFactState(ctx, personID, catalog, scope)
 	if err != nil {
 		return state, err
 	}
@@ -593,7 +595,7 @@ func TestPersonSweepTwoPhaseApplyLeaseLossAbortsBeforeProvider(t *testing.T) {
 	assert.Equal(1, statuses)
 	assert.Equal(1, events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog), "status phase must not advance cursors")
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(err)
 	assert.NotContains(projectedValues(t, state.Current), "Lisbon")
 	var owner string
@@ -717,7 +719,7 @@ func TestPersonSweepRetractionWithProviderCallCommitsTwoGenerations(t *testing.T
 					PersonID: f.alicePersonID, DefinitionSlug: "location",
 				})
 				require.NoError(err)
-				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+				state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 				require.NoError(err)
 				require.NotContains(projectedValues(t, state.Current), "Lisbon")
 			}
@@ -787,7 +789,7 @@ func TestPersonSweepTwoPhaseApplyStaleFenceCommitsNothing(t *testing.T) {
 	assert.Zero(statuses)
 	assert.Zero(events)
 	assert.Equal(before, freshnessCursorSequence(t, f, catalog))
-	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(err)
 	assert.Contains(projectedValues(t, state.Current), "Lisbon")
 }
@@ -915,4 +917,32 @@ func assertFreshnessAttemptCounts(t *testing.T, f personSweepJournalFixture, att
 	assert.Equal(t, decisions, gotDecisions)
 	assert.Equal(t, writes, gotWrites)
 	assert.Equal(t, writes, runWrites)
+}
+
+func TestPersonFactStateLeavesOutValuesOutsideProfileScope(t *testing.T) {
+	f, _, catalog := newProjectionFreshnessSweep(t)
+	var eventTime time.Time
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(),
+		`SELECT event_time FROM person_fact_evidence LIMIT 1`).Scan(&eventTime))
+	hourBefore, nextDay := eventTime.Add(-time.Hour), eventTime.Add(24*time.Hour)
+	for _, tc := range []struct {
+		name  string
+		scope peoplesweep.FactScope
+		want  bool
+	}{
+		{"allowed source and date", peoplesweep.FactScope{Sources: conversationFactScope.Sources, After: &hourBefore, Before: &nextDay}, true},
+		{"other source", peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}}, false},
+		{"after the source", peoplesweep.FactScope{Sources: conversationFactScope.Sources, After: &nextDay}, false},
+		{"before the source", peoplesweep.FactScope{Sources: conversationFactScope.Sources, Before: &hourBefore}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog, tc.scope)
+			require.NoError(t, err)
+			if tc.want {
+				assert.Contains(t, projectedValues(t, state.Current), "Lisbon")
+			} else {
+				assert.NotContains(t, projectedValues(t, state.Current), "Lisbon")
+			}
+		})
+	}
 }

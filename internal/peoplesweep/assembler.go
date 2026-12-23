@@ -13,8 +13,26 @@ import (
 
 type AssemblySource interface {
 	LoadPersonSweepWindow(ctx context.Context, request WindowRequest) (PersonWindow, error)
-	LoadPersonFactState(ctx context.Context, personID int64, catalog personfacts.Catalog) (PersonFactState, error)
+	LoadPersonFactState(ctx context.Context, personID int64, catalog personfacts.Catalog, scope FactScope) (PersonFactState, error)
 	BuildPersonSweepEvidenceStatusChanges(ctx context.Context, personID int64, changes []ArchiveChange) ([]personfacts.EvidenceStatusChange, error)
+}
+
+// FactScope is the part of the archive a provider profile may see.
+type FactScope struct {
+	Sources       []SourceClass
+	After, Before *time.Time
+}
+
+// Allows reports whether evidence may be disclosed. Archive evidence must come
+// from an allowed source and date. A public page or another service is not part
+// of the archive, so the limits do not cover it.
+func (s FactScope) Allows(evidence personfacts.EvidenceInput) bool {
+	if evidence.SourceClass == personfacts.EvidencePublic || evidence.SourceClass == personfacts.EvidenceProviderAssertion {
+		return true
+	}
+	ref, err := DecodePersonSweepEvidenceRef(evidence.SourceRef)
+	return err == nil && contextAllowsItem(
+		EvidenceItem{SourceClass: ref.SourceLane, EventTime: evidence.EventTime}, s.Sources, s.After, s.Before)
 }
 
 type PersonFactState struct {
@@ -290,7 +308,8 @@ func (a Assembler) BuildPacket(ctx context.Context, request AssemblyRequest, pro
 		EvidenceStatusChanges: progress.EvidenceStatusChanges, Packet: packet}
 	result.Packet.Seeds = progress.Seeds
 
-	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, packet.Catalog)
+	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, packet.Catalog,
+		FactScope{Sources: request.Profile.AllowedSources, After: after, Before: before})
 	if err != nil {
 		return Assembly{}, fmt.Errorf("load person fact state: %w", err)
 	}

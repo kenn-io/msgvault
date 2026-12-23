@@ -2120,6 +2120,10 @@ func (s *Store) LoadRequestInput(
 	input := personenrichment.RequestInput{
 		PersonID: person.ID, PersonRevision: person.Revision, Catalog: catalog, Trigger: lease.Trigger,
 	}
+	input.PersonUIDs, err = s.personUIDsWithMerges(ctx, person)
+	if err != nil {
+		return input, err
+	}
 	if person.DisplayName != nil {
 		if value := strings.TrimSpace(*person.DisplayName); value != "" {
 			input.Names = append(input.Names, personenrichment.IdentityCandidate{
@@ -2227,6 +2231,26 @@ func (s *Store) LoadRequestInput(
 		})
 	}
 	return input, nil
+}
+
+// personUIDsWithMerges returns the permanent ID of a person and of everyone
+// merged into them, so an opt-out recorded before a merge still applies.
+func (s *Store) personUIDsWithMerges(ctx context.Context, person *Person) ([]string, error) {
+	uids := []string{person.VCardUID}
+	rows, err := s.db.QueryContext(ctx, `SELECT absorbed_uid FROM person_merges
+		WHERE current_person_id = ? ORDER BY id`, person.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load merged person IDs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan merged person ID: %w", err)
+		}
+		uids = append(uids, uid)
+	}
+	return uids, rows.Err()
 }
 
 func valueEnvelopeActiveFrom(envelope ValueEnvelope) time.Time {

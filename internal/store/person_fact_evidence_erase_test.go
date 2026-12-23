@@ -50,7 +50,7 @@ func TestRemoveSourceErasesSweptEvidenceExcerpt(t *testing.T) {
 	require.NotNil(t, healed[0].LatestStatus)
 	assert.Equal(t, personfacts.EvidenceStatusSourceDeleted, healed[0].LatestStatus.Reason)
 	assert.Empty(t, healed[0].Input.Excerpt)
-	state, err := f.store.LoadPersonFactState(ctx, f.alicePersonID, catalog)
+	state, err := f.store.LoadPersonFactState(ctx, f.alicePersonID, catalog, conversationFactScope)
 	require.NoError(t, err)
 	assert.NotContains(t, projectedValues(t, state.Current), "Lisbon")
 }
