@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -31,9 +32,8 @@ func TestDraftForwardArgs(t *testing.T) {
 
 func TestDraftForwardArgsRequireExplicitDestinationAndRecipient(t *testing.T) {
 	assertions := assert.New(t)
-	_, err := parseDraftForwardArgs([]string{"draft-forward", "42", "--to", "to@example.test"})
-	assertions.EqualError(err, "invalid_args: --account or --source-id is required")
 	for _, args := range [][]string{
+		{"draft-forward", "42", "--to", "to@example.test"},
 		{"draft-forward", "42", "--source-id", "7"},
 		{"draft-forward", "42", "--source-id", "7", "--account", "account@example.test", "--to", "to@example.test"},
 	} {
@@ -75,4 +75,23 @@ func TestPrepareIMAPDraftAttachmentWritesKeepsOccurrences(t *testing.T) {
 	assertions.NotEqual(writes[0].SourcePartKey, writes[1].SourcePartKey)
 	assertions.Equal(hash, writes[0].ContentHash)
 	assertions.Equal(hash, writes[1].ContentHash)
+}
+
+func TestDraftRequiredFlagGroups(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		args []string
+		want string
+	}{
+		{newDraftForwardCommand(), []string{"1", "--to", "a@example.com"}, "account source-id"},
+		{newDraftForwardCommand(), []string{"1", "--source-id", "7"}, "to cc bcc"},
+		{newDraftComposeCommand(), []string{"--to", "a@example.com"}, "account source-id conversation"},
+		{newDraftComposeCommand(), []string{"--account", "me@example.com"}, "to cc bcc conversation"},
+	} {
+		tc.cmd.SetArgs(tc.args)
+		require.ErrorContains(t, tc.cmd.Execute(), tc.want)
+	}
+	cmd := newDraftComposeCommand()
+	require.NoError(t, cmd.ParseFlags([]string{"--conversation", "7"}))
+	require.NoError(t, cmd.ValidateFlagGroups())
 }

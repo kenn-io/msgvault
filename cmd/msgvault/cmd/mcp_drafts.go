@@ -65,6 +65,9 @@ func (r daemonMCPDraftRunner) RunDraftCommand(ctx context.Context, request mcpse
 	if err := command.ValidateRequiredFlags(); err != nil {
 		return result, &mcpserver.DraftCommandError{Message: err.Error()}
 	}
+	if err := command.ValidateFlagGroups(); err != nil {
+		return result, &mcpserver.DraftCommandError{Message: err.Error()}
+	}
 	args, err := daemonCLIArgsFromCobra(command, positional)
 	if err != nil {
 		return result, err
