@@ -427,7 +427,7 @@ curl http://localhost:8080/api/v1/import/meeting \
         {"title": "Send the recap", "assignee_email": "alex@example.com", "status": "pending"}
       ],
       "transcript_segments": [
-        {"speaker": "Alex", "text": "Let's ship it.", "offset_seconds": 4}
+        {"speaker": "Alex", "text": "Ship it on Friday.", "offset_seconds": 4}
       ]
     }
   }'
