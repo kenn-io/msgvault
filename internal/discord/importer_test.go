@@ -2852,7 +2852,7 @@ func TestImporterArchivesDiscordVisibleText(t *testing.T) {
  "message_snapshots":[{"message":{"content":"Revised itinerary"}}]},
  {"id":"502","channel_id":"300","timestamp":"2026-07-18T12:01:00Z","author":{"id":"102","username":"bot"},
  "mentions":[{"id":"401","username":"casey"}],
- "components":[{"type":17,"components":[{"type":10,"content":"Departure <@401>"},{"type":2,"custom_id":"privatebutton","label":"Click"},{"items":[{"components":[{"type":10,"content":"Platform five"}]}]}]}]},
+ "components":[{"type":17,"components":[{"type":10,"content":"Departure <@401>"},{"type":9,"components":[{"type":10,"content":"Platform five"}],"accessory":{"type":2,"style":1,"custom_id":"privatebutton","label":"Click"}}]}]},
  {"id":"503","channel_id":"300","timestamp":"2026-07-18T12:02:00Z","author":{"id":"102","username":"bot"},
  "embeds":[{"type":"rich","title":"View ticket","url":"https://x.test/1"},{"type":"rich","title":"View ticket","url":"https://x.test/2"}]}
  ]`), &page))

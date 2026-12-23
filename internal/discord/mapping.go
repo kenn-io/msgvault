@@ -261,7 +261,6 @@ type messageComponent struct {
 	Type       int                `json:"type"`
 	Content    string             `json:"content"`
 	Components []messageComponent `json:"components"`
-	Items      []messageComponent `json:"items"`
 }
 
 func appendComponentText(parts []string, components []messageComponent, message *Message) []string {
@@ -270,7 +269,6 @@ func appendComponentText(parts []string, components []messageComponent, message 
 			parts = append(parts, resolveDiscordMarkup(c.Content, message))
 		}
 		parts = appendComponentText(parts, c.Components, message)
-		parts = appendComponentText(parts, c.Items, message)
 	}
 	return parts
 }

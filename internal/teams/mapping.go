@@ -69,7 +69,7 @@ func attachmentText(att Attachment) string {
 		if text := htmlToText(forward.OriginalMessageContent); text != "" {
 			return msgsegment.ForwardedSeparator + "\n" + text
 		}
-		return ""
+		return msgsegment.ForwardedSeparator
 	}
 	var card cardElement
 	if err := json.Unmarshal(payload, &card); err != nil {
@@ -98,6 +98,23 @@ func attachmentText(att Attachment) string {
 	return strings.Join(lines, "\n")
 }
 
+// Keep authored cards above the separator even when a forward arrives first.
+func attachmentLines(attachments []Attachment) []string {
+	var cards, forwards []string
+	for _, att := range attachments {
+		line := attachmentText(att)
+		if line == "" {
+			continue
+		}
+		if att.ContentType == forwardedMessageContentType {
+			forwards = append(forwards, line)
+		} else {
+			cards = append(cards, line)
+		}
+	}
+	return append(cards, forwards...)
+}
+
 // bodyHTML returns the HTML body to store for gm. Card and forward text lives in
 // attachments, not in the HTML, which holds only an <attachment> placeholder:
 // when the HTML has no other content it is dropped so viewers show the text
@@ -107,12 +124,7 @@ func bodyHTML(gm *ChatMessage) sql.NullString {
 		return sql.NullString{}
 	}
 	content := gm.Body.Content
-	var lines []string
-	for _, att := range gm.Attachments {
-		if t := attachmentText(att); t != "" {
-			lines = append(lines, t)
-		}
-	}
+	lines := attachmentLines(gm.Attachments)
 	if len(lines) == 0 {
 		return sql.NullString{String: content, Valid: true}
 	}
@@ -141,13 +153,12 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		if att.ContentURL != "" {
 			attCount++
 		}
-		if line := attachmentText(att); line != "" {
-			if text != "" {
-				text += "\n" + line
-			} else {
-				text = line
-			}
+	}
+	for _, line := range attachmentLines(gm.Attachments) {
+		if text != "" {
+			text += "\n"
 		}
+		text += line
 	}
 	attCount += len(hostedRe.FindAllString(gm.Body.Content, -1))
 	if url, name, ok := gm.callRecording(); ok {
