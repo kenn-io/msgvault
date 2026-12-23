@@ -1065,3 +1065,9 @@ func TestVisibleText(t *testing.T) {
 		assert.Equal(t, want, VisibleText(input), input)
 	}
 }
+
+func TestInlineFormattingTags(t *testing.T) {
+	for _, tag := range []string{"mark", "sub", "sup", "small", "big", "strike", "ins"} {
+		assert.True(t, HasHTMLTag("<"+tag+">station</"+tag+">"), tag)
+	}
+}

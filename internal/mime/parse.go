@@ -822,11 +822,11 @@ var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
 var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
 
-// htmlElementRe matches an opening or closing tag of an HTML element Beeper
-// actually emits in message text. Matching a known element name (rather than
+// htmlElementRe matches an opening or closing tag of a common message or
+// calendar formatting element. Matching a known element name (rather than
 // any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
 // "see <name> below" — from being mistaken for markup and mangled.
-var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|em|strong|del|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
+var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|em|strong|del|mark|sub|sup|small|big|strike|ins|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
 
 // htmlEntityRe matches the named and numeric entities that show up in
 // otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,

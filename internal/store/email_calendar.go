@@ -89,19 +89,21 @@ func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64
 	return pending, err
 }
 
+func (s *Store) emailCalendarUnsentSQL() string {
+	return s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+}
+
 // RetryPendingEmailCalendarsContext retries invitation derives left by raw writes.
 func (s *Store) RetryPendingEmailCalendarsContext(ctx context.Context, sourceID int64) error {
 	var id int64
 	var revisionPending bool
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT p.message_id FROM email_calendar_pending p
-		CROSS JOIN messages m WHERE m.id = p.message_id AND m.source_id = ?
+	eligible := `SELECT p.message_id FROM email_calendar_pending p
+		CROSS JOIN messages m JOIN sources src ON src.id=m.source_id WHERE m.id=p.message_id AND m.source_id=? AND NOT (` + s.emailCalendarUnsentSQL() + `)`
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((`+eligible+`
 		ORDER BY p.message_id LIMIT 1), 0),
 		EXISTS (SELECT 1 FROM archive_metadata WHERE key = ?)`, sourceID, pendingDerivedEmailRevisionKey).Scan(&id, &revisionPending)
-	if err != nil {
+	if err != nil || (id == 0 && !revisionPending) {
 		return err
-	}
-	if id == 0 && !revisionPending {
-		return nil
 	}
 	for id != 0 {
 		after := id
@@ -110,8 +112,7 @@ func (s *Store) RetryPendingEmailCalendarsContext(ctx context.Context, sourceID 
 			return err
 		}
 		id = 0
-		err = s.db.QueryRowContext(ctx, `SELECT p.message_id FROM email_calendar_pending p
-			CROSS JOIN messages m WHERE m.id = p.message_id AND m.source_id = ? AND p.message_id > ?
+		err = s.db.QueryRowContext(ctx, eligible+` AND p.message_id > ?
 			ORDER BY p.message_id LIMIT 1`, sourceID, after).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -173,8 +174,7 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 		var kind string
 		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		unsentSQL := s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
-		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+unsentSQL+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.emailCalendarUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

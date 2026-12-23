@@ -577,6 +577,45 @@ func TestICalendarSeriesFirstGuest(t *testing.T) {
 	}
 }
 
+func TestICalendarTwoMasters(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z"
+	raw := calendarDocument("REQUEST", props+"\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:family@example.com\r\n"+props+"\r\nORGANIZER:mailto:host@example.org")
+	_, err := importICalendarForTest(t, st, source, raw)
+	require.NoError(t, err)
+	assert.Len(t, emailEvents(t, st, source), 2)
+}
+
+func TestICalendarCancellationLinksSeries(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	_, err := importICalendarForTest(t, st, source, calendarFamilyDocument())
+	require.NoError(t, err)
+	raw := strings.Replace(string(calendarFamilyDocument()), "RRULE:", "ORGANIZER:mailto:host@example.org\r\nRRULE:", 1)
+	raw = strings.Replace(raw, "RECURRENCE-ID:", "SEQUENCE:2\r\nSTATUS:CANCELLED\r\nRECURRENCE-ID:", 1)
+	_, err = importICalendarForTest(t, st, source, []byte(raw))
+	require.NoError(t, err)
+	var series int
+	require.NoError(t, st.db.QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT series_provider_id) FROM calendar_events").Scan(&series))
+	assert.Equal(t, 1, series)
+}
+
+func TestICalendarFirstGuestNewMove(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	raw := string(calendarFamilyDocument())
+	master := raw[:strings.LastIndex(raw, "BEGIN:VEVENT")] + "END:VCALENDAR\r\n"
+	_, err := importICalendarForTest(t, st, source, []byte(master))
+	require.NoError(t, err)
+	raw = strings.ReplaceAll(raw, "DTSTAMP:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nDTSTAMP:")
+	_, err = importICalendarForTest(t, st, source, []byte(raw))
+	require.NoError(t, err)
+	var conversations int
+	require.NoError(t, st.db.QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id=?", source).Scan(&conversations))
+	assert.Equal(t, 1, conversations)
+}
+
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)

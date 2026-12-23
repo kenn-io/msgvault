@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -31,10 +32,11 @@ func (e *icsInterpretationError) Unwrap() error { return e.err }
 
 // PreparedICS holds an event ready to persist.
 type PreparedICS struct {
-	component calevent.ICSComponent
-	meta      calevent.ICSMetadata
-	fromEmail bool
-	sender    string
+	component       calevent.ICSComponent
+	meta            calevent.ICSMetadata
+	fromEmail       bool
+	multipleMasters bool
+	sender          string
 	// forged marks an email that failed the sender check of its receiver.
 	forged bool
 	// current marks the copy a calendar server holds, which replaces the
@@ -180,6 +182,7 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 	if fromEmail && len(components) > maxEmailCalendarEvents {
 		return nil, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}
 	}
+	masters := make(map[string]string)
 	out := make([]PreparedICS, 0, len(components))
 	attendees := 0
 	for _, c := range components {
@@ -191,23 +194,20 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 			return nil, &icsInterpretationError{errMeetingRawTooLarge}
 		}
 		out = append(out, PreparedICS{component: c, fromEmail: fromEmail, meta: calevent.ICSMetadata{Sequence: c.Sequence, Stamp: c.Stamp, Status: c.Event.Status, AllDay: c.Event.AllDay}})
+		if !fromEmail && c.Event.Kind != calendarExceptionKind {
+			if _, seen := masters[c.UID]; seen {
+				masters[c.UID] = ""
+			} else {
+				masters[c.UID] = c.Event.ProviderEventID
+			}
+		}
 	}
 	// Only a complete file or server resource can establish a cross-organizer link.
 	if !fromEmail {
-		masters := make(map[string]string)
-		for _, item := range out {
-			if item.component.Event.Kind == calendarExceptionKind {
-				continue
-			}
-			uid := item.component.UID
-			if _, seen := masters[uid]; seen {
-				masters[uid] = ""
-			} else {
-				masters[uid] = item.EventID()
-			}
-		}
 		for i, item := range out {
-			if master := masters[item.component.UID]; master != "" && item.EditedSeries() != "" && item.EditedSeries() != master {
+			master, seen := masters[item.component.UID]
+			out[i].multipleMasters = seen && master == ""
+			if master != "" && item.EditedSeries() != "" && item.EditedSeries() != master {
 				out[i].meta.SeriesID = master
 			}
 		}
@@ -244,7 +244,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		}
 		err := lookup(e.ProviderEventID, "")
 		firstGuest := false
-		if errors.Is(err, sql.ErrNoRows) && !item.fromEmail && !item.current && item.component.OrganizerEmail != "" {
+		if errors.Is(err, sql.ErrNoRows) && !item.fromEmail && !item.current && !item.multipleMasters && item.component.OrganizerEmail != "" {
 			occurrence := ""
 			if e.Original != nil {
 				occurrence = e.Original.Key()
@@ -277,11 +277,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 			continue
 		}
-		familyKey := e.ProviderEventID
-		if series := item.EditedSeries(); series != "" {
-			familyKey = series
-		}
-		familyKey, err = s.icsFamily(ctx, tx, sourceID, id, familyKey)
+		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, cmp.Or(item.EditedSeries(), e.ProviderEventID))
 		if err != nil {
 			return err
 		}
@@ -295,6 +291,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			apply = true
 		} else if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
+			old.SeriesID = cmp.Or(item.SeriesID(), old.SeriesID)
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}
@@ -324,7 +321,7 @@ const icsFamilyQuery = `SELECT COALESCE(
   SELECT id FROM (
    SELECT id FROM (SELECT a.message_id AS id FROM source_merge_archive_only_messages a JOIN messages m ON m.id=a.message_id WHERE a.original_source_message_id=? AND m.source_id=? ORDER BY a.message_id LIMIT 1) original
    UNION ALL
-   SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN source_merge_archive_only_messages a ON a.message_id=e.message_id JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
+   SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
   ) candidates ORDER BY id LIMIT 1)), ?)`
 
 func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, error) {
