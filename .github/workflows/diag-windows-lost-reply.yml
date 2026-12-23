@@ -17,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [1, 2, 3, 4]
+        runner: [1, 2]
+        output: [pipe, file]
+        prelude: [0, 8]
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -42,30 +44,45 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: |
           mkdir -p out
-          go build -o out/nethttp.exe ./scripts/diag-lost-reply
+          go build -o out/test2json.exe cmd/test2json
           go test -c -tags "fts5 sqlite_vec" -o out/cmd.test.exe ./cmd/msgvault/cmd
-      - name: Stress net/http alone
+      # The failures cluster early in a process, so start a new one each time.
+      # test2json gives the tests the same kind of output pipe as CI.
+      - name: Stress fresh test processes
         shell: bash
-        run: |
-          for i in 1 2 3 4; do ./out/nethttp.exe -duration 60s -workers 4 > out/nethttp-$i.log 2>&1 & done
-          wait
-          grep -h '^NETHTTP' out/nethttp-*.log | sed -n '1,40p'
-      - name: Stress the daemon startup tests
-        shell: bash
+        env:
+          OUTPUT: ${{ matrix.output }}
+          PRELUDE: ${{ matrix.prelude }}
         run: |
           out=$PWD/out
           cd cmd/msgvault/cmd
-          for i in 1 2 3 4; do
-            "$out/cmd.test.exe" -test.run '^TestServePingAndHealthRespondWhile' -test.count=100000 -test.timeout=150s -test.v > "$out/daemon-$i.log" 2>&1 &
-          done
+          "$out/cmd.test.exe" -test.list '^Test' | tr -d '\r' | grep '^Test' | grep -v '^TestServePingAndHealthRespondWhile' > "$out/names.txt"
+          worker() {
+            local end=$((SECONDS + 600)) n=0 lost=0 failed=0 log pattern rc
+            while [ $SECONDS -lt $end ]; do
+              n=$((n + 1)); log="$out/run-$1-$n.log"
+              pattern="TestServePingAndHealthRespondWhile.*"
+              if [ "$PRELUDE" -gt 0 ]; then
+                pattern="$pattern|$(shuf -n "$PRELUDE" "$out/names.txt" | paste -sd'|')"
+              fi
+              set -- "$1" -test.run "^($pattern)\$" -test.shuffle=on -test.timeout=180s
+              rc=0
+              if [ "$OUTPUT" = pipe ]; then
+                "$out/test2json.exe" -t "$out/cmd.test.exe" -test.v=test2json "${@:2}" > "$log" 2>&1 || rc=$?
+              else
+                "$out/cmd.test.exe" -test.v "${@:2}" > "$log" 2>&1 || rc=$?
+              fi
+              [ $rc -eq 0 ] || failed=$((failed + 1))
+              if grep -q DIAGLOST "$log"; then lost=$((lost + 1)); elif [ $rc -eq 0 ]; then rm "$log"; fi
+            done
+            echo "FRESH output=$OUTPUT prelude=$PRELUDE worker=$1 processes=$n lost=$lost failed=$failed" | tee "$out/summary-$1.log"
+          }
+          for i in 1 2 3 4; do worker $i & done
           wait
-          for i in 1 2 3 4; do
-            f="$out/daemon-$i.log"
-            echo "DAEMON shard=$i pass=$(grep -c '^--- PASS' "$f") fail=$(grep -c '^--- FAIL' "$f") lost=$(grep -c 'Client.Timeout exceeded' "$f")"
-          done
+          grep -h DIAGLOST "$out"/run-*.log | cut -c1-300 | sed -n '1,20p' || true
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: logs-${{ matrix.runner }}
+          name: logs-${{ matrix.output }}-${{ matrix.prelude }}-${{ matrix.runner }}
           path: out/*.log
           retention-days: 7

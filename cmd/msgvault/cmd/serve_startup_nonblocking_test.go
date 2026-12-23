@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -29,6 +30,31 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// diagLostReply records a lost reply even when the caller retries it, and
+// reports whether a new connection still works at that moment.
+func diagLostReply(port int, path string, cause error) {
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		return
+	}
+	stacks := make([]byte, 8<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	start := time.Now()
+	fresh := "ok"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	if err == nil {
+		var resp *http.Response
+		if resp, err = (&http.Client{Timeout: 5 * time.Second, Transport: transport}).Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+	if err != nil {
+		fresh = err.Error()
+	}
+	fmt.Fprintf(os.Stderr, "\nDIAGLOST path=%s cause=%v fresh=%q fresh_after=%s\n%s\nDIAGEND\n", path, cause, fresh, time.Since(start), stacks)
+}
+
 func assertEndpointOK(t *testing.T, port int, path string) http.Header {
 	t.Helper()
 	return requireEndpointOK(t.Context(), t, port, path)
@@ -40,6 +66,7 @@ func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path s
 	require.NoError(t, err)
 	resp, err := client.Do(req)
 	if err != nil {
+		diagLostReply(port, path, err)
 		// On Windows a reply has gone missing after the server logged it.
 		// The goroutines show what the daemon was doing at that moment.
 		var goroutines strings.Builder

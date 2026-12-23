@@ -984,6 +984,9 @@ func waitForServeHealthBounded(t *testing.T, port int, errCh <-chan error) {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 		require.NoError(t, err, "build health request")
 		resp, err := client.Do(request)
+		if err != nil {
+			diagLostReply(port, "/health", err)
+		}
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
