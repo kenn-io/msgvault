@@ -386,7 +386,7 @@ func printLogFiles(
 func followLogFile(
 	ctx context.Context, path string, filter logFilter, out io.Writer,
 ) error {
-	f, err := os.Open(path)
+	f, err := openFollowedLog(path)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
@@ -428,7 +428,7 @@ func followLogFile(
 			return fmt.Errorf("read log line: %w", err)
 		}
 		if next != "" {
-			following, err := os.Open(next)
+			following, err := openFollowedLog(next)
 			if err != nil {
 				return fmt.Errorf("open %s: %w", next, err)
 			}
@@ -447,6 +447,18 @@ func followLogFile(
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// openFollowedLog opens a log so that the daemon can still rename it. On Windows
+// a file from os.Open cannot be renamed until it is closed, which would keep a
+// full log from rotating for as long as someone follows it. Files opened through
+// a folder do not have that limit.
+func openFollowedLog(path string) (*os.File, error) {
+	if f, err := os.OpenInRoot(filepath.Dir(path), filepath.Base(path)); err == nil {
+		return f, nil
+	}
+	// The log can be a link that leads out of its folder.
+	return os.Open(path)
 }
 
 // nextLogFile returns the log file that has taken the place of f, which was
