@@ -51,7 +51,7 @@ func (f *fakeHistoryServer) getFile(t *testing.T, req *tg.UploadGetFileRequest) 
 		id = loc.ID
 	case *tg.InputDocumentFileLocation:
 		if f.documentRef != nil && !bytes.Equal(loc.FileReference, f.documentRef) {
-			return nil, tgerr.New(400, "FILE_REFERENCE_EXPIRED")
+			return nil, fmt.Errorf("get document: %w", tgerr.New(400, "FILE_REFERENCE_EXPIRED"))
 		}
 		assert.Empty(t, loc.ThumbSize)
 		id = loc.ID
