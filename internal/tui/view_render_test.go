@@ -1202,3 +1202,38 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 		assert.Contains(t, lines, "Linked message: 9")
 	}
 }
+
+// TestBreadcrumbNamesEveryFilter verifies the title names each filter that is
+// on, and marks the ones it leaves out on a narrow screen (#3833).
+func TestBreadcrumbNamesEveryFilter(t *testing.T) {
+	sender := query.MessageFilter{Sender: "bob@b.example"}
+	sender.TimeRange.Period = "2024-06"
+	threeDeep := sender
+	threeDeep.ListID = "<l3.x>"
+
+	for _, tc := range []struct {
+		name     string
+		level    viewLevel
+		filter   query.MessageFilter
+		viewType query.ViewType
+		width    int
+		want     string
+	}{
+		{"list", levelMessageList, threeDeep, query.ViewTime, 100, "S: bob@b.example > LI: <l3.x> > T: 2024-06"},
+		{"narrow list", levelMessageList, threeDeep, query.ViewTime, 65, "S: bob@b.example > … > T: 2024-06"},
+		{"sub-group", levelDrillDown, sender, query.ViewLists, 100, "S: bob@b.example > T: 2024-06 (by List ID)"},
+		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
+		{"cut to width", levelMessageList, threeDeep, query.ViewTime, 50, "S: bob@b.example > ..."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().
+				WithSize(tc.width, 24).WithLevel(tc.level).WithViewType(tc.viewType).
+				WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
+			model.drillViewType = query.ViewSenders
+			model.drillFilter = tc.filter
+
+			assert.Equal(t, tc.want, model.buildBreadcrumb())
+			assert.LessOrEqual(t, lipgloss.Width(model.headerView()), tc.width)
+		})
+	}
+}

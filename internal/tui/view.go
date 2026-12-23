@@ -227,6 +227,39 @@ func (m Model) buildTitleBar() string {
 	return m.styles.titleBar.Render(padRight(line1Content, m.width-2)) // -2 for padding
 }
 
+// drillPath names each filter that is on: the first drill-down's grouping, then
+// the others in ViewType order. A lone value gets loneWidth columns. With three
+// or more that don't fit in width, the middle ones become "…".
+func (m Model) drillPath(loneWidth, width int) string {
+	views := []query.ViewType{m.drillViewType}
+	for view := range query.ViewTypeCount {
+		if view != m.drillViewType && m.drillFilterKey(view) != "" {
+			views = append(views, view)
+		}
+	}
+	valueWidth := loneWidth
+	if len(views) > 1 {
+		valueWidth = 20
+	}
+	parts := make([]string, len(views))
+	for i, view := range views {
+		value := textutil.SanitizeTerminal(m.drillFilterKey(view))
+		parts[i] = viewTypePrefix(view) + ": " + truncateRunes(value, valueWidth)
+	}
+	path := strings.Join(parts, " > ")
+	if len(parts) < 3 || lipgloss.Width(path) <= width {
+		return path
+	}
+	return truncateRunes(parts[0]+" > … > "+parts[len(parts)-1], max(width, 0))
+}
+
+// breadcrumbWidth is the room header line 2 leaves beside the stats.
+func (m Model) breadcrumbWidth() int {
+	return m.width -
+		lipgloss.Width(m.styles.stats.Render("  ")) -
+		lipgloss.Width(m.styles.stats.Render(m.buildStatsString()+" "))
+}
+
 // buildBreadcrumb builds the breadcrumb text based on the current navigation level.
 func (m Model) buildBreadcrumb() string {
 	switch m.level {
@@ -238,12 +271,11 @@ func (m Model) buildBreadcrumb() string {
 		return breadcrumb
 	case levelDrillDown:
 		// Show drill context: "S: foo@example.com (by To)"
-		drillKey := textutil.SanitizeTerminal(m.drillFilterKey(m.drillViewType))
-		breadcrumb := fmt.Sprintf("%s: %s (by %s)", viewTypePrefix(m.drillViewType), truncateRunes(drillKey, 30), viewTypeAbbrev(m.viewType))
+		suffix := " (by " + viewTypeAbbrev(m.viewType) + ")"
 		if m.viewType == query.ViewTime {
-			breadcrumb += " " + m.timeGranularity.String()
+			suffix += " " + m.timeGranularity.String()
 		}
-		return breadcrumb
+		return m.drillPath(30, m.breadcrumbWidth()-lipgloss.Width(suffix)) + suffix
 	case levelMessageList:
 		if m.searchQuery != "" {
 			return "Search Results"
@@ -252,13 +284,7 @@ func (m Model) buildBreadcrumb() string {
 			return "All Messages"
 		}
 		if m.hasDrillFilter() {
-			rawDrillKey := m.drillFilterKey(m.drillViewType)
-			drillKey := textutil.SanitizeTerminal(rawDrillKey)
-			if m.filterKey != "" && m.filterKey != rawDrillKey {
-				filterKey := textutil.SanitizeTerminal(m.filterKey)
-				return fmt.Sprintf("%s: %s > %s: %s", viewTypePrefix(m.drillViewType), truncateRunes(drillKey, 20), viewTypePrefix(m.viewType), truncateRunes(filterKey, 20))
-			}
-			return fmt.Sprintf("%s: %s", viewTypePrefix(m.drillViewType), truncateRunes(drillKey, 40))
+			return m.drillPath(40, m.breadcrumbWidth())
 		}
 		return fmt.Sprintf("%s: %s", viewTypePrefix(m.viewType), truncateRunes(textutil.SanitizeTerminal(m.filterKey), 40))
 	case levelMessageDetail:
