@@ -35,7 +35,7 @@ it('names the accounts and blocks staging when eligible mail spans accounts', as
     unavailable_actions: [{ action: 'stage_deletion', reason: 'multi_account_selection:work-mail@example.test (gmail), home_mail@example.test (msmail)' }]
   });
   render(DeletionReview, { client: api(review), selection, onclose: vi.fn() });
-  expect(await screen.findByText(/work-mail@example.test \(Gmail\), home_mail@example.test \(Microsoft mail\).*choose one account in the Account picker/)).toBeDefined();
+  expect(await screen.findByText('You can stage mail from only one account at a time. This selection has mail from work-mail@example.test (Gmail), home_mail@example.test (Microsoft mail).')).toBeDefined();
   expect((screen.getByRole('button', { name: 'Stage 2 messages' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
