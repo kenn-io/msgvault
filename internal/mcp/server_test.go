@@ -3109,6 +3109,32 @@ func TestSearchInMessage(t *testing.T) {
 		assert.Contains(resp.Data[0].Snippet, "resistor")
 	})
 
+	t.Run("page keeps absolute lines and total", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		eng := &querytest.MockEngine{
+			Messages: map[int64]*query.MessageDetail{
+				12: testutil.NewMessageDetail(12).WithBodyText("ohm\nohm ohm\n\nohm\nohm").BuildPtr(),
+			},
+		}
+		h := newTestHandlers(eng)
+
+		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+			"id": float64(12), "query": "ohm", "offset": float64(2), "limit": float64(2),
+		})
+		assert.Equal(int64(5), resp.Total)
+		assert.True(resp.HasMore)
+		require.Len(resp.Data, 2)
+		require.NotNil(resp.Data[0].Line)
+		require.NotNil(resp.Data[1].Line)
+		assert.Equal([]int{2, 4}, []int{*resp.Data[0].Line, *resp.Data[1].Line})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := findTermMatches(ctx, "ohm", "ohm", 0, 1)
+		require.ErrorIs(err, context.Canceled)
+	})
+
 	t.Run("long quoted line", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)

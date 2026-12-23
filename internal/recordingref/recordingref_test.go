@@ -45,6 +45,8 @@ func TestScan(t *testing.T) {
 		{"different URL label", "[https://loom.com/share/label](https://cap.so/s/target?token=a_b!)", nil, []string{"https://cap.so/s/target?token=a_b!"}},
 		{"URL label with title", `[https://loom.com/share/label](https://cap.so/s/target "title") https://loom.com/share/other`, nil, []string{"https://cap.so/s/target", "https://loom.com/share/other"}},
 		{"IPv6 URL label", "[https://[2001:db8::1]:8443/s/label](https://[2001:db8::1]:8443/s/abc?token=(one))", []string{"https://[2001:db8::1]:8443"}, []string{"https://[2001:db8::1]:8443/s/abc?token=(one)"}},
+		{"marker run", strings.Repeat("*", 40) + " **__~~https://loom.com/share/abc.~~__**", nil, []string{"https://loom.com/share/abc"}},
+		{"more markers than any nesting", strings.Repeat("***", 9) + "https://loom.com/share/abc" + strings.Repeat("***", 9), nil, []string{"https://loom.com/share/abc***"}},
 		{"literal query", "https://cap.so/s/abc?token=keep_*_~", nil, []string{"https://cap.so/s/abc?token=keep_*_~"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
