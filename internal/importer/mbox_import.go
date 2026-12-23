@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -949,7 +950,7 @@ func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rule
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
-			msg.Raw, fallbackDate, log, images, threadID, true, true, rules,
+			msg.Raw, fallbackDate, log, images, threadID, true, true, rules, sql.NullBool{},
 		)
 	}
 }

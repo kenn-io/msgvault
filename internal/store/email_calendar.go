@@ -64,29 +64,19 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 	return err
 }
 
-// PendingEmailCalendarsContext finds messages whose invitations still need processing.
-func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
-	pending := make(map[string]bool)
+// UnsentMessagesContext finds messages stored as unsent.
+func (s *Store) UnsentMessagesContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
+	unsent := make(map[string]bool)
 	err := queryInChunksContext(ctx, s.db, keys, []any{sourceID},
-		"SELECT m.source_message_id FROM messages m JOIN email_calendar_pending p ON p.message_id=m.id WHERE m.source_id=? AND m.source_message_id IN (%s)", func(rows *loggedRows) error {
+		"SELECT m.source_message_id FROM messages m WHERE m.is_sent=FALSE AND m.source_id=? AND m.source_message_id IN (%s)", func(rows *loggedRows) error {
 			var key string
 			if err := rows.Scan(&key); err != nil {
 				return err
 			}
-			pending[key] = true
+			unsent[key] = true
 			return nil
 		})
-	return pending, err
-}
-
-// microsoftFiledSQL is true when Outlook mail is in a folder other than Deleted
-// Items. A former draft there counts as sent; one still in Drafts has draft evidence.
-const microsoftFiledSQL = `(src.source_type = 'msmail' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
-	WHERE ml.message_id = m.id AND l.source_id = m.source_id AND l.source_label_id NOT LIKE '` + microsoftCategoryPrefix + `%'
-	AND COALESCE(l.system_role, '') <> '` + LabelSystemRoleTrash + `'))`
-
-func (s *Store) emailCalendarUnsentSQL() string {
-	return s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + ` AND NOT ` + microsoftFiledSQL + `)`
+	return unsent, err
 }
 
 // RetryPendingEmailCalendarsContext retries invitation derives left by raw writes.
@@ -173,7 +163,7 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 		var kind string
 		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.emailCalendarUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
