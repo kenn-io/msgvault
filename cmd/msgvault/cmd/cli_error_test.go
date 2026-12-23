@@ -263,6 +263,15 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		case "/api/v1/messages/7/tags":
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"error":"stale_identity","message":"stale"}`))
+		case "/api/v1/messages/8/tags":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"unsupported_provider","message":"unsupported provider"}`))
+		case "/api/v1/messages/9/tags":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"unsupported_keywords","message":"unsupported keywords"}`))
+		case "/api/v1/messages/10/tags":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"archive_unsupported","message":"archive unsupported"}`))
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
@@ -338,6 +347,9 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 	}{
 		{"message tags 9999", 4, "message_not_found"},
 		{"message tags 7", 6, "stale_identity"},
+		{"message tags 8", 7, "unsupported_provider"},
+		{"message tags 9", 7, "unsupported_keywords"},
+		{"message tags 10", 7, "archive_unsupported"},
 		{"message tags 0", 3, "validation"},
 		{"message tags 7 --dry-run", 2, "usage"},
 		{"sender list --limit 0", 2, "usage"},
