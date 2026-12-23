@@ -818,19 +818,32 @@ explicit child `include` can override an excluded parent, and an explicit child
 
 Conversation policy decides how much of a chat room flows into search,
 embeddings, people features and analytics. It uses the provider's archived roster, with the same
-participant-count rules as media policy. Newer `main` builds enforce two tiers:
+participant-count rules as media policy. Newer `main` builds enforce four tiers:
 
 | Tier | Behavior |
 | --- | --- |
 | `full` | Archive text and include it in default search, embeddings, people features and analytics. |
 | `cold` | Archive text, but leave it out of default lexical search, semantic search inputs, Explore, Files, graph, identity suggestions, enrichment and relationship analytics. |
-| `stub` (future) | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
-| `skip` (future) | Stop importing room history. |
+| `stub` | Keep your own messages, direct replies and explicit mentions of you, plus room metadata. |
+| `skip` | Stop importing room history. |
 
 Cold text is never deleted. Message and conversation detail requests still read
 it, and lexical search finds it with `--include-cold` or `include:cold`.
 Include-cold never makes cold text eligible for embedding or semantic search.
-`stub` and `skip` settings are rejected until retention and purge support ships.
+
+`stub` and `skip` work for Slack, Slackdump, Beeper, Discord (including data
+packages) and Teams. Other sources, including native `sync-telegram`, reject
+them. Both tiers preserve the roster and existing history. Search retained text
+with `include:cold`.
+
+`stub` leaves out call records in Teams meeting chats. Teams reads your ID from
+Graph. For Discord, use `identity add` with your numeric Discord user ID; without
+it, Discord keeps all messages. Discord also keeps replies whose parent it cannot
+return. `skip` also stops updates and deletion marks for stored messages.
+
+After switching back to `full` or `cold`, run the provider’s sync with
+`--full` or reimport the Slackdump export. For a Discord data package,
+reimport the package. It contains only your own messages.
 
 Automatic classification is off by default. To enable it for Beeper, Slack
 (including Slackdump imports), Discord, or Teams, set that provider's

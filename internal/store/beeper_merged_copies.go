@@ -51,7 +51,7 @@ func mergedPolicyVisibility(tier string) int {
 	switch tier {
 	case "full":
 		return 2
-	case "cold":
+	case "cold", "stub", "skip":
 		return 1
 	default:
 		return 0

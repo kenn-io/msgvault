@@ -16,6 +16,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -71,6 +72,8 @@ var routeProbeTimeout = 15 * time.Second
 // PendingReplies buffer persistMessage appends to, keeping checkpoints
 // consistent with the cursor by construction).
 type chatScope struct {
+	self, parents      map[string]bool
+	retention          conversationpolicy.Tier
 	chatID             string
 	convID             int64
 	sourceID           int64
@@ -1011,6 +1014,51 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 		Type:             conversationType(ch.Type),
 		ParticipantCount: membership.policyCount(opts.MediaPolicy),
 	}
+	cc.retention, err = imp.store.ConversationTier(ctx, convID)
+	if err != nil || cc.retention == conversationpolicy.Skip {
+		return 0, err == nil, err
+	}
+	if cc.retention == conversationpolicy.Stub {
+		cc.parents = make(map[string]bool)
+		cc.self = make(map[string]bool)
+		addSelf := func(chat *Chat) {
+			for _, p := range chat.Participants.Items {
+				if p.IsSelf && p.ID != "" {
+					cc.self[p.ID] = true
+				}
+			}
+		}
+		addSelf(ch)
+		addSelf(membership.detail)
+		if ch.Participants.HasMore && len(cc.self) == 0 {
+			if membership.detailFailed {
+				return 0, false, nil
+			}
+			if opts.skipRoster && !opts.rosterDetailFetched {
+				requestCtx, cancel := opts.requestContext(ctx)
+				detail, err := imp.client.GetChat(requestCtx, ch.ID)
+				cancel()
+				if err = opts.budgetError(ctx, err); err != nil {
+					if errors.Is(err, errBeeperBudgetExpired) {
+						sum.Stopped = true
+						return 0, false, nil
+					}
+					return 0, false, imp.recordChatFetchError(ctx, cc, sum, err)
+				}
+				addSelf(detail)
+			}
+		}
+		if a := opts.routeAccount; a != nil && a.User.ID != "" {
+			cc.self[a.User.ID] = true
+		}
+		identities, err := imp.store.ListAccountIdentitiesContext(ctx, sourceID)
+		if err != nil {
+			return 0, false, err
+		}
+		for _, identity := range identities {
+			cc.self[identity.Address] = true
+		}
+	}
 	tailProbeComplete := true
 
 	// Re-open a completed chat whose oldest end has grown since it was walked;
@@ -1099,9 +1147,11 @@ func finishRosterTurn(cs *ChatState, messagesMoved bool) {
 // total is reported. Neither is known when a truncated listing reports no
 // total and the detail fetch failed; that roster stays unresolved.
 type chatMembership struct {
-	coldRoster *coldRoster
-	count      int
-	known      bool
+	detail       *Chat
+	detailFailed bool
+	coldRoster   *coldRoster
+	count        int
+	known        bool
 }
 
 // chatMembershipOf resolves the roster from the freshest payload this run has
@@ -1139,6 +1189,7 @@ func (imp *Importer) ensureConversation(
 ) (int64, bool, chatMembership, error) {
 	listingSignature := rosterSignature(ch, opts.AccountID)
 	detail := ch
+	detailFailed := false
 	membershipComplete := !ch.Participants.HasMore
 	if !opts.skipRoster && !opts.rosterDetailFetched && (ch.Participants.HasMore || (opts.rosterState != nil && opts.rosterState.DetailBacked)) {
 		if err := imp.store.InvalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, ch.ID); err != nil {
@@ -1156,6 +1207,7 @@ func (imp *Importer) ensureConversation(
 				return 0, false, chatMembership{}, ctx.Err()
 			}
 			if ch.Participants.HasMore {
+				detailFailed = true
 				imp.recordItem(syncID, ch.ID, "fetch", store.SyncRunItemStatusError, "beeper_fetch_error", gerr)
 				sum.failChat(ch.ID, false, gerr)
 				sum.FetchErrors++
@@ -1173,6 +1225,8 @@ func (imp *Importer) ensureConversation(
 		}
 	}
 	membership := chatMembershipOf(detail, membershipComplete)
+	membership.detail = detail
+	membership.detailFailed = detailFailed
 	convID, err := imp.store.EnsureConversationWithTypeContext(
 		ctx, sourceID, ch.ID, conversationType(ch.Type), ch.Title,
 	)
@@ -1517,6 +1571,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 		}
 		ids := make([]string, 0, len(page.Items))
 		pageIDs := make([]string, 0, len(page.Items))
+		candidates := make([]*Message, 0, len(page.Items))
 		newItems := 0
 		for i := range page.Items {
 			m := &page.Items[i]
@@ -1527,6 +1582,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 			newItems++
 			if cc.ownsMessage(m) && persistsMessageRow(m) {
 				ids = append(ids, m.ID)
+				candidates = append(candidates, m)
 			}
 		}
 		if newItems == 0 {
@@ -1536,8 +1592,19 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 		}
 		recent.add(pageIDs)
 
+		familiar := len(ids) > 0
 		if len(ids) > 0 {
 			archived, err := imp.store.ArchivedSourceMessageIDs(ctx, cc.sourceID, ids)
+			var parents map[string]bool
+			if err == nil && cc.retention == conversationpolicy.Stub {
+				var keys []string
+				for _, m := range candidates {
+					if _, exists := archived[m.ID]; !exists && m.LinkedMessageID != "" {
+						keys = append(keys, m.LinkedMessageID)
+					}
+				}
+				parents, err = imp.store.StoredMessageOwnership(ctx, cc.sourceID, cc.convID, keys, "")
+			}
 			if err != nil {
 				sum.Errors++
 				clearProbeCursor()
@@ -1546,14 +1613,20 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return false, false, ctxErr
 			}
-			for _, id := range ids {
-				if _, ok := archived[id]; !ok {
+			for _, m := range candidates {
+				if _, ok := archived[m.ID]; ok {
+					continue
+				}
+				familiar = false
+				if cc.retention != conversationpolicy.Stub || cc.directlyInvolvesOwner(m) || parents[m.LinkedMessageID] {
 					cc.cs.Done = false
 					sum.ChatsReopened++
 					clearProbeCursor()
 					return true, true, nil
 				}
 			}
+		}
+		if familiar {
 			if !cc.cs.OldestUncertain {
 				clearProbeCursor()
 				return false, true, nil
@@ -1774,6 +1847,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		// hasMore=true. Skip items this walk already persisted and treat a page
 		// with nothing new as end-of-history.
 		pageIDs := pageMessageIDs(page.Items)
+		cc.rememberParents(page.Items)
 		persistIDs := make([]string, 0, len(page.Items))
 		for i := range page.Items {
 			m := &page.Items[i]
@@ -1931,6 +2005,7 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 		if len(page.Items) == 0 {
 			return nil
 		}
+		cc.rememberParents(page.Items)
 		persistIDs := make([]string, 0, len(page.Items))
 		for i := range page.Items {
 			m := &page.Items[i]
@@ -2029,6 +2104,7 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 			}
 			return imp.recordChatFetchError(ctx, cc, sum, err)
 		}
+		cc.rememberParents(page.Items)
 		ownedIDs := make([]string, 0, len(page.Items))
 		for i := range page.Items {
 			if cc.ownsMessage(&page.Items[i]) {
@@ -2136,6 +2212,9 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *chatSco
 	if !persistsMessageRow(m) {
 		return nil
 	}
+	if keep, err := imp.retainMessage(ctx, cc, m, existing, sum); err != nil || !keep {
+		return err
+	}
 	err := imp.persistMessage(ctx, cc, m, existing, sum)
 	if err == nil {
 		sum.MessagesProcessed++
@@ -2227,30 +2306,9 @@ func persistsMessageRow(m *Message) bool {
 // incremental cursor does not advance past the event — the reaction would
 // otherwise be lost, since its target is outside the reconcile window.
 func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
-	requestCtx, cancel := cc.opts.requestContext(ctx)
-	target, err := imp.client.GetMessage(requestCtx, cc.chatID, m.LinkedMessageID)
-	cancel()
-	err = cc.opts.budgetError(ctx, err)
-	if errors.Is(err, errBeeperBudgetExpired) {
-		sum.Stopped = true
-		return errRetryPage
-	}
-	if errors.Is(err, ErrNotFound) {
-		imp.recordItem(cc.syncID, m.ID, "reaction", store.SyncRunItemStatusSkipped, "beeper_reaction_target_missing", err)
-		return nil
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		imp.recordItem(cc.syncID, m.ID, "reaction", store.SyncRunItemStatusError, "beeper_fetch_error", err)
-		sum.failChat(cc.chatID, false, err)
-		sum.FetchErrors++
-		sum.Errors++
-		return errRetryPage
-	}
-	if !cc.ownsMessage(target) {
-		return nil
+	target, found, err := imp.fetchLinkedMessage(ctx, cc, m, "reaction", sum)
+	if err != nil || !found {
+		return err
 	}
 	if target.IsDeleted {
 		if derr := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, target.ID); derr != nil {
@@ -2291,6 +2349,9 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 		if floor := parseReconcileAfter(cc.cs.ReconcileAfter); !floor.IsZero() && target.Timestamp.Before(floor) {
 			return nil
 		}
+	}
+	if keep, err := imp.retainMessage(ctx, cc, target, existing, sum); err != nil || !keep {
+		return err
 	}
 	if err := imp.persistMessage(ctx, cc, target, existing, sum); err != nil {
 		return err
@@ -3021,4 +3082,78 @@ func parseReconcileAfter(s string) time.Time {
 // order-comparable as strings (see SyncState.Merge).
 func formatWatermark(t time.Time) string {
 	return t.UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
+func (imp *Importer) fetchLinkedMessage(ctx context.Context, cc *chatScope, m *Message, phase string, sum *ImportSummary) (*Message, bool, error) {
+	requestCtx, cancel := cc.opts.requestContext(ctx)
+	target, err := imp.client.GetMessage(requestCtx, cc.chatID, m.LinkedMessageID)
+	cancel()
+	err = cc.opts.budgetError(ctx, err)
+	if errors.Is(err, errBeeperBudgetExpired) {
+		sum.Stopped = true
+		return nil, false, errRetryPage
+	}
+	if errors.Is(err, ErrNotFound) {
+		imp.recordItem(cc.syncID, m.ID, phase, store.SyncRunItemStatusSkipped, "beeper_"+phase+"_target_missing", err)
+		return nil, false, nil
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		imp.recordItem(cc.syncID, m.ID, phase, store.SyncRunItemStatusError, "beeper_fetch_error", err)
+		sum.failChat(cc.chatID, false, err)
+		sum.FetchErrors++
+		sum.Errors++
+		return nil, false, errRetryPage
+	}
+	if !cc.ownsMessage(target) {
+		return nil, false, nil
+	}
+	return target, true, nil
+}
+
+func (cc *chatScope) directlyInvolvesOwner(m *Message) bool {
+	return m.IsSender || slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
+}
+
+// A reply can precede its parent or refer to a message skipped by the page walk.
+func (cc *chatScope) rememberParents(items []Message) {
+	if cc.parents == nil {
+		return
+	}
+	for i := range items {
+		m := &items[i]
+		if cc.ownsMessage(m) {
+			cc.parents[m.ID] = m.IsSender
+		}
+	}
+}
+
+func (imp *Importer) retainMessage(ctx context.Context, cc *chatScope, m *Message, existing map[string]int64, sum *ImportSummary) (bool, error) {
+	if cc.retention != conversationpolicy.Stub || existing[m.ID] != 0 || cc.directlyInvolvesOwner(m) {
+		return true, nil
+	}
+	id := m.LinkedMessageID
+	if id == "" {
+		return false, nil
+	}
+	if own, ok := cc.parents[id]; ok {
+		return own, nil
+	}
+	stored, err := imp.store.StoredMessageOwnership(ctx, cc.sourceID, cc.convID, []string{id}, "")
+	if err != nil {
+		return false, err
+	}
+	own, ok := stored[id]
+	if !ok {
+		parent, found, err := imp.fetchLinkedMessage(ctx, cc, m, "reply", sum)
+		if err != nil {
+			return false, err
+		}
+		// A missing parent may have been ours.
+		own = !found || parent.IsSender
+	}
+	cc.parents[id] = own
+	return own, nil
 }

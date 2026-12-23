@@ -944,7 +944,7 @@ func TestBuildCachePolicyLexicalNeverRelabelsExcludedTiers(t *testing.T) {
 	for _, tc := range []struct {
 		text string
 		want int
-	}{{"needle", 1}, {"needle include:cold", 2}} {
+	}{{"needle", 1}, {"needle include:cold", 4}} {
 		rows, err := e.SearchFast(t.Context(), search.Parse(tc.text), query.MessageFilter{}, 20, 0)
 		requirements.NoError(err)
 		assertions.Len(rows, tc.want, tc.text)

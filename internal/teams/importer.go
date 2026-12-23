@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgraph"
@@ -34,10 +36,11 @@ type recipientRef struct {
 
 // Importer ingests Microsoft Teams messages into the msgvault store.
 type Importer struct {
-	store  *store.Store
-	client *Client
-	res    *participantResolver
-	syncID int64
+	ownerID string
+	store   *store.Store
+	client  *Client
+	res     *participantResolver
+	syncID  int64
 }
 
 // NewImporter creates an Importer backed by the given store and Graph client.
@@ -303,6 +306,13 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			ParticipantCount: roster.policyCount(opts.MediaPolicy),
 		}
 
+		retention, err := imp.store.ConversationTier(ctx, convID)
+		if err != nil {
+			return err
+		}
+		if retention == conversationpolicy.Skip {
+			continue
+		}
 		since := state.ChatCursor(ch.ID)
 		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
 		if fetchErr != nil {
@@ -319,13 +329,24 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if since != "" {
 			maxTime, _ = time.Parse(time.RFC3339Nano, since)
 		}
+
+		drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, msgs, func(id string) string { return chatSourceMessageID(ch.ID, id) })
+		if err != nil {
+			return err
+		}
 		var convCount int
 		var persistedIDs []int64
 		for i := range msgs {
-			if opts.Limit > 0 && convCount >= opts.Limit {
+			if opts.Limit > 0 && i >= opts.Limit {
 				break
 			}
 			gm := &msgs[i]
+			if drop[gm.ID] {
+				if gm.LastModifiedDateTime.After(maxTime) {
+					maxTime = gm.LastModifiedDateTime.UTC()
+				}
+				continue
+			}
 			messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, chatSourceMessageID(ch.ID, gm.ID), gm, chatOpts, sum, toRecips)
 			if added {
 				sum.MessagesAdded++
@@ -366,7 +387,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// Resolve direct replies after every fetched parent has been persisted;
 		// Graph may return the child first.
 		for i := range msgs {
-			if msgs[i].ReplyToID != "" {
+			if !drop[msgs[i].ID] && msgs[i].ReplyToID != "" {
 				if err := imp.store.SetReplyToContext(ctx, sourceID, chatSourceMessageID(ch.ID, msgs[i].ID), chatSourceMessageID(ch.ID, msgs[i].ReplyToID)); err != nil {
 					return err
 				}
@@ -382,7 +403,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if !wasFull && full && merr == nil {
 			imp.resolveRosterMembers(ctx, convID, members)
 		}
-		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
+		truncated := pageTruncated || (opts.Limit > 0 && opts.Limit < len(msgs))
 		if chatComplete && !truncated && !maxTime.IsZero() {
 			state.SetChatCursor(ch.ID, maxTime.Format(time.RFC3339Nano))
 		}
@@ -581,6 +602,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 			}
 
+			retention, err := imp.store.ConversationTier(ctx, convID)
+			if err != nil {
+				return err
+			}
+			if retention == conversationpolicy.Skip {
+				continue
+			}
 			prevDelta := state.ChannelDelta(key)
 			var newDelta string
 			channelComplete := true
@@ -709,6 +737,10 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 
 			// Phase 1: persist collected messages, respecting the per-conversation
 			// limit. Track messages with ReplyToID for the linking phase.
+			drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, collected, func(id string) string { return channelSourceMessageID(team.ID, ch.ID, id) })
+			if err != nil {
+				return err
+			}
 			var toLink []ChatMessage
 			convCount := 0
 			var persistedIDs []int64
@@ -718,10 +750,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				ParticipantCount: roster.policyCount(opts.MediaPolicy),
 			}
 			for i := range collected {
-				if opts.Limit > 0 && convCount >= opts.Limit {
+				if opts.Limit > 0 && i >= opts.Limit {
 					break
 				}
 				gm := &collected[i]
+				if drop[gm.ID] {
+					continue
+				}
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
 				if added {
 					sum.MessagesAdded++
@@ -1495,4 +1530,50 @@ func messageCount(n int) string {
 		return "1 message"
 	}
 	return fmt.Sprintf("%d messages", n)
+}
+
+// Graph can return replies before their roots. Check both the batch and
+// stored roots, including IDs from before room-qualified keys.
+func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolicy.Tier, sourceID, room int64, msgs []ChatMessage, key func(string) string) (map[string]bool, error) {
+	drop := map[string]bool{}
+	if tier != conversationpolicy.Stub || len(msgs) == 0 {
+		return drop, nil
+	}
+	if imp.ownerID == "" {
+		var me Identity
+		if err := imp.client.GetJSON(ctx, "/me", &me); err != nil {
+			return nil, fmt.Errorf("identify Teams owner: %w", err)
+		}
+		if me.ID == "" {
+			return nil, errors.New("missing Teams user ID from /me")
+		}
+		imp.ownerID = me.ID
+	}
+	mine := func(set *IdentitySet) bool { return set != nil && set.User != nil && set.User.ID == imp.ownerID }
+	own := map[string]bool{}
+	var ids []string
+	for i := range msgs {
+		m := &msgs[i]
+		own[m.ID] = mine(m.From)
+		ids = append(ids, m.ID, key(m.ID))
+		if m.ReplyToID != "" {
+			ids = append(ids, m.ReplyToID, key(m.ReplyToID))
+		}
+	}
+	stored, err := imp.store.StoredMessageOwnership(ctx, sourceID, room, ids, imp.ownerID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		_, legacy := stored[m.ID]
+		_, exists := stored[key(m.ID)]
+		parent := m.ReplyToID
+		if legacy || exists || own[m.ID] || (parent != "" && (own[parent] || stored[parent] || stored[key(parent)])) || m.quotedUser() == imp.ownerID ||
+			slices.ContainsFunc(m.Mentions, func(mention Mention) bool { return mine(mention.Mentioned) }) {
+			continue
+		}
+		drop[m.ID] = true
+	}
+	return drop, nil
 }

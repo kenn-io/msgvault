@@ -7892,12 +7892,16 @@ msgvault policy reset SOURCE_ID CONVERSATION_ID
 ```
 
 `list` always prints JSON. Saved CLI overrides win over config. `reset` restores
-config or automatic selection. JSON includes effective full/cold tier, roster
+config or automatic selection. JSON includes the effective tier, roster
 count with known/unknown status, last activity, override origin and `staged: false`.
 Set/reset enforce eligibility immediately and request an analytics rebuild when
 automatic rebuilding is enabled. Derived cleanup failures are reported as pending
 for daemon retry. Completion does not mean the cache has finished rebuilding.
-`stub` and `skip` are rejected. No messages are removed.
+
+For Slack, Slackdump, Beeper, Discord and Teams, `TIER` can also be `stub` or
+`skip`. Other sources reject both. Stored history stays. The section linked above
+covers what each tier keeps, the Discord user ID that `stub` needs, and how to
+bring back messages after loosening a tier.
 
 ## import-tiktok
 

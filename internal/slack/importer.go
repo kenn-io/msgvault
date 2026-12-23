@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -34,6 +35,7 @@ const (
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
 	present         map[string]struct{} // nil unless this walk can cover the entire channel
+	retention       conversationpolicy.Tier
 	channelID       string
 	title           string
 	convID          int64
@@ -355,6 +357,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	})
 
 	total := len(convs)
+	skipped := map[string]bool{}
 	targets := map[string]sweepTarget{}
 	for idx := range convs {
 		c := &convs[idx]
@@ -386,8 +389,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		if err != nil {
 			return sum, err
 		}
-		if cc.membershipReady && state.EnsureConv(c.ID).Done {
-			targets[c.ID] = sweepTarget{convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
+		if cc.retention == conversationpolicy.Skip {
+			skipped[c.ID] = true
+		} else if cc.membershipReady && state.EnsureConv(c.ID).Done {
+			targets[c.ID] = sweepTarget{retention: cc.retention, convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
 		if state.HistoryPass != nil {
 			if cc.refusedRecorded {
@@ -436,7 +441,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
 		for i := range convs {
-			eligible[convs[i].ID] = true
+			if !skipped[convs[i].ID] {
+				eligible[convs[i].ID] = true
+			}
 		}
 		if state.RepairComplete(eligible) {
 			state.RepairPending = false
@@ -559,6 +566,10 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cc.opts.MediaConversation = attachmentpolicy.Conversation{
 		Type: conversationType(c), ParticipantCount: participantCount,
+	}
+	cc.retention, err = imp.store.ConversationTier(ctx, convID)
+	if err != nil || cc.retention == conversationpolicy.Skip {
+		return cc, err
 	}
 	// MPIM membership defines every message's "to" snapshot. A failed
 	// members call must hold both history and reply debt so the retry can
@@ -1402,6 +1413,17 @@ func (imp *Importer) processMessage(ctx context.Context, cc *convScope, m *Messa
 func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convScope, m *Message, existing map[string]int64, sum *ImportSummary) error {
 	if m.Type != "message" || m.TS == "" {
 		return nil
+	}
+	if cc.retention == conversationpolicy.Stub {
+		id := sourceMessageID(cc.channelID, m.TS)
+		parent := m.ParentUserID
+		if m.Subtype == "thread_broadcast" && m.Root != nil && m.Root.User != "" {
+			parent = m.Root.User
+		}
+		keepReply := parent == imp.ownerID || (parent == "" && m.IsThreadReply())
+		if existing[id] == 0 && m.User != imp.ownerID && !keepReply && !slices.Contains(m.MentionedUserIDs(), imp.ownerID) {
+			return nil
+		}
 	}
 	if m.Subtype == "tombstone" {
 		// A deleted thread root persists in history and replies as a

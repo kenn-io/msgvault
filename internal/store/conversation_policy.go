@@ -96,18 +96,9 @@ func (s *Store) bumpConversationPolicyRevision(ctx context.Context, tx contextSt
 	return err
 }
 
-// SetConversationPolicyOverride saves full/cold or resets with the empty tier.
-// Stub/skip are rejected until explicit retention and purge support is present.
+// SetConversationPolicyOverride saves a tier or resets with the empty tier.
 // Effective state, invalidations and cleanup intent commit with the override.
 func (s *Store) SetConversationPolicyOverride(ctx context.Context, sourceID int64, providerID string, tier conversationpolicy.Tier) error {
-	if tier != "" {
-		if _, err := conversationpolicy.ParseTier(string(tier)); err != nil {
-			return err
-		}
-		if tier == conversationpolicy.Stub || tier == conversationpolicy.Skip {
-			return fmt.Errorf("tier %s requires retention/purge support, which is not enabled", tier)
-		}
-	}
 	now := time.Now()
 	if tier == "" && writableSnapshot(ctx, s.db.DB) == nil {
 		return s.clearConversationPolicyOverrideTwoPhase(ctx, sourceID, providerID, now)
@@ -152,6 +143,11 @@ func (s *Store) saveConversationPolicyOverrideTx(
 	id, sourceType, current, hadRow, err := s.conversationPolicyOverrideRoomTx(ctx, tx, sourceID, providerID)
 	if err != nil {
 		return 0, "", false, err
+	}
+	if tier != "" {
+		if err := conversationpolicy.ValidateOverride(sourceType, tier); err != nil {
+			return 0, "", false, err
+		}
 	}
 	if current == string(tier) {
 		return id, sourceType, false, nil

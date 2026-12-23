@@ -198,9 +198,13 @@ func (e *BlockElement) UnmarshalJSON(b []byte) error {
 
 // Message is one message from conversations.history / conversations.replies.
 type Message struct {
-	Type        string     `json:"type"`    // "message"
-	Subtype     string     `json:"subtype"` // "", "bot_message", "channel_join", "thread_broadcast", …
-	TS          string     `json:"ts"`      // message identity within its channel
+	Type         string `json:"type"`    // "message"
+	Subtype      string `json:"subtype"` // "", "bot_message", "channel_join", "thread_broadcast", …
+	TS           string `json:"ts"`      // message identity within its channel
+	ParentUserID string `json:"parent_user_id"`
+	Root         *struct {
+		User string `json:"user"`
+	} `json:"root"`
 	ThreadTS    string     `json:"thread_ts"`
 	User        string     `json:"user"`
 	BotID       string     `json:"bot_id"`

@@ -406,3 +406,170 @@ func TestBeeperGrownRoomIsDemotedBeforeMessageFirstVisit(t *testing.T) {
 	assertions.NotZero(member)
 	assertions.NotEqual(existing, member, "a grown room's listing must not merge the mentioned member")
 }
+
+// serial: changes tailScanInterval.
+func TestStubRetention(t *testing.T) {
+	setup := func(t *testing.T, f *fakeBeeper, chat *fakeChat) (*Importer, *store.Store) {
+		t.Helper()
+		f.addChat(chat)
+		imp, st, closeServer := coldPolicyImporter(t, f)
+		t.Cleanup(closeServer)
+		settings := conversationpolicy.RecommendedSettings()
+		settings.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "signal", ConversationID: chat.ID, Tier: conversationpolicy.Stub}}
+		_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+		require.NoError(t, err)
+		return imp, st
+	}
+
+	t.Run("paginated replies and tail scan", func(t *testing.T) {
+		f := newFakeBeeper(t)
+		f.pageSize = 1
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Title: "Room", Type: "group", LastActivity: now, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@peer:example.test"}}, Msgs: []fakeMsg{
+			{ID: "noise"},
+			{ID: "mine", IsSender: true, SenderID: "@self:example.test"},
+			{ID: "reply", LinkedMessageID: "mine"},
+			{ID: "peer-reply-1", LinkedMessageID: "noise"},
+			{ID: "peer-reply-2", LinkedMessageID: "noise"},
+			{ID: "mention", Mentions: []string{"@self:example.test"}},
+		}}
+		for i := range chat.Msgs {
+			m := &chat.Msgs[i]
+			m.SortKey = i + 5
+			m.Timestamp = now.Add(time.Duration(i) * time.Second)
+			m.Text = m.ID
+			if !m.IsSender {
+				m.SenderID = "@peer:example.test"
+			}
+		}
+		imp, st := setup(t, f, chat)
+		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+		require.NoError(t, err)
+		ids, err := st.MessageExistsBatchContext(t.Context(), sum.SourceID, []string{"mine", "reply", "mention", "noise", "peer-reply-1", "peer-reply-2"})
+		require.NoError(t, err)
+		assert.Len(t, ids, 3)
+		assert.NotContains(t, ids, "noise")
+		var parentFetches int
+		for _, request := range f.requests() {
+			if request == "/v1/chats/"+chat.ID+"/messages/noise" {
+				parentFetches++
+			}
+		}
+		assert.Equal(t, 1, parentFetches)
+
+		defer func(d time.Duration) { tailScanInterval = d }(tailScanInterval)
+		tailScanInterval = 0
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+		chat.TailCountdown = true
+		sum, err = imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Zero(t, sum.ChatsReopened)
+		chat.TailCountdown = false
+		f.prependMsgs(chat.ID, fakeMsg{ID: "older", SortKey: 3, Timestamp: now.Add(-time.Hour), Text: "older", SenderID: "@self:example.test", IsSender: true}, fakeMsg{ID: "ignored", SortKey: 4, Timestamp: now.Add(-time.Minute), Text: "peer", SenderID: "@peer:example.test"})
+		sum, err = imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, sum.ChatsReopened)
+		sum, err = imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Zero(t, sum.ChatsReopened)
+		f.prependMsgs(chat.ID, fakeMsg{ID: "early-reply", LinkedMessageID: "older", SortKey: 2, Timestamp: now.Add(-2 * time.Hour), Text: "reply", SenderID: "@peer:example.test"})
+		sum, err = imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, sum.ChatsReopened)
+	})
+
+	t.Run("message first roster retry", func(t *testing.T) {
+		f := newFakeBeeper(t)
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now, ParticipantsTruncated: true, Participants: []map[string]any{{"id": "peer"}, {"id": "self", "isSelf": true}}, Msgs: []fakeMsg{{ID: "mention", Text: "mention", Mentions: []string{"self"}, SenderID: "peer", SortKey: 1, Timestamp: now}}}
+		imp, st := setup(t, f, chat)
+		src := newBeeperTestSource(t, st, "signal")
+		listing, err := imp.client.GetChat(t.Context(), chat.ID)
+		require.NoError(t, err)
+		listing.Participants.Items = listing.Participants.Items[:1]
+		listing.Participants.HasMore = true
+		state := NewSyncState()
+		opts := ImportOptions{AccountID: "signal", Scheduled: true, NoMedia: true}
+		for _, fail := range []bool{true, false} {
+			state.EnsureChat(chat.ID).RosterWork = &rosterWork{}
+			f.setChatGetFailure(chat.ID, fail)
+			sum := &ImportSummary{}
+			_, complete, err := imp.syncChat(t.Context(), 0, src, listing, opts, state, time.Time{}, false, false, sum)
+			require.NoError(t, err)
+			if fail {
+				assert.False(t, complete)
+				assert.Positive(t, sum.FetchErrors)
+			}
+			ids, err := st.MessageExistsBatchContext(t.Context(), src, []string{"mention"})
+			require.NoError(t, err)
+			assert.Equal(t, !fail, ids["mention"] != 0)
+		}
+	})
+
+	t.Run("missing parent retry", func(t *testing.T) {
+		f := newFakeBeeper(t)
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now, Participants: []map[string]any{{"id": "peer"}}, Msgs: []fakeMsg{{ID: "reply", Text: "reply", LinkedMessageID: "missing", SenderID: "peer", SortKey: 1, Timestamp: now}}}
+		imp, st := setup(t, f, chat)
+		for _, fail := range []bool{true, false} {
+			f.setMessageGetFailure("missing", fail)
+			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+			if fail {
+				var partial *PartialSyncError
+				require.ErrorAs(t, err, &partial)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, fail, sum.FetchErrors > 0)
+			ids, err := st.MessageExistsBatchContext(t.Context(), sum.SourceID, []string{"reply"})
+			require.NoError(t, err)
+			assert.Equal(t, !fail, ids["reply"] != 0)
+		}
+	})
+
+	t.Run("same page parent", func(t *testing.T) {
+		f := newFakeBeeper(t)
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now,
+			Participants: []map[string]any{{"id": "peer"}, {"id": "other"}},
+			Msgs: []fakeMsg{
+				{ID: "parent", Text: "parent", SenderID: "peer", SortKey: 1, Timestamp: now},
+				{ID: "reply", Text: "reply", LinkedMessageID: "parent", SenderID: "other", SortKey: 2, Timestamp: now.Add(time.Second)},
+			}}
+		imp, st := setup(t, f, chat)
+		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+		require.NoError(t, err)
+		assert.NotContains(t, f.requests(), "/v1/chats/"+chat.ID+"/messages/parent")
+		ids, err := st.MessageExistsBatchContext(t.Context(), sum.SourceID, []string{"parent", "reply"})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+	})
+}
+
+func TestSkipRetentionRecovery(t *testing.T) {
+	f := newFakeBeeper(t)
+	now := time.Now().UTC().Add(-time.Hour)
+	f.addChat(&fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Title: "Room", Type: "group", LastActivity: now,
+		Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@peer:example.test"}},
+		Msgs:         []fakeMsg{{ID: "history", SortKey: 1, Timestamp: now, Text: "history", SenderID: "@peer:example.test"}}})
+	imp, st, closeServer := coldPolicyImporter(t, f)
+	t.Cleanup(closeServer)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "signal", ConversationID: "!room:example.test", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	var members, messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
+	assert.Positive(t, members)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Zero(t, messages)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "!room:example.test", conversationpolicy.Full))
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Equal(t, 1, messages)
+}

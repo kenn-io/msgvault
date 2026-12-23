@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -57,6 +58,8 @@ type ImportOptions struct {
 // ImportSummary reports automatic archive repair, durable core work, and
 // best-effort media outcomes.
 type ImportSummary struct {
+	owners                  map[string]bool
+	retention               conversationpolicy.Tier
 	Duration                time.Duration
 	SourceID                int64
 	SyncRunID               int64
@@ -794,11 +797,30 @@ func (imp *Importer) importContainer(
 	}
 
 	var err error
+	summary.retention, err = imp.store.ConversationTier(ctx, conversationID)
+	if err != nil {
+		return err
+	}
 	containerState := state.Containers[container.Channel.ID]
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
 	// forward and repair both complete.
 	containerState.RetryRequired = true
+	if summary.retention == conversationpolicy.Stub && summary.owners == nil {
+		identities, err := imp.store.ListAccountIdentitiesContext(ctx, sourceID)
+		if err != nil {
+			return err
+		}
+		summary.owners = map[string]bool{}
+		for _, identity := range identities {
+			if id, err := ParseSnowflake(identity.Address); err == nil && id != 0 {
+				summary.owners[identity.Address] = true
+			}
+		}
+		if len(summary.owners) == 0 {
+			slog.WarnContext(ctx, "Keeping all Discord stub messages without a confirmed numeric user ID", "source_id", sourceID)
+		}
+	}
 	containerState.RepairLower, err = minimumSnowflake(containerState.RepairLower, repairLower)
 	if err != nil {
 		return fmt.Errorf("pin Discord container repair lower bound: %w", err)
@@ -835,13 +857,15 @@ func (imp *Importer) importContainer(
 			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
-	if err := imp.reconcile(
-		ctx, sourceID, conversationID, container.Channel.ID,
-		containerState.RepairLower, full, summary, media,
-	); err != nil {
-		return imp.handleContainerError(ctx,
-			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
-		)
+	if summary.retention != conversationpolicy.Skip {
+		if err := imp.reconcile(
+			ctx, sourceID, conversationID, container.Channel.ID,
+			containerState.RepairLower, full, summary, media,
+		); err != nil {
+			return imp.handleContainerError(ctx,
+				syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
+			)
+		}
 	}
 	if staged.hasAccessMarkers {
 		if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
@@ -1783,6 +1807,7 @@ func (imp *Importer) persistPage(
 	}
 	var existing map[string]int64
 	var downloads []messageDownloads
+	seen := make(map[string]struct{}, len(page))
 	var mediaPending int64
 	err = imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
 		var err error
@@ -1810,8 +1835,10 @@ func (imp *Importer) persistPage(
 			}
 		}
 
+		if summary.retention == conversationpolicy.Skip {
+			return nil
+		}
 		mediaPolicyRefreshed := false
-		seen := make(map[string]struct{}, len(page))
 		for i := range page {
 			message := &page[i]
 			current := &mapped[i]
@@ -1819,9 +1846,18 @@ func (imp *Importer) persistPage(
 			if _, ok := seen[message.ID]; ok {
 				alreadyProcessed = true
 			}
-			seen[message.ID] = struct{}{}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
+			if summary.retention == conversationpolicy.Stub && !existed && len(summary.owners) > 0 && !summary.owners[message.Author.ID] {
+				keep := message.Type == 19 && (message.ReferencedMessage == nil || summary.owners[message.ReferencedMessage.Author.ID])
+				for _, mention := range message.Mentions {
+					keep = keep || summary.owners[mention.ID]
+				}
+				if !keep {
+					continue
+				}
+			}
+			seen[message.ID] = struct{}{}
 			if senderID != 0 {
 				current.Message.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
 			}
@@ -1925,13 +1961,13 @@ func (imp *Importer) persistPage(
 	}
 
 	// Count only after the page commits, so a rolled-back page counts nothing.
-	for _, message := range page {
-		if _, counted := summary.processedMessageIDs[message.ID]; counted {
+	for id := range seen {
+		if _, counted := summary.processedMessageIDs[id]; counted {
 			continue
 		}
-		summary.processedMessageIDs[message.ID] = struct{}{}
+		summary.processedMessageIDs[id] = struct{}{}
 		summary.MessagesProcessed++
-		if _, ok := existing[message.ID]; ok {
+		if _, ok := existing[id]; ok {
 			summary.MessagesUpdated++
 		} else {
 			summary.MessagesAdded++

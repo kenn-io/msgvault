@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -132,6 +133,16 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			return summary, err
 		}
 		summary.Channels++
+		if _, err := st.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+			return summary, err
+		}
+		retention, err := st.ConversationTier(ctx, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if retention == conversationpolicy.Skip {
+			continue
+		}
 		err = reader.transcript(ctx, folder, func(record packageRecord) error {
 			if err := ctx.Err(); err != nil {
 				return err

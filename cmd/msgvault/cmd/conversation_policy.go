@@ -109,7 +109,7 @@ func newPolicyLocalCmd(deps conversationPolicyDeps) *cobra.Command {
 			argCount = 3
 			use += " TIER"
 		}
-		cmd.AddCommand(&cobra.Command{Use: use, Short: operation + " an enforced override (full or cold)", Args: cobra.ExactArgs(argCount),
+		cmd.AddCommand(&cobra.Command{Use: use, Short: operation + " an enforced override (full, cold, stub or skip)", Args: cobra.ExactArgs(argCount),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				sourceID, err := strconv.ParseInt(args[0], 10, 64)
 				if err != nil || sourceID <= 0 {

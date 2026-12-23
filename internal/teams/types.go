@@ -248,3 +248,27 @@ type ChatMember struct {
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
 }
+
+// Graph chat quotes carry the parent in an attachment instead of replyToId.
+func (m *ChatMessage) quotedUser() string {
+	for _, a := range m.Attachments {
+		if a.ContentType != "messageReference" {
+			continue
+		}
+		payload := []byte(a.Content)
+		if a.Content.Kind() == '"' {
+			var raw string
+			if json.Unmarshal(payload, &raw) != nil {
+				continue
+			}
+			payload = []byte(raw)
+		}
+		var ref struct {
+			Sender IdentitySet `json:"messageSender"`
+		}
+		if json.Unmarshal(payload, &ref) == nil && ref.Sender.User != nil {
+			return ref.Sender.User.ID
+		}
+	}
+	return ""
+}

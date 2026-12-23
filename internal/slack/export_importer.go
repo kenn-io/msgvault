@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	attachmentexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -193,6 +194,14 @@ func ImportSlackdump(
 		cc.opts.MediaConversation = attachmentpolicy.Conversation{
 			Type:             conversationType(conversation),
 			ParticipantCount: participantCount,
+		}
+		cc.retention, err = scopedStore.ConversationTier(ctx, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if cc.retention == conversationpolicy.Skip {
+			summary.ConversationsProcessed++
+			continue
 		}
 		var folderExists bool
 		folderExists, err = export.walkMessages(*conversation, func(message *Message) error {

@@ -1447,12 +1447,12 @@ func (s *Store) loadConversationPolicyCandidatesWith(
 			// Select managed room IDs before joining their details. Combining
 			// source types and saved tiers in one OR makes PostgreSQL visit
 			// every email thread, even when none has policy state.
-			// Keep prior cold exceptions discoverable after config removal.
+			// Keep prior non-full exceptions discoverable after config removal.
 			var filterBuilder strings.Builder
 			filterBuilder.WriteString(` WHERE c.id IN (
 				SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 				WHERE owner.source_type IN ('beeper','slack','slackdump','discord','teams')
-				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier='cold'`)
+				UNION SELECT conversation_id FROM conversation_policy WHERE COALESCE(override_tier,'')<>'' OR effective_tier<>'full'`)
 			for _, override := range settings.Overrides {
 				filterBuilder.WriteString(` UNION SELECT managed.id FROM conversations managed JOIN sources owner ON owner.id=managed.source_id
 					WHERE owner.source_type=? AND owner.identifier=? AND managed.source_conversation_id=?`)

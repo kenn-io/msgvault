@@ -36,6 +36,9 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 	// Fixed per server so a repeat sync sees unchanged messages, as it would
 	// from the real service.
 	now := time.Now()
+	if signal == "stub" {
+		now = time.Date(2026, 11, 20, 16, 30, 0, 0, time.UTC)
+	}
 	var serverURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
@@ -43,6 +46,8 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/me":
+			_, _ = w.Write([]byte(`{"id":"user-0"}`))
 		case r.URL.Path == "/me/chats":
 			_, _ = w.Write([]byte(`{"value":[{"id":"cold-chat","chatType":"group"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
@@ -64,9 +69,17 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 				msg["mentions"] = []any{map[string]any{"id": 0, "mentionText": "self", "mentioned": map[string]any{"user": map[string]any{"id": "user-0", "userIdentityType": "aadUser"}}}}
 			}
 			msgs := []any{msg}
-			if signal == "reply" {
-				msg["replyToId"] = "parent"
-				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
+			if signal == "stub" || signal == "reply" {
+				if signal == "stub" {
+					msgs = append(msgs, map[string]any{"id": "quote", "from": msg["from"], "attachments": []any{map[string]any{"contentType": "messageReference", "content": `{"messageId":"absent","messageSender":{"user":{"id":"user-0"}}}`}}}, map[string]any{"id": "mention", "from": msg["from"], "mentions": []any{map[string]any{"mentioned": map[string]any{"user": map[string]any{"id": "user-0", "userIdentityType": "aadUser"}}}}})
+				} else {
+					msg["replyToId"] = "parent"
+				}
+				owner := "user-0@example.test"
+				if signal == "stub" {
+					owner = "user-0"
+				}
+				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": owner, "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": msgs})
 		default:
@@ -154,13 +167,17 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 }
 
 func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
-	for _, signal := range []string{"quiet", "mention", "reply"} {
+	for _, signal := range []string{"quiet", "mention", "reply", "unreadable"} {
 		t.Run(signal, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
 			st := testutil.NewTestStore(t)
-			_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+			settings := conversationpolicy.RecommendedSettings()
+			if signal == "unreadable" {
+				settings.Overrides = []conversationpolicy.Override{{SourceType: "teams", SourceIdentifier: "user-0@example.test", ConversationID: "team/standard", Tier: conversationpolicy.Stub}}
+			}
+			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			requirements.NoError(err)
 			source, err := st.GetOrCreateSource("teams", "user-0@example.test")
 			requirements.NoError(err)
@@ -172,6 +189,8 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch {
+				case r.URL.Path == "/me":
+					_, _ = w.Write([]byte(`{"id":"user-0"}`))
 				case r.URL.Path == "/me/chats":
 					_, _ = w.Write([]byte(`{"value":[]}`))
 				case r.URL.Path == "/me/joinedTeams":
@@ -179,6 +198,10 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 				case r.URL.Path == "/teams/team/channels":
 					_, _ = w.Write([]byte(`{"value":[{"id":"standard","membershipType":"standard"},{"id":"private","membershipType":"private"}]}`))
 				case strings.HasSuffix(r.URL.Path, "/members"):
+					if signal == "unreadable" {
+						http.Error(w, "forbidden", http.StatusForbidden)
+						return
+					}
 					count := 21
 					if strings.Contains(r.URL.Path, "/private/") {
 						count = 20
@@ -203,7 +226,13 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 					now := time.Now().Add(-time.Hour).Format(time.RFC3339)
 					old := time.Now().Add(-181 * 24 * time.Hour).Format(time.RFC3339)
 					msg := map[string]any{"id": "recent", "createdDateTime": now, "lastModifiedDateTime": now, "from": map[string]any{"user": map[string]any{"id": "user-1@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "retained text"}}
+					if signal == "unreadable" {
+						msg["from"] = map[string]any{"user": map[string]any{"id": "user-0", "userIdentityType": "aadUser"}}
+					}
 					msgs := []any{msg}
+					if signal == "unreadable" && strings.Contains(r.URL.Path, "/standard/") {
+						msgs = append(msgs, map[string]any{"id": "noise", "from": map[string]any{"user": map[string]any{"id": "peer"}}})
+					}
 					if signal == "mention" {
 						msg["mentions"] = []any{map[string]any{"id": 0, "mentioned": map[string]any{"user": map[string]any{"id": "user-0", "userIdentityType": "aadUser"}}}}
 					}
@@ -222,6 +251,10 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 			sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), ImportOptions{Email: "user-0@example.test", IncludeChannels: true})
 			requirements.NoError(err)
 			assertions.EqualValues(2, sum.ChannelsProcessed)
+			if signal == "unreadable" {
+				assertions.EqualValues(2, sum.MessagesAdded)
+				return
+			}
 			want := conversationpolicy.Cold
 			if signal != "quiet" {
 				want = conversationpolicy.Full
@@ -651,4 +684,78 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 	assert.Equal([]string{"bob@example.test"}, recipients("from"))
 	assert.NotContains(recipients("to"), "bob@example.test", "the sender is not also a recipient")
 	assert.Len(recipients("to"), 1, "the other member is the one recipient")
+}
+
+func TestStubRetention(t *testing.T) {
+	srv := coldPolicyGraph(t, 21, "stub")
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "teams", SourceIdentifier: "user-0@example.test", ConversationID: "cold-chat", Tier: conversationpolicy.Stub}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	source, err := st.GetOrCreateSource("teams", "user-0@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(source.ID, "user-0@example.test", "manual"))
+	sum, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), ImportOptions{Email: "user-0@example.test", Limit: 10, AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	run, err := st.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-11-20T15:30:00Z", state.ChatCursor("cold-chat"))
+	assert.EqualValues(t, 3, sum.MessagesAdded)
+	assert.Zero(t, sum.InlineImagesCopied)
+	ids, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{chatSourceMessageID("cold-chat", "quote")})
+	require.NoError(t, err)
+	assert.Len(t, ids, 1)
+}
+
+func TestSkipRetentionRecovery(t *testing.T) {
+	srv := coldPolicyGraph(t, 2, "")
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "teams", SourceIdentifier: "user-0@example.test", ConversationID: "cold-chat", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	opts := ImportOptions{Email: "user-0@example.test", MediaPolicy: attachmentpolicy.Policy{MaxParticipants: 1}}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	var members, messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
+	assert.Positive(t, members)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Zero(t, messages)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "cold-chat", conversationpolicy.Full))
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Equal(t, 1, messages)
+}
+
+func TestStubRetentionStoredChannelParentAndLegacyEdit(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "self@example.test")
+	require.NoError(t, err)
+	room, err := st.EnsureConversation(ctx, src.ID, "team/standard", "channel")
+	require.NoError(t, err)
+	srv := coldPolicyGraph(t, 2, "")
+	t.Cleanup(srv.Close)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	key := func(id string) string { return channelSourceMessageID("team", "standard", id) }
+	opts := ImportOptions{AttachmentsDir: t.TempDir()}
+	sum := &ImportSummary{}
+	root := ChatMessage{ID: "root", From: &IdentitySet{User: &Identity{ID: "user-0"}}}
+	_, _, err = imp.persistMessage(ctx, room, src.ID, key(root.ID), &root, opts, sum, nil)
+	require.NoError(t, err)
+	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "legacy"})
+	require.NoError(t, err)
+	batch := []ChatMessage{{ID: "reply", ReplyToID: "root"}, {ID: "legacy", Body: MessageBody{Content: "updated"}}, {ID: "noise"}}
+	drop, err := imp.droppedMessages(ctx, conversationpolicy.Stub, src.ID, room, batch, key)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"noise": true}, drop)
 }

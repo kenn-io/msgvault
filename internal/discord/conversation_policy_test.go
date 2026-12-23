@@ -247,3 +247,98 @@ func TestImporterPinNoticeKeepsTargetWithoutPersonalActivity(t *testing.T) {
 		assertReplyIsLatest("repair with full=" + strconv.FormatBool(full))
 	}
 }
+
+func TestStubRetention(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		st := testutil.NewTestStore(t)
+		settings := conversationpolicy.RecommendedSettings()
+		settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Stub}}
+		_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+		require.NoError(t, err)
+		api := newImporterFakeAPI(importerTestChannel("300", "room"))
+		src, err := st.GetOrCreateSource("discord", "200")
+		require.NoError(t, err)
+		require.NoError(t, st.AddAccountIdentity(src.ID, "me@example.test", "manual"))
+		if known {
+			require.NoError(t, st.AddAccountIdentity(src.ID, "789", "manual"))
+		}
+		mine := importerTestMessage("1001", "300", "mine")
+		mine.Author.ID = "789"
+		reply := importerTestMessage("1002", "300", "reply")
+		reply.Type = 19
+		reply.ReferencedMessage = &mine
+		reply.MessageReference = &MessageReference{MessageID: mine.ID, ChannelID: "300"}
+		forward := importerTestMessage("1005", "300", "forward")
+		forward.MessageReference = reply.MessageReference
+		mention := importerTestMessage("1003", "300", "mention")
+		mention.Mentions = []User{{ID: "789"}}
+		api.messages["300"] = []Message{mine, reply, mention, importerTestMessage("1004", "300", "noise"), forward}
+		imp := newTestImporter(st, api)
+		imp.pageSize = 1
+		_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
+		require.NoError(t, err)
+		ids, err := st.MessageExistsBatchContext(t.Context(), src.ID, []string{"1001", "1002", "1003", "1004", "1005"})
+		require.NoError(t, err)
+		if known {
+			assert.Contains(t, ids, reply.ID)
+			assert.NotContains(t, ids, forward.ID)
+			assert.Len(t, ids, 3)
+			assert.NotContains(t, ids, "1004")
+		} else {
+			assert.Len(t, ids, 5)
+		}
+	}
+}
+
+func TestSkipPackageRetention(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord_package", SourceIdentifier: "100000000000000001", ConversationID: "200000000000000001", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	root := packageFixture(t, `[{"ID":"300000000000000001","Timestamp":"2024-03-15T18:22:41-07:00","Contents":"noise"}]`)
+	sum, err := ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.Zero(t, sum.MessagesAdded)
+	assert.Equal(t, 1, sum.Channels)
+	settings.Overrides = nil
+	_, err = st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, conversationpolicy.Full, coldPolicyTier(t, st, "200000000000000001"))
+	sum, err = ImportPackage(t.Context(), st, root)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+}
+
+func TestSkipRetentionRecovery(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	api := newImporterFakeAPI(importerTestChannel("300", "room"))
+	api.messages["300"] = []Message{importerTestMessage("1001", "300", "history")}
+	imp := newTestImporter(st, api)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Skip}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	opts := ImportOptions{GuildID: "200"}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.MessagesAdded)
+	assert.Zero(t, sum.MessagesProcessed)
+	var members, messages int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
+	assert.Positive(t, members)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Zero(t, messages)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Full))
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
+	assert.Equal(t, 1, messages)
+
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Skip))
+	api.messages["300"] = []Message{importerTestMessage("1002", "300", "replacement")}
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assertMessageDeletionState(t, st, sum.SourceID, "1001", false)
+}
