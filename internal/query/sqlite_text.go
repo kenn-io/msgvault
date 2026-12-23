@@ -726,6 +726,11 @@ func (e *SQLiteEngine) TextAggregate(
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
 		args = append(args, likeTerm, likeTerm)
 	}
+	if opts.Drill != (TextDrill{}) {
+		where, drillArgs := buildSQLiteTextFilterConditions(e.dialect, opts.Drill.filter())
+		conditions = append(conditions, where)
+		args = append(args, drillArgs...)
+	}
 
 	aggOpts := AggregateOptions{
 		SortField:       textSortFieldToSortField(opts.SortField),
@@ -902,6 +907,11 @@ func (e *SQLiteEngine) GetTextStats(
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
 		args = append(args, likeTerm, likeTerm)
 	}
+	if opts.Drill != (TextDrill{}) {
+		where, drillArgs := buildSQLiteTextFilterConditions(e.dialect, opts.Drill.filter())
+		conditions = append(conditions, where)
+		args = append(args, drillArgs...)
+	}
 
 	whereClause := strings.Join(conditions, " AND ")
 
@@ -916,7 +926,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, msgQuery, args...).Scan(
+	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(msgQuery), args...).Scan(
 		&stats.MessageCount,
 		&stats.ActiveMessageCount,
 		&stats.SourceDeletedMessageCount,
@@ -935,7 +945,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, attQuery, args...).Scan(
+	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(attQuery), args...).Scan(
 		&stats.AttachmentCount,
 		&stats.AttachmentSize,
 	); err != nil {
@@ -950,7 +960,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, labelQuery, args...).Scan(
+	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(labelQuery), args...).Scan(
 		&stats.LabelCount,
 	); err != nil {
 		stats.LabelCount = 0

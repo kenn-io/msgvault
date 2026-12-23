@@ -75,17 +75,22 @@ func (m Model) textTitleBar() string {
 
 // textBreadcrumb builds the breadcrumb for the current text view.
 func (m Model) textBreadcrumb() string {
+	drill := textDrillLabel(m.textState.filter.Drill())
 	switch m.textState.level {
-	case textLevelConversations:
-		return "Conversations"
+	case textLevelConversations, textLevelDrillConversations:
+		if drill == "" {
+			return "Conversations"
+		}
+		// Tab back to the conversation list keeps the filters.
+		if m.textState.level == textLevelConversations {
+			return drill + " (by Conversations)"
+		}
+		return drill
 	case textLevelAggregate:
-		return m.textState.viewType.String()
-	case textLevelDrillConversations:
-		return fmt.Sprintf(
-			"%s: %s",
-			textViewTypePrefix(m.textState.viewType),
-			textDrillKey(m),
-		)
+		if drill == "" {
+			return m.textState.viewType.String()
+		}
+		return fmt.Sprintf("%s (by %s)", drill, m.textState.viewType)
 	case textLevelTimeline:
 		order := "\u2191 oldest first"
 		if m.textState.filter.SortDirection == query.SortDesc {
@@ -98,43 +103,22 @@ func (m Model) textBreadcrumb() string {
 	return ""
 }
 
-// textDrillKey returns the active drill filter key for breadcrumbs.
-func textDrillKey(m Model) string {
-	f := m.textState.filter
-	if f.ContactPhone != "" {
-		return truncateRunes(f.ContactPhone, 30)
+// textDrillLabel names every active drill filter, so the screen shows what
+// the rows and counts are limited to.
+func textDrillLabel(d query.TextDrill) string {
+	var parts []string
+	for _, part := range []struct{ prefix, key string }{
+		{"Contact", d.ContactPhone},
+		{"Name", d.ContactName},
+		{"Source", d.SourceType},
+		{"Label", d.Label},
+		{"Time", d.TimePeriod},
+	} {
+		if part.key != "" {
+			parts = append(parts, part.prefix+": "+truncateRunes(textutil.SanitizeTerminal(part.key), 30))
+		}
 	}
-	if f.ContactName != "" {
-		return truncateRunes(f.ContactName, 30)
-	}
-	if f.SourceType != "" {
-		return f.SourceType
-	}
-	if f.Label != "" {
-		return truncateRunes(f.Label, 30)
-	}
-	if f.TimeRange.Period != "" {
-		return f.TimeRange.Period
-	}
-	return "?"
-}
-
-// textViewTypePrefix returns a short prefix for text view breadcrumbs.
-func textViewTypePrefix(vt query.TextViewType) string {
-	switch vt {
-	case query.TextViewContacts:
-		return "Contact"
-	case query.TextViewContactNames:
-		return "Name"
-	case query.TextViewSources:
-		return "Source"
-	case query.TextViewLabels:
-		return "Label"
-	case query.TextViewTime:
-		return "Time"
-	default:
-		return "?"
-	}
+	return strings.Join(parts, " > ")
 }
 
 // textStatsString builds the stats summary for the Texts header.

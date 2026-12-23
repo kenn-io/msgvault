@@ -39100,6 +39100,31 @@ paths:
           name: before
           schema:
             type: string
+        - description: Sender phone/address filter
+          in: query
+          name: contact_phone
+          schema:
+            type: string
+        - description: Sender display-name filter
+          in: query
+          name: contact_name
+          schema:
+            type: string
+        - description: Source type filter
+          in: query
+          name: source_type
+          schema:
+            type: string
+        - description: Label filter
+          in: query
+          name: label
+          schema:
+            type: string
+        - description: Named time period
+          in: query
+          name: time_period
+          schema:
+            type: string
       responses:
         "200":
           content:
@@ -39385,6 +39410,31 @@ paths:
         - description: Search query
           in: query
           name: search_query
+          schema:
+            type: string
+        - description: Sender phone/address filter
+          in: query
+          name: contact_phone
+          schema:
+            type: string
+        - description: Sender display-name filter
+          in: query
+          name: contact_name
+          schema:
+            type: string
+        - description: Source type filter
+          in: query
+          name: source_type
+          schema:
+            type: string
+        - description: Label filter
+          in: query
+          name: label
+          schema:
+            type: string
+        - description: Named time period
+          in: query
+          name: time_period
           schema:
             type: string
       responses:

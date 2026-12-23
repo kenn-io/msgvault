@@ -1212,7 +1212,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "listTextConversations":
 		return textFilterParams()
 	case "getTextAggregates":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryStringParam("view_type", "Text aggregate view type", false),
 			queryStringParam("sort", "Sort field: count or name", false),
 			queryStringParam("direction", "Sort direction: asc or desc", false),
@@ -1222,7 +1222,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryStringParam("search_query", "Search query", false),
 			queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 			queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
-		}
+		}, textDrillParams()...)
 	case "listTextConversationMessages":
 		return append([]*huma.Param{
 			pathIntegerParam("Conversation ID"),
@@ -1236,10 +1236,10 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		}
 	case "getTextStats":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryIntegerParam("source_id", "Source ID"),
 			queryStringParam("search_query", "Search query", false),
-		}
+		}, textDrillParams()...)
 	case "listSourceStatus":
 		return []*huma.Param{queryStringParam("source_type", "Restrict to one source type", false)}
 	case "listSourceIdentities", "repairAccountAttribution":
@@ -1378,6 +1378,16 @@ func changesParams() []*huma.Param {
 		// the schema for the same reason.
 		queryIntegerParam(limitParam,
 			"Maximum number of rows to return (default 100, max 500; values below 1 fall back to the default)"),
+	}
+}
+
+func textDrillParams() []*huma.Param {
+	return []*huma.Param{
+		queryStringParam("contact_phone", "Sender phone/address filter", false),
+		queryStringParam("contact_name", "Sender display-name filter", false),
+		queryStringParam("source_type", "Source type filter", false),
+		queryStringParam("label", "Label filter", false),
+		queryStringParam("time_period", "Named time period", false),
 	}
 }
 

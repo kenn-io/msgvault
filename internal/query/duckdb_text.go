@@ -381,6 +381,12 @@ func (e *DuckDBEngine) TextAggregate(
 		args = append(args, searchArgs...)
 	}
 
+	if opts.Drill != (TextDrill{}) {
+		where, drillArgs := e.buildTextFilterConditions(opts.Drill.filter())
+		conditions = append(conditions, where)
+		args = append(args, drillArgs...)
+	}
+
 	whereClause := strings.Join(conditions, " AND ")
 
 	aggOpts := AggregateOptions{
@@ -579,6 +585,11 @@ func (e *DuckDBEngine) GetTextStats(
 		conditions = append(conditions,
 			"(msg.subject ILIKE ? ESCAPE '\\' OR msg.snippet ILIKE ? ESCAPE '\\')")
 		args = append(args, termPattern, termPattern)
+	}
+	if opts.Drill != (TextDrill{}) {
+		where, drillArgs := e.buildTextFilterConditions(opts.Drill.filter())
+		conditions = append(conditions, where)
+		args = append(args, drillArgs...)
 	}
 
 	whereClause := strings.Join(conditions, " AND ")

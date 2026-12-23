@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,7 +50,7 @@ func TestTextHelpListsTextKeys(t *testing.T) {
 func textDrillModel(t *testing.T) Model {
 	t.Helper()
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
-	_, err := tdb.DB.Exec(`
+	_, err := tdb.DB.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (7, 'imessage', 'me@example.com');
 		INSERT INTO participants (id, phone_number, display_name) VALUES
 			(1, '+15550000001', 'Ann'), (2, '+15550000002', 'Ben');
@@ -108,4 +109,39 @@ func textAggregateKeys(model Model) []string {
 		keys = append(keys, row.Key)
 	}
 	return keys
+}
+
+func TestTextTabAfterDrillKeepsFilterOnCounts(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	model := textDrillModel(t)
+	model = textPress(t, model, keyTab())
+	model = textPress(t, model, keyTab())
+	require.Equal(query.TextViewContactNames, model.textState.viewType)
+	require.Equal([]string{"Ann", "Ben"}, slices.Sorted(slices.Values(textAggregateKeys(model))))
+	if model.textState.aggregateRows[model.textState.cursor].Key != "Ann" {
+		model, _ = sendKey(t, model, keyDown())
+	}
+	model = textPress(t, model, keyEnter())
+	require.Len(model.textState.conversations, 2)
+
+	model = textPress(t, model, keyTab())
+	require.Len(model.textState.aggregateRows, 1)
+	assert.Equal("imessage", model.textState.aggregateRows[0].Key)
+	assert.Equal(int64(2), model.textState.aggregateRows[0].Count)
+	assert.Equal("Name: Ann (by Sources)", model.textBreadcrumb())
+	assert.Equal("2 msgs | 20 B", model.textStatsString())
+
+	// Opening a second row adds to the filter and names both.
+	model = textPress(t, model, keyEnter())
+	require.Len(model.textState.conversations, 2)
+	assert.Equal("Name: Ann > Source: imessage", model.textBreadcrumb())
+
+	model = textPress(t, model, keyEsc())
+	model = textPress(t, model, keyTab()) // Labels
+	model = textPress(t, model, keyTab()) // Time
+	require.Equal(query.TextViewTime, model.textState.viewType)
+	model = textPress(t, model, keyTab())
+	assert.Equal("Name: Ann (by Conversations)", model.textBreadcrumb())
+	assert.Len(model.textState.conversations, 2)
 }

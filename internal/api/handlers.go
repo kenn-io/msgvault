@@ -3680,8 +3680,20 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 	} else if ok {
 		opts.Before = &before
 	}
+	opts.Drill = parseTextDrill(r)
 
 	return opts, nil
+}
+
+func parseTextDrill(r *http.Request) query.TextDrill {
+	q := r.URL.Query()
+	return query.TextDrill{
+		ContactPhone: q.Get("contact_phone"),
+		ContactName:  q.Get("contact_name"),
+		SourceType:   q.Get("source_type"),
+		Label:        q.Get("label"),
+		TimePeriod:   q.Get("time_period"),
+	}
 }
 
 // toAggregateRowJSON converts query.AggregateRow to JSON format.
@@ -5470,6 +5482,7 @@ func (s *Server) handleTextStats(w http.ResponseWriter, r *http.Request) {
 		opts.SourceID = &id
 	}
 	opts.SearchQuery = r.URL.Query().Get("search_query")
+	opts.Drill = parseTextDrill(r)
 
 	stats, err := textEngine.GetTextStats(r.Context(), opts)
 	if err != nil {

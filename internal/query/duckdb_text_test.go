@@ -422,3 +422,44 @@ func TestDuckDBHybridUnnamedLINEParticipants(t *testing.T) {
 	require.Len(detail.To, 1)
 	assert.Equal("line-id", detail.To[0].Name)
 }
+
+// TestTextDrillNarrowsAggregatesAndStats checks that both engines count only
+// the drilled rows, so grouped counts match the conversation list.
+func TestTextDrillNarrowsAggregatesAndStats(t *testing.T) {
+	t.Parallel()
+	duck := buildTextContactsEngine(t)
+	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
+	_, err := tdb.DB.ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'imessage', 'me@imessage.local');
+		INSERT INTO participants (id, phone_number, display_name) VALUES
+			(1, '+14155550001', 'Alice'), (2, '+14155550002', 'Bob');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES
+			(1, 1, 'c1', 'direct_chat');
+		INSERT INTO messages (id, conversation_id, source_id, source_message_id, sender_id, message_type, sent_at) VALUES
+			(1, 1, 1, 'm1', 1, 'imessage', '2026-01-01 10:00:00'),
+			(2, 1, 1, 'm2', 1, 'imessage', '2026-01-02 10:00:00'),
+			(3, 1, 1, 'm3', 2, 'imessage', '2026-02-01 10:00:00');
+	`)
+	require.NoError(t, err)
+
+	for name, engine := range map[string]TextEngine{"duckdb": duck, "sqlite": NewSQLiteEngine(tdb.DB)} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			drill := TextDrill{ContactName: "Alice"}
+
+			rows, err := engine.TextAggregate(t.Context(), TextViewSources, TextAggregateOptions{Drill: drill})
+			require.NoError(err)
+			require.Len(rows, 1)
+			assert.Equal(int64(2), rows[0].Count)
+
+			stats, err := engine.GetTextStats(t.Context(), TextStatsOptions{Drill: drill})
+			require.NoError(err)
+			assert.Equal(int64(2), stats.MessageCount)
+
+			none, err := engine.GetTextStats(t.Context(), TextStatsOptions{Drill: TextDrill{TimePeriod: "1999-01"}})
+			require.NoError(err)
+			assert.Zero(none.MessageCount)
+		})
+	}
+}
