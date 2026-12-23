@@ -50,8 +50,8 @@ func TestCrypt15Files(t *testing.T) {
 	key := strings.Repeat("abcd", 16)
 	dir := t.TempDir()
 	out := filepath.Join(dir, "db")
-	require.ErrorContains(t, DecryptCrypt15(createGroupParticipantsImportFixture(t, nil), key, out), "header")
-	require.ErrorContains(t, DecryptCrypt15(crypt15Fixture, "invalid", out), "64 hexadecimal")
+	require.ErrorContains(t, DecryptCrypt15(createGroupParticipantsImportFixture(t, nil), key, out), "not a crypt15 backup")
+	require.ErrorContains(t, DecryptCrypt15(crypt15Fixture, "invalid", out), "64-digit key")
 	require.ErrorContains(t, DecryptCrypt15(crypt15Fixture, strings.Repeat("0", 64), out), "wrong key")
 	path := filepath.Join(dir, "backup")
 	data[len(data)/2] ^= 1

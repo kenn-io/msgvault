@@ -23,11 +23,11 @@ import (
 func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	key, err := hex.DecodeString(strings.Join(strings.Fields(keyText), ""))
 	if err != nil || len(key) != 32 {
-		return errors.New("WhatsApp backup key must contain 64 hexadecimal digits")
+		return errors.New("the key file must contain only the 64-digit key (numbers 0-9 and letters a-f; spaces and line breaks are fine); correct the file, then try again")
 	}
 	data, err := os.ReadFile(backupPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot read the WhatsApp backup: %w; check the path and that you have permission to read the file", err)
 	}
 	var checked bool
 	if len(data) >= md5.Size {
@@ -60,24 +60,27 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	compressed, err := gcm.Open(payload[:0], iv, payload, nil)
 	if err != nil {
 		if checked {
-			return errors.New("cannot decrypt WhatsApp backup: wrong key")
+			return errors.New("wrong key for this WhatsApp backup; use the 64-digit key that was set when the backup was made (password and passkey backups are not supported)")
 		}
-		return errors.New("cannot decrypt WhatsApp backup: wrong key or damaged file")
+		return errors.New("wrong key or damaged WhatsApp backup; check that the 64-digit key is the one set when the backup was made, then copy the backup from the phone again")
 	}
 	reader, err := zlib.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return fmt.Errorf("open compressed WhatsApp database: %w", err)
+		return fmt.Errorf("the key is right, but the database inside the WhatsApp backup cannot be read: %w; make a new backup in WhatsApp, then import that", err)
 	}
 	defer reader.Close()
 	out, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot create the decrypted database: %w; check the free space and permissions of the temporary directory, then try again", err)
 	}
 	_, err = io.Copy(out, reader)
-	return errors.Join(err, out.Close())
+	if err := errors.Join(err, out.Close()); err != nil {
+		return fmt.Errorf("cannot finish decrypting the WhatsApp backup: %w; free enough disk space for the full database and try again, or make a new backup if space is not the problem", err)
+	}
+	return nil
 }
 
-var errCrypt15Header = errors.New("not a crypt15 backup or damaged header")
+var errCrypt15Header = errors.New("the file is not a crypt15 backup, or it is damaged; copy msgstore.db.crypt15 from the phone again, or leave out --key-file if the database is already decrypted")
 
 func crypt15Bytes(data []byte, field protowire.Number) []byte {
 	for len(data) > 0 {
