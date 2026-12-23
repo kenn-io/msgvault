@@ -1265,23 +1265,21 @@ func TestImportDYI_ResumeFromFirstThreadCheckpoint(t *testing.T) {
 	absRoot, err := filepath.Abs(root)
 	require.NoError(err)
 	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:          absRoot,
-		ThreadIndex:      0,
-		LastMessageIndex: 0,
+		RootDir:           absRoot,
+		MessagesProcessed: 1,
+		MessagesAdded:     1,
 	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 1,
-		MessagesAdded:     1,
+		PageToken: string(cpJSON),
 	}))
 	require.NoError(st.FailSync(syncID, "context canceled"))
 
 	summary := importFixture(t, st, root)
 	assert.True(summary.WasResumed, "WasResumed should be true for first-thread checkpoint")
 	// Cumulative counters must carry over from the prior run.
-	assert.GreaterOrEqual(summary.MessagesProcessed, int64(1),
-		"MessagesProcessed should carry-over from prior run")
+	assert.Equal(int64(3), summary.MessagesProcessed, "one carried over and two processed now")
+	assert.Equal(int64(3), summary.MessagesAdded, "one carried over and two added now")
 }
 
 func TestImportDYI_InvalidFormatRejected(t *testing.T) {
@@ -1317,10 +1315,12 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 	require.NoError(err)
 	absRoot, err := filepath.Abs(root)
 	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{RootDir: absRoot, ThreadIndex: 2})
+	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
+		RootDir: absRoot, ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2,
+	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(failID, &store.Checkpoint{
-		PageToken: string(cpJSON), MessagesProcessed: 2, MessagesAdded: 2,
+		PageToken: string(cpJSON),
 	}))
 	require.NoError(st.FailSync(failID, "context canceled"))
 

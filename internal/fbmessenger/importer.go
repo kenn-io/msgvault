@@ -33,8 +33,12 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 // a subsequent run can skip already-processed threads. RootDir is
 // recorded to guard against a resume attempt against a different export
 // directory; ThreadIndex and LastMessageIndex describe the most
-// recent committed position.
+// recent committed position. The counts cover only what precedes ThreadIndex
+// when a failed thread holds it back, so a resumed import counts the threads
+// it reads again once.
 type fbmessengerCheckpoint struct {
+	MessagesProcessed int64  `json:"messages_processed"`
+	MessagesAdded     int64  `json:"messages_added"`
 	UnreadDates       int    `json:"unread_dates,omitempty"`
 	UnreadDateExample string `json:"unread_date_example,omitempty"`
 	RootDir           string `json:"root_dir"`
@@ -204,12 +208,12 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 				summary.WasResumed = true
 				summary.UnreadDates = prior.UnreadDates
 				summary.UnreadDateExample = prior.UnreadDateExample
-				cp.MessagesProcessed = prev.MessagesProcessed
-				cp.MessagesAdded = prev.MessagesAdded
+				cp.MessagesProcessed = prior.MessagesProcessed
+				cp.MessagesAdded = prior.MessagesAdded
 				cp.MessagesUpdated = prev.MessagesUpdated
 				cp.ErrorsCount = prev.ErrorsCount
-				summary.MessagesProcessed = prev.MessagesProcessed
-				summary.MessagesAdded = prev.MessagesAdded
+				summary.MessagesProcessed = prior.MessagesProcessed
+				summary.MessagesAdded = prior.MessagesAdded
 				logger.Info("fbmessenger: resuming import",
 					"root", absRoot,
 					"thread_index", startThreadIdx,
@@ -831,6 +835,8 @@ func writeThreadToStore(
 
 func checkpointAt(threadIdx, lastMsgIdx int, summary *ImportSummary) fbmessengerCheckpoint {
 	return fbmessengerCheckpoint{
+		MessagesProcessed: summary.MessagesProcessed,
+		MessagesAdded:     summary.MessagesAdded,
 		ThreadIndex:       threadIdx,
 		LastMessageIndex:  lastMsgIdx,
 		UnreadDates:       summary.UnreadDates,

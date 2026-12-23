@@ -147,8 +147,8 @@ func TestImportDYI_CancelInLastThreadFailsSyncAndRefreshesStats(t *testing.T) {
 }
 
 // An import interrupted after a message failed must resume at that message's
-// thread, even though later threads were saved, and must count each unread
-// date once.
+// thread, even though later threads were saved, and must count each
+// message and unread date once.
 //
 // Not parallel: it replaces the process-wide slog default and SQL log options.
 func TestImportDYI_ResumeRetriesFailedMessage(t *testing.T) {
@@ -193,5 +193,7 @@ func TestImportDYI_ResumeRetriesFailedMessage(t *testing.T) {
 	require.NoError(err)
 	assert.True(resumed.WasResumed)
 	assert.Equal(1, resumed.UnreadDates)
+	assert.Equal(int64(3), resumed.MessagesProcessed)
+	assert.Equal(int64(3), resumed.MessagesAdded)
 	assert.Equal([]string{"hello from 0\n\n[reacted: bad (Alice)]", "hello from 1", "hello from 2"}, storedBodies(t, st))
 }
