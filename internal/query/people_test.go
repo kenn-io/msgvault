@@ -297,65 +297,77 @@ func TestPeopleMeetingCountsAcrossFilters(t *testing.T) {
 	require.Equal(t, int64(1), bobDetail.MeetingCount)
 	cutoff := start.Add(time.Hour)
 	generation := int64(1)
-	for _, disabled := range []bool{false, true} {
-		engine.sourceRollupFastPathDisabled = disabled
-		for _, tc := range []struct {
-			name   string
-			filter Context
-			mode   SearchMode
-			want   [3]int64
-		}{
-			{"none", Context{}, SearchNone, [3]int64{1, 1, 1}},
-			{"after", Context{After: &cutoff}, SearchNone, [3]int64{0, 1, 1}},
-			{"before", Context{Before: &cutoff}, SearchNone, [3]int64{1, 0, 1}},
-			{"active", Context{Deletion: DeletionActive}, SearchNone, [3]int64{0, 1, 1}},
-			{"deleted", Context{Deletion: DeletionDeleted}, SearchNone, [3]int64{1, 0, 1}},
-			{"full text", Context{}, SearchFullText, [3]int64{1, 1, 1}},
-			{"semantic", Context{}, SearchSemantic, [3]int64{1, 1, 1}},
-			{"hybrid", Context{}, SearchHybrid, [3]int64{1, 1, 1}},
-		} {
-			t.Run(fmt.Sprintf("%s/slow=%v", tc.name, disabled), func(t *testing.T) {
-				assertions, requirements := assert.New(t), require.New(t)
-				sources := [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}}
-				counts := [3][3]int64{}
-				for i, sourceIDs := range sources {
-					filter := tc.filter
-					filter.SourceIDs = sourceIDs
-					search := SearchSpec{Mode: tc.mode}
-					if tc.mode != SearchNone {
-						search.Query = "match"
-						search.CandidateMessageIDs = []int64{first, second}
-						if tc.mode != SearchFullText && i < 2 {
-							search.CandidateMessageIDs = []int64{[]int64{first, second}[i]}
-						}
-						if tc.mode != SearchSemantic {
-							search.LexicalIndexRevision = "fts5:test"
-						}
-						if tc.mode != SearchFullText {
-							search.VectorGeneration = &generation
-						}
+	for _, tc := range []struct {
+		name   string
+		filter Context
+		mode   SearchMode
+		want   [3]int64
+	}{
+		{"none", Context{}, SearchNone, [3]int64{1, 1, 1}},
+		{"after", Context{After: &cutoff}, SearchNone, [3]int64{0, 1, 1}},
+		{"before", Context{Before: &cutoff}, SearchNone, [3]int64{1, 0, 1}},
+		{"active", Context{Deletion: DeletionActive}, SearchNone, [3]int64{0, 1, 1}},
+		{"deleted", Context{Deletion: DeletionDeleted}, SearchNone, [3]int64{1, 0, 1}},
+		{"full text", Context{}, SearchFullText, [3]int64{1, 1, 1}},
+		{"semantic", Context{}, SearchSemantic, [3]int64{1, 1, 1}},
+		{"hybrid", Context{}, SearchHybrid, [3]int64{1, 1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions, requirements := assert.New(t), require.New(t)
+			sources := [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}}
+			counts := [3][3]int64{}
+			for i, sourceIDs := range sources {
+				filter := tc.filter
+				filter.SourceIDs = sourceIDs
+				search := SearchSpec{Mode: tc.mode}
+				if tc.mode != SearchNone {
+					search.Query = "match"
+					search.CandidateMessageIDs = []int64{first, second}
+					if tc.mode != SearchFullText && i < 2 {
+						search.CandidateMessageIDs = []int64{[]int64{first, second}[i]}
 					}
-					explore := ExploreRequest{Context: filter, Search: search}
-					request := PersonSearchRequest{Query: "Alice", Explore: explore}
-					indexed, err := engine.SearchPeople(t.Context(), request)
-					requirements.NoError(err)
-					requirements.Len(indexed.Rows, 1)
-					counts[0][i] = indexed.Rows[0].MeetingCount
-					summary, err := engine.GetPersonSummary(t.Context(), alice, explore, nil)
-					requirements.NoError(err)
-					requirements.Len(summary.Rows, 1)
-					counts[1][i] = summary.Rows[0].MeetingCount
-					detail, err := engine.GetPerson(t.Context(), alice, filter, nil)
-					requirements.NoError(err)
-					requirements.NotNil(detail)
-					counts[2][i] = detail.MeetingCount
+					if tc.mode != SearchSemantic {
+						search.LexicalIndexRevision = "fts5:test"
+					}
+					if tc.mode != SearchFullText {
+						search.VectorGeneration = &generation
+					}
 				}
-				for method, count := range counts {
-					assertions.Equal(tc.want, count, "%s method %d", tc.name, method)
+				explore := ExploreRequest{Context: filter, Search: search}
+				request := PersonSearchRequest{Query: "Alice", Explore: explore}
+				indexed, err := engine.SearchPeople(t.Context(), request)
+				requirements.NoError(err)
+				requirements.Len(indexed.Rows, 1)
+				counts[0][i] = indexed.Rows[0].MeetingCount
+				summary, err := engine.GetPersonSummary(t.Context(), alice, explore, nil)
+				requirements.NoError(err)
+				requirements.Len(summary.Rows, 1)
+				counts[1][i] = summary.Rows[0].MeetingCount
+				if tc.mode != SearchNone {
+					continue // A person's detail takes no search.
 				}
-			})
-		}
+				detail, err := engine.GetPerson(t.Context(), alice, filter, nil)
+				requirements.NoError(err)
+				requirements.NotNil(detail)
+				counts[2][i] = detail.MeetingCount
+			}
+			assertions.Equal(tc.want, counts[0], "people search")
+			assertions.Equal(tc.want, counts[1], "person summary")
+			if tc.mode == SearchNone {
+				assertions.Equal(tc.want, counts[2], "person detail")
+			}
+		})
 	}
+	t.Run("without the source rollup", func(t *testing.T) {
+		// Only a people search limited to sources reads the rollup.
+		engine.sourceRollupFastPathDisabled = true
+		for _, sourceIDs := range [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}} {
+			found, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "Alice", Explore: ExploreRequest{Context: Context{SourceIDs: sourceIDs}}})
+			require.NoError(t, err)
+			require.Len(t, found.Rows, 1)
+			assert.Equal(t, int64(1), found.Rows[0].MeetingCount, "sources %v", sourceIDs)
+		}
+	})
 	t.Run("retained cache membership", testPersonMeetingCountsUseLiveMembershipWithRetainedCache)
 }
 
