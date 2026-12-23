@@ -473,6 +473,8 @@ func TestChatReaction(t *testing.T) {
 		{"Removed a heart from “Friday?”", true},
 		{"Removed an exclamation from “Friday?”", true},
 		{"Liked “Can you send “the deck”?”", true},
+		{`Liked "Can you send "the deck"?"`, true},
+		{`Loved "Friday" Can you send "the deck"`, false},
 		{"Liked “Friday?\n-- \nAlex”", true},
 		{"Liked “Friday?\n> Monday”", true},
 		{"Liked “Friday?\nOn Tuesday Alex wrote:\nMonday”", true},

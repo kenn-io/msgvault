@@ -18,7 +18,7 @@ var (
 	// or "please" plus an action verb.
 	request = regexp.MustCompile(`(?i)\?|\b(?:(?:can|could|would|will)\s+you|let\s+(?:me|us)\s+know|lmk|please\s+(?:(?:kindly|just)\s+)?(?:send|confirm|review|reply|advise|share|check|call))\b`)
 
-	chatReaction    = regexp.MustCompile(`^(?:Liked|Loved|Disliked|Laughed at|Emphasized|Questioned|(?:Reacted )?` + reactionEmoji + ` to|Removed (?:a heart|a like|a dislike|a laugh|an exclamation|a question mark|a ` + reactionEmoji + `) from) (?:“(?:[^“”]|“[^“”]*”)+”|"[^"]+")$`)
+	chatReaction    = regexp.MustCompile(`^(?:Liked|Loved|Disliked|Laughed at|Emphasized|Questioned|(?:Reacted )?` + reactionEmoji + ` to|Removed (?:a heart|a like|a dislike|a laugh|an exclamation|a question mark|a ` + reactionEmoji + `) from) (?:“(?:[^“”]|“[^“”]*”)+”|"(?:[^"]| "[^" ][^"]*")+")$`)
 	acknowledgement = regexp.MustCompile(`(?i)^(?:(?:thanks|thank you|thx|ty|many thanks|got it|noted|received|ack|ok|okay|cheers|perfect|great|(?:👍|🙏|👌|👏|🙌)(?:🏻|🏼|🏽|🏾|🏿)?|✅|❤|💯)[\s!.,]*)+$`)
 )
 
