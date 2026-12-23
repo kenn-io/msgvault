@@ -188,7 +188,10 @@ var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		local := false
-		if !multimodalBuildYes {
+		// A local daemon's provider is in this config, so a hosted one is refused
+		// without contacting or starting it. A remote daemon has to be asked.
+		state := invocationFromCommand(cmd)
+		if !multimodalBuildYes && (IsRemoteMode(state) || state.cfg.Vector.Multimodal.Provider == "builtin") {
 			client, _, err := OpenHTTPStore(cmd.Context())
 			if err != nil {
 				return err

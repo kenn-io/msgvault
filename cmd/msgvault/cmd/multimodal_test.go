@@ -4,11 +4,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 )
 
 func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
@@ -39,4 +41,18 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			assert.Zero(t, builds)
 		})
 	}
+}
+
+func TestMultimodalBuildRefusesLocalHostedProviderWithoutStartingDaemon(t *testing.T) {
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Vector.Multimodal.Provider = "voyage"
+	cmd := cloneCommandDefinition(multimodalBuildCmd, "build")
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+
+	err := multimodalBuildCmd.RunE(cmd, nil)
+
+	require.ErrorContains(t, err, "pass --yes")
+	assert.NoFileExists(t, filepath.Join(cfg.HomeDir, "daemon.lock"))
 }
