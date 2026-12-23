@@ -156,7 +156,11 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 ) (*mime.Message, *store.MessagePersistData, error) {
 	parsed, parseErr := mime.ParseWithRecovery(raw, "(MIME parse error)")
 	parsed.OmitNULIdentities()
+	// Speculative Apple Mail batches leave warnings to individual ingestion.
 	if strict && parseErr != nil {
+		if log == nil {
+			return nil, nil, parseErr
+		}
 		log.Warn("archived malformed MIME with salvaged headers", "source_msg", sourceMsgID, "error", parseErr)
 	}
 
@@ -217,19 +221,13 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 	}
 
 	now := time.Now().UTC()
-	resolvedDate, dateSource := mime.ResolveMessageDate(
-		parsed.Date,
-		parsed.ReceivedDates,
-		fallbackDate,
-		now,
-	)
+	resolvedDate, dateSource := mime.ResolveMessageDate(parsed.Date, parsed.ReceivedDates, fallbackDate, now)
 	if !parsed.Date.IsZero() && !mime.IsPlausibleDate(parsed.Date, now) {
-		log.Warn(
-			"ignored implausible email Date header",
-			"source_message_id", sourceMsgID,
-			"header_date", parsed.Date.UTC(),
-			"replacement_source", dateSource,
-		)
+		if log == nil {
+			return nil, nil, fmt.Errorf("implausible email Date header: %v", parsed.Date)
+		}
+		log.Warn("ignored implausible email Date header", "source_message_id", sourceMsgID,
+			"header_date", parsed.Date.UTC(), "replacement_source", dateSource)
 	}
 	var sentAt sql.NullTime
 	if !resolvedDate.IsZero() {

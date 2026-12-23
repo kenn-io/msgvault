@@ -326,6 +326,11 @@ func TestPstCancelMixedBatch(t *testing.T) {
 	require.Greater(t, messages, int64(1))
 	assert.Equal(t, messages-1, summary.MessagesAdded)
 	assert.Equal(t, messages-1, summary.MessagesProcessed)
+	cp, err := st.GetLatestCheckpointedSyncByType(t.Context(), summary.SourceID, "import-pst")
+	require.NoError(t, err)
+	require.NotNil(t, cp)
+	assert.Zero(t, cp.MessagesProcessed)
+	assert.Zero(t, cp.MessagesAdded)
 }
 
 func TestMailBatchCancelWarning(t *testing.T) {
@@ -371,4 +376,37 @@ func TestEmlxBatchRefresh(t *testing.T) {
 	summary, err := ImportEmlxDir(t.Context(), st, root, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.MessagesAdded)
+}
+
+func TestDirectoryArchivedReads(t *testing.T) {
+	st, root := openTestStore(t)
+	files := []string{"a", "b", "c"}
+	reads := 0
+	layout := rawDirectoryLayout{
+		sourceType: "eml",
+		discover: func(string) ([]directoryMailbox, error) {
+			return []directoryMailbox{{Path: root, Label: "Inbox", Files: files}}, nil
+		},
+		read: func(name string, _ int64) ([]byte, error) {
+			reads++
+			return []byte("Subject: " + name + "\r\n\r\nbody"), nil
+		},
+	}
+	for range 2 {
+		reads = 0
+		_, err := importRawDirectory(t.Context(), st, root, EMLImportOptions{Identifier: "me@example.test"}, layout)
+		require.NoError(t, err)
+		assert.Equal(t, len(files), reads)
+	}
+}
+
+func TestEmlxBatchWarning(t *testing.T) {
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	raw := []byte("Date: Tue, 1 Jan 2999 00:00:00 +0000\r\nSubject: future\r\n\r\nbody")
+	mkMailboxDir(t, root, map[string][]byte{"1.emlx": raw})
+	var logs bytes.Buffer
+	_, err := ImportEmlxDir(t.Context(), st, root, EmlxImportOptions{Identifier: "me@example.test", Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "ignored implausible email Date header"))
 }

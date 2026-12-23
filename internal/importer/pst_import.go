@@ -520,11 +520,8 @@ func importPstWithBatchSize(
 			}
 			return nil
 		}
-		n := int64(len(batch))
-		cp.MessagesProcessed += n
-		summary.MessagesProcessed += n
-		cp.MessagesAdded += n
-		summary.MessagesAdded += n
+		summary.MessagesProcessed += int64(len(batch))
+		summary.MessagesAdded += int64(len(batch))
 		// Later copies in this group must see the newly archived message.
 		for i, data := range batch {
 			withRaw[data.Message.SourceMessageID] = ids[i]
@@ -582,6 +579,8 @@ func importPstWithBatchSize(
 		}
 		for i, p := range pending {
 			if saved != nil && saved[i] {
+				cp.MessagesProcessed++
+				cp.MessagesAdded++
 				continue
 			}
 			if ctx.Err() != nil {

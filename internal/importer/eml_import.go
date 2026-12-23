@@ -434,7 +434,7 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 		n = 1
 	}
 	var files []directoryFile
-	var ids []string
+	var batch []*store.MessagePersistData
 	seen := make(map[string]bool)
 	for i, size := 0, 0; i < n && size < mailBatchBytes; i++ {
 		name := names[i]
@@ -445,30 +445,17 @@ func (d *directorySaver) readGroup(ctx context.Context, names []string, layout r
 		}
 		files = append(files, file)
 		if file.readErr != nil || file.labelErr != nil || ctx.Err() != nil || d.pending[name] != "" || d.pending[name+"#saving"] != "" || n == 1 {
-			if i == 0 {
-				return files
-			}
-			files = files[:i]
 			break
 		}
-		ids = append(ids, fmt.Sprintf("%s-%x", d.sourceType, sha256.Sum256(file.raw)))
+		id := fmt.Sprintf("%s-%x", d.sourceType, sha256.Sum256(file.raw))
+		existing, err := d.st.MessageExistsBatchContext(ctx, d.sourceID, []string{id})
+		if _, archived := existing[id]; err != nil || archived || seen[id] {
+			break
+		}
 		size += len(file.raw)
-	}
-	existing, err := d.st.MessageExistsBatchContext(ctx, d.sourceID, ids)
-	if err != nil {
-		return files
-	}
-	var batch []*store.MessagePersistData
-	for i, file := range files {
-		id := ids[i]
-		if _, archived := existing[id]; archived || seen[id] {
-			files = files[:max(i, 1)]
-			break
-		}
 		seen[id] = true
 		data, err := prepareMailSnapshot(ctx, d.st, d.sourceID, d.opts.Identifier, d.opts.AttachmentsDir, file.labels, id, strings.TrimPrefix(id, d.sourceType+"-"), file.raw, time.Time{}, d.log, "", d.opts.RelayedSenders)
 		if err != nil {
-			files = files[:max(i, 1)]
 			break
 		}
 		batch = append(batch, data)

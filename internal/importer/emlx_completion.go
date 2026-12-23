@@ -509,7 +509,7 @@ func (r *emlxOccurrenceImporter) saveNew(ctx context.Context, chunk *emlxChunk, 
 		if err != nil {
 			break
 		}
-		data, err := prepareMailSnapshot(ctx, r.st, r.sourceID, r.opts.Identifier, r.opts.AttachmentsDir, []int64{chunk.labelID}, c.targetID, c.msg.SourceHash, c.merged.Raw, c.fallbackDate, r.log, "", r.opts.RelayedSenders)
+		data, err := prepareMailSnapshot(ctx, r.st, r.sourceID, r.opts.Identifier, r.opts.AttachmentsDir, []int64{chunk.labelID}, c.targetID, c.msg.SourceHash, c.merged.Raw, c.fallbackDate, nil, "", r.opts.RelayedSenders)
 		if err != nil {
 			break
 		}
