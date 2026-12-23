@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -4222,7 +4223,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, items, 1)
 				if tc.twoRoots {
-					assert.EqualValues(t, 2, replyFailures.Load(), "both root reply requests must fail")
+					assert.EqualValues(t, 3, replyFailures.Load(), "the activity sample and both root reply requests must fail")
 					assert.EqualValues(t, 1, sum.Errors, "multiple reply failures in one channel combine into one error")
 				}
 				if wantGraphErr != "" {
@@ -4709,5 +4710,175 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
 		require.NoError(err)
 		assert.Len(matches, want, "search %q", query)
+	}
+}
+
+func TestChannelIncrementalReplies(t *testing.T) {
+	const key = "team1/chanA"
+	stamp := func(day int) string { return fmt.Sprintf("2025-01-%02dT00:00:00Z", day) }
+	message := func(id, parent, modified string) string {
+		return fmt.Sprintf(`{"id":%q,"replyToId":%q,"createdDateTime":%q,"lastModifiedDateTime":%q,"body":{"contentType":"text","content":%q}}`, id, parent, stamp(1), modified, id)
+	}
+	type thread struct{ id, modified, reply string }
+	a, b, c, d := thread{"a", stamp(4), ""}, thread{"b", stamp(3), ""}, thread{"c", stamp(2), ""}, thread{"d", stamp(1), ""}
+	for _, scenario := range []string{"new and old threads", "limited", "retry", "page failure", "upgrade", "concurrent replies"} {
+		t.Run(scenario, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			var phase atomic.Int32
+			var pages atomic.Int32
+			var reads atomic.Int32
+			var runs [][]thread
+			var deltaRoot string
+			switch scenario {
+			case "new and old threads", "limited":
+				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
+				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
+			case "page failure":
+				runs = [][]thread{{a, b, c, d}, {{"d", stamp(1), stamp(5)}, a, b, c}}
+			case "retry":
+				runs = [][]thread{{a, b, c, d}, {{"b", stamp(3), stamp(6)}, {"d", stamp(1), stamp(5)}, a, c}}
+			case "upgrade":
+				runs = [][]thread{{a, b, c, {"d", stamp(1), stamp(1)}}}
+			case "concurrent replies":
+				newer := thread{"a", stamp(4), stamp(7)}
+				runs = [][]thread{{a, b, c, d}, {newer, d}, {newer, {"c", stamp(2), stamp(6)}, {"b", stamp(3), stamp(5)}, d}}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if selfChatAbsent(w, r) {
+					return
+				}
+				n := int(phase.Load())
+				roots := runs[min(n, len(runs)-1)]
+				base := "http://" + r.Host
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/me/joinedTeams":
+					_, _ = fmt.Fprint(w, `{"value":[{"id":"team1","displayName":"Team"}]}`)
+				case strings.HasSuffix(r.URL.Path, "/channels"):
+					_, _ = fmt.Fprint(w, `{"value":[{"id":"chanA","displayName":"General","membershipType":"standard"}]}`)
+				case strings.HasSuffix(r.URL.Path, "/messages/delta"), r.URL.Path == "/delta":
+					root := ""
+					if n == 1 {
+						root = deltaRoot
+					}
+					_, _ = io.WriteString(w, fmt.Sprintf(`{"value":[%s],"@odata.deltaLink":"%s/delta?n=%d"}`, root, base, n)) //nolint:gosec // test server writes its own fixtures
+				case strings.HasSuffix(r.URL.Path, "/messages"):
+					pages.Add(1)
+					i := 0
+					if page := r.URL.Query().Get("page"); page != "" {
+						_, _ = fmt.Sscan(page, &i)
+					}
+					if scenario == "page failure" && n == 1 && i == 1 {
+						http.Error(w, "refused", http.StatusBadRequest)
+						return
+					}
+					root := roots[i]
+					next := ""
+					if i+1 < len(roots) {
+						next = fmt.Sprintf(`,"@odata.nextLink":"%s%s?page=%d"`, base, r.URL.Path, i+1)
+					}
+					_, _ = io.WriteString(w, fmt.Sprintf(`{"value":[%s]%s}`, message(root.id, "", root.modified), next)) //nolint:gosec // test server writes its own fixtures
+				case strings.HasSuffix(r.URL.Path, "/replies"):
+					reads.Add(1)
+					for _, root := range roots {
+						if !strings.HasSuffix(r.URL.Path, "/"+root.id+"/replies") {
+							continue
+						}
+						if scenario == "retry" && n == 1 && root.id == "b" {
+							http.Error(w, "refused", http.StatusBadRequest)
+							return
+						}
+						if scenario == "concurrent replies" && n == 1 && pages.Load() == 1 {
+							// The two old threads move ahead of A after the second list request,
+							// then A gets a reply before we fetch its replies.
+							root.reply = ""
+						}
+						reply := ""
+						if root.reply != "" {
+							reply = message("r"+root.id, root.id, root.reply)
+						}
+						_, _ = fmt.Fprintf(w, `{"value":[%s]}`, reply)
+						return
+					}
+					http.NotFound(w, r)
+				default:
+					_, _ = fmt.Fprint(w, `{"value":[]}`)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+			src, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(t, err)
+			run := func(n int32, wantAdded int64, wantReads int32) *SyncState {
+				t.Helper()
+				phase.Store(n)
+				pages.Store(0)
+				reads.Store(0)
+				opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
+				if scenario == "limited" && n == 1 {
+					opts.Limit = 2
+				}
+				sum, err := imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				assert.Equal(t, wantAdded, sum.MessagesAdded)
+				if opts.Limit == 0 {
+					wantReads++
+				}
+				assert.Equal(t, wantReads, reads.Load())
+				if scenario == "page failure" && n == 1 {
+					assert.EqualValues(t, 3, pages.Load())
+				} else {
+					assert.Equal(t, wantReads, pages.Load())
+				}
+				last, err := st.GetLastSuccessfulSync(src.ID)
+				require.NoError(t, err)
+				state, err := LoadSyncState(last.CursorAfter.String)
+				require.NoError(t, err)
+				return state
+			}
+			if scenario == "upgrade" {
+				id, err := st.StartSync(src.ID, "teams")
+				require.NoError(t, err)
+				require.NoError(t, st.CompleteSync(id, `{"channels":{"team1/chanA":"`+srv.URL+`/delta?n=old"}}`))
+				state := run(0, 5, 4)
+				assert.Equal(t, stamp(4), state.ChannelReplyCursor(key))
+				assert.Equal(t, srv.URL+"/delta?n=0", state.ChannelDelta(key))
+				return
+			}
+			first := run(0, 4, 4)
+			assert.Equal(t, stamp(4), first.ChannelReplyCursor(key))
+			switch scenario {
+			case "limited":
+				limited := run(1, 1, 0)
+				assert.Equal(t, srv.URL+"/delta?n=1", limited.ChannelDelta(key))
+				assert.Equal(t, first.ChannelReplyCursor(key), limited.ChannelReplyCursor(key))
+				run(2, 2, 4)
+			case "new and old threads":
+				run(1, 3, 4)
+				checkEdit := func() {
+					var body string
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT mb.body_text FROM message_bodies mb JOIN messages m ON m.id = mb.message_id WHERE m.source_message_id = ?`), channelSourceMessageID("team1", "chanA", "new")).Scan(&body))
+					assert.Equal(t, "edited", body)
+				}
+				checkEdit()
+				var parent string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "rd")).Scan(&parent))
+				assert.Equal(t, channelSourceMessageID("team1", "chanA", "d"), parent)
+				run(2, 0, 2)
+				checkEdit()
+			case "page failure":
+				failed := run(1, 1, 1)
+				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
+				assert.Equal(t, srv.URL+"/delta?n=1", failed.ChannelDelta(key))
+			case "retry":
+				failed := run(1, 1, 4)
+				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
+				assert.Equal(t, srv.URL+"/delta?n=1", failed.ChannelDelta(key))
+				run(2, 1, 4)
+			case "concurrent replies":
+				run(1, 1, 2)
+				run(2, 2, 4)
+			}
+		})
 	}
 }

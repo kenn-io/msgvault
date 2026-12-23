@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
@@ -1100,7 +1099,7 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(msgmime.StripHTML(content.FormattedBody))
+			return textutil.SanitizeTerminalMultiline(formattedText(content.FormattedBody))
 		}
 		return textutil.SanitizeTerminalMultiline(content.Body)
 	}
