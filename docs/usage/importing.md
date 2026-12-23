@@ -160,15 +160,15 @@ it finds any, the completion summary counts them:
   Deleted or moved in Thunderbird: 3 messages (not imported)
 ```
 
-Only the two status lines that Thunderbird writes at the very top of a message
-count. Thunderbird puts other lines above them in mail it downloaded over POP,
-so deleted POP mail is still imported. Compact the folder before you import it
-to leave that mail out.
+`import-mbox` checks only the two status lines Thunderbird writes at the top of
+a message. Thunderbird puts other lines above them in mail downloaded over POP,
+so deleted POP mail is still imported. To leave that mail out, compact the
+folder before importing.
 
-Thunderbird also marks the old copy of a message you moved to another folder.
-To archive moved mail, import the folder it moved to. Delete usually moves a
-message to Trash, and that copy is not marked. Leave the Trash file out if you
-don't want deleted mail archived.
+Thunderbird also marks the old copy as deleted when you move a message to
+another folder. To archive moved mail, import the folder you moved it to.
+Deleting a message usually moves it to Trash, and that copy is not marked. Leave
+the Trash file out if you don't want deleted mail archived.
 
 Copies archived by an earlier import stay in the archive.
 
