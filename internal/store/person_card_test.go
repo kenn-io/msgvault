@@ -505,6 +505,7 @@ func TestPersonRecentMeetingsNewestLinkedInvitation(t *testing.T) {
 	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 2)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 2)
+	assert.False(t, page.Truncated)
 	assert.Equal(t, start.AddDate(0, 0, 2), page.Items[0].Start)
 	assert.Equal(t, start.AddDate(0, 0, 1), page.Items[1].Start)
 }
