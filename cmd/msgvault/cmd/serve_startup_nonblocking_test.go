@@ -29,8 +29,12 @@ import (
 
 func assertEndpointOK(t *testing.T, port int, path string) http.Header {
 	t.Helper()
+	return requireEndpointOK(t.Context(), t, port, path)
+}
+
+func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path string) http.Header {
 	client := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
 	require.NoError(t, err)
@@ -130,9 +134,10 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	assertions.Zero(idxCount)
 
 	close(releaseUpgrade)
-	requirements.Eventually(func() bool {
-		headers := assertEndpointOK(t, cfg.Server.APIPort, "/api/ping")
-		return headers.Get("X-Msgvault-Archive-Upgrade") == ""
+	// A slow poll must not end the wait, so its failure goes to the collector.
+	requirements.EventuallyWithT(func(c *assert.CollectT) {
+		headers := requireEndpointOK(t.Context(), c, cfg.Server.APIPort, "/api/ping")
+		assert.Empty(c, headers.Get("X-Msgvault-Archive-Upgrade"))
 	}, 20*time.Second, 50*time.Millisecond, "archive upgrade header must clear after background upgrade finishes")
 
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('idx_message_recipients_email_from', 'idx_attachments_storage_path')`).Scan(&idxCount))
