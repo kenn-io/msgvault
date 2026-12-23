@@ -26,7 +26,8 @@ func TestInstallPowerShell(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "O'Brien bin")
+	require.NoError(t, os.Mkdir(dir, 0o755))
 	dest := filepath.Join(dir, "msgvault.exe")
 	if runtime.GOOS == "windows" {
 		// Keep the installed executable mapped throughout the upgrade.
@@ -78,7 +79,8 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 	require.NoError(t, os.WriteFile(stale, nil, 0o600))
 	upgrade := run(dir)
 	assert.Contains(t, upgrade, "Close and reopen any running msgvault programs")
-	assert.Contains(t, upgrade, "If you run the daemon, also run: msgvault daemon restart")
+	assert.Contains(t, upgrade, "If you run the daemon, also run: & '")
+	assert.Contains(t, upgrade, filepath.Join("O''Brien bin", "msgvault.exe")+"' daemon restart")
 	assert.FileExists(t, manual)
 	assert.NoFileExists(t, stale)
 	assert.NotContains(t, run(t.TempDir()), "Close and reopen", "fresh install")

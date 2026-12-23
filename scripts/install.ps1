@@ -361,7 +361,7 @@ function Install-Msgvault {
         Write-Host ""
         Write-Info "Installation complete!"
         if ($previous) {
-            Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart"
+            Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: & '$($destPath.Replace("'", "''"))' daemon restart"
         }
         Write-Host ""
 
