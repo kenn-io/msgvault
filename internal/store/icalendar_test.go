@@ -647,6 +647,26 @@ func TestICalendarSeriesLinkMatchingOrganizers(t *testing.T) {
 	}
 }
 
+func TestICalendarSeriesFirstGuestCancellation(t *testing.T) {
+	raw := string(calendarFamilyDocument())
+	organizer := "ORGANIZER:mailto:host@example.org\r\n"
+	cancelled := strings.ReplaceAll(raw, "DTSTAMP:", organizer+"DTSTAMP:")
+	cancelled = strings.Replace(cancelled, "RRULE:", "SEQUENCE:2\r\nSTATUS:CANCELLED\r\nRRULE:", 1)
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	for _, document := range []string{raw, cancelled} {
+		_, err := importICalendarForTest(t, st, source, []byte(document))
+		require.NoError(t, err)
+	}
+	from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
+	require.NoError(t, err)
+	require.NotEmpty(t, page.Occurrences)
+	for _, occurrence := range page.Occurrences {
+		assert.Equal(t, "cancelled", occurrence.Status)
+	}
+}
+
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
