@@ -45,7 +45,7 @@ type RunSavedViewResponse struct {
 	SearchDeletionScope    string                  `json:"search_deletion_scope,omitempty"`
 }
 
-func (s *Server) registerRunSavedViewRoute(api huma.API) {
+func registerRunSavedViewRoute(api huma.API) {
 	run := rawAPIV1Operation("runSavedView", http.MethodPost, "/saved-views/{id}/run",
 		"Run a shared analytical Saved View through its canonical Explore definition")
 	addSavedViewIDParameter(&run)
@@ -53,7 +53,7 @@ func (s *Server) registerRunSavedViewRoute(api huma.API) {
 	run.Responses = jsonResponsesFor[RunSavedViewResponse](api)
 	addErrorResponses(api, run.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict)
 	run.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, run, s.handleRunSavedView)
+	registerRawHumaRoute(api, run, withServer((*Server).handleRunSavedView))
 }
 
 // handleRunSavedView executes a Saved View by handing its canonical request to

@@ -11,7 +11,7 @@ import (
 func TestResolveExploreMeetingsSelectsOnlyExactMeetingEntries(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	emailID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Mail"})
 	meetingID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Meeting", MessageType: "meeting_transcript"})
@@ -40,7 +40,7 @@ func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
 	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})
@@ -72,7 +72,7 @@ func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing
 func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	want := make([]int64, 55)
 	for index := range want {
@@ -95,7 +95,7 @@ func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
 
 func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	alice := b.AddParticipant("alice@alpha.example", "alpha.example", "Alice")
 	bob := b.AddParticipant("bob@beta.example", "beta.example", "Bob")
@@ -125,7 +125,7 @@ func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testi
 func TestResolveExploreMeetingsUsesResolvedSearchCandidateAuthority(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
 	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})

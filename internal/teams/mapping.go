@@ -13,6 +13,7 @@ import (
 	xhtml "golang.org/x/net/html"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -135,11 +136,12 @@ func unmarshalCard(data []byte, card *cardElement) error {
 	return json.Unmarshal(data, card, json.WithUnmarshalers(skipMistyped), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 }
 
-// cardText extracts visible text from embedded Teams cards.
-func cardText(att Attachment) string {
+const forwardedMessageContentType = "forwardedMessageReference"
+
+func attachmentText(att Attachment) string {
 	const connector = "application/vnd.microsoft.teams.card.o365connector"
 	switch att.ContentType {
-	case adaptiveCardContentType, "application/vnd.microsoft.card.hero", "application/vnd.microsoft.card.thumbnail", connector:
+	case forwardedMessageContentType, adaptiveCardContentType, "application/vnd.microsoft.card.hero", "application/vnd.microsoft.card.thumbnail", connector:
 	default:
 		return ""
 	}
@@ -150,6 +152,18 @@ func cardText(att Attachment) string {
 			return ""
 		}
 		payload = []byte(s)
+	}
+	if att.ContentType == forwardedMessageContentType {
+		var forward struct {
+			OriginalMessageContent string `json:"originalMessageContent"`
+		}
+		if err := json.Unmarshal(payload, &forward); err != nil {
+			return ""
+		}
+		if text := htmlToText(expandEmoji(forward.OriginalMessageContent)); text != "" {
+			return msgsegment.ForwardedSeparator + "\n" + text
+		}
+		return msgsegment.ForwardedSeparator
 	}
 	var card cardElement
 	if err := unmarshalCard(payload, &card); err != nil {
@@ -231,6 +245,23 @@ func cardText(att Attachment) string {
 	return strings.Join(lines, "\n")
 }
 
+// Keep authored cards above the separator even when a forward arrives first.
+func attachmentLines(attachments []Attachment) []string {
+	var cards, forwards []string
+	for _, att := range attachments {
+		line := attachmentText(att)
+		if line == "" {
+			continue
+		}
+		if att.ContentType == forwardedMessageContentType {
+			forwards = append(forwards, line)
+		} else {
+			cards = append(cards, line)
+		}
+	}
+	return append(cards, forwards...)
+}
+
 // mapMessage converts a Graph API ChatMessage into a store.Message and the
 // plain-text and HTML bodies. conversationID and sourceID are the internal DB IDs.
 func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID string) (store.Message, string, sql.NullString) {
@@ -241,21 +272,18 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		markup = sql.NullString{String: expandEmoji(text), Valid: true}
 		text = htmlToText(markup.String)
 	}
-	var cards []string
+	lines := attachmentLines(gm.Attachments)
 	attCount := 0
 	for _, att := range gm.Attachments {
 		if att.ContentURL != "" {
 			attCount++
 		}
-		if line := cardText(att); line != "" {
-			cards = append(cards, line)
-		}
 	}
-	// Drop attachment-only HTML so viewers fall back to the plain card text.
-	if len(cards) > 0 && text == "" && !strings.Contains(strings.ToLower(markup.String), "<img") {
+	// Drop attachment-only HTML so viewers fall back to the plain text.
+	if len(lines) > 0 && text == "" && !strings.Contains(strings.ToLower(markup.String), "<img") {
 		markup = sql.NullString{}
 	}
-	for _, line := range cards {
+	for _, line := range lines {
 		if text != "" {
 			text += "\n"
 		}

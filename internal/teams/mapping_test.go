@@ -208,5 +208,28 @@ func TestTeamsCardText(t *testing.T) {
 }
 
 func TestInvalidCardJSON(t *testing.T) {
-	assert.Empty(t, cardText(Attachment{ContentType: "application/vnd.microsoft.card.hero", Content: []byte(`{"title":"Partial",`)}))
+	assert.Empty(t, attachmentText(Attachment{ContentType: "application/vnd.microsoft.card.hero", Content: []byte(`{"title":"Partial",`)}))
+}
+
+func TestMapMessageMediaForwardWithCard(t *testing.T) {
+	var gm ChatMessage
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"body":{"contentType":"html","content":"<p>See below</p>"},
+		"attachments":[
+			{"contentType":"forwardedMessageReference","content":`+jsonString(t, `{"originalMessageContent":"<img src='photo.png'>"}`)+`},
+			{"contentType":"application/vnd.microsoft.card.adaptive","content":{"body":[{"type":"TextBlock","text":"Photo details"}]}}
+		]}`), &gm))
+	_, text, markup := mapMessage(&gm, 10, 20, "photo")
+	assert.Equal(t, "See below\nPhoto details\n---------- Forwarded message ----------", text)
+	assert.Equal(t, "<p>See below</p><p>Photo details</p><p>---------- Forwarded message ----------</p>", markup.String)
+
+	var commented ChatMessage
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"body":{"contentType":"html","content":"<p>See below</p><attachment id=\"f2\"></attachment>"},
+		"attachments":[{"id":"f2","contentType":"forwardedMessageReference","content":`+jsonString(t, `{"originalMessageContent":"<p>Itinerary &amp; &lt;map&gt; <emoji alt='👍'></emoji></p>"}`)+`}]
+	}`), &commented))
+	msg, text, markup := mapMessage(&commented, 10, 20, "commented")
+	assert.Equal(t, text, msg.Snippet.String)
+	assert.Equal(t, "See below\n---------- Forwarded message ----------\nItinerary & <map> 👍", text)
+	assert.Equal(t, `<p>See below</p><attachment id="f2"></attachment><p>---------- Forwarded message ----------<br>Itinerary &amp; &lt;map&gt; 👍</p>`, markup.String)
 }

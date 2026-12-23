@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,4 +187,21 @@ func TestImportMessenger_MissingDir(t *testing.T) {
 	msg := err.Error()
 	assert.True(t, strings.Contains(msg, "not found") || strings.Contains(msg, "no such"),
 		"error should describe missing path, got %v", err)
+}
+
+func TestImportMessenger_UnreadDates(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveMessengerState(t))
+	root := t.TempDir()
+	dir := filepath.Join(root, "messages", "inbox", "alice_1")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	html := "<div>Participants: Alice, Bob</div><div>Alice</div><div>hello</div><div>Jan 06, 2025 10:00:15 am</div>"
+	for _, file := range []string{"message_1.html", "message_2.html"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(html), 0600))
+	}
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-messenger", "--me", "bob@facebook.messenger", root})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.Contains(t, stdout.String(), `Unread dates:   2 messages skipped, for example "Jan 06, 2025 10:00:15 am"`)
 }
