@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -486,8 +486,9 @@ with parameters, grouped names, repeated names, and names changed since the
 first upload stay on the card.
 
 Publishing writes each phone number saved on the profile as it was entered or
-imported. `020 7946 0018` keeps its spaces and leading zero. Imported vCard 3.0
-numbers with an `;ext=` extension still lose their spaces.
+imported. `020 7946 0018` keeps its spaces and leading zero. An imported vCard
+3.0 number that contains `;` still loses its spaces when it can be read as a
+telephone link, such as `020 7946 0018;ext=5`.
 
 You can run the same publish and unpublish actions from the CLI:
 
