@@ -1894,8 +1894,9 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > for Message-ID groups with a thread, conversation with the newest pinned message > " +
-		"multi-message conversation > lower conversation ID > when normalized MIME matches, larger payload; then metadata quality > more labels > " +
+		"more attachments > attachment signal > for Message-ID groups whose copies are in different conversations, at least one with several messages, " +
+		"conversation with the newest message that has to stay there (no other copy, or all eligible copies are there) > " +
+		"conversation with several messages > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")
 	sb.WriteString("  Metadata quality: one point each for native provider message ID, threading evidence, and Message-ID.\n\n")
 }

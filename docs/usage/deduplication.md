@@ -30,15 +30,15 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 3. Fewer Apple Mail attachment placeholders.
 4. More attachments.
 5. An attachment-presence signal when attachment counts tie.
-6. For Message-ID groups, a conversation with a message that can only survive there (a pinned message). Prefer the newest pinned message, with dated messages ahead of undated ones.
-7. On a tie, a conversation with multiple messages, then the lower conversation ID. Skip steps 6 and 7 when both conversations contain just one message.
+6. For Message-ID groups, a copy whose conversation has a pinned message, explained below. If both conversations have one, the newest pinned message wins, and dated messages beat undated ones.
+7. For Message-ID groups, a copy whose conversation has more than one message, then the one with the lower conversation ID.
 8. A larger payload.
 9. Higher source metadata quality.
 10. Richer label or folder metadata.
 11. Earlier archive timestamp.
 12. A stable row ID, as the final tie-breaker.
 
-A message is pinned if it has no duplicate or all its eligible copies are in one conversation. This helps keep questions with replies. A thread can still split if different conversations have pinned messages or a higher priority decides which copy survives. To apply this rule to a previous deduplication, undo it and run it again.
+Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all its eligible copies are in that conversation. Both rules apply only when the two copies are in different conversations and at least one of those conversations has more than one message. A thread can still split if its conversations each have a pinned message or if an earlier rule picks the survivor. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
@@ -83,9 +83,9 @@ flowchart TD
     Q --> G{All eligible normalized MIME hashes match?}
     G -- Yes --> H[4. Attachment count]
     H --> I[5. Attachment presence]
-    I --> R[6. Message-ID groups with a thread: newest pinned message]
+    I --> R[6. Message-ID groups: newest pinned message]
     G -- No --> R
-    R --> S[7. On a tie: multiple messages then lower conversation ID]
+    R --> S[7. Message-ID groups: more than one message in conversation, then lower conversation ID]
     S --> T{All eligible normalized MIME hashes match?}
     T -- Yes --> J[8. Payload size]
     J --> K[9. Source metadata quality]
