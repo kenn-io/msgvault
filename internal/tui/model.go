@@ -1673,6 +1673,8 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	loadedMore := m.textState.conversationsLoadingMore
+	m.textState.conversationsLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
 		return m, nil
@@ -1681,7 +1683,12 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
-	m.textState.conversations = msg.conversations
+	m.textState.conversationsComplete = msg.complete
+	if loadedMore {
+		m.textState.replaceConversationsKeepingSelection(msg.conversations)
+	} else {
+		m.textState.conversations = msg.conversations
+	}
 	m.textState.stats = msg.stats
 	// Clamp cursor/scrollOffset to new data bounds to prevent
 	// out-of-range panics after account change or filter.
@@ -2444,18 +2451,15 @@ func (m Model) reflowMeetingReader(reader meetingState) meetingState {
 	return m.meetingState
 }
 
-// findDetailMatches finds all lines matching the detail search query.
+// findDetailMatches records the screen line where each occurrence of the detail
+// search query starts.
 func (m *Model) findDetailMatches() {
 	m.detailSearchMatches = nil
 	if m.detailSearchQuery == "" || m.messageDetail == nil {
 		return
 	}
-	lines := m.buildDetailLines()
-	query := strings.ToLower(m.detailSearchQuery)
-	for i, line := range lines {
-		if strings.Contains(strings.ToLower(line), query) {
-			m.detailSearchMatches = append(m.detailSearchMatches, i)
-		}
+	for _, spans := range m.detailFindMatches(m.detailSearchQuery) {
+		m.detailSearchMatches = append(m.detailSearchMatches, spans[0].line)
 	}
 }
 

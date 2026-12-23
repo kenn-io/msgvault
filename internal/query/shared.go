@@ -544,15 +544,15 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			m.hidden_text_present,
 			COALESCE(m.is_from_me, FALSE),
 			m.deleted_from_source_at,
-			m.metadata
+			m.metadata, (SELECT original_start_date FROM %scalendar_events WHERE message_id = m.id)
 		FROM %smessages m
 		LEFT JOIN %sconversations conv ON conv.id = m.conversation_id
 		WHERE %s
-	`, tablePrefix, tablePrefix, whereClause)
+	`, tablePrefix, tablePrefix, tablePrefix, whereClause)
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime
-	var metadata sql.NullString
+	var metadata, originalDate sql.NullString
 	err := db.QueryRowContext(ctx, rebind(query), args...).Scan(
 		&msg.ID,
 		&msg.SourceID,
@@ -572,7 +572,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&msg.HiddenTextPresent,
 		&msg.IsFromMe,
 		&deletedAt,
-		&metadata,
+		&metadata, &originalDate,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
@@ -590,7 +590,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	msg.RelatedMessageID = related[0].RelatedMessageID
 	msg.LinkedMessageIDs = related[0].LinkedMessageIDs
 	if msg.MessageType == messageTypeCalendar {
-		msg.Calendar = store.ParseCalendarProjection(metadata.String)
+		msg.Calendar = store.ParseCalendarProjection(metadata.String, originalDate.String)
 	}
 	if sentAt.Valid {
 		msg.SentAt = sentAt.Time

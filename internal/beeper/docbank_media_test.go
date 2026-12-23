@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const docbankTestKey = "synthetic-docbank-key"
@@ -90,7 +91,7 @@ func importVoiceChat(t *testing.T, specs ...voiceSpec) *mediaWorld {
 	dir := t.TempDir()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: dir})
 	require.NoError(t, err)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), dir)
+	blobs, err := attachmentstore.New(packcatalog.New(st), dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	return &mediaWorld{st: st, blobs: blobs, dir: dir, imp: imp, beeper: f}

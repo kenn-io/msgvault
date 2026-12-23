@@ -111,7 +111,7 @@ func (s *Store) ListPersonMergesPageContext(
 			return fmt.Errorf("close person merge summaries: %w", err)
 		}
 		for index, blob := range snapshotBlobs {
-			result[index].Labels = personMergeRecordedLabels(blob, result[index].Merge.SnapshotSHA256, services)
+			result[index].Labels = personMergeRecordedLabels(blob, result[index].Merge.SnapshotSHA256, services, nil)
 		}
 		if len(mergeIDs) == 0 {
 			return nil
@@ -224,7 +224,7 @@ func (s *Store) GetPersonMergeContext(
 			return err
 		}
 		detail = &PersonMergeDetail{
-			Labels: personMergeRecordedLabels(blob, merge.SnapshotSHA256, services),
+			Labels: personMergeRecordedLabels(blob, merge.SnapshotSHA256, services, candidates),
 			Merge:  *merge, Participants: participants, Rows: rows,
 			Splits: splits, ReviewCandidates: candidates,
 		}
@@ -601,17 +601,44 @@ func personMergeServicesTx(ctx context.Context, tx *loggedTx) (map[int64]*Commun
 	return byID, nil
 }
 
-func personMergeRecordedLabels(blob []byte, digest string, services map[int64]*CommunicationService) PersonMergeLabels {
+func personMergeRecordedLabels(blob []byte, digest string, services map[int64]*CommunicationService, candidates []PersonMergeReviewCandidate) PersonMergeLabels {
 	labels := PersonMergeLabels{Profiles: []PersonMergeRecordedProfile{}, Participants: []PersonMergeParticipant{}, ParticipantIDs: []int64{}, Addresses: []ParticipantAddress{}}
 	snapshot, err := decodePersonMergeSnapshot(blob, digest)
 	if err != nil {
 		labels.Incomplete = true
 		return labels
 	}
+	if len(candidates) > 0 {
+		values := make(map[int64]string)
+		for _, row := range snapshot.Rows {
+			if row.TableName == personAttributeValuesTableName {
+				values[personSplitSnapshotRowInteger(row, "id")] = recordedAttributeValue(row)
+			}
+		}
+		for i, candidate := range candidates {
+			candidates[i].SurvivorValue = values[candidate.SurvivorValueID]
+			candidates[i].AbsorbedValue = values[candidate.AbsorbedValueID]
+		}
+	}
 	for _, profile := range snapshot.Persons {
 		labels.Profiles = append(labels.Profiles, PersonMergeRecordedProfile{ID: profile.ID, DisplayName: profile.DisplayName, ParticipantIDs: profile.ParticipantIDs, ContactPoints: personMergeRecordedContactPoints(snapshot.Rows, profile.ID, services)})
 	}
 	return labels
+}
+
+func recordedAttributeValue(row personMergeSnapshotRow) string {
+	for _, column := range row.Columns {
+		if column.Value.Kind == personMergeSnapshotNull {
+			continue
+		}
+		switch column.Name {
+		case "value_text", "value_integer", "value_real", "value_boolean", "value_date", "value_timestamp", "value_json":
+			return fmt.Sprint(personSplitSnapshotValue(column.Value))
+		case "value_record_type":
+			return fmt.Sprintf("%s:%d", personSplitSnapshotValue(column.Value), personSplitSnapshotRowInteger(row, "value_record_id"))
+		}
+	}
+	return ""
 }
 
 // personMergeRecordedContactPoints reads the profile's current saved contact rows from the immutable snapshot.

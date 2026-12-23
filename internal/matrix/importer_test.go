@@ -25,6 +25,9 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"Example room"}`))
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("offline", r.URL.Query().Get("set_presence"),
 			"every Matrix sync request must keep the archival account offline")
@@ -194,18 +197,6 @@ func TestRoomIncluded(t *testing.T) {
 	}
 }
 
-func TestRoomTitleUsesLatestTimelineRename(t *testing.T) {
-	assert := assert.New(t)
-	first := matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-1","state_key":"","content":{"name":"First"}}`)
-	second := matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-2","state_key":"","content":{"name":"Second"}}`)
-	title, present := roomTitle([]*event.Event{first, second})
-	assert.True(present)
-	assert.Equal("Second", title)
-	empty, present := roomTitle([]*event.Event{matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-3","state_key":"","content":{"name":""}}`)})
-	assert.True(present)
-	assert.Empty(empty)
-}
-
 func TestImporterReclassifiesDirectRoomAcrossFullAndIncrementalSync(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -251,11 +242,18 @@ func TestImporterReclassifiesDirectRoomAcrossFullAndIncrementalSync(t *testing.T
 	assert.Equal("group_chat", conversationType)
 }
 
-func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
+func TestImporterEmptyRoomNameUsesMemberFallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	var syncCalls int
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		if syncCalls == 1 {
+			_, _ = w.Write([]byte(`{"name":"Named room"}`))
+		} else {
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		syncCalls++
 		name := "Named room"
@@ -284,7 +282,7 @@ func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
 	require.NoError(err)
 	var title string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&title))
-	assert.Empty(title)
+	assert.Equal("Member fallback", title)
 }
 
 func TestLatestEditWinsOriginalAtEqualTimestamp(t *testing.T) {
@@ -541,7 +539,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 		MsgType:       event.MsgText,
 		Body:          "> <@other:example.org> quoted text\n>\nreply text",
 		Format:        event.FormatHTML,
-		FormattedBody: "<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply text</p>",
+		FormattedBody: `<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply <a href="https://example.org">text</a></p>`,
 		RelatesTo:     &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: "$target"}},
 	}
 	originalBody := content.Body
@@ -549,7 +547,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 
 	body := messageBody(content)
 
-	assert.Equal("reply text", body)
+	assert.Equal("reply text (https://example.org)", body)
 	assert.NotContains(body, "quoted text")
 	assert.Equal(originalBody, content.Body, "raw event content must remain unchanged")
 	assert.Equal(originalFormattedBody, content.FormattedBody,
@@ -1037,6 +1035,37 @@ func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(ids["$bad"])
 	assert.NotZero(ids["$good"])
+}
+
+func TestMessageBodyFormattedText(t *testing.T) {
+	for _, tc := range []struct{ html, want string }{
+		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a> <img data-mx-emoticon alt=":wave:"><pre>  hi</pre>`, "@bob (https://matrix.to/#/@bob:example.org) :wave:\n  hi"},
+		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
+		{`<img alt="photo">a   <b>word</b>`, "a word"},
+		{`<title><b>x</b></title>`, "x"},
+		{`<noscript><p>x</p></noscript>`, "x"},
+		{`<textarea><b>x</b></textarea>`, "x"},
+		{`<iframe><b>x</b></iframe>`, "x"},
+		{"<pre><code>  if a &lt; b:\n      run()\n\n\n  done()</code></pre>", "  if a < b:\n      run()\n\n\n  done()"},
+		{"<pre><code>if a < b:\n    go()</code></pre>", "if a < b:\n    go()"},
+		{"<p>a</p><pre>\ncode</pre>", "a\n\ncode"},
+		{"<p>a</p><pre>\n\ncode</pre>", "a\n\n\ncode"},
+		{"<p>a</p><pre><code>\ncode</code></pre>", "a\n\n\ncode"},
+		{"<pre></pre><p>hello</p><pre></pre>", "hello"},
+		{"<pre><code>b: 1\n</code></pre><p>done</p>", "b: 1\n\ndone"},
+		{"<p>Some   YAML</p><pre>key:<br>  value</pre><p>End</p>", "Some YAML\n\nkey:\n  value\n\nEnd"},
+		{"<script>hidden<pre>secret</pre></script>visible", "visible"},
+		{"<head>hidden<pre>secret</pre></head>visible", "visible"},
+		{"<style>hidden<pre>secret</pre></style>visible", "visible"},
+		{"price <USD", "price <USD"},
+		{"<pre>price <USD", "price <USD"},
+		{"<p>before</p><pre></pre><p>after</p>", "before\n\nafter"},
+		{"<p>before</p><pre><code></code></pre><p>after</p>", "before\n\nafter"},
+	} {
+		content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML, FormattedBody: tc.html, Body: "fallback"}
+		assert.Equal(t, tc.want, messageBody(content), tc.html)
+	}
 }
 
 func TestMessageBodyKeepsCaptionsAndDropsReplyFallbacks(t *testing.T) {
@@ -1690,19 +1719,44 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 	})
 }
 
-func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
-	for _, title := range []string{"Renamed", ""} {
-		t.Run(fmt.Sprintf("title=%q", title), func(t *testing.T) {
+func TestImporterRetriesRefusedReadsForSavedRoom(t *testing.T) {
+	for _, tc := range []struct{ name, change, want string }{
+		{"rename", `{"type":"m.room.name","state_key":"","content":{"name":"Renamed"}}`, "Renamed"},
+		{"members", `{"type":"m.room.name","state_key":"","content":{}}`, "@member:example.org"},
+		{"cleared name", `{"type":"m.room.name","state_key":"","content":{}}`, "#rust:hs.example"},
+		{"added alias", `{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}`, "#rust:hs.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			phase := 0
 			responses := []string{
 				`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Original"}}]}}}}}`,
-				fmt.Sprintf(`{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":%q}}]}}}}}`, title),
+				fmt.Sprintf(`{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[%s]}}}}}`, tc.change),
 				`{"next_batch":"fourth"}`,
 			}
 			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.name == "rename" || phase == 0 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.name == "members" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if phase == 1 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"alias":"#rust:hs.example"}`))
+			})
 			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(responses[phase])) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-				if phase == 1 {
+				if phase == 1 && (tc.name == "members" || tc.name == "rename") {
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
 					return
@@ -1719,7 +1773,7 @@ func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 			}
 			var storedTitle string
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
-			assert.Equal(t, title, storedTitle)
+			assert.Equal(t, tc.want, storedTitle)
 		})
 	}
 }
@@ -1817,4 +1871,183 @@ func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
 			assert.Equal(t, "original", body)
 		})
 	}
+}
+
+func TestImporterRoomAliasAndMemberLimit(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"alt_aliases":"bad","alias":"#rust:hs.example"}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}]}},"!other:example.org":{}}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		joined := make(map[string]any)
+		for i := range 7 {
+			joined[fmt.Sprintf("@user%d:example.org", i)] = map[string]string{"display_name": fmt.Sprintf("User%03d", i)}
+		}
+		writeMatrixJSON(t, w, map[string]any{"joined": joined})
+	})
+	st, _, client := newRefusalServer(t, mux)
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
+	require.NoError(t, err)
+	for room, want := range map[string]string{"!room:example.org": "#rust:hs.example", "!other:example.org": "User000, User001, User002, User003, User004 and 2 others"} {
+		var title string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), room).Scan(&title))
+		assert.Equal(t, want, title)
+	}
+}
+
+func TestImporterPollStart(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?\n1. Friday\n2. Saturday"}}`)}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Friday or Saturday?\n1. Friday\n2. Saturday", f.body(t, "$poll"))
+}
+
+func TestImporterLocationEdit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.message","event_id":"$pin","sender":"@member:example.org","origin_server_ts":10,"content":{"msgtype":"m.location","body":"Pickup","geo_uri":"geo:40.70001,-74.00001"}}`)}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Pickup geo:40.70001,-74.00001", f.body(t, "$pin"))
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"msgtype":"m.location","body":"* Pickup","m.new_content":{"msgtype":"m.location","body":"Pickup","geo_uri":"geo:40.75002,-74.00001"},"m.relates_to":{"rel_type":"m.replace","event_id":"$pin"}}}`)}
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Pickup geo:40.75002,-74.00001", f.body(t, "$pin"))
+}
+
+func TestImporterAliasChangeKeepsCurrentName(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}]}}}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"Current room"}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unexpected alias read", http.StatusBadRequest)
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"joined":{}}`))
+	})
+	st, _, client := newRefusalServer(t, mux)
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
+	require.NoError(t, err)
+	var title string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE source_conversation_id = '!room:example.org'`).Scan(&title))
+	assert.Equal(t, "Current room", title)
+}
+
+func TestImporterFormerMemberNamesOnReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous string
+		replay         bool
+	}{
+		{"full", "", true},
+		{"latest", "", false},
+		{"previous", `,"unsigned":{"prev_content":{"membership":"join","displayname":"Ann Latest"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			msg := f.message(t, "$old", "hello", 10)
+			msg.Sender = "@ann:example.org"
+			if tc.replay {
+				f.timeline = []*event.Event{msg}
+				_, err := f.run(t, false, false)
+				require.NoError(t, err)
+			}
+			f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$join","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann"}}`)}
+			if tc.previous == "" {
+				f.timeline = append(f.timeline, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$rename","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann Latest"}}`))
+			}
+			f.timeline = append(f.timeline, msg, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","sender":"@mod:example.org","content":{"membership":"leave","displayname":"Moderator supplied"}`+tc.previous+`}`))
+			_, err := f.run(t, false, tc.replay)
+			require.NoError(t, err)
+			var name string
+			require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(p.display_name, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '$old'`).Scan(&name))
+			assert.Equal(t, "Ann Latest", name)
+		})
+	}
+}
+
+func TestImporterPollEdit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$poll"},"m.new_content":{"org.matrix.msc1767.text":"Saturday or Sunday?"}}}`),
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?"}}`),
+	}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Saturday or Sunday?", f.body(t, "$poll"))
+}
+
+func TestMessageBodyLocationPrefix(t *testing.T) {
+	pin := &event.MessageEventContent{MsgType: event.MsgLocation, Body: "Pickup geo:1,23", GeoURI: "geo:1,2"}
+	assert.Equal(t, "Pickup geo:1,23 geo:1,2", messageBody(pin))
+	pin.Body = "Pickup geo:1,2 today"
+	assert.Equal(t, pin.Body, messageBody(pin))
+}
+
+func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
+	f := newRecoveryFixture(t)
+	msg := f.message(t, "$old", "hello", 10)
+	msg.Sender = "@ann:example.org"
+	f.timeline = []*event.Event{msg}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"membership":"join","displayname":"Ann"}}}`)}
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	var name string
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(p.display_name, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '$old'`).Scan(&name))
+	assert.Equal(t, "Ann", name)
+}
+
+func TestImporterPreservesRawPoll(t *testing.T) {
+	f := newRecoveryFixture(t)
+	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?"}}`)
+	f.timeline = []*event.Event{poll}
+	want, err := json.Marshal(poll)
+	require.NoError(t, err)
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	found, err := f.store.MessageExistsBatch(f.sourceID, []string{"$poll"})
+	require.NoError(t, err)
+	raw, err := f.store.GetMessageRawContext(t.Context(), found["$poll"])
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(raw))
+}
+
+func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"org.matrix.msc1767.text":"* Saturday or Sunday?","m.relates_to":{"rel_type":"m.replace"},"m.new_content":{"org.matrix.msc1767.text":"Saturday or Sunday?"}}}`),
+	}
+	sum, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), sum.EventsSkipped)
+	assert.Zero(t, sum.MessagesAdded)
+}
+
+func TestCurrentMemberWithoutDisplayName(t *testing.T) {
+	imp := &Importer{memberNames: map[id.UserID]string{"@ann:example.org": ""}, store: newRecoveryFixture(t).store}
+	old := matrixTestEvent(t, `{"type":"m.room.member","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann"}}`)
+	require.NoError(t, imp.rememberMember(t.Context(), old))
+	assert.Empty(t, imp.memberNames["@ann:example.org"])
+}
+
+func TestParsedPollReusesMessage(t *testing.T) {
+	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","content":{"org.matrix.msc1767.text":"When?"}}`)
+	require.True(t, parseContent(poll))
+	first := messageContent(poll)
+	assert.Same(t, first, messageContent(poll))
+}
+
+func TestIgnoredPreviousInviteName(t *testing.T) {
+	imp := &Importer{memberNames: make(map[id.UserID]string), store: newRecoveryFixture(t).store}
+	leave := matrixTestEvent(t, `{"type":"m.room.member","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"membership":"invite","displayname":"Inviter supplied"}}}`)
+	require.NoError(t, imp.rememberMember(t.Context(), leave))
+	assert.NotContains(t, imp.memberNames, id.UserID("@ann:example.org"))
 }

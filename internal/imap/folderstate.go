@@ -38,6 +38,11 @@ func (c *Client) ObservedMemberships() []MembershipObservation {
 	}
 	observations := make([]MembershipObservation, len(c.observedMemberships))
 	for i, observation := range c.observedMemberships {
+		// A filtered import can make us fetch the secondary copy before \All.
+		// Resolve it now that all canonical copies have been seen.
+		if observation.CanonicalSourceMessageID == "" && observation.RawSHA256 != ([32]byte{}) {
+			observation.CanonicalSourceMessageID = c.preferredRawSourceIDs[observation.RawSHA256]
+		}
 		if observation.Flags != nil {
 			observation.Flags = append([]string{}, observation.Flags...)
 		}
