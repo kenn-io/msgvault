@@ -302,15 +302,12 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 
 		summary.ThreadsProcessed++
-		threadKey := td.Section + "/" + td.Name
-		if td.FilePath == "" && folders[td.Name] == 1 && !stored[threadKey] {
-			threadKey, err = storedFolderKey(ctx, st, source.ID, td.Name, threadKey, stored)
-			if err != nil {
-				syncErr = err
-				return nil, err
-			}
+		threadKey, err := resolveThreadKey(ctx, st, source.ID, td, folders, stored)
+		if err != nil {
+			syncErr = err
+			return nil, err
 		}
-		err := importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
+		err = importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				syncErr = err
@@ -343,6 +340,27 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 	summary.Duration = time.Since(start)
 	return summary, nil
+}
+
+func resolveThreadKey(ctx context.Context, st *store.Store, sourceID int64, td ThreadDir, folders map[string]int, stored map[string]bool) (string, error) {
+	current := td.Section + "/" + td.Name
+	if td.FilePath == "" {
+		if folders[td.Name] == 1 && !stored[current] {
+			return storedFolderKey(ctx, st, sourceID, td.Name, current, stored)
+		}
+		return current, nil
+	}
+	// A moved chat still owns its original cutover key.
+	if stored[current] {
+		folder, err := st.ConversationHasRawFormatContext(ctx, sourceID, current, "fbmessenger_json", "fbmessenger_html")
+		if err != nil {
+			return "", err
+		}
+		if folder {
+			return "e2ee_flat/" + td.Name, nil
+		}
+	}
+	return current, nil
 }
 
 // storedFolderKey returns the key of the only stored chat folder called name, so

@@ -361,6 +361,14 @@ func TestImportDYI_LimitedThreadLabels(t *testing.T) {
 }
 
 func TestImportDYI_CutoverCollision(t *testing.T) {
+	for section, label := range map[string]string{"inbox": "Messenger / Inbox", "archived_threads": "Messenger / Archived"} {
+		t.Run(section, func(t *testing.T) {
+			testCutoverCollision(t, section, label)
+		})
+	}
+}
+
+func testCutoverCollision(t *testing.T, section, label string) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
@@ -369,6 +377,8 @@ func TestImportDYI_CutoverCollision(t *testing.T) {
 	writeMessengerFile(t, old, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
 	_, err := ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
+	dir = filepath.Join(filepath.Dir(filepath.Dir(dir)), section, filepath.Base(dir))
+	require.NoError(t, os.MkdirAll(dir, 0755))
 	require.NoError(t, os.Rename(filepath.Join(old, "message_1.json"), filepath.Join(dir, "message_1.json")))
 	require.NoError(t, os.Remove(old))
 	data, err := os.ReadFile("testdata/e2ee_simple/your_activity_across_facebook/messages/alice_1.json")
@@ -376,8 +386,15 @@ func TestImportDYI_CutoverCollision(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(dir)), filepath.Base(dir)+".json"), data, 0600))
 	_, err = ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
-	assert.Equal(t, 1, snapshotRowCounts(t, st)["conversations"])
-	assert.Equal(t, 1, countMessages(t, st, "snippet = 'hello'"))
+	assert.Equal(t, 2, snapshotRowCounts(t, st)["conversations"])
+	const labeled = " AND id IN (SELECT message_id FROM message_labels JOIN labels ON labels.id = label_id WHERE name = '%s')"
+	assert.Equal(t, 1, countMessages(t, st, "snippet = 'hello'"+fmt.Sprintf(labeled, label)))
+	encrypted := countMessages(t, st, "snippet <> 'hello'")
+	require.Positive(t, encrypted)
+	assert.Equal(t, encrypted, countMessages(t, st, "snippet <> 'hello'"+fmt.Sprintf(labeled, "Messenger / E2EE")))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, encrypted+1, countMessages(t, st, ""))
 }
 
 func TestThreadLabelRevision(t *testing.T) {
