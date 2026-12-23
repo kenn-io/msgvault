@@ -593,6 +593,29 @@ describe('FilesWorkspace', () => {
     expect(screen.queryByRole('radio', { name: 'Files' })).toBeNull();
   });
 
+  it('disables the only ticked person direction so the boxes keep matching the files', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(personResponse()));
+    render(FilesWorkspace, {
+      client: createAPIClient(fetchFn), predicate: { filters: [], presentation: 'table' },
+      identityScope: { kind: 'person', id: 1 },
+      sort: { field: 'occurred_at', direction: 'desc' }
+    });
+    await screen.findByText('fixture.pdf');
+    const from = screen.getByRole<HTMLInputElement>('checkbox', { name: 'From them' });
+    const to = screen.getByRole<HTMLInputElement>('checkbox', { name: 'To them' });
+    expect(from.disabled).toBe(true);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(to);
+    expect(from.disabled).toBe(false);
+    expect(to.disabled).toBe(false);
+
+    await fireEvent.click(from);
+    expect(from.checked).toBe(false);
+    expect(to.checked).toBe(true);
+    expect(to.disabled).toBe(true);
+  });
+
   it('switches a person to bounded image/video media cards and reuses the file viewer', async () => {
     const searchRequests: Request[] = [];
     const mediaResult = personResponse();

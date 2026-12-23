@@ -705,6 +705,11 @@
     loadingMore = true;
     await loadPage(generation, nextCursor, controller.signal);
   }
+  // The last ticked box can't be cleared: a person's files need a direction.
+  function isOnlyPersonDirection(direction: PersonFileDirection): boolean {
+    return personDirections.length === 1 && personDirections[0] === direction;
+  }
+
   function togglePersonDirection(direction: PersonFileDirection): void {
     if (personDirections.includes(direction)) {
       if (personDirections.length === 1) return;
@@ -898,16 +903,19 @@
         <Checkbox
           checked={personDirections.includes('from_person')}
           label="From them"
+          disabled={isOnlyPersonDirection('from_person')}
           onchange={() => togglePersonDirection('from_person')}
         />
         <Checkbox
           checked={personDirections.includes('to_person')}
           label="To them"
+          disabled={isOnlyPersonDirection('to_person')}
           onchange={() => togglePersonDirection('to_person')}
         />
         <Checkbox
           checked={personDirections.includes('group')}
           label="Group conversations"
+          disabled={isOnlyPersonDirection('group')}
           onchange={() => togglePersonDirection('group')}
         />
       </div>
