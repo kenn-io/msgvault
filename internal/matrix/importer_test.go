@@ -2010,7 +2010,8 @@ func TestCurrentMemberWithoutDisplayName(t *testing.T) {
 func TestParsedPollReusesMessage(t *testing.T) {
 	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","content":{"org.matrix.msc1767.text":"When?"}}`)
 	require.True(t, parseContent(poll))
-	assert.Same(t, messageContent(poll), messageContent(poll))
+	first := messageContent(poll)
+	assert.Same(t, first, messageContent(poll))
 }
 
 func TestIgnoredPreviousInviteName(t *testing.T) {

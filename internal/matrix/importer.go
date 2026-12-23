@@ -797,6 +797,7 @@ func messageContent(evt *event.Event) *event.MessageEventContent {
 func decodePoll(evt *event.Event) *event.MessageEventContent {
 	var poll struct {
 		pollText
+
 		RelatesTo  *event.RelatesTo `json:"m.relates_to"`
 		NewContent *pollText        `json:"m.new_content"`
 	}
