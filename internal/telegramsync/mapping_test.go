@@ -26,3 +26,11 @@ func TestMapMessageUnnamedForward(t *testing.T) {
 		})
 	}
 }
+
+func TestMapMessageImportedHistory(t *testing.T) {
+	msg := &tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}}
+	msg.SetFwdFrom(tg.MessageFwdHeader{Date: 1, Imported: true, FromName: "Ann"})
+	m, err := mapMessage(msg, Dialog{}, "user1", "", names{})
+	require.NoError(t, err)
+	assert.Empty(t, m.ForwardedFrom)
+}

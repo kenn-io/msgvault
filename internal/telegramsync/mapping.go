@@ -100,7 +100,7 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 			m.ReplyToPeerID = peerKey(reply.ReplyToPeerID)
 		}
 	}
-	if fwd, ok := msg.GetFwdFrom(); ok {
+	if fwd, ok := msg.GetFwdFrom(); ok && !fwd.Imported {
 		// Both source fields are optional, but the header still marks a forward.
 		m.ForwardedFrom = cmp.Or(fwd.FromName, n.of(fwd.FromID), peerKey(fwd.FromID), "Unknown")
 	}
