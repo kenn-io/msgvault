@@ -276,7 +276,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 			continue
 		}
-		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, cmp.Or(item.EditedSeries(), e.ProviderEventID))
+		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
 		if err != nil {
 			return err
 		}
@@ -320,7 +320,7 @@ const icsFamilyQuery = `SELECT COALESCE(
   SELECT id FROM (
    SELECT id FROM (SELECT a.message_id AS id FROM source_merge_archive_only_messages a JOIN messages m ON m.id=a.message_id WHERE a.original_source_message_id=? AND m.source_id=? ORDER BY a.message_id LIMIT 1) original
    UNION ALL
-   SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
+   SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN source_merge_archive_only_messages a ON a.message_id=e.message_id JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
   ) candidates ORDER BY id LIMIT 1)), ?)`
 
 func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, error) {

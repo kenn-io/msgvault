@@ -64,12 +64,6 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 	return err
 }
 
-// ClearPendingEmailCalendarContext prevents a retry from processing stale MIME.
-func (s *Store) ClearPendingEmailCalendarContext(ctx context.Context, messageID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM email_calendar_pending WHERE message_id = ?`, messageID)
-	return err
-}
-
 // PendingEmailCalendarsContext finds messages whose invitations still need processing.
 func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
 	pending := make(map[string]bool)
@@ -99,13 +93,15 @@ func (s *Store) emailCalendarUnsentSQL() string {
 func (s *Store) RetryPendingEmailCalendarsContext(ctx context.Context, sourceID int64) error {
 	var id int64
 	var revisionPending bool
-	eligible := `SELECT p.message_id FROM email_calendar_pending p
-		CROSS JOIN messages m JOIN sources src ON src.id=m.source_id WHERE m.id=p.message_id AND m.source_id=? AND NOT (` + s.emailCalendarUnsentSQL() + `)`
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((`+eligible+`
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT p.message_id FROM email_calendar_pending p
+		CROSS JOIN messages m WHERE m.id = p.message_id AND m.source_id = ?
 		ORDER BY p.message_id LIMIT 1), 0),
 		EXISTS (SELECT 1 FROM archive_metadata WHERE key = ?)`, sourceID, pendingDerivedEmailRevisionKey).Scan(&id, &revisionPending)
-	if err != nil || (id == 0 && !revisionPending) {
+	if err != nil {
 		return err
+	}
+	if id == 0 && !revisionPending {
+		return nil
 	}
 	for id != 0 {
 		after := id
@@ -114,7 +110,8 @@ func (s *Store) RetryPendingEmailCalendarsContext(ctx context.Context, sourceID 
 			return err
 		}
 		id = 0
-		err = s.db.QueryRowContext(ctx, eligible+` AND p.message_id > ?
+		err = s.db.QueryRowContext(ctx, `SELECT p.message_id FROM email_calendar_pending p
+			CROSS JOIN messages m WHERE m.id = p.message_id AND m.source_id = ? AND p.message_id > ?
 			ORDER BY p.message_id LIMIT 1`, sourceID, after).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
