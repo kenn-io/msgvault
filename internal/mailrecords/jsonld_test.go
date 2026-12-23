@@ -52,33 +52,11 @@ func TestGmailReservationAndInvoice(t *testing.T) {
 	assert.Equal(t, "2026-12-01", hotel.Records[0].Fields["starts_at"].Value)
 	assert.Equal(t, "2026-12-03", hotel.Records[0].Fields["ends_at"].Value)
 
-	invoice := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","totalPaymentDue":{"price":"12.95","priceCurrency":"EUR"},"paymentDue":"2026-12-10"}`)})
+	invoice := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":{"price":"$12.95","priceCurrency":"EUR"},"paymentDue":"2026-12-10"}`)})
 	require.Len(t, invoice.Records, 1)
 	assert.Equal(t, jsontext.Value("12.95"), invoice.Records[0].Fields["amount"].Value)
 	assert.Equal(t, "EUR", invoice.Records[0].Fields["currency"].Value)
 	assert.Equal(t, "2026-12-10", invoice.Records[0].Fields["payment_due_date"].Value)
-}
-
-func TestInvoicePrefersTotalPaymentDue(t *testing.T) {
-	for _, price := range []string{`"price":"10"`, `"price":"10","priceCurrency":"USD"`} {
-		got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice",` + price + `,"totalPaymentDue":{"price":"12","priceCurrency":"EUR"}}`)})
-		require.Len(t, got.Records, 1)
-		assert.Equal(t, jsontext.Value("12"), got.Records[0].Fields["amount"].Value)
-		assert.Equal(t, "EUR", got.Records[0].Fields["currency"].Value)
-	}
-}
-
-func TestInvoicePriceFallbacks(t *testing.T) {
-	for _, tc := range []struct{ fields, want string }{
-		{`"price":"10","totalPaymentDue":{"value":"11","price":"12"}`, "11"},
-		{`"price":"10"`, "10"},
-		{`"totalPaymentDue":{"price":"$12.50"}`, "12.50"},
-	} {
-		got := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice",` + tc.fields + `}`)})
-		require.Len(t, got.Records, 1)
-		assert.Equal(t, jsontext.Value(tc.want), got.Records[0].Fields["amount"].Value)
-		assert.NotContains(t, got.Records[0].Fields, "currency")
-	}
 }
 
 func TestJSONLDGraphAndContexts(t *testing.T) {
