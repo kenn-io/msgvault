@@ -19,12 +19,14 @@ import (
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tasklinks"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -77,9 +79,9 @@ func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	require.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(alice)
 	require.NoError(err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
+	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
@@ -159,12 +161,12 @@ func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 			stacktest.Dump(t)
 			require.Fail("timed out waiting for derived cache refresh")
 		}
-		assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+		assert.False(cachebuild.NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 		people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Query: test.label})
 		require.NoError(err)
 		require.Len(people.Rows, 1)
 		assert.Equal(test.label, people.Rows[0].DisplayLabel)
-		assert.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir))
+		assert.Equal(messagesBefore, cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir))
 	}
 }
 

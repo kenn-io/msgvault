@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/cligrammar"
@@ -134,8 +135,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrDerivedRefreshRequiresFullBuild) ||
-		strings.Contains(err.Error(), ErrDerivedRefreshRequiresFullBuild.Error()) {
+	if errors.Is(err, cachebuild.ErrDerivedRefreshRequiresFullBuild) ||
+		strings.Contains(err.Error(), cachebuild.ErrDerivedRefreshRequiresFullBuild.Error()) {
 		// Escalate only to repair an existing cache. A derived refresh must
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
@@ -212,6 +213,7 @@ func newServeSchedulers(
 }
 
 type serveRuntimeOperationGate interface {
+	Holder() (string, time.Time, bool)
 	StartDrain()
 	Wait(ctx context.Context) error
 }
@@ -1887,6 +1889,40 @@ func daemonStartupDatabaseLabel(dsn string) string {
 	return dsn
 }
 
+// withStopCause adds why ctx was canceled to err and keeps err.
+func withStopCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); err != nil && !errors.Is(err, cause) {
+		return errors.Join(cause, err)
+	}
+	return err
+}
+
+func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(serveAPIShutdownTimeout)
+	var active bool
+	if gate != nil {
+		_, _, active = gate.Holder()
+	}
+	if !active {
+		return context.WithTimeout(ctx, serveAPIShutdownTimeout)
+	}
+
+	// Close the listener now, but give the active operation's HTTP
+	// handler time to send its response after it releases the gate.
+	stopCtx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		if gate.Wait(stopCtx) != nil {
+			return
+		}
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(max(time.Until(deadline), time.Second)):
+			cancel(context.DeadlineExceeded)
+		}
+	}()
+	return stopCtx, func() { cancel(nil) }
+}
+
 func shutdownServeRuntime(
 	ctx context.Context,
 	out io.Writer,
@@ -1908,19 +1944,24 @@ func shutdownServeRuntime(
 	shutdownCtx := ctx
 	if !restarting {
 		var shutdownCancel context.CancelFunc
-		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		shutdownCtx, shutdownCancel = serveStopContext(ctx, gate)
 		defer shutdownCancel()
 	}
-	var shutdownErr error
-	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
-	}
-
-	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	var schedCtx context.Context
 	if sched != nil {
 		schedCtx = sched.Stop()
 	}
+	if gate != nil {
+		if _, _, active := gate.Holder(); active {
+			_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
+		}
+	}
+	var shutdownErr error
+	if apiServer != nil {
+		shutdownErr = withStopCause(shutdownCtx, apiServer.Shutdown(shutdownCtx))
+	}
+
+	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	if schedCtx != nil {
 		select {
 		case <-schedCtx.Done():
@@ -1930,7 +1971,6 @@ func shutdownServeRuntime(
 	}
 
 	if gate != nil {
-		_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
 		if err := gate.Wait(ctx); err != nil {
 			return fmt.Errorf("wait for active archive operations: %w", err)
 		}
@@ -1970,7 +2010,7 @@ func runDaemonSQLQueryWithJobs(
 		}
 		return nil, nil, api.ErrSQLQueryEngineUnavailable
 	}
-	staleness, err := cacheNeedsBuildForServing(ctx, c.DatabaseDSN(), c.AnalyticsDir())
+	staleness, err := cachebuild.NeedsBuildForServing(ctx, c.DatabaseDSN(), c.AnalyticsDir())
 	if err != nil {
 		return nil, nil, fmt.Errorf("inspect analytics cache: %w", err)
 	}
@@ -1998,7 +2038,7 @@ func runDaemonSQLQueryWithJobs(
 			}, nil
 		}
 		if c.Analytics.AutoBuildCache {
-			if _, deferBuild := scheduledCacheBuildDelay(staleness, c.Analytics.MinRebuildInterval, time.Now()); !deferBuild {
+			if _, deferBuild := cachebuild.ScheduledCacheBuildDelay(staleness, c.Analytics.MinRebuildInterval, time.Now()); !deferBuild {
 				if _, err := jobs.accept(buildCacheModeScheduledAuto); err != nil {
 					return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
 				}
@@ -2013,7 +2053,7 @@ func runDaemonSQLQueryWithJobs(
 	// even if the aggregate engine is a SQL-capable fallback.
 	querier, ok := engine.(*query.DuckDBEngine)
 	if options.archiveOnly {
-		duckOptions, err := requestDuckDBOptions(c)
+		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2029,7 +2069,7 @@ func runDaemonSQLQueryWithJobs(
 		defer func() { _ = duckEngine.Close() }()
 		querier = duckEngine
 	} else if !ok {
-		duckEngine, err := openRequestDuckDBEngine(ctx, c, s)
+		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
 			if errors.Is(err, query.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
@@ -2065,7 +2105,7 @@ func acceptUnavailableCacheQuery(
 	return nil, &api.CacheBuildAccepted{Status: job.Status, JobID: job.JobID}, nil
 }
 
-func cacheFreshnessFromStaleness(staleness cacheStaleness) *query.CacheFreshness {
+func cacheFreshnessFromStaleness(staleness cachebuild.Staleness) *query.CacheFreshness {
 	if !staleness.HasUsablePublication {
 		return nil
 	}
@@ -2076,7 +2116,7 @@ func cacheFreshnessFromStaleness(staleness cacheStaleness) *query.CacheFreshness
 }
 
 func queryCommittedSQL(
-	ctx context.Context, querier query.SQLQuerier, sqlStr string, staleness cacheStaleness,
+	ctx context.Context, querier query.SQLQuerier, sqlStr string, staleness cachebuild.Staleness,
 ) (*query.QueryResult, error) {
 	result, err := querier.QuerySQL(ctx, sqlStr)
 	if err != nil || result == nil || result.Cache == nil {
@@ -2172,7 +2212,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 		// A restart must not force the full rebuild the post-sync path is
 		// throttling: serve the recent publication and refresh once the
 		// interval has elapsed.
-		if remaining, throttle := scheduledCacheBuildDelay(
+		if remaining, throttle := cachebuild.ScheduledCacheBuildDelay(
 			staleness, c.Analytics.MinRebuildInterval, scheduledCacheBuildNow(),
 		); throttle {
 			logger.Info("serving existing analytics cache; rebuild deferred by min_rebuild_interval",
@@ -2331,69 +2371,9 @@ func openDaemonAnalyticsEngineWithRebuild(
 	return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
 }
 
-var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
+var openDaemonDuckDBEngineForRun = cachebuild.OpenDaemonDuckDBEngine
 
-var inspectStartupCacheForRun = cacheNeedsBuildForStartup
-
-func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
-	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
-}
-
-// openRequestDuckDBEngine opens a temporary engine for one SQL request.
-func openRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
-	return openDuckDBEngineWithOptions(ctx, c, s, requestDuckDBOptions)
-}
-
-func openDuckDBEngineWithOptions(
-	ctx context.Context, c *config.Config, s *store.Store,
-	engineOptions func(*config.Config) (query.DuckDBOptions, error),
-) (*query.DuckDBEngine, error) {
-	if c == nil || s == nil {
-		return nil, errors.New("daemon DuckDB engine unavailable")
-	}
-	options, err := engineOptions(c)
-	if err != nil {
-		return nil, err
-	}
-	options.PolicyStore = s
-	options.ConversationPolicyRevision = s.ConversationPolicyRevision
-	return query.NewDuckDBEngine(ctx, c.AnalyticsDir(), c.DatabaseDSN(), s.DB(), options)
-}
-
-func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
-	spillParent, err := query.PrepareDaemonSpillDir(c.HomeDir)
-	if err != nil {
-		return query.DuckDBOptions{}, err
-	}
-	// Each engine owns its spill directory, so closing a temporary SQL
-	// engine cannot remove the long-lived analytics engine's spill files.
-	tempDirectory, err := os.MkdirTemp(spillParent, "engine-")
-	if err != nil {
-		return query.DuckDBOptions{}, fmt.Errorf("create engine spill directory: %w", err)
-	}
-	// Keep DuckDB's bundled SQLite library away from the live database;
-	// detail queries use the daemon's shared go-sqlite3 connection.
-	return query.DuckDBOptions{
-		DisableSQLiteScanner:        true,
-		LiveSQLWhenCacheUnavailable: c.Analytics.Engine != config.AnalyticsEngineDuckDB,
-		TempDirectory:               tempDirectory,
-		OwnTempDirectory:            true,
-		MemoryLimit:                 c.Analytics.QueryMemoryLimit,
-		Threads:                     c.Analytics.QueryThreads,
-		MaxTempDirectorySize:        c.Analytics.QueryTempLimit,
-	}, nil
-}
-
-// requestDuckDBOptions keeps a fixed memory default for per-request SQL
-// engines. Requests have no concurrency cap, so a RAM-based share for each one
-// could exhaust the host.
-func requestDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
-	options, err := daemonDuckDBOptions(c)
-	if options.MemoryLimit == "" {
-		options.MemoryLimit = "512MB"
-	}
-	return options, err
-}
+var inspectStartupCacheForRun = cachebuild.NeedsBuildForStartup
 
 func hasServeOAuthConfig(c *config.Config) bool {
 	if c == nil {
@@ -3319,7 +3299,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) {
+		defer func() {
+			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
+		}()
+	} else if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
 		defer func() {
 			force, skip := manualSyncCacheFlagValues(req.Args)
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))

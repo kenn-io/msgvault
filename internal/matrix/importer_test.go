@@ -539,7 +539,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 		MsgType:       event.MsgText,
 		Body:          "> <@other:example.org> quoted text\n>\nreply text",
 		Format:        event.FormatHTML,
-		FormattedBody: "<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply text</p>",
+		FormattedBody: `<mx-reply><blockquote>quoted text</blockquote></mx-reply><p>reply <a href="https://example.org">text</a></p>`,
 		RelatesTo:     &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: "$target"}},
 	}
 	originalBody := content.Body
@@ -547,7 +547,7 @@ func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {
 
 	body := messageBody(content)
 
-	assert.Equal("reply text", body)
+	assert.Equal("reply text (https://example.org)", body)
 	assert.NotContains(body, "quoted text")
 	assert.Equal(originalBody, content.Body, "raw event content must remain unchanged")
 	assert.Equal(originalFormattedBody, content.FormattedBody,
@@ -1039,6 +1039,7 @@ func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
 
 func TestMessageBodyFormattedText(t *testing.T) {
 	for _, tc := range []struct{ html, want string }{
+		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a> <img data-mx-emoticon alt=":wave:"><pre>  hi</pre>`, "@bob (https://matrix.to/#/@bob:example.org) :wave:\n  hi"},
 		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
 		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
 		{`<img alt="photo">a   <b>word</b>`, "a word"},

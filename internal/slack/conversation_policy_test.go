@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,7 +85,7 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 			var mediaReason string
 			requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT attachment_skip_reason FROM attachments`).Scan(&mediaReason))
 			assertions.Equal(string(attachmentpolicy.SkipParticipantThreshold), mediaReason)
-			message, err := imp.store.InspectMessage(sourceMessageID(c.ID, ts(0)))
+			message, err := msginspect.Message(imp.store, sourceMessageID(c.ID, ts(0)))
 			requirements.NoError(err)
 			assertions.Equal("retained text", message.BodyText)
 			if !tc.unknown {
@@ -201,7 +202,7 @@ func TestSlackdumpColdPolicyRetainsText(t *testing.T) {
 			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT attachment_skip_reason FROM attachments`).Scan(&mediaReason))
 			assertions.Equal(string(attachmentpolicy.SkipParticipantThreshold), mediaReason)
 			assertions.Zero(sum.AttachmentsDownloaded)
-			message, err := st.InspectMessage("ROOM:1704067200.000001")
+			message, err := msginspect.Message(st, "ROOM:1704067200.000001")
 			requirements.NoError(err)
 			assertions.Equal("retained text", message.BodyText)
 		})
