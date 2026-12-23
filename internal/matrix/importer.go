@@ -461,15 +461,19 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	if direct {
 		roomType = "direct_chat"
 	}
-	title, titlePresent := roomTitle(room.State.Events)
-	if timelineTitle, timelineTitlePresent := roomTitle(room.Timeline.Events); timelineTitlePresent {
-		title = timelineTitle
-		titlePresent = true
+	if name, changed := syncedRoomTitle(room); changed {
+		if name == "" {
+			var err error
+			name, err = imp.roomTitle(ctx, roomID)
+			if err != nil {
+				return err
+			}
+		}
+		rs.PendingTitle = &name
 	}
-	if titlePresent {
-		rs.PendingTitle = &title
-	} else if rs.PendingTitle != nil {
-		title, titlePresent = *rs.PendingTitle, true
+	var title string
+	if rs.PendingTitle != nil {
+		title = *rs.PendingTitle
 	}
 	members, memberNames, err := imp.members(ctx, roomID)
 	if err != nil {
@@ -482,14 +486,21 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// Current membership makes a useful initial fallback title, but an
 	// incremental /sync usually omits room state. Do not replace a previously
 	// archived room name with the member list on every incremental run.
-	if title == "" && !titlePresent && (!hadRoomState || opts.Full) {
-		title = textutil.SanitizeTerminal(strings.Join(memberNames, ", "))
+	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
+		const maxNames = 5
+		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		if remaining := len(memberNames) - maxNames; remaining > 0 {
+			title += fmt.Sprintf(" and %d other", remaining)
+			if remaining > 1 {
+				title += "s"
+			}
+		}
 	}
 	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, roomID.String(), roomType, title)
 	if err != nil {
 		return fmt.Errorf("ensure Matrix room %s: %w", roomID, err)
 	}
-	if titlePresent && title == "" {
+	if rs.PendingTitle != nil && title == "" {
 		if err := imp.store.SetConversationTitle(ctx, sourceID, convID, ""); err != nil {
 			return fmt.Errorf("clear Matrix room %s title: %w", roomID, err)
 		}
@@ -793,18 +804,47 @@ func (imp *Importer) checkpoint(syncID int64, state *SyncState, sum *ImportSumma
 	})
 }
 
-func roomTitle(events []*event.Event) (string, bool) {
-	for _, evt := range slices.Backward(events) {
-		if evt.Type == event.StateRoomName {
-			if evt.Content.Parsed == nil {
-				_ = evt.Content.ParseRaw(evt.Type)
+// A name in the timeline supersedes state. An alias alone or a cleared
+// name needs a state lookup because incremental sync omits unchanged fields.
+func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
+	aliasChanged := false
+	for _, events := range [][]*event.Event{room.Timeline.Events, room.State.Events} {
+		for _, evt := range slices.Backward(events) {
+			switch evt.Type {
+			case event.StateRoomName:
+				if parseContent(evt) {
+					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
+				}
+			case event.StateCanonicalAlias:
+				aliasChanged = true
 			}
-			// Room names are set by any member with permission and are shown in
-			// single-line TUI rows, so strip terminal control sequences here.
-			return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
 		}
 	}
-	return "", false
+	return "", aliasChanged
+}
+
+func (imp *Importer) readRoomState(ctx context.Context, roomID id.RoomID, kind event.Type, dst any) error {
+	err := imp.runtime.Client.StateEvent(ctx, roomID, kind, "", dst)
+	var httpErr mautrix.HTTPError
+	if err == nil || errors.Is(err, mautrix.MNotFound) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound)) {
+		return nil
+	}
+	return fmt.Errorf("read Matrix room %s %s: %w", roomID, kind, roomRequestError(err))
+}
+
+func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, error) {
+	var name event.RoomNameEventContent
+	if err := imp.readRoomState(ctx, roomID, event.StateRoomName, &name); err != nil {
+		return "", err
+	}
+	if title := strings.TrimSpace(textutil.SanitizeTerminal(name.Name)); title != "" {
+		return title, nil
+	}
+	var alias event.CanonicalAliasEventContent
+	if err := imp.readRoomState(ctx, roomID, event.StateCanonicalAlias, &alias); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(textutil.SanitizeTerminal(string(alias.Alias))), nil
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {

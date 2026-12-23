@@ -25,6 +25,9 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"Example room"}`))
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("offline", r.URL.Query().Get("set_presence"),
 			"every Matrix sync request must keep the archival account offline")
@@ -194,18 +197,6 @@ func TestRoomIncluded(t *testing.T) {
 	}
 }
 
-func TestRoomTitleUsesLatestTimelineRename(t *testing.T) {
-	assert := assert.New(t)
-	first := matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-1","state_key":"","content":{"name":"First"}}`)
-	second := matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-2","state_key":"","content":{"name":"Second"}}`)
-	title, present := roomTitle([]*event.Event{first, second})
-	assert.True(present)
-	assert.Equal("Second", title)
-	empty, present := roomTitle([]*event.Event{matrixTestEvent(t, `{"type":"m.room.name","event_id":"$name-3","state_key":"","content":{"name":""}}`)})
-	assert.True(present)
-	assert.Empty(empty)
-}
-
 func TestImporterReclassifiesDirectRoomAcrossFullAndIncrementalSync(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -251,11 +242,18 @@ func TestImporterReclassifiesDirectRoomAcrossFullAndIncrementalSync(t *testing.T
 	assert.Equal("group_chat", conversationType)
 }
 
-func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
+func TestImporterEmptyRoomNameUsesMemberFallback(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	var syncCalls int
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		if syncCalls == 1 {
+			_, _ = w.Write([]byte(`{"name":"Named room"}`))
+		} else {
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		syncCalls++
 		name := "Named room"
@@ -284,7 +282,7 @@ func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
 	require.NoError(err)
 	var title string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&title))
-	assert.Empty(title)
+	assert.Equal("Member fallback", title)
 }
 
 func TestLatestEditWinsOriginalAtEqualTimestamp(t *testing.T) {
@@ -1700,6 +1698,14 @@ func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 				`{"next_batch":"fourth"}`,
 			}
 			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+				if title != "" || phase == 0 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{}`))
+			})
 			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(responses[phase])) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
 				if phase == 1 {
@@ -1719,6 +1725,9 @@ func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 			}
 			var storedTitle string
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
+			if title == "" {
+				title = "@member:example.org"
+			}
 			assert.Equal(t, title, storedTitle)
 		})
 	}
@@ -1817,4 +1826,51 @@ func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
 			assert.Equal(t, "original", body)
 		})
 	}
+}
+
+func TestImporterRoomAliasAndMemberLimit(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"alias":"#rust:hs.example"}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}]}},"!other:example.org":{}}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		joined := make(map[string]any)
+		for i := range 300 {
+			joined[fmt.Sprintf("@user%d:example.org", i)] = map[string]string{"display_name": fmt.Sprintf("User%03d", i)}
+		}
+		writeMatrixJSON(t, w, map[string]any{"joined": joined})
+	})
+	st, _, client := newRefusalServer(t, mux)
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
+	require.NoError(t, err)
+	for room, want := range map[string]string{"!room:example.org": "#rust:hs.example", "!other:example.org": "User000, User001, User002, User003, User004 and 295 others"} {
+		var title string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), room).Scan(&title))
+		assert.Equal(t, want, title)
+	}
+}
+
+func TestImporterAliasChangeKeepsCurrentName(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}]}}}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"Current room"}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unexpected alias read", http.StatusBadRequest)
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"joined":{}}`))
+	})
+	st, _, client := newRefusalServer(t, mux)
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
+	require.NoError(t, err)
+	var title string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE source_conversation_id = '!room:example.org'`).Scan(&title))
+	assert.Equal(t, "Current room", title)
 }
