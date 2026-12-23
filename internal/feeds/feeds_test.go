@@ -1049,3 +1049,22 @@ func TestSyncFinishesALargeFeedOverSeveralSyncs(t *testing.T) {
 		assert.Equal(t, want, FeedResult{Added: got.Added, Skipped: got.Skipped, NotModified: got.NotModified})
 	}
 }
+
+func TestSyncInvalidItemsDoNotUseUpTheRoom(t *testing.T) {
+	previous := maxFeedLinkBytes
+	t.Cleanup(func() { maxFeedLinkBytes = previous })
+	st := testutil.NewTestStore(t)
+	// An item with no title, text or usable address cannot be archived. It
+	// still names the feed as its sender.
+	server := newFeedServer(t, map[string]string{"/feed": statusFeed(
+		`<item><guid isPermaLink="false">a</guid></item><item><guid isPermaLink="false">b</guid></item>` +
+			`<item><title>Valid</title><link>/valid</link></item>`)})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+	require.NoError(t, err)
+	maxFeedLinkBytes = len(server.url("/valid")) + len(server.url("/feed"))
+
+	summary, err := newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added())
+	assert.Equal(t, 2, summary.Feeds[0].Skipped)
+}

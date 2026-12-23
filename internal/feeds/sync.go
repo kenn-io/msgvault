@@ -435,6 +435,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 		}
 		write, err := r.writer.Write(ctx, message)
 		if errors.Is(err, messageimport.ErrValidation) {
+			linkRoom = roomBefore
 			skip("feed_item_invalid", err)
 			continue
 		}
