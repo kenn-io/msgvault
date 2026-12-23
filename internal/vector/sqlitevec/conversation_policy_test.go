@@ -413,3 +413,84 @@ func TestBackendSenderFiltersRequireFullValueSupport(t *testing.T) {
 		assert.Empty(t, search(filter), "a Cold room cannot support the sender value: %+v", filter)
 	}
 }
+
+// The policy store adds eligibility checks to every sender lookup, so these
+// filters need the real archive schema rather than the reduced fused fixture.
+func TestFusedSearchSenderFiltersWithPolicyStore(t *testing.T) {
+	b, st, _, _, gen := newPolicyBackend(t)
+	ctx := t.Context()
+	src, err := st.GetOrCreateSource("gmail", "me@example.com")
+	require.NoError(t, err)
+	thread, err := st.EnsureConversation(ctx, src.ID, "thread", "Boiler")
+	require.NoError(t, err)
+	kim, err := st.EnsureParticipant("kim@example.org", "Kim", "example.org")
+	require.NoError(t, err)
+
+	var chunks []vector.Chunk
+	addMessage := func(sender, name string, recipients []int64) int64 {
+		from, err := st.EnsureParticipant(sender, name, "example.net")
+		require.NoError(t, err)
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: thread, SourceMessageID: sender,
+			MessageType: "email", SenderID: sql.NullInt64{Int64: from, Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, id, "from", []int64{from}, []string{name}))
+		require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, id, "to", recipients, make([]string, len(recipients))))
+		require.NoError(t, st.UpsertFTS(id, "boiler report", "", sender, "", ""))
+		chunks = append(chunks, policyChunk(t, st, id, []float32{1, 0, 0, 0}))
+		return id
+	}
+	zoe := addMessage("zoe@example.net", "Zoe Heating", []int64{kim})
+	raj := addMessage("raj@example.net", "Raj Plumbing", nil)
+	// The source marks Zoe's message as sent without a confirmed sender identity.
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET is_from_me = TRUE WHERE id = ?", zoe)
+	require.NoError(t, err)
+	admitted, err := st.CaptureConversationPolicyWork(ctx)
+	require.NoError(t, err)
+	require.NoError(t, b.Upsert(admitted, gen, chunks))
+
+	// More terms than SQLite accepts as separate subqueries in the fused query.
+	const manyTerms = 65
+	manyUnknown := make([]string, manyTerms)
+	manyDomain := make([]string, manyTerms)
+	for i := range manyTerms {
+		manyUnknown[i] = fmt.Sprintf("nobody%d@example.net", i)
+		manyDomain[i] = "@example.net"
+	}
+
+	for _, tc := range []struct {
+		name   string
+		filter vector.Filter
+		want   []int64
+	}{
+		{"from me", vector.Filter{SenderTerms: []string{"me"}}, []int64{zoe}},
+		{"exclude from me", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"me"}}}, []int64{raj}},
+		{"address", vector.Filter{SenderTerms: []string{"zoe@example.net"}}, []int64{zoe}},
+		{"domain", vector.Filter{SenderTerms: []string{"@example.net"}}, []int64{zoe, raj}},
+		{"name", vector.Filter{SenderTerms: []string{"plumbing"}}, []int64{raj}},
+		{"unknown sender", vector.Filter{SenderTerms: []string{"nobody@example.net"}}, nil},
+		{"every term must match", vector.Filter{SenderTerms: []string{"zoe", "raj"}}, nil},
+		{"with matching recipient", vector.Filter{SenderTerms: []string{"zoe@example.net"}, ToGroups: [][]int64{{kim}}}, []int64{zoe}},
+		{"with other recipient", vector.Filter{SenderTerms: []string{"raj@example.net"}, ToGroups: [][]int64{{kim}}}, nil},
+		{"excluded", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe@example.net"}}}, []int64{raj}},
+		{"excluded unknown sender", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"nobody@example.net"}}}, []int64{zoe, raj}},
+		{"every matching term narrows", vector.Filter{SenderTerms: []string{"@example.net", "raj", "plumbing"}}, []int64{raj}},
+		{"unknown sender among matching terms", vector.Filter{SenderTerms: []string{"zoe", "nobody@example.net", "@example.net"}}, nil},
+		{"every exclusion applies", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe", "raj"}}}, nil},
+		{"included and excluded", vector.Filter{SenderTerms: []string{"@example.net", "example"}, Exclude: vector.FilterExclusions{SenderTerms: []string{"zoe"}}}, []int64{raj}},
+		{"many exclusions", vector.Filter{Exclude: vector.FilterExclusions{SenderTerms: append([]string{"zoe@example.net"}, manyUnknown[1:]...)}}, []int64{raj}},
+		{"many terms with many exclusions", vector.Filter{SenderTerms: append([]string{"raj"}, manyDomain[1:]...), Exclude: vector.FilterExclusions{SenderTerms: manyUnknown}}, []int64{raj}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, queryVec := range [][]float32{nil, {1, 0, 0, 0}} {
+				hits, _, err := b.FusedSearch(ctx, vector.FusedRequest{FTSTerms: []string{"boiler"}, QueryVec: queryVec,
+					Generation: gen, KPerSignal: 10, Limit: 10, RRFK: 60, Filter: tc.filter})
+				require.NoError(t, err)
+				var ids []int64
+				for _, hit := range hits {
+					ids = append(ids, hit.MessageID)
+				}
+				assert.ElementsMatch(t, tc.want, ids, "query vector %v", queryVec)
+			}
+		})
+	}
+}

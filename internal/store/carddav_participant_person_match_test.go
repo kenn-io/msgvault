@@ -340,41 +340,56 @@ func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
 }
 
 func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	st, account, book := newCardDAVResourceStore(t)
-	for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
-		id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
-		require.NoError(err)
-		require.NoError(st.SetParticipantIdentifier(id, alias, "+12025550199"))
-		_, _, err = st.CreatePersonFromParticipant(id)
-		require.NoError(err)
+	for _, tc := range []struct {
+		name, version, fullNames, want string
+	}{
+		{"blank name before the real one", "4.0", "FN: \r\nFN:Alex Example", "Alex Example"},
+		{"legacy encoding", "2.1", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0", "Анна"},
+		{"undecodable bytes", "2.1", "FN;CHARSET=X-UNKNOWN:Al\xe9x", "Al\uFFFDx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st, account, book := newCardDAVResourceStore(t)
+			for phone, alias := range map[string]string{"+12025550100": "whatsapp", "+12025550101": "google_voice"} {
+				id, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
+				require.NoError(err)
+				require.NoError(st.SetParticipantIdentifier(id, alias, "+12025550199"))
+				_, _, err = st.CreatePersonFromParticipant(id)
+				require.NoError(err)
+			}
+			card := phoneCard(book, "accepted-card", "+12025550199")
+			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:" + tc.version + "\r\nUID:accepted-card\r\n" +
+				tc.fullNames + "\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
+			applyParticipantBindingCards(t, st, account, book, card)
+			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
+			require.NoError(err)
+			require.Len(candidates, 2)
+			chosen := candidates[0].RightID
+
+			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidates[0].ID, "user", nil)
+			require.NoError(err)
+
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+			require.NoError(err)
+			require.NotNil(resource.PersonID)
+			assert.Equal(chosen, *resource.PersonID)
+			assert.True(resource.OwnsDisplayName)
+			person, err := st.GetPersonContext(t.Context(), chosen)
+			require.NoError(err)
+			require.NotNil(person.DisplayName)
+			assert.Equal(tc.want, *person.DisplayName)
+			names, err := st.ListPersonNamesContext(t.Context(), chosen, true)
+			require.NoError(err)
+			require.Len(names, 1)
+			require.NotNil(names[0].Formatted)
+			assert.Equal(tc.want, *names[0].Formatted)
+			assert.Positive(cardDAVImportedRows(t, st, chosen))
+			other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
+			require.NoError(err)
+			assert.Nil(other.DisplayName)
+		})
 	}
-	card := phoneCard(book, "accepted-card", "+12025550199")
-	// A blank FN before the real one must not hide the name.
-	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:accepted-card\r\nFN: \r\nFN:Alex Example\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
-	applyParticipantBindingCards(t, st, account, book, card)
-	candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
-	require.NoError(err)
-	require.Len(candidates, 2)
-	chosen := candidates[0].RightID
-
-	_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidates[0].ID, "user", nil)
-	require.NoError(err)
-
-	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
-	require.NoError(err)
-	require.NotNil(resource.PersonID)
-	assert.Equal(chosen, *resource.PersonID)
-	assert.True(resource.OwnsDisplayName)
-	person, err := st.GetPersonContext(t.Context(), chosen)
-	require.NoError(err)
-	require.NotNil(person.DisplayName)
-	assert.Equal("Alex Example", *person.DisplayName)
-	assert.Positive(cardDAVImportedRows(t, st, chosen))
-	other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
-	require.NoError(err)
-	assert.Nil(other.DisplayName)
 }
 
 func TestCardDAVAcceptRejectsCandidateWithStaleParticipantEvidence(t *testing.T) {
