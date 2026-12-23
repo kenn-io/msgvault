@@ -117,6 +117,41 @@ func TestClientPagination(t *testing.T) {
 	assert.Equal(t, []string{"U1", "U2", "U3", "U4", "U5"}, ids)
 }
 
+func TestClientRequiresMessagesArray(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		valid      bool
+	}{
+		{"missing", `{"ok":true}`, false},
+		{"null", `{"ok":true,"messages":null}`, false},
+		{"empty", `{"ok":true,"messages":[]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, err := w.Write([]byte(tc.body))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(srv.Close)
+			client := NewClient(srv.URL, "xoxp-test")
+			client.disableRateLimits()
+
+			history, historyErr := client.HistoryPage(t.Context(), HistoryParams{ChannelID: "C01"})
+			replies, repliesErr := client.RepliesPage(t.Context(), "C01", "123.000100", "", "")
+			if tc.valid {
+				require.NoError(t, historyErr)
+				require.NoError(t, repliesErr)
+				require.Empty(t, history.Messages)
+				require.Empty(t, replies.Messages)
+				return
+			}
+			require.ErrorContains(t, historyErr, "conversations.history returned no messages array")
+			require.ErrorContains(t, repliesErr, "conversations.replies returned no messages array")
+		})
+	}
+}
+
 func TestClientRejectsHasMoreWithoutNextCursor(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
