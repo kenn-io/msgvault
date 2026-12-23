@@ -1519,7 +1519,7 @@ func (p *personFactEmploymentProjector) projectionContext(
 			claim.Failure = &personfacts.ValidationFailure{
 				Action: personfacts.DecisionAmbiguousRetained,
 				Reason: personfacts.ReasonOrganizationAmbiguous,
-				Detail: "organization reference matches multiple active companies",
+				Detail: "organization reference matches multiple active organizations",
 			}
 		} else if match.Status == OrganizationReused && match.Organization != nil {
 			prepared.value.Organization = canonicalPersonFactOrganizationReference(*match.Organization)

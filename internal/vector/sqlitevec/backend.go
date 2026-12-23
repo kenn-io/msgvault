@@ -1793,7 +1793,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		args = append(args, "%"+escapeLikeSubject(filename)+"%")
 	}
 	for _, term := range f.ListIDSubstrings {
-		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(m.list_id) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
+		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
 		args = append(args, "%"+escapeLikeSubject(term)+"%")
 	}
 	for _, group := range f.ListIDExactGroups {
@@ -1802,13 +1802,13 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		}
 		parts := make([]string, len(group))
 		for i, listID := range group {
-			parts[i] = sqliteutil.UnicodeLowerFunction + `(m.list_id) = ` + sqliteutil.UnicodeLowerFunction + `(?)`
+			parts[i] = sqliteutil.UnicodeLowerFunction + `(COALESCE(m.list_id, '')) = ` + sqliteutil.UnicodeLowerFunction + `(?)`
 			args = append(args, listID)
 		}
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	if f.ListID != "" {
-		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(m.list_id) = `+sqliteutil.UnicodeLowerFunction+`(?)`)
+		clauses = append(clauses, sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) = `+sqliteutil.UnicodeLowerFunction+`(?)`)
 		args = append(args, f.ListID)
 	}
 	// Label filters: one EXISTS per group, AND'd across groups so that

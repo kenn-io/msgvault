@@ -138,6 +138,8 @@ export const DEFAULT_EXPLORE_COLUMNS: ExploreColumn[] = ['kind', 'people', 'titl
 export interface ExploreScrollAnchor {
   key: string;
   offset: number;
+  // Zero-based position of the row, so restoring can ask for that many rows.
+  row?: number;
 }
 
 export const DUE_WITHIN_MAX = 3660;

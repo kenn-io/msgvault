@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestProfileInfo(t *testing.T) {
+	dir := t.TempDir()
+	data := `{"Profile":{"Profile Info":{"ProfileMap":{"userName":"archive_owner"}}},"Comments":{"CommentsList":[{"Date":"2026-01-03 04:05:06","Comment":"Hello"}]}}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "user_data_tiktok.json"), []byte(data), 0600))
+
+	out, err := readArchive(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, "archive_owner", out.Username)
+	require.Len(t, out.Messages, 1)
+	assert.Equal(t, "Hello", out.Messages[0].Text)
+}
+
 func TestNamedVariantsAndFallback(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

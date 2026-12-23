@@ -196,6 +196,7 @@ func TestVectorFilterListIDsBeforeRanking(t *testing.T) {
 	b, ctx := newFusedBackendForTest(t)
 	gen := seedAndEmbed(t, b, map[int64][]float32{
 		1: unitVec(768, 0), 2: unitVec(768, 0), 3: unitVec(768, 0), 4: unitVec(768, 0),
+		5: unitVec(768, 0), // Mail without a List-Id.
 	})
 	_, err := b.mainDB.ExecContext(ctx, `UPDATE messages SET list_id = CASE id
 		WHEN 1 THEN '<Announce.Shared.example.org>'

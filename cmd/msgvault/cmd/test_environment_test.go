@@ -93,7 +93,7 @@ func setupCLITestEnvironment(ctx context.Context, root, home string) error {
 	return nil
 }
 
-// buildNativeCLI needs the caller's caches and persisted Go settings after
+// testutil.SecretCommand needs the caller's caches and persisted Go settings after
 // HOME changes. Leave explicit overrides alone, including GOENV=off.
 func preserveGoBuildPaths(ctx context.Context) error {
 	var missing []string

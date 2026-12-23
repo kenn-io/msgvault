@@ -3,6 +3,7 @@ package chatwoot
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -61,6 +62,13 @@ func (imp *Importer) resolveActor(ctx context.Context, sourceID int64, a Actor) 
 	cacheKey := identifier + "\x00" + a.Email + "\x00" + a.PhoneNumber + "\x00" + actorName(a)
 	if pid, ok := imp.resolvedActors[cacheKey]; ok {
 		return pid, nil
+	}
+	// Skip unusable phones for both identity matching and contact observations.
+	if a.PhoneNumber != "" {
+		if _, err := store.NormalizeServiceValue(nil, store.ContactAddressPhone, a.PhoneNumber); err != nil {
+			slog.Warn("Skipping invalid Chatwoot phone number", "actor_id", a.ID)
+			a.PhoneNumber = ""
+		}
 	}
 	pid, _, err := imp.store.ParticipantByIdentifierContext(ctx, SourceType, identifier)
 	if err != nil {

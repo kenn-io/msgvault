@@ -125,7 +125,7 @@ func (s *Store) prepareCardDAVPublicationContext(ctx context.Context, plan CardD
 	if review != nil {
 		options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
 	}
-	err := s.withTxOptionsContext(ctx, options, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "prepare CardDAV publication", options, func(tx *loggedTx) error {
 		var err error
 		prepared, err = s.prepareCardDAVPublicationTx(ctx, tx, plan, review)
 		return err
@@ -473,7 +473,7 @@ func (s *Store) RefreshCardDAVPublicationFenceContext(
 		return nil, err
 	}
 	var publication *CardDAVPublication
-	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+	err = s.withCardDAVWrite(ctx, "refresh CardDAV publication fence", nil, func(tx *loggedTx) error {
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, personID, identity.AddressBookID)
 		if err != nil {
 			return err
@@ -534,7 +534,7 @@ func (s *Store) FenceCardDAVCreateCollisionContext(
 		return nil, ErrCardDAVInvalidPlan
 	}
 	var fenced *CardDAVPublication
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "fence CardDAV create collision", nil, func(tx *loggedTx) error {
 		if err := s.lockCardDAVPublicationTargetTx(ctx, tx, pending.AddressBookID); err != nil {
 			return err
 		}
@@ -616,7 +616,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 	ctx context.Context, input CardDAVCanonicalMutation,
 ) error {
 	pending := input.Publication
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "commit CardDAV publication", nil, func(tx *loggedTx) error {
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, pending.PersonID, pending.AddressBookID)
 		if err != nil {
 			return err
@@ -838,7 +838,7 @@ func (s *Store) rollbackCardDAVPublicationContext(
 	if pending == nil {
 		return ErrCardDAVInvalidPlan
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	return s.withCardDAVWrite(ctx, "roll back CardDAV publication", nil, func(tx *loggedTx) error {
 		current, err := s.lockCardDAVPublicationOperationTx(ctx, tx, pending.PersonID, pending.AddressBookID)
 		if err != nil {
 			return err
@@ -932,7 +932,9 @@ func (s *Store) CheckCardDAVRetryAfterContext(ctx context.Context, accountID int
 }
 
 func (s *Store) SetCardDAVRetryAfterContext(ctx context.Context, retryAfter time.Time, accountID int64) error {
-	err := s.setCardDAVRetryAfterFrom(ctx, s.db, retryAfter, accountID)
+	err := retryBusyWriteErr(ctx, s, "set CardDAV retry gate", func() error {
+		return s.setCardDAVRetryAfterFrom(ctx, s.db, retryAfter, accountID)
+	})
 	if err != nil {
 		return fmt.Errorf("set CardDAV retry gate: %w", err)
 	}
