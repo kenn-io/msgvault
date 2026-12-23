@@ -35,7 +35,7 @@ func (s *Store) MessageSenderEvidenceContext(ctx context.Context, messageIDs []i
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		// queryInChunksContext formats its template with Sprintf. Preserve LIKE wildcards.
 		ownership := strings.ReplaceAll(s.senderNativeOwnershipSQL(), "%", "%%")
-		return queryInChunksContext(ctx, tx, messageIDs, nil, `SELECT m.id, m.source_id, (`+ownership+`),
+		return queryInChunksContext(ctx, tx, messageIDs, nil, `SELECT m.id, m.source_id, COALESCE((`+ownership+`), FALSE),
             COALESCE((SELECT CASE WHEN COUNT(*)=1 THEN MIN(`+senderRecipientAddress+`) ELSE '' END
             FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from'), '')
             FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {

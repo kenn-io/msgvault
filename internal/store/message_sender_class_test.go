@@ -99,12 +99,17 @@ func TestMessageSenderEvidenceContextHonorsSourceScope(t *testing.T) {
 func TestMessageSenderEvidenceContextBatches(t *testing.T) {
 	f := storetest.New(t)
 	own := senderRelationshipMessage(t, f, true, "to", "a000@example.com")
+	missingID := senderRelationshipMessage(t, f, true, "to", "unknown@example.com")
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET source_message_id=NULL WHERE id=?"), missingID)
+	require.NoError(t, err)
 	ids := []int64{own}
 	for i := 0; i <= store.MaxSenderRelationshipAddresses; i++ {
 		ids = append(ids, senderRelationshipMessage(t, f, false, "to", fmt.Sprintf("a%03d@example.com", i)))
 	}
-	rows, err := f.Store.MessageSenderEvidenceContext(t.Context(), ids, nil)
+	rows, err := f.Store.MessageSenderEvidenceContext(t.Context(), append(ids, missingID), nil)
 	require.NoError(t, err)
+	require.Contains(t, rows, missingID)
+	assert.False(t, rows[missingID].SourceIsFromMe)
 	for _, id := range ids[1:] {
 		require.NotNil(t, rows[id].Relationship)
 	}
