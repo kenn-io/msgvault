@@ -503,7 +503,7 @@ func printImportStats(out io.Writer, summary importer.EmlxImportSummary) {
 		_, _ = fmt.Fprintf(out, "  Unchanged:      %d files (content reads avoided)\n", summary.FilesUnchanged)
 	}
 	if summary.AttachmentsUnresolved > 0 {
-		_, _ = fmt.Fprintf(out, "  Unresolved attachment placeholders: %d\n", summary.AttachmentsUnresolved)
+		_, _ = fmt.Fprintf(out, "  Unresolved attachment placeholders (files read this run): %d\n", summary.AttachmentsUnresolved)
 	}
 	if summary.PartialFiles > 0 {
 		_, _ = fmt.Fprintf(out,
