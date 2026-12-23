@@ -449,3 +449,17 @@ func TestTextImportReusedName(t *testing.T) {
 	assert.Equal(t, 4, textCount(t, st, "messages"))
 	assert.Equal(t, 2, textCount(t, st, "participants"))
 }
+
+func TestTextImportTrimmedAfterContactSave(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
+	saved := strings.ReplaceAll(old, "+44 7700 900123", "Ann")
+	trimmed := "13/6/26, 10:01 - Ann: station\n13/6/26, 10:02 - Ann: later\n"
+	for _, body := range []string{old, saved, trimmed} {
+		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 3, textCount(t, st, "messages"))
+	assert.Equal(t, 1, textCount(t, st, "participants"))
+}

@@ -61,7 +61,7 @@ func recordTextSender(index map[string]string, key, sender string) {
 	index[key] = sender
 }
 
-func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) error {
+func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string, metadata *textChatMetadata) error {
 	lines := make(map[string]string)
 	for _, row := range rows {
 		if senders[row.Sender] != "" {
@@ -70,7 +70,6 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 	}
 	archived := make(map[string]string)
 	originals := make(map[string]bool)
-	repeated := make(map[string]bool)
 	var after int64
 	for {
 		batch, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, textChatKey(opts.ChatID), "whatsapp_txt", after, 500)
@@ -95,10 +94,7 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 			}
 			originals[original] = true
 			line := textHash(old.WallTime, old.Precision, old.Body)
-			if label := lines[line]; label != "" {
-				if label == old.Sender {
-					repeated[line] = true
-				}
+			if lines[line] != "" {
 				recordTextSender(archived, line, original)
 			}
 		}
@@ -106,7 +102,6 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 	matches := make(map[string]string)
 	claimed := make(map[string]string)
 	counts := make(map[string]int)
-	known := make(map[string]bool)
 	for line, original := range archived {
 		if original == "" {
 			continue
@@ -115,15 +110,18 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 		recordTextSender(matches, label, original)
 		recordTextSender(claimed, original, label)
 		counts[label]++
-		known[label] = known[label] || repeated[line]
+	}
+	if metadata.Aliases == nil {
+		metadata.Aliases = make(map[string]string)
 	}
 	for label, original := range matches {
 		if original == "" || senders[original] != "" || claimed[original] != label {
 			continue
 		}
 		// A trimmed export can repeat just one previously matched message.
-		if known[label] || (!originals[label] && counts[label] >= 2) {
+		if metadata.Aliases[label] == original || (!originals[label] && counts[label] >= 2) {
 			senders[label] = original
+			metadata.Aliases[label] = original
 		}
 	}
 	return nil
