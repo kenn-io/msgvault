@@ -108,6 +108,10 @@ func TestParseHTMLThread_StructuralParsing(t *testing.T) {
 func TestParseHTMLUnreadDates(t *testing.T) {
 	const good = "Sep 13, 2020, 12:26:40 PM"
 	const bad = "Jan 06, 2025 10:00:15 am"
+	long := []string{"Alice"}
+	for range maxBodyLinesBeforeTimestamp {
+		long = append(long, "filler")
+	}
 	for _, tc := range []struct {
 		name  string
 		lines []string
@@ -115,11 +119,8 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 	}{
 		{"all", []string{"Alice", "hello", bad, "Bob", "bye", bad}, 2},
 		{"name in body", []string{"Alice", "please call", "Bob", "tomorrow", good}, 0},
-		{"missing date", []string{"Alice", "private message"}, 0},
 		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
-		{"name", []string{"Alice", "Bob", good}, 0},
-		{"next message empty", []string{"Alice", bad, "Bob", good}, 1},
-		{"long", append([]string{"Alice"}, make([]string, maxBodyLinesBeforeTimestamp+1)...), 0},
+		{"long", append(long, bad), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var thread Thread

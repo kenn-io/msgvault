@@ -959,13 +959,24 @@ func TestImportDYI_LabelTaxonomy(t *testing.T) {
 }
 
 func TestImportDYI_WrongRoot(t *testing.T) {
-	st := testutil.NewTestStore(t)
 	path := filepath.Join(writeMultiThreadFixture(t, 1), "your_activity_across_facebook", "messages")
-	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: path})
-	require.ErrorContains(t, err, "no Messenger threads found in "+path)
-	sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
-	require.NoError(t, err)
-	assert.Empty(t, sources)
+	for _, tc := range []struct {
+		name, root, format, want string
+	}{
+		{"wrong root", path, "", "no Messenger threads found in " + path},
+		{"json", "testdata/html_simple", "json", "match format"},
+		{"html", "testdata/json_simple", "html", "match format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: tc.root, Format: tc.format})
+			require.ErrorContains(t, err, tc.want)
+			assert.ErrorContains(t, err, filepath.Base(tc.root))
+			sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
+			require.NoError(t, err)
+			assert.Empty(t, sources)
+		})
+	}
 }
 
 func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
@@ -975,13 +986,14 @@ func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	tmp := t.TempDir()
 	dir := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "ann_1")
 	require.NoError(os.MkdirAll(dir, 0755))
-	require.NoError(os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"messages":[]}`), 0600))
+	require.NoError(os.WriteFile(filepath.Join(dir, "message_1.json"), []byte("{"), 0600))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        tmp,
 		AttachmentsDir: t.TempDir(),
 	})
 	require.NoError(err)
+	assert.Equal(int64(1), summary.ThreadsSkipped)
 	assert.Equal(int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(summary.HardErrors, "HardErrors")
 	var n int
@@ -1113,7 +1125,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 		RootDir:          absRoot,
 		ThreadIndex:      2,
 		LastMessageIndex: 0,
-		UnreadDates:      3, UnreadDateExample: "unknown date",
+		UnreadDates:      3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
 	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
@@ -1130,7 +1142,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	after := snapshotRowCounts(t, st)
 
 	assert.Equal(3, second.UnreadDates)
-	assert.Equal("unknown date", second.UnreadDateExample)
+	assert.Equal("Jan 06, 2025 10:00:15 am", second.UnreadDateExample)
 	assert.True(second.WasResumed, "second run WasResumed")
 	assert.Equal(1, second.ThreadsProcessed, "second run ThreadsProcessed (only last thread)")
 	// Idempotence: row counts must not change (source_message_id
@@ -1626,15 +1638,5 @@ func BenchmarkImportDYI(b *testing.B) {
 		require.NoError(b, err)
 		assert.Equal(b, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
 		b.StartTimer()
-	}
-}
-
-func TestImportDYI_NoMatchingFormat(t *testing.T) {
-	for format, root := range map[string]string{"json": "testdata/html_simple", "html": "testdata/json_simple"} {
-		t.Run(format, func(t *testing.T) {
-			_, err := ImportDYI(t.Context(), testutil.NewTestStore(t), ImportOptions{Me: Address("Bob").Email, RootDir: root, Format: format, AttachmentsDir: t.TempDir()})
-			require.ErrorContains(t, err, filepath.Base(root))
-			assert.ErrorContains(t, err, "match format")
-		})
 	}
 }
