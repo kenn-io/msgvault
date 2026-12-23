@@ -308,6 +308,10 @@ func (m Model) buildStatsString() string {
 	if m.searchQuery != "" && m.searchMode == searchModeSemantic {
 		return ""
 	}
+	drilled := m.level == levelDrillDown || (m.level == levelMessageList && m.hasDrillFilter())
+	if drilled && m.contextStats == nil {
+		return "" // Still counting, or the count failed.
+	}
 	if m.contextStats != nil && (m.level == levelMessageList || m.level == levelDrillDown || m.searchQuery != "") {
 		// Show "+" suffix when search has more results than loaded
 		msgsSuffix := ""

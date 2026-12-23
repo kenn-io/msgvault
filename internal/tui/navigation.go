@@ -82,7 +82,8 @@ type messageReaderState struct {
 // navigationSnapshot stores state for navigation history.
 type navigationSnapshot struct {
 	state   viewState
-	pending bool // True when a load was still due to replace the view's data
+	pending bool           // True when a load was still due to replace the view's data
+	filters contentFilters // Checkboxes the data was loaded with
 }
 
 // calculateScrollOffset computes the new scroll offset to keep cursor visible within pageSize.
@@ -173,6 +174,10 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 
 	m.transitionBuffer = "" // Clear frozen view on navigation back
 
+	// A late reply for the view being left must not replace the restored data.
+	m.loadRequestID++
+	m.aggregateRequestID++
+
 	// Pop breadcrumb
 	bc := m.breadcrumbs[len(m.breadcrumbs)-1]
 	m.breadcrumbs = m.breadcrumbs[:len(m.breadcrumbs)-1]
@@ -201,12 +206,25 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 	// flag to allow fresh pagination.
 	m.msgListLoadingMore = false
 
-	return m.reloadIfPending(bc.pending)
+	pending := bc.pending
+	if bc.filters != m.filters {
+		// The saved rows and count predate a filter change.
+		pending = true
+		m.contextStats = nil
+		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
+		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+		m.syncSearchScope()
+		if m.level == levelMessageList && m.searchQuery != "" {
+			m.invalidatePreSearchSnapshot()
+			m.prepareSearchReplacement()
+		}
+	}
+
+	return m.reloadIfPending(pending)
 }
 
-// reloadIfPending loads a restored list again when it was saved while its rows
-// were about to be replaced. Leaving it dropped that load, and the rows may not
-// match the search and filters that staging would use.
+// reloadIfPending loads a restored list again when its saved rows may not match
+// the search and filters that staging would use.
 func (m Model) reloadIfPending(pending bool) (tea.Model, tea.Cmd) {
 	if !pending || m.level == levelMessageDetail || m.level == levelThreadView {
 		return m, nil
@@ -231,7 +249,7 @@ func (m *Model) pushBreadcrumb() {
 	state.selection.messageIDs = maps.Clone(state.selection.messageIDs)
 	// An (empty) row opened next adds to the filter's map.
 	m.drillFilter = m.drillFilter.Clone()
-	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending()})
+	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending(), filters: m.filters})
 }
 
 func (m *Model) navigateList(key string, itemCount int) bool {

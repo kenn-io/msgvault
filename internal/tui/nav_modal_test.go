@@ -1,12 +1,15 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
 // =============================================================================
@@ -266,4 +269,142 @@ func TestFilterToggleInDrillDown(t *testing.T) {
 
 	// Non-toggle fields should be preserved
 	assert.Equal("alice@example.com", m.drillFilter.Sender)
+}
+
+// attachmentFilterModel drills into a sender with four messages, one of which
+// has an attachment, and loads its list.
+func attachmentFilterModel(t *testing.T) (Model, *querytest.MockEngine) {
+	t.Helper()
+	model := NewBuilder().
+		WithRows(query.AggregateRow{Key: "alice@example.com", Count: 4}).
+		WithViewType(query.ViewSenders).Build()
+	engine := newMockEngine(MockConfig{
+		Rows:     model.rows,
+		Messages: []query.MessageSummary{{ID: 1, Subject: "Invoice"}},
+	})
+	engine.GetTotalStatsFunc = func(_ context.Context, opts query.StatsOptions) (*query.TotalStats, error) {
+		if opts.WithAttachmentsOnly {
+			return &query.TotalStats{MessageCount: 1}, nil
+		}
+		return &query.TotalStats{MessageCount: 4}, nil
+	}
+	model.engine = engine
+
+	m, cmd := sendKey(t, model, keyEnter())
+	return deliver(t, m, cmd), engine
+}
+
+func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	for _, msg := range runBatchCommand(t, cmd) {
+		m = sendMsg(t, m, msg)
+	}
+	return m
+}
+
+// toggleAttachmentsOnly flips the attachments checkbox and returns the reload.
+func toggleAttachmentsOnly(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	m.openFilterModal()
+	m, _ = applyModalKey(t, m, key(' '))
+	return applyModalKey(t, m, keyEnter())
+}
+
+// TestFilterChangeInsideGroupUpdatesCounts verifies that toggling a filter
+// inside a group updates the header and the rows Esc returns to (#3839).
+func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
+	t.Run("header and parent rows", func(t *testing.T) {
+		assert := assert.New(t)
+		m, engine := attachmentFilterModel(t)
+
+		m, cmd := toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+		assert.Contains(m.buildStatsString(), "1 msgs")
+
+		engine.AggregateRows = []query.AggregateRow{{Key: "alice@example.com", Count: 1}}
+		m, cmd = sendKey(t, m, keyEsc())
+		m = deliver(t, m, cmd)
+		assertLevel(t, m, levelAggregates)
+		assert.Equal(int64(1), m.rows[0].Count)
+	})
+
+	t.Run("turned off again", func(t *testing.T) {
+		m, _ := attachmentFilterModel(t)
+		m, cmd := toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+		m, cmd = toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+		assert.Contains(t, m.buildStatsString(), "4 msgs")
+
+		_, cmd = sendKey(t, m, keyEsc())
+		assert.Nil(t, cmd, "expected the saved rows without a reload")
+	})
+
+	t.Run("failed count", func(t *testing.T) {
+		m, engine := attachmentFilterModel(t)
+		engine.GetTotalStatsFunc = func(context.Context, query.StatsOptions) (*query.TotalStats, error) {
+			return nil, errors.New("count failed")
+		}
+		m.stats = &query.TotalStats{MessageCount: 500}
+
+		m, cmd := toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+		assert.Empty(t, m.buildStatsString())
+	})
+
+	t.Run("enter during reload", func(t *testing.T) {
+		m, _ := attachmentFilterModel(t)
+		m, cmd := sendKey(t, m, key('g'))
+		m = deliver(t, m, cmd)
+		m, _ = toggleAttachmentsOnly(t, m)
+
+		m, cmd = sendKey(t, m, keyEnter())
+		assertLevel(t, m, levelDrillDown)
+		assert.Nil(t, cmd)
+	})
+
+	t.Run("late reply from the child", func(t *testing.T) {
+		assert := assert.New(t)
+		m, engine := attachmentFilterModel(t)
+		m, cmd := sendKey(t, m, key('g'))
+		m = deliver(t, m, cmd)
+		m, childCmd := toggleAttachmentsOnly(t, m)
+		engine.AggregateRows = []query.AggregateRow{{Key: "late@example.com", Count: 9}}
+
+		m, cmd = sendKey(t, m, keyEsc())
+		assertLevel(t, m, levelMessageList)
+		parentRows := m.rows
+		m = deliver(t, m, childCmd)
+		assert.Equal(parentRows, m.rows)
+		assert.Nil(m.contextStats, "expected the child's count to be dropped")
+
+		m = deliver(t, m, cmd)
+		assert.Contains(m.buildStatsString(), "1 msgs")
+	})
+}
+
+// TestReturnToSearchedListAfterFilterChange verifies that the list's search
+// runs again with the new filter and drops the picks made before it.
+func TestReturnToSearchedListAfterFilterChange(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().
+		WithMessages(query.MessageSummary{ID: 1, Subject: "Invoice"}).
+		WithLevel(levelMessageList).Build()
+	model.drillViewType = query.ViewSenders
+	model.drillFilter = query.MessageFilter{Sender: "alice@example.com"}
+	model.searchQuery = "invoice"
+	model.selection.messageIDs[1] = true
+
+	m := applyMessageListKey(t, model, key('g'))
+	m.loading = false
+	m, _ = toggleAttachmentsOnly(t, m)
+
+	updated, cmd := m.goBack()
+	m = asModel(t, updated)
+	assertLevel(t, m, levelMessageList)
+	assert.True(m.searchFilter.WithAttachmentsOnly)
+	assert.Empty(m.selection.messageIDs)
+	assert.Empty(m.messages)
+	require.NotNil(t, cmd)
+	assert.IsType(searchResultsMsg{}, cmd())
 }

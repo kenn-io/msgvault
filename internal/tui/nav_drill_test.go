@@ -119,6 +119,7 @@ func TestListDrillDownLoadsOnlyTheExactSelectedList(t *testing.T) {
 	model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
 	model.rows = []query.AggregateRow{{Key: "<announce.example.test>", Count: 1}}
 	model.viewType = query.ViewLists
+	model.loading = false
 
 	next, cmd := model.handleAggregateKeys(keyEnter())
 	drilled := asModel(t, next)
@@ -190,6 +191,7 @@ func TestStatsUpdateOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = engine.AggregateRows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20
@@ -227,6 +229,7 @@ func TestContextStatsSetOnDrillDown(t *testing.T) {
 
 	model := New(engine, Options{DataDir: "/tmp/test", Version: "test123"})
 	model.rows = rows
+	model.loading = false
 	model.pageSize = 10
 	model.width = 100
 	model.height = 20

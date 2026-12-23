@@ -471,7 +471,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Drill down - go to message list for selected aggregate
 	case keyNameEnter:
-		if len(m.rows) > 0 && m.cursor < len(m.rows) {
+		if !m.rowsPending() && len(m.rows) > 0 && m.cursor < len(m.rows) {
 			return m.enterDrillDown(m.rows[m.cursor])
 		}
 
@@ -1450,6 +1450,7 @@ func (m Model) applyFilters() (tea.Model, tea.Cmd) {
 	if m.level == levelMessageList || m.level == levelDrillDown {
 		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
 		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+		m.contextStats = nil // The reload counts again.
 	}
 
 	if m.level == levelMessageList {

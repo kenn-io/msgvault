@@ -458,10 +458,7 @@ type Model struct {
 	accountCatalogRetries int
 
 	// Content filters
-	filters struct {
-		attachmentsOnly       bool // show only messages with attachments
-		hideDeletedFromSource bool // exclude messages deleted from source
-	}
+	filters contentFilters
 
 	// Pagination config
 	pageSize int // Rows visible per page
@@ -746,6 +743,29 @@ type AnalyticsNoticeMsg struct {
 	Notice string
 }
 
+// contentFilters are the Filter checkboxes.
+type contentFilters struct {
+	attachmentsOnly       bool // show only messages with attachments
+	hideDeletedFromSource bool // exclude messages deleted from source
+}
+
+// drillStats counts the messages a drill filter matches, for the header. It
+// returns nil when they can't be counted.
+func (m Model) drillStats(ctx context.Context, filter query.MessageFilter) *query.TotalStats {
+	stats, err := m.engine.GetTotalStats(ctx, query.StatsOptions{
+		Filter:                &filter,
+		SourceID:              m.sourceScope.accountID,
+		SourceIDs:             copySourceIDs(m.sourceScope.sourceIDs),
+		WithAttachmentsOnly:   m.filters.attachmentsOnly,
+		HideDeletedFromSource: m.filters.hideDeletedFromSource,
+	})
+	if err != nil {
+		slog.Warn("tui drill stats failed", "scope", m.scopeLabelForLog(), "error", err.Error())
+		return nil
+	}
+	return stats
+}
+
 // loadData fetches aggregate data based on current view settings.
 func (m Model) loadData() tea.Cmd {
 	requestID := m.aggregateRequestID
@@ -804,7 +824,12 @@ func (m Model) loadData() tea.Cmd {
 			// When search is active, compute distinct message stats separately.
 			// Summing row.Count across groups overcounts for 1:N views (Recipients, Labels)
 			// where a message appears in multiple groups.
+			// A sub-group without a row's count, such as after a filter change,
+			// counts its messages here too.
 			var filteredStats *query.TotalStats
+			if err == nil && opts.SearchQuery == "" && m.level == levelDrillDown && m.contextStats == nil {
+				filteredStats = m.drillStats(ctx, aggregateFilter)
+			}
 			if err == nil && opts.SearchQuery != "" {
 				scopedQuery, noMatches := emailScopedSearchQuery(opts.SearchQuery)
 				if noMatches {
@@ -933,6 +958,7 @@ func (m Model) loadCollectionScopes() tea.Cmd {
 // messagesLoadedMsg is sent when message list is loaded.
 type messagesLoadedMsg struct {
 	messages               []query.MessageSummary
+	stats                  *query.TotalStats // Drill filter's count, when the list had none
 	err                    error
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True when appending paginated results to existing list
@@ -1269,8 +1295,14 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
 			}
+			var stats *query.TotalStats
+			if err == nil && !appendMode && searchTerm == "" && m.contextStats == nil &&
+				m.level == levelMessageList && m.hasDrillFilter() {
+				stats = m.drillStats(context.Background(), m.buildMessageFilter())
+			}
 			return messagesLoadedMsg{
 				retry:    retryIfFailed(err, load),
+				stats:    stats,
 				messages: messages, err: err, requestID: requestID, append: appendMode,
 				presentationGeneration: presentationGeneration,
 			}
@@ -1853,7 +1885,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	// When search filter is active, use distinct message stats from the
 	// filtered stats query. This avoids inflated totals from 1:N views
 	// (Recipients, Labels) where summing row.Count overcounts.
-	if m.searchQuery != "" && msg.filteredStats != nil {
+	if msg.filteredStats != nil {
 		m.contextStats = msg.filteredStats
 	} else if m.searchQuery != "" {
 		// Fallback if stats query failed: sum row counts
@@ -2030,6 +2062,9 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		} else {
 			m.messages = msg.messages
+			if msg.stats != nil {
+				m.contextStats = msg.stats
+			}
 			m.msgListComplete = false // Reset on fresh load
 			// Only reset position on fresh loads, not when restoring from breadcrumb
 			if !m.restorePosition {
