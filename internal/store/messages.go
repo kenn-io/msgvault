@@ -5158,17 +5158,21 @@ func (s *Store) RefreshStoredMessageFTSContext(ctx context.Context, messageID in
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
 		}
-		if !s.FTS5Available() {
-			return nil
-		}
-		row, err := s.loadDerivedEmailText(q, messageID)
-		if err != nil {
-			return fmt.Errorf("load stored message for search: %w", err)
-		}
-		row.fts.Body = row.body
-		_, err = s.upsertFTSOrUnsearchable(q, row.fts)
-		return err
+		return s.refreshStoredMessageFTS(q, messageID)
 	})
+}
+
+func (s *Store) refreshStoredMessageFTS(q boundQuerier, messageID int64) error {
+	if !s.FTS5Available() {
+		return nil
+	}
+	row, err := s.loadDerivedEmailText(q, messageID)
+	if err != nil {
+		return fmt.Errorf("load stored message for search: %w", err)
+	}
+	row.fts.Body = row.body
+	_, err = s.upsertFTSOrUnsearchable(q, row.fts)
+	return err
 }
 
 // BackfillFTS fills missing search entries from existing message data on SQLite.
@@ -6166,6 +6170,100 @@ func (s *Store) ensureParticipantByPhoneTx(
 	}
 
 	return id, nil
+}
+
+// SplitConversationParticipantContext moves an imported placeholder's archived
+// history to a conversation-specific address, including messages absent on replay.
+func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceID, convID int64, email string, addr mime.Address) error {
+	return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, convID); err != nil {
+			return err
+		}
+		var oldID int64
+		err := q.QueryRow("SELECT id FROM participants WHERE email_address = ?", email).Scan(&oldID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM messages m WHERE conversation_id = ? AND (
+			sender_id = ? OR EXISTS (SELECT 1 FROM message_recipients WHERE message_id=m.id AND participant_id=?)
+			OR EXISTS (SELECT 1 FROM reactions WHERE message_id=m.id AND participant_id=?)) ORDER BY id`, convID, oldID, oldID, oldID)
+		if err != nil {
+			return err
+		}
+		ids, err := scanInt64Rows(rows)
+		if closeErr := rows.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			var member bool
+			if err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM conversation_participants WHERE conversation_id=? AND participant_id=?)`, convID, oldID).Scan(&member); err != nil || !member {
+				return err
+			}
+		}
+		newID, err := ensureParticipantWith(q, s.dialect, addr.Email, addr.Name, addr.Domain, func() error {
+			return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+		})
+		if err != nil {
+			return err
+		}
+		if err := repointSplitMembershipWith(q, convID, oldID, newID); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.lockMessageForRecipientWrite(q, id); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE messages SET sender_id=? WHERE id=? AND sender_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
+				return err
+			}
+			if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
+				return err
+			}
+			if err := refreshMessageAttributionWith(q, id); err != nil {
+				return err
+			}
+			if err := s.refreshStoredMessageFTS(q, id); err != nil {
+				return err
+			}
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
+// repointSplitMembershipWith moves one chat membership to newID. As in
+// mergeParticipantsTx, it first drops the old row where the new one exists: an
+// older release importing a repaired archive adds the placeholder back.
+func repointSplitMembershipWith(q querier, convID, oldID, newID int64) error {
+	if _, err := q.Exec(`DELETE FROM conversation_participants WHERE conversation_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM conversation_participants c2 WHERE c2.conversation_id=conversation_participants.conversation_id
+		AND c2.participant_id=?)`, convID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE conversation_participants SET participant_id=? WHERE conversation_id=? AND participant_id=?`, newID, convID, oldID)
+	return err
+}
+
+// repointSplitRecipientsWith does the same for one message's recipients. Every
+// moved row takes the new address, so rows collide by recipient type alone.
+func repointSplitRecipientsWith(q querier, messageID, oldID, newID int64, email string) error {
+	if _, err := q.Exec(`DELETE FROM message_recipients WHERE message_id=? AND participant_id=? AND EXISTS (
+		SELECT 1 FROM message_recipients m2 WHERE m2.message_id=message_recipients.message_id
+		AND m2.participant_id=? AND m2.recipient_type=message_recipients.recipient_type)`, messageID, oldID, newID); err != nil {
+		return err
+	}
+	_, err := q.Exec(`UPDATE message_recipients SET participant_id=?, email_address=? WHERE message_id=? AND participant_id=?`, newID, email, messageID, oldID)
+	return err
 }
 
 // MergeParticipants repoints every reference from the old participant to the
