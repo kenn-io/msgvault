@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -209,17 +210,13 @@ func (s *Server) handleStageDeletion(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Filter.isEmpty() {
 			// The resolver returns each message once, even for repeated IDs.
-			unique := make(map[int64]struct{}, len(req.MessageIDs))
-			for _, id := range req.MessageIDs {
-				unique[id] = struct{}{}
-			}
-			matched = len(unique)
+			matched = len(slices.Compact(slices.Sorted(slices.Values(req.MessageIDs))))
 		}
 	}
 	if len(targets) == 0 {
 		if matched > 0 {
 			writeError(w, http.StatusBadRequest, "no_messages_matched",
-				fmt.Sprintf("Skipped %d: none of the requested IDs identifies a message that can be deleted from its source", matched))
+				fmt.Sprintf("Skipped %d: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources)", matched))
 			return
 		}
 		writeError(w, http.StatusBadRequest, "no_messages_matched", "No messages matched the given criteria")

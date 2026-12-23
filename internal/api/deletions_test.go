@@ -809,5 +809,5 @@ func TestStageDeletionReportsSkippedMessageIDs(t *testing.T) {
 	}
 	w := postDeletions(t, srv, `{"message_ids":[2,3,3]}`)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "Skipped 2:")
+	assert.Contains(t, w.Body.String(), "Skipped 2: not found, already deleted, or not deletable from their source")
 }
