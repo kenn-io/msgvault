@@ -50,12 +50,11 @@ func (p PersonContactPoint) VCardValue() string {
 	}
 	switch p.AddressKind {
 	case ContactAddressPhone:
-		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
+		// Imported tel: text can contain spaces and carry an extension.
+		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {
 			return uri
 		}
-		if decoded, err := vcard.UnescapeText(value); err == nil {
-			return decoded
-		}
+		return strings.ReplaceAll(strings.ReplaceAll(value, `\,`, ","), `\;`, ";")
 	case ContactAddressProviderIdentity, ContactAddressDisplayName:
 		return ""
 	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,
