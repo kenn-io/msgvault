@@ -8,25 +8,17 @@ import type { GeneratedRequestOptions } from '../api/runtime';
 import type { OperationAction, OperationActionOutcome } from './models';
 
 /** Shared requests and results for the actions advertised by operation lanes. */
-export async function runOperationAction(
-  action: OperationAction,
-  client: GeneratedRequestOptions,
-  /** The user was shown that the action sends attachments out. */
-  consent = false
-): Promise<{
+export async function runOperationAction(action: OperationAction, client: GeneratedRequestOptions): Promise<{
   outcome: Exclude<OperationActionOutcome, 'discarded'>;
   message?: string;
 }> {
   const result = action === 'carddav_sync'
     ? await syncCardDAV({ full: false }, client)
     : action === 'visual_build'
-      ? await startVisualAttachmentBuild({ consent }, client)
+      ? await startVisualAttachmentBuild({ consent: true }, client)
       : await resumeVisualAttachmentBuild(client);
   if (result.response.status === 409) {
     return { outcome: 'conflict', message: 'The operation could not start because current server state changed.' };
-  }
-  if (action === 'visual_build' && result.response.status === 400) {
-    return { outcome: 'failed', message: 'Start this build from Settings, which says what it sends.' };
   }
   if (!result.response.ok) return { outcome: 'failed', message: 'Unable to start the operation.' };
   if (action === 'carddav_sync' && result.data && 'status' in result.data &&

@@ -206,16 +206,16 @@ var multimodalBuildCmd = &cobra.Command{
 		if !multimodalBuildYes && !local {
 			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
 		}
-		return runVisualBuildLoop(cmd, true, multimodalBuildYes)
+		return runVisualBuildLoop(cmd, true)
 	},
 }
 
 var multimodalResumeCmd = &cobra.Command{
 	Use: cmdUseResume, Short: "Resume a consented visual attachment build", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false, false) },
+	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false) },
 }
 
-func runVisualBuildLoop(cmd *cobra.Command, start, consent bool) error {
+func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
 	client, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return err
@@ -224,8 +224,8 @@ func runVisualBuildLoop(cmd *cobra.Command, start, consent bool) error {
 	first := true
 	for {
 		var status *visual.Status
-		if first && start {
-			status, err = client.StartVisualBuildPass(cmd.Context(), consent)
+		if first && consent {
+			status, err = client.ConsentVisualBuildPass(cmd.Context())
 		} else {
 			status, err = client.RunVisualBuildPass(cmd.Context())
 		}

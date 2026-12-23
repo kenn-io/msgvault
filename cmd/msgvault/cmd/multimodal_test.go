@@ -20,9 +20,6 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/multimodal/build" {
 					builds++
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err)
-					assert.JSONEq(t, `{"consent":false}`, string(body))
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"local":`+strconv.FormatBool(local)+

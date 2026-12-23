@@ -61,6 +61,28 @@ describe('Past runs', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Build visual index' }).disabled).toBe(false);
   });
 
+  it('builds the visual index on a hosted provider, which requires consent', async () => {
+    const visualRun = fixture.runs.find(candidate => candidate.kind === 'visual_embedding')!;
+    const client = createAPIClient(async input => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+      if (path === '/api/v1/operations/runs') return Response.json({ runs: [visualRun], membership_revision: 1, unavailable_kinds: [] });
+      if (path === `/api/v1/operations/runs/${visualRun.id}`) return Response.json({ ...visualRun, supported_actions: ['visual_build'] });
+      if (path === '/api/v1/multimodal/build') return (await request.json() as { consent: boolean }).consent
+        ? Response.json({})
+        : Response.json({ error: 'visual_consent_required' }, { status: 400 });
+      throw new Error(`Unexpected request: ${request.method} ${path}`);
+    });
+    const controller = new OperationsController(client); controllers.push(controller);
+    const onAnnounce = vi.fn();
+    render(RunHistoryDialog, { client, controller,
+      state: { ...defaultOperationsState(), operationRunID: visualRun.id },
+      onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn(), onAnnounce });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index' }));
+    await vi.waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Visual index build request completed; current operation state was refreshed.'));
+  });
+
   it('keeps the same title while a deep-linked run loads and identifies its kind', async () => {
     let resolveDetail!: (response: Response) => void;
     const client = createAPIClient(async input => {

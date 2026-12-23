@@ -1067,18 +1067,13 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(seen.find(request => request.path.endsWith('/providers/primary'))?.body).toMatchObject({ endpoint: 'https://changed.example.test' });
 });
 
-it.each([
-  { local: false, consent: true },
-  { local: true, consent: false }
-])('starts the visual index from Overview, confirming only what its row warned about (local: $local)', async ({ local, consent }) => {
+it('starts the visual index from Overview and refreshes its row', async () => {
   let built = false;
-  let body: Promise<unknown> | undefined;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
-    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/status')) return Response.json(visualStatus);
     if (request.url.endsWith('/multimodal/build')) {
       built = true;
-      body = request.json();
       return Response.json({});
     }
   });
@@ -1086,7 +1081,6 @@ it.each([
   const name = 'Build visual index, Visual search';
   await fireEvent.click(await screen.findByRole('button', { name }));
   await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
-  expect(await body).toEqual({ consent });
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {

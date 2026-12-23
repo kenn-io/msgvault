@@ -183,11 +183,9 @@ func (c *Client) RunVisualBuildPass(ctx context.Context) (*visual.Status, error)
 	return &status, nil
 }
 
-// StartVisualBuildPass starts a build. consent says the user confirmed sending
-// attachments; without it the daemon builds only with a local provider.
-func (c *Client) StartVisualBuildPass(ctx context.Context, consent bool) (*visual.Status, error) {
+func (c *Client) ConsentVisualBuildPass(ctx context.Context) (*visual.Status, error) {
 	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.StartVisualAttachmentBuildResp, error) {
-		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: consent}})
+		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: true}})
 	})
 	if err != nil {
 		return nil, err

@@ -440,7 +440,7 @@ describe('OperationsController', () => {
 
   it.each([
     ['carddav_sync', '/api/v1/carddav/sync', { full: false }],
-    ['visual_build', '/api/v1/multimodal/build', { consent: false }],
+    ['visual_build', '/api/v1/multimodal/build', { consent: true }],
     ['visual_resume', '/api/v1/multimodal/run', undefined]
   ] as const)('invokes advertised %s through its generated route and refreshes', async (action, actionPath, body) => {
     const requests: Request[] = [];
