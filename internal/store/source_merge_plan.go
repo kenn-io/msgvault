@@ -716,7 +716,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			case conflictingRoute:
 				reason = ": conflicting bridge type recorded for Messenger"
 			case missingMessenger:
-				reason = ": no recorded facebookgo bridge type on sh-meta; run msgvault sync-beeper --full"
+				reason = ": no recorded facebookgo bridge type on sh-meta; run msgvault sync-beeper --full --account <accountID>"
 			}
 		}
 		if left[a] && right[b] && reason == "" {
