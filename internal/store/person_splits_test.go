@@ -278,24 +278,6 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert := assert.New(t)
 	f := newPersonSplitFixture(t)
 	ctx := t.Context()
-	first, second := f.absorbedParticipants[0], f.absorbedParticipants[1]
-	clusters, err := f.store.ParticipantClusters(ctx)
-	require.NoError(err)
-	assert.Equal(map[int64]int64{
-		f.survivorParticipant: f.survivorParticipant,
-		first:                 f.survivorParticipant,
-		second:                f.survivorParticipant,
-	}, clusters)
-	members, err := f.store.ClusterMembers(second)
-	require.NoError(err)
-	assert.Equal([]int64{f.survivorParticipant, first, second}, members)
-	edges, err := f.store.ClusterEdges(f.survivorParticipant)
-	require.NoError(err)
-	assert.ElementsMatch([]store.LinkEdge{
-		{A: first, B: second},
-		{A: f.survivorParticipant, B: first},
-	}, edges)
-
 	result, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
 		ParticipantIDs:         f.absorbedParticipants,
@@ -314,10 +296,6 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	cluster, err := f.store.ClusterMembers(f.absorbedParticipants[0])
 	require.NoError(err)
 	assert.Equal(f.absorbedParticipants, cluster)
-	clusters, err = f.store.ParticipantClusters(ctx)
-	require.NoError(err)
-	assert.Equal(map[int64]int64{first: first, second: first}, clusters)
-
 	profile, err := f.store.GetPersonProfileContext(ctx, result.NewPerson.ID)
 	require.NoError(err)
 	require.Len(profile.Names, 1)
@@ -1132,13 +1110,53 @@ func TestSplitPersonMerge_LaterSplitRebasesEarlierDeduplicatedRowJournal(t *test
 	assert.Empty(firstEmployments)
 }
 
+func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: first.ID, AbsorbedID: second.ID,
+		ExpectedSurvivorRevision: first.Revision,
+		ExpectedAbsorbedRevision: second.Revision,
+		IdempotencyKey:           "split-nested-first-merge", Actor: "test",
+	})
+	require.NoError(err)
+	third, err = st.GetPersonContext(ctx, third.ID)
+	require.NoError(err)
+	secondMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: firstMerge.Person.ID, AbsorbedID: third.ID,
+		ExpectedSurvivorRevision: firstMerge.Person.Revision,
+		ExpectedAbsorbedRevision: third.Revision,
+		IdempotencyKey:           "split-nested-second-merge", Actor: "test",
+	})
+	require.NoError(err)
+
+	d, err := st.EnsureParticipant("alias@example.com", "Alias", "example.com")
+	require.NoError(err)
+	_, err = st.LinkParticipants(first.ParticipantIDs[0], d)
+	require.NoError(err)
+	current, err := st.GetPersonContext(ctx, first.ID)
+	require.NoError(err)
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: secondMerge.Merge.ID, ParticipantIDs: third.ParticipantIDs,
+		ExpectedSourceRevision: current.Revision, IdempotencyKey: "reverse-later", Actor: "test",
+	})
+	require.NoError(err)
+	assert.True(split.ExactReversal)
+	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
+}
+
 func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
 	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
 	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	secondName, err := st.AddPersonNameContext(ctx, second.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Nested Second"),

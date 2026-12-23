@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 )
@@ -613,6 +612,7 @@ func extendActivePersonMergeLineageTx(
 	}
 	defer func() { _ = rows.Close() }()
 	lineage := make(map[int64]map[int64]activePersonMergeLineageState)
+	absorbedAt := make(map[int64]int64)
 	for rows.Next() {
 		var mergeID, participantID int64
 		var state activePersonMergeLineageState
@@ -626,6 +626,9 @@ func extendActivePersonMergeLineageTx(
 			lineage[mergeID] = make(map[int64]activePersonMergeLineageState)
 		}
 		lineage[mergeID][participantID] = state
+		if state.origin == string(personMergeOriginAbsorbed) {
+			absorbedAt[participantID] = mergeID
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate active person merge lineage for link: %w", err)
@@ -633,7 +636,12 @@ func extendActivePersonMergeLineageTx(
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close active person merge lineage for link: %w", err)
 	}
-	for _, mergeID := range slices.Sorted(maps.Keys(lineage)) {
+	mergeIDs := make([]int64, 0, len(lineage))
+	for mergeID := range lineage {
+		mergeIDs = append(mergeIDs, mergeID)
+	}
+	slices.Sort(mergeIDs)
+	for _, mergeID := range mergeIDs {
 		mergeLineage := lineage[mergeID]
 		// Ignore bridges between the original profiles when inheriting lineage.
 		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
@@ -674,7 +682,16 @@ func extendActivePersonMergeLineageTx(
 				assignPersonMergeComponentLineage(assignments, right, state)
 			}
 		}
-		for _, participantID := range slices.Sorted(maps.Keys(assignments)) {
+		participantIDs := make([]int64, 0, len(assignments))
+		for participantID := range assignments {
+			participantIDs = append(participantIDs, participantID)
+		}
+		slices.Sort(participantIDs)
+		for _, participantID := range participantIDs {
+			// A later merge must be able to take its addresses back.
+			if absorbedAt[participantID] > mergeID {
+				continue
+			}
 			state := assignments[participantID]
 			if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_participants
 				(merge_id, participant_id, origin_side, split_id)

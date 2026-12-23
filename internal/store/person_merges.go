@@ -399,7 +399,7 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
+		if err := s.linkMergedParticipantsTx(ctx, tx, mergeID, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
 		projectionIDs := []int64{}
@@ -539,7 +539,26 @@ func (s *Store) mergePersonsOnce(
 	return result, nil
 }
 
-func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, mergeID int64, survivor, absorbed []int64) error {
+	// Anchor new links on an address that stays if an earlier merge is reversed.
+	if len(survivor) > 1 && len(absorbed) > 0 {
+		var anchor int64
+		err := tx.QueryRowContext(ctx, `SELECT p.participant_id FROM person_merge_participants p
+ JOIN person_merges m ON m.id = p.merge_id
+ WHERE p.merge_id = ? AND p.origin_side = ?
+ AND NOT EXISTS (SELECT 1 FROM person_merge_participants prior
+ JOIN person_merges earlier ON earlier.id = prior.merge_id
+ WHERE earlier.current_person_id = m.current_person_id AND prior.participant_id = p.participant_id
+ AND prior.origin_side = ? AND prior.split_id IS NULL)
+ ORDER BY p.participant_id LIMIT 1`, mergeID, personMergeOriginSurvivor, personMergeOriginAbsorbed).Scan(&anchor)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("choose merge link anchor: %w", err)
+		}
+		if i := slices.Index(survivor, anchor); i > 0 {
+			survivor = slices.Clone(survivor)
+			survivor[0], survivor[i] = survivor[i], survivor[0]
+		}
+	}
 	for _, a := range survivor {
 		for _, b := range absorbed {
 			edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
