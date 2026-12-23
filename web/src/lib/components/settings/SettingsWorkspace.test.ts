@@ -42,7 +42,7 @@ function settingsDoc(overrides: Setting = {}) {
   return {
     groups: [{ id: 'browser', label: 'Browser' }, { id: 'server', label: 'Server' }, { id: 'archive', label: 'Archive' }, { id: 'deletion', label: 'Deletion' }, { id: 'integrations', label: 'Integrations' }, { id: 'enrichment', label: 'People lookups' }, { id: 'sources', label: 'Sources' }, { id: 'attachments', label: 'Attachments' }, { id: 'search', label: 'Search', sections: [
       { id: 'people', label: 'Person embeddings', description: 'Sends consented person fields to the text embedding provider.' },
-      { id: 'visual', label: 'Visual attachment search', description: 'Sends images to a hosted provider. Semantic search must also be on.' }
+      { id: 'visual', label: 'Visual attachment search', description: 'Hosted providers receive your images. The built-in model keeps them on your server. Semantic search must also be on.' }
     ] }],
     settings: [
       setting('web.theme', 'browser', 'string', 'system', {
