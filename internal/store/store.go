@@ -177,6 +177,10 @@ const sqliteStmtCacheParams = "&_stmt_cache_size=128"
 // driver clears bindings before each reuse, which expires such a statement and
 // recompiles it, with all its triggers, on every call. The planner does not look
 // inside a cast, so these keep the cached statement usable.
+//
+// The cast also hides the value when it could pick a better plan. Go back to a
+// bare "?" in a query that should use a partial index on the compared column,
+// and review every use before building SQLite with STAT4 statistics.
 const (
 	bigintParam = "CAST(? AS BIGINT)"
 	textParam   = "CAST(? AS TEXT)"
