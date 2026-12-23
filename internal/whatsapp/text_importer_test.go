@@ -403,12 +403,11 @@ func TestTextImportSavedContact(t *testing.T) {
 	s := load(renamed)
 	assert.Equal(t, 1, s.Added)
 	assert.Equal(t, 4, s.Unchanged)
-	assert.Equal(t, 1, load(next+next).Added)
-	assert.Equal(t, 0, load(renamed).Added)
+	assert.Equal(t, 1, load(renamed+next).Added)
+	assert.Equal(t, 0, load(renamed+next).Added)
 	assert.Equal(t, 1, textCount(t, st, "participants"))
 	assert.Equal(t, 6, textCount(t, st, "messages"))
 	assert.Equal(t, 2, load("13/6/26, 10:03 - +44 7700 900123: hello\n13/6/26, 10:03 - Ann: hello\n").Added)
-	assert.Equal(t, 0, load(renamed).Added)
 }
 
 func TestTextImportAmbiguousContact(t *testing.T) {
@@ -450,20 +449,6 @@ func TestTextImportReusedName(t *testing.T) {
 	assert.Equal(t, 2, textCount(t, st, "participants"))
 }
 
-func TestTextImportTrimmedAfterContactSave(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, nil)
-	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
-	saved := strings.ReplaceAll(old, "+44 7700 900123", "Ann")
-	trimmed := "13/6/26, 10:01 - Ann: station\n13/6/26, 10:02 - Ann: later\n"
-	for _, body := range []string{old, saved, trimmed} {
-		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
-		require.NoError(t, err)
-	}
-	assert.Equal(t, 3, textCount(t, st, "messages"))
-	assert.Equal(t, 1, textCount(t, st, "participants"))
-}
-
 func TestTextImportUnchangedNoticesAfterContactSave(t *testing.T) {
 	imp := NewImporter(testutil.NewTestStore(t), nil)
 	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n13/6/26, 10:02 - Ann Smith added Sam\n13/6/26, 10:03 - Sam changed the subject to Ann\n"
@@ -483,28 +468,4 @@ func TestTextImportNewSubjectNamingSavedContact(t *testing.T) {
 	s, err := importTextForTest(t.Context(), imp, textFile(t, strings.ReplaceAll(old, "April", "May")), textOptions())
 	require.NoError(t, err)
 	assert.Equal(t, 1, s.Added)
-}
-
-func TestTextImportNoticeAfterTrimmingContact(t *testing.T) {
-	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
-	notices := "13/6/26, 10:02 - Priya added Sam\n13/6/26, 10:02 - Bo added Al, Priya and Sam\n13/6/26, 10:02 - \u200ePriya left\n"
-	saved := strings.ReplaceAll(old, "+44 7700 900123", "Priya") + notices
-	for _, tc := range []struct {
-		name, trimmed string
-		added         int
-	}{
-		{"no contact messages", notices + "13/6/26, 10:03 - Bo: later\n", 1},
-		{"only new contact messages", notices + "13/6/26, 10:03 - Priya: later\n", 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			imp := NewImporter(testutil.NewTestStore(t), nil)
-			for _, body := range []string{old, saved} {
-				_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
-				require.NoError(t, err)
-			}
-			s, err := importTextForTest(t.Context(), imp, textFile(t, tc.trimmed), textOptions())
-			require.NoError(t, err)
-			assert.Equal(t, tc.added, s.Added)
-		})
-	}
 }

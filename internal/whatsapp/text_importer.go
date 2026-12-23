@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -142,15 +141,16 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}))
 		}
 	}()
-	senders, names := map[string]string{}, map[string]string{}
-	convID, err = prepareTextChat(ctx, st, source.ID, opts, rows, senders, names)
+	convID, err = prepareTextChat(ctx, st, source.ID, opts)
 	if err != nil {
 		return summary, err
 	}
-	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders, names)
-	if err != nil {
+	senders := make(map[string]string)
+	seedTextSenders(senders, rows, opts.Me)
+	if err := matchTextOverlap(ctx, st, source.ID, opts, rows, senders); err != nil {
 		return summary, err
 	}
+	ids, occurrences := textMessageIDs(opts, rows, senders)
 	var selfID int64
 	participants := make(map[string]int64)
 	for start := 0; start < len(rows); start += 500 {
@@ -244,27 +244,20 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	return summary, nil
 }
 
-type textChatMetadata struct {
-	Assumptions jsontext.Value            `json:"whatsapp_txt"`
-	Aliases     map[string]string         `json:"whatsapp_txt_aliases,omitempty"`
-	Other       map[string]jsontext.Value `json:",inline"`
-}
-
-func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders, names map[string]string) (int64, error) {
+func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions) (int64, error) {
 	key := textChatKey(opts.ChatID)
 	existing, err := st.ConversationMetadataBatchContext(ctx, sourceID, []string{key})
 	if err != nil {
 		return 0, err
 	}
-	var metadata textChatMetadata
+	metadata := map[string]jsontext.Value{}
 	if value := existing[key]; value.Valid && value.String != "" {
 		if err := json.Unmarshal([]byte(value.String), &metadata); err != nil {
 			return 0, fmt.Errorf("read TXT chat assumptions: %w", err)
 		}
 	}
 	want := textAssumptionsFor(opts)
-	seedTextSenders(senders, rows, opts.Me)
-	if raw := metadata.Assumptions; raw != nil {
+	if raw, ok := metadata["whatsapp_txt"]; ok {
 		var got textAssumptions
 		if err := json.Unmarshal(raw, &got, json.RejectUnknownMembers(true)); err != nil {
 			return 0, fmt.Errorf("upgrade msgvault to import this chat: %w", err)
@@ -272,15 +265,12 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 		if got != want {
 			return 0, errors.New("TXT chat parsing assumptions conflict; reuse the original timezone, date order, chat type and --me value, or use a different --chat-id")
 		}
-		if err := matchTextOverlap(ctx, st, sourceID, opts, rows, senders, &metadata); err != nil {
-			return 0, err
-		}
-		maps.Copy(names, textNoticeAliases(senders, metadata.Aliases))
 	}
-	metadata.Assumptions, err = json.Marshal(want)
+	raw, err := json.Marshal(want)
 	if err != nil {
 		return 0, err
 	}
+	metadata["whatsapp_txt"] = raw
 	encoded, err := json.Marshal(metadata)
 	if err != nil {
 		return 0, err

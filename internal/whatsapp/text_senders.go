@@ -14,18 +14,6 @@ var textNoticeFields = regexp.MustCompile(`(?s)^\x{200e}*(.+?) (?:(?:added|remov
 
 var textNameSeparator = regexp.MustCompile(`, | and `)
 
-// Saved matches apply even when a trimmed export has no messages from the contact,
-// so a notice keeps its ID. An export showing both names keeps them separate.
-func textNoticeAliases(senders, aliases map[string]string) map[string]string {
-	names := make(map[string]string)
-	for label, original := range aliases {
-		if senders[label] == "" || senders[original] == "" {
-			names[label] = original
-		}
-	}
-	return names
-}
-
 func replaceTextNames(field string, names map[string]string) string {
 	if original, ok := names[field]; ok {
 		return original
@@ -69,34 +57,23 @@ func seedTextSenders(senders map[string]string, rows []textRecord, me string) {
 	}
 }
 
-// A notice already archived as written keeps that ID under a new sender alias.
-func textMessageIDs(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders, names map[string]string) ([]string, []int, error) {
+func textMessageIDs(opts TextOptions, rows []textRecord, senders map[string]string) ([]string, []int) {
 	counts := make(map[string]int)
 	ids := make([]string, len(rows))
 	occurrences := make([]int, len(rows))
-	notices := textNoticeReplacer(names)
+	notices := textNoticeReplacer(senders)
 	for i, row := range rows {
 		if row.Kind == "notice" {
 			row.Body = notices(row.Body)
 		} else if row.Sender != "" && row.Sender != opts.Me {
 			row.Sender = senders[row.Sender]
 		}
-		if row.Body != rows[i].Body {
-			id := textMessageKey(opts.ChatID, rows[i], counts[textMessageKey(opts.ChatID, rows[i], 0)])
-			existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{id})
-			if err != nil {
-				return nil, nil, err
-			}
-			if existing[id].ID != 0 {
-				row = rows[i]
-			}
-		}
 		base := textMessageKey(opts.ChatID, row, 0)
 		occurrences[i] = counts[base]
 		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
 		counts[base]++
 	}
-	return ids, occurrences, nil
+	return ids, occurrences
 }
 
 // Blank out keys shared by different senders in either history.
@@ -107,7 +84,7 @@ func recordTextSender(index map[string]string, key, sender string) {
 	index[key] = sender
 }
 
-func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string, metadata *textChatMetadata) error {
+func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) error {
 	lines := make(map[string]string)
 	for _, row := range rows {
 		if senders[row.Sender] != "" {
@@ -157,17 +134,12 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 		recordTextSender(claimed, original, label)
 		counts[label]++
 	}
-	if metadata.Aliases == nil {
-		metadata.Aliases = make(map[string]string)
-	}
 	for label, original := range matches {
 		if original == "" || senders[original] != "" || claimed[original] != label {
 			continue
 		}
-		// A trimmed export can repeat just one previously matched message.
-		if metadata.Aliases[label] == original || (!originals[label] && counts[label] >= 2) {
+		if !originals[label] && counts[label] >= 2 {
 			senders[label] = original
-			metadata.Aliases[label] = original
 		}
 	}
 	return nil
