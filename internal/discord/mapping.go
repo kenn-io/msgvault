@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -241,7 +242,35 @@ func renderMessageBody(message *Message) string {
 			parts = append(parts, rendered)
 		}
 	}
+	if len(message.Components) > 0 {
+		var components []messageComponent
+		if json.Unmarshal(message.Components, &components) == nil {
+			parts = appendComponentText(parts, components, message)
+		}
+	}
+	for i := range message.MessageSnapshots {
+		parts = append(parts, msgsegment.ForwardedSeparator)
+		if body := renderMessageBody(&message.MessageSnapshots[i].Message); body != "" {
+			parts = append(parts, body)
+		}
+	}
 	return strings.Join(parts, "\n")
+}
+
+type messageComponent struct {
+	Type       int                `json:"type"`
+	Content    string             `json:"content"`
+	Components []messageComponent `json:"components"`
+}
+
+func appendComponentText(parts []string, components []messageComponent, message *Message) []string {
+	for _, c := range components {
+		if c.Type == 10 && c.Content != "" {
+			parts = append(parts, resolveDiscordMarkup(c.Content, message))
+		}
+		parts = appendComponentText(parts, c.Components, message)
+	}
+	return parts
 }
 
 func isAuthoredMessageType(messageType int) bool {
@@ -373,6 +402,9 @@ func renderAuthoredEmbed(embed Embed) string {
 	}
 	if embed.Title != "" {
 		lines = append(lines, embed.Title)
+		if embed.URL != "" {
+			lines = append(lines, embed.URL)
+		}
 	}
 	if embed.Description != "" {
 		lines = append(lines, embed.Description)
@@ -533,7 +565,11 @@ func mapAttachments(attachments []Attachment, messageFlags int) []store.Attachme
 			DurationMS:         int64(math.Round(attachment.Duration * 1000)),
 			State:              attachmentpolicy.StatePending,
 		}
-		if messageFlags&discordVoiceMessageFlag != 0 {
+		flags := messageFlags
+		if attachment.snapshotFlags != nil {
+			flags = *attachment.snapshotFlags
+		}
+		if flags&discordVoiceMessageFlag != 0 {
 			ref.Metadata = discordAttachmentMetadataJSON(attachment)
 		}
 		if attachment.Width != nil {

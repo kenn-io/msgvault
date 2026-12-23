@@ -480,6 +480,78 @@ func TestCardDAVApplyRebasesUntouchedRemoteProjectionAndTombstoneBaseline(t *tes
 		"a later tombstone must delete the still-untouched rebased import")
 }
 
+// Earlier versions stored a vCard 2.1 name as its encoded text. An edit that
+// leaves FN alone keeps that row's ownership, so the rebase must replace it.
+func TestCardDAVRebaseRefreshesPreviouslyEncodedName(t *testing.T) {
+	for _, curated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("curated=%t", curated), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st, account, book := newCardDAVResourceStore(t)
+			card := remoteResource(book.CanonicalURL+"legacy.vcf", "legacy", "José", "old@example.test", `"one"`)
+			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\n" +
+				"FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Jos=C3=A9\r\nEMAIL:old@example.test\r\nEND:VCARD\r\n")
+			applyParticipantBindingCards(t, st, account, book, card)
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, card.Href)
+			require.NoError(err)
+			require.NotNil(resource.PersonID)
+			personID := *resource.PersonID
+
+			// Restore the rows an earlier version wrote for this card.
+			for _, query := range []string{
+				`UPDATE person_names SET formatted = 'Jos=C3=A9', original_value = 'Jos=C3=A9' WHERE person_id = ?`,
+				`UPDATE persons SET display_name = 'Jos=C3=A9' WHERE id = ?`,
+			} {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(query), personID)
+				require.NoError(err)
+			}
+			want := []string{"José"}
+			if curated {
+				_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+					NameKind: store.PersonNameFormatted, Formatted: new("Pepe"),
+					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+				})
+				require.NoError(err)
+				want = append(want, "Pepe")
+			}
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_resources SET local_hash = ? WHERE id = ?`),
+				mustPersonSnapshot(t, st, personID).Fingerprint, resource.ID)
+			require.NoError(err)
+			if curated {
+				// A published contact still accepts remote edits after a local one.
+				publication, err := st.PrepareCardDAVPublicationContext(t.Context(), store.CardDAVPublicationPlan{
+					PersonID: personID, Desired: true, AddressBookID: book.ID, Href: card.Href,
+					OutgoingBody: card.RemoteBody, OutgoingSemanticHash: card.SemanticHash,
+					LocalHash: mustPersonSnapshot(t, st, personID).Fingerprint,
+				})
+				require.NoError(err)
+				require.True(publication.Noop)
+			}
+
+			card.RemoteBody = bytes.ReplaceAll(card.RemoteBody, []byte("old@"), []byte("new@"))
+			card.RemoteETag, card.SemanticHash, card.Emails = `"two"`, "semantic-legacy-two", []string{"new@example.test"}
+			applyParticipantBindingCards(t, st, account, book, card)
+
+			person, err := st.GetPersonContext(t.Context(), personID)
+			require.NoError(err)
+			require.NotNil(person.DisplayName)
+			assert.Equal("José", *person.DisplayName)
+			names, err := st.ListPersonNamesContext(t.Context(), personID, true)
+			require.NoError(err)
+			var got []string
+			for _, name := range names {
+				require.NotNil(name.Formatted)
+				got = append(got, *name.Formatted)
+			}
+			assert.ElementsMatch(want, got)
+			points, err := st.ListPersonContactPointsContext(t.Context(), personID, true)
+			require.NoError(err)
+			require.Len(points, 1)
+			assert.Equal("new@example.test", points[0].OriginalValue)
+		})
+	}
+}
+
 func TestCardDAVDisplayNameRevisionTracksRebaseAndRetirement(t *testing.T) {
 	t.Run("rebase", func(t *testing.T) {
 		require := require.New(t)

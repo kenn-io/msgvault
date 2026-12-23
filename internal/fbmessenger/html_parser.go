@@ -83,7 +83,7 @@ func ParseHTMLThread(rootDir, threadDir string) (*Thread, error) {
 		}
 		lines, images := collectHTMLLines(doc)
 		absThreadDir, _ := filepath.Abs(threadDir)
-		participants, msgs := parseHTMLLines(lines, images, absRoot, absThreadDir)
+		participants, msgs := parseHTMLLines(lines, images, absRoot, absThreadDir, &thread)
 		if len(thread.Participants) == 0 {
 			thread.Participants = participants
 		}
@@ -268,6 +268,12 @@ func textContent(n *html.Node) string {
 
 var wsRun = regexp.MustCompile(`[ \t\f\v]+`)
 
+// Short lines with a year and time may be unread dates or message text.
+const htmlYear = `(?:^|\P{Nd})\p{Nd}{4}(?:\P{Nd}|$)`
+const htmlTime = `\p{Nd}{1,2}:\p{Nd}{2}`
+
+var htmlDateLine = regexp.MustCompile(htmlYear + ".*" + htmlTime + "|" + htmlTime + ".*" + htmlYear)
+
 func collapseWhitespace(s string) string {
 	s = html.UnescapeString(s)
 	// Collapse horizontal whitespace runs but preserve newlines so body
@@ -286,7 +292,7 @@ func collapseWhitespace(s string) string {
 // extracts the participants header, and walks the remaining lines
 // collecting (sender, body, timestamp) triples. Images are assigned to
 // the message block whose line range contains the image's DOM position.
-func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir string) ([]Participant, []Message) {
+func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir string, thread *Thread) ([]Participant, []Message) {
 	var participants []Participant
 	participantNames := make(map[string]bool)
 	// remainingStart is the offset into lines where message blocks begin
@@ -354,6 +360,16 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			}
 		}
 		if end == -1 {
+			stop := len(remaining)
+			if nextSender != -1 {
+				stop = nextSender
+			}
+			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp && len([]rune(remaining[stop-1])) <= 64 && htmlDateLine.MatchString(remaining[stop-1]) {
+				if thread.UnreadDates == 0 {
+					thread.UnreadDateExample = remaining[stop-1]
+				}
+				thread.UnreadDates++
+			}
 			if nextSender > i {
 				i = nextSender
 			} else {

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -340,8 +341,15 @@ func TestCardDAVImportKeepsRejectedParticipantPersonExcluded(t *testing.T) {
 }
 
 func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
-	for _, field := range []string{"FN: \r\nFN:Alex Example", "N:Example;Alex"} {
-		t.Run(field[:1], func(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, fullNames, want string
+	}{
+		{"blank name before the real one", "4.0", "FN: \r\nFN:Alex Example", "Alex Example"},
+		{"structured name", "4.0", "N:Example;Alex", "Alex Example"},
+		{"legacy encoding", "2.1", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0", "Анна"},
+		{"undecodable bytes", "2.1", "FN;CHARSET=X-UNKNOWN:Al\xe9x", "Al\uFFFDx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			st, account, book := newCardDAVResourceStore(t)
@@ -353,8 +361,8 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 				require.NoError(err)
 			}
 			card := phoneCard(book, "accepted-card", "+12025550199")
-			// A blank FN before the real one must not hide the name.
-			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:accepted-card\r\n" + field + "\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
+			card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:" + tc.version + "\r\nUID:accepted-card\r\n" +
+				tc.fullNames + "\r\nTEL:+12025550199\r\nEND:VCARD\r\n")
 			applyParticipantBindingCards(t, st, account, book, card)
 			candidates, err := st.ListIdentityMatchCandidatesContext(t.Context(), nil, 10, 0)
 			require.NoError(err)
@@ -372,7 +380,17 @@ func TestCardDAVAcceptedCandidateNamesUnnamedArchivedPerson(t *testing.T) {
 			person, err := st.GetPersonContext(t.Context(), chosen)
 			require.NoError(err)
 			require.NotNil(person.DisplayName)
-			assert.Equal("Alex Example", *person.DisplayName)
+			assert.Equal(tc.want, *person.DisplayName)
+			names, err := st.ListPersonNamesContext(t.Context(), chosen, true)
+			require.NoError(err)
+			if strings.HasPrefix(tc.fullNames, "N:") {
+				// The fallback supplies a display name without inventing an FN.
+				assert.Empty(names)
+			} else {
+				require.Len(names, 1)
+				require.NotNil(names[0].Formatted)
+				assert.Equal(tc.want, *names[0].Formatted)
+			}
 			assert.Positive(cardDAVImportedRows(t, st, chosen))
 			other, err := st.GetPersonContext(t.Context(), candidates[1].RightID)
 			require.NoError(err)

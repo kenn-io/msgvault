@@ -14,7 +14,7 @@ func TestExploreProviderMailboxState(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "gmail")
 	id := b.AddMessage(MessageOpt{SourceID: source, Subject: "Waiting", SentAt: time.Now()})
 	offline := b.AddSourceWithType("import@example.test", "mbox")
