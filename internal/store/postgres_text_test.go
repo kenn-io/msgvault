@@ -123,3 +123,17 @@ func TestPersistMessageJoinsConversationWithOversizedThreadKey(t *testing.T) {
 	req.NoError(err)
 	assert.Equal(t, conversation, target.ConversationID)
 }
+
+func TestReplaceReactionsKeepsReactionWithUnstorableText(t *testing.T) {
+	req := require.New(t)
+	f := storetest.New(t)
+	messageID := f.CreateMessage("reacted")
+	participant := f.EnsureParticipant("alice@example.test", "Alice", "example.test")
+	for range 3 {
+		req.NoError(f.Store.ReplaceReactionsContext(t.Context(), messageID,
+			[]store.ReactionRef{{ParticipantID: participant, Type: "emoji", Value: "ok\x00"}}))
+		stored, err := f.Store.MessageReactionsBatchContext(t.Context(), []int64{messageID})
+		req.NoError(err)
+		req.Len(stored[messageID], 1)
+	}
+}

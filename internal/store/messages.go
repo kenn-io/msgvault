@@ -8065,6 +8065,15 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
+	if s.IsPostgreSQL() {
+		// The stored values are clean. Comparing them with others would delete
+		// the reaction that was just written.
+		reactions = slices.Clone(reactions)
+		for i := range reactions {
+			reactions[i].Type = cleanPostgresText(reactions[i].Type)
+			reactions[i].Value = cleanPostgresText(reactions[i].Value)
+		}
+	}
 	upserts, deletes, added := diffReactions(existing, reactions)
 	for _, r := range upserts {
 		if _, err := q.Exec(reactionUpsertSQL, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
