@@ -122,7 +122,7 @@ func atPath(object map[string]any, paths string, context jsonldContext) (any, bo
 				break
 			}
 		}
-		if found {
+		if found && value != "" {
 			return value, true
 		}
 	}

@@ -278,6 +278,7 @@ func TestInvoiceMerchantPrefersProvider(t *testing.T) {
 	for _, tc := range []struct{ provider, want string }{
 		{`"provider":{"name":"Northgate Inn"},`, "Northgate Inn"},
 		{`"provider":{"name":"Westbridge Lodge"},`, "Westbridge Lodge"},
+		{`"provider":{"name":""},`, "City Bookings"},
 		{"", "City Bookings"},
 	} {
 		body := fmt.Sprintf(`{"@context":"https://schema.org","@type":"Invoice","confirmationNumber":"ROOM42",%s"broker":{"name":"City Bookings"}}`, tc.provider)
