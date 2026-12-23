@@ -359,6 +359,9 @@ function Install-Msgvault {
 
         Write-Host ""
         Write-Info "Installation complete!"
+        if ($previous) {
+            Write-Warn "A running msgvault keeps the old version until you run: msgvault daemon restart"
+        }
         Write-Host ""
 
         # Add to PATH

@@ -62,11 +62,16 @@ function Invoke-WebRequest($Uri, $Method, $OutFile, [switch]$UseBasicParsing) {
 Get-Content -Raw ./install.ps1 | Invoke-Expression
 if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue') { exit 2 }
 `
-	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", install)
-	cmd.Env = append(os.Environ(), "TEMP="+t.TempDir(), "MSGVAULT_INSTALL_DIR="+dir, "MSGVAULT_NO_MODIFY_PATH=1", "MSGVAULT_SKIP_CHECKSUM=1")
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, string(output))
-	data, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "new", string(data))
+	run := func(dir string) string {
+		cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-Command", install)
+		cmd.Env = append(os.Environ(), "TEMP="+t.TempDir(), "MSGVAULT_INSTALL_DIR="+dir, "MSGVAULT_NO_MODIFY_PATH=1", "MSGVAULT_SKIP_CHECKSUM=1")
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(output))
+		data, err := os.ReadFile(filepath.Join(dir, "msgvault.exe"))
+		require.NoError(t, err)
+		assert.Equal(t, "new", string(data))
+		return string(output)
+	}
+	assert.Contains(t, run(dir), "msgvault daemon restart")
+	assert.NotContains(t, run(t.TempDir()), "msgvault daemon restart", "fresh install")
 }
