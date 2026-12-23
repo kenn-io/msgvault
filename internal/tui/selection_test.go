@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -87,18 +86,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 		for i := range messages {
 			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
 		}
-		engine := &querytest.MockEngine{
-			GetDeletionTargetsByMessageIDsFunc: func(_ context.Context, ids []int64) ([]query.DeletionTarget, error) {
-				var picked []query.MessageSummary
-				for _, msg := range messages {
-					if slices.Contains(ids, msg.ID) {
-						picked = append(picked, msg)
-					}
-				}
-				return deletionScopeTargets(picked), nil
-			},
-		}
-		model := deletionScopeModel(t, engine, messages)
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
 		screen := stripANSI(model.renderView())
 		drawn := strings.Count(screen, "subject-")
 		require.Positive(t, drawn)
@@ -121,6 +109,28 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 		model = applyAggregateKey(t, model, key('S'))
 
 		assertSelectionCount(t, model, drawn)
+	})
+	t.Run("message list without room for rows", func(t *testing.T) {
+		messages := deletionScopeMessages(3)
+		for i := range messages {
+			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
+		}
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		model = resizeModel(t, model, 100, 6)
+		require.NotContains(t, stripANSI(model.renderView()), "subject-")
+
+		model = applyMessageListKey(t, model, key('S'))
+
+		assert.Empty(t, model.selection.messageIDs)
+	})
+	t.Run("groups without room for rows", func(t *testing.T) {
+		model := NewBuilder().WithRows(makeRow("group-001", 1)).Build()
+		model = resizeModel(t, model, 100, 6)
+		require.NotContains(t, stripANSI(model.renderView()), "group-")
+
+		model = applyAggregateKey(t, model, key('S'))
+
+		assertSelectionCount(t, model, 0)
 	})
 }
 
