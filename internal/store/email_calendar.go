@@ -89,8 +89,14 @@ func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64
 	return pending, err
 }
 
+// microsoftFiledSQL is true when Outlook mail is in a folder other than Deleted
+// Items. A former draft there counts as sent; one still in Drafts has draft evidence.
+const microsoftFiledSQL = `(src.source_type = 'msmail' AND EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+	WHERE ml.message_id = m.id AND l.source_id = m.source_id AND l.source_label_id NOT LIKE '` + microsoftCategoryPrefix + `%'
+	AND COALESCE(l.system_role, '') <> '` + LabelSystemRoleTrash + `'))`
+
 func (s *Store) emailCalendarUnsentSQL() string {
-	return s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+	return s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + ` AND NOT ` + microsoftFiledSQL + `)`
 }
 
 // RetryPendingEmailCalendarsContext retries invitation derives left by raw writes.

@@ -1574,14 +1574,14 @@ func TestImportGenuinePermission403FailsSync(t *testing.T) {
 
 func TestDraftInvitation(t *testing.T) {
 	for _, tc := range []struct {
-		name                          string
-		keep, walk, discarded, failed bool
-		want                          int
-	}{{name: "removed"}, {name: "sent", keep: true, want: 1}, {name: "removed before full walk", walk: true}, {name: "discarded", discarded: true, keep: true}, {name: "download failed", failed: true}} {
+		name                                    string
+		keep, walk, discarded, failed, archived bool
+		want                                    int
+	}{{name: "archived", archived: true, keep: true, want: 1}, {name: "removed"}, {name: "sent", keep: true, want: 1}, {name: "removed before full walk", walk: true}, {name: "discarded", discarded: true, keep: true}, {name: "download failed", failed: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
-			f.folders = []string{"drafts", "sentitems", "deleteditems"}
+			f.folders = []string{"drafts", "sentitems", "deleteditems", "archive"}
 			f.invite = true
 			f.put("tour", "drafts")
 			check := func(want int) {
@@ -1595,6 +1595,9 @@ func TestDraftInvitation(t *testing.T) {
 			f.invite = tc.keep
 			f.expired["sentitems"] = tc.walk
 			folder := "sentitems"
+			if tc.archived {
+				folder = "archive"
+			}
 			if tc.discarded {
 				folder = "deleteditems"
 			}
