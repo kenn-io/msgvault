@@ -24,11 +24,7 @@ func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cob
 		Use: name + " --message <id>", Short: short, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if id <= 0 {
-				err := errors.New("--message must be a positive archived message ID")
-				if !cmd.Flags().Changed("message") {
-					return usageErr(cmd, err)
-				}
-				return validationErr(cmd, err)
+				return validationErr(cmd, errors.New("--message must be a positive archived message ID"))
 			}
 			client := backend
 			if client == nil {
@@ -64,6 +60,7 @@ func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cob
 		},
 	}
 	cmd.Flags().Int64Var(&id, "message", 0, "Archived message ID")
+	_ = cmd.MarkFlagRequired("message")
 	cmd.Flags().BoolVar(&wholeChat, "whole-chat", false, "Archive the entire Beeper chat containing this message")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview without writing")
 	cmd.Flags().BoolVar(&asJSON, flagJSON, false, "Output result as JSON")
