@@ -94,7 +94,6 @@ type textNavSnapshot struct {
 	selectedConvID       int64
 	selectedMessageID    int64
 	globalSearchTimeline bool
-	sourceID             *int64 // Account the snapshot's list was loaded under
 }
 
 // clampCursorToConversations ensures cursor and scrollOffset

@@ -456,8 +456,8 @@ func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
 
 	model, _ = sendKey(t, model, keyEnter())
 	model, cmd = sendKey(t, model, keyEsc())
-	assert.Nil(cmd, "back keeps the loaded list")
-	assert.False(model.loading)
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
 	assert.Len(model.textState.conversations, total)
 	assert.Equal(total-1, model.textState.cursor, "back returns to the opened row")
 }
@@ -499,4 +499,42 @@ func TestTextConversationsLoadMoreAfterFailedReload(t *testing.T) {
 	slices.Reverse(want)
 	assert.Equal(t, want, conversationIDs(model.textState.conversations),
 		"the list follows the new order with no rows from the old one")
+}
+
+func TestTextBackReloadsListLeftWhileReloading(t *testing.T) {
+	require := require.New(t)
+	engine := newPagedConversationTextEngine(21)
+	model := New(&querytest.MockEngine{}, Options{TextEngine: engine})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model = sendMsg(t, model, model.loadTextConversations()())
+
+	// Open a chat before the reversed list arrives, then go back.
+	model, _ = sendKey(t, model, key('r'))
+	model, _ = sendKey(t, model, keyEnter())
+	model, cmd := sendKey(t, model, keyEsc())
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+
+	want := slices.Clone(engine.ids)
+	slices.Reverse(want)
+	assert.Equal(t, want, conversationIDs(model.textState.conversations))
+}
+
+func TestTextConversationsReloadKeepsPlacePastFirstPage(t *testing.T) {
+	require := require.New(t)
+	total := messageListPageSize + 21
+	model := newPagedConversationModel(t, newPagedConversationTextEngine(total))
+	end := tea.KeyPressMsg{Code: tea.KeyEnd}
+	model, cmd := sendKey(t, model, end)
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	model, _ = sendKey(t, model, end)
+	require.Equal(total-1, model.textState.cursor)
+
+	// Returning to Texts mode reloads the list.
+	model = sendMsg(t, model, model.textPresentationLoadCmd()())
+
+	assert.Equal(t, total-1, model.textState.cursor)
+	assert.Len(t, model.textState.conversations, total)
 }

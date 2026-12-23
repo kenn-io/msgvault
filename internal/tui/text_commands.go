@@ -75,7 +75,7 @@ func (m *Model) nextTextRequestID() uint64 {
 }
 
 func (m *Model) loadTextConversations() tea.Cmd {
-	return m.loadTextConversationPages(messageListPageSize)
+	return m.loadTextConversationPages(m.textState.cursor + 1)
 }
 
 // maybeLoadMoreTextConversations loads the next page when the cursor nears the
