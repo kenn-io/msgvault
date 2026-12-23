@@ -477,26 +477,31 @@ Alice/
 └── 2024-06-01 12 00 00 - Alice - IMG_0001.jpg
 ```
 
-CSV discovery does not recurse into subdirectories, so import each chat folder
-separately. The importer accepts comma, tab, or semicolon delimiters. Each CSV
-file of messages must include named `Chat Session`, `Message Date`, `Service`,
-and `Type` columns; msgvault also imports the other standard iMazing columns
-when they are present. A CSV file without the required columns stops the import
-unless its name shows that a message could have it as an attachment.
+msgvault does not scan subfolders for CSV files, so import each chat folder
+separately. The importer accepts comma, tab, or semicolon delimiters. Each
+message CSV must include `Chat Session`, `Message Date`, `Service`, and `Type`
+columns. msgvault also imports any other standard iMazing columns present. If a
+CSV file lacks the required columns, the import stops with an error unless its
+name matches an attachment on a message (by exact name or date-and-time prefix).
 
 If you pass the export root or its `csv/` folder, msgvault looks in the
 export's `attachments/` folder first, then beside the CSV files. If you pass
 a chat folder directly, msgvault looks beside the CSV files first, then in
 the `attachments/` folder next to the chat folder.
 
-A file beside the CSV matches when its name is exactly the one in the
-`Attachment` column, or when it has iMazing's dated name, as in the example
-above: the message's date and time, a chat label, and the attachment name, which
-iMazing may have converted (HEIC to JPG, for example) or shortened. msgvault
-prefers a dated name that keeps the attachment name unchanged. If a dated name
-could still fit several messages, or several dated names could still fit one
-message, msgvault does not use those files, but messages can share a file whose
-name is exactly the one in their `Attachment` column.
+A file beside the CSV matches a message in two ways:
+
+- **Dated name.** The filename follows iMazing's pattern from the example above:
+  the message's date and time (with colons replaced by spaces), a chat label,
+  and the attachment name, separated by ` - `. iMazing may convert the file
+  (such as HEIC to JPG) or shorten the name. msgvault checks dated names with
+  the unchanged attachment name before converted or shortened ones.
+- **Exact name.** The filename matches the `Attachment` column value exactly.
+
+msgvault prefers a unique dated match over an exact-name match. If one dated
+file matches several messages, or several dated files match one message,
+msgvault does not use those dated files. Messages can still share a file whose
+name matches their `Attachment` column exactly.
 
 The importer identifies group chats from observed senders. A title like
 `A & B & C` can supply extra member names only after messages identify at least

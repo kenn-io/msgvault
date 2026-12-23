@@ -3345,7 +3345,7 @@ See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
 Import iMessage and SMS history from an iMazing Messages CSV export. Pass the
 export root containing `csv/` and optional `attachments/`, its `csv/` directory,
-or one chat folder that holds a CSV file with its attachments beside it.
+or one chat folder with a CSV file and its attachments beside it.
 
 ```bash
 msgvault import-imazing-csv ~/Downloads/messages-export \
@@ -3361,11 +3361,11 @@ msgvault import-imazing-csv ~/Downloads/messages-export \
 The importer accepts comma-, tab-, and semicolon-delimited CSV files with named
 iMazing headers and produces deterministic results across reruns. Available
 referenced files are stored up to 100 MiB each. Larger files are recorded as
-skipped; missing files and ambiguous filenames, such as date-and-time names
-that fit several messages, remain visible as missing attachment occurrences.
-None of these outcomes fail the import or block contact enrichment, and a later
-rerun can fill in missing files. Reply links are added only when the exported
-reply text identifies exactly one earlier message.
+skipped. Missing files and ambiguous filenames, such as date-and-time names
+that match several messages, are recorded as missing attachments. None of these
+outcomes fail the import or block contact enrichment, and a later rerun can fill
+in missing files. Reply links are added only when the exported reply text
+identifies exactly one earlier message.
 
 CSV exports do not share stable message IDs with `chat.db`; importing the same
 history through both commands can create cross-source duplicates.
