@@ -1029,19 +1029,20 @@ func TestImportGoogleChatReactions(t *testing.T) {
 	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}, AttachmentsDir: t.TempDir()}
 	var id int64
 	const path = "Groups/Space synthetic/messages.json"
-	importReactions := func(reactions string) []store.ReactionRef {
+	importReactions := func(reactions string, supplied int) []store.ReactionRef {
 		t.Helper()
 		write(t, root, path, `{"messages":[{"message_id":"space/topic/reply","creator":{"email":"sender@example.com"},"reactions":`+reactions+`}]}`)
-		_, err := Import(ctx, st, opts)
+		summary, err := Import(ctx, st, opts)
 		require.NoError(t, err)
+		assert.Equal(t, supplied, summary.ReactionsSupplied)
 		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT id FROM messages WHERE source_message_id='space/topic/reply'").Scan(&id))
 		got, err := st.MessageReactionsBatchContext(ctx, []int64{id})
 		require.NoError(t, err)
 		return got[id]
 	}
-	assert.Empty(t, importReactions(`{}`))
+	assert.Empty(t, importReactions(`{}`, 0))
 	const both = `[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com","peer@example.net",""]},{"emoji":{"custom_emoji":{}},"reactor_emails":["owner@example.com"]}]`
-	got := importReactions(both)
+	got := importReactions(both, 2)
 	var want []store.ReactionRef
 	for _, email := range []string{"owner@example.com", "peer@example.net"} {
 		pid, err := st.EmailParticipantContext(ctx, email)
@@ -1049,11 +1050,11 @@ func TestImportGoogleChatReactions(t *testing.T) {
 		want = append(want, store.ReactionRef{ParticipantID: pid, Type: "emoji", Value: "👍"})
 	}
 	assert.ElementsMatch(t, want, got)
-	assert.ElementsMatch(t, want, importReactions(`[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com"]}]`))
+	assert.ElementsMatch(t, want, importReactions(`[{"emoji":{"unicode":"👍"},"reactor_emails":["owner@example.com"]}]`, 1))
 	// Simulate an archive imported before reactions were supported.
 	require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
-	assert.ElementsMatch(t, want, importReactions(both))
+	assert.ElementsMatch(t, want, importReactions(both, 2))
 	var timed int
-	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(created_at) FROM reactions WHERE message_id = ?", id).Scan(&timed))
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT COUNT(created_at) FROM reactions WHERE message_id = ?"), id).Scan(&timed))
 	assert.Zero(t, timed)
 }

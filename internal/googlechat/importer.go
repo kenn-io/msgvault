@@ -250,12 +250,10 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			}
 			if reactions != nil {
 				for _, r := range *reactions {
-					if r.ParticipantID == 0 {
-						continue
-					}
 					if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
 						return false, err
 					}
+					summary.ReactionsSupplied++
 				}
 			}
 			var mediaSummary ImportSummary
@@ -335,6 +333,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, Raw: record}
 		summary.MessagesAdded++
+		if reactions != nil {
+			summary.ReactionsSupplied += len(*reactions)
+		}
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -482,6 +483,9 @@ func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.Re
 			id, err := resolve(person{Email: email})
 			if err != nil {
 				return nil, err
+			}
+			if id == 0 {
+				continue
 			}
 			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
 		}
