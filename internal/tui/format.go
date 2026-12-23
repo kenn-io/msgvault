@@ -59,12 +59,13 @@ func applyHighlight(text string, terms []string) string {
 	if len(terms) == 0 {
 		return text
 	}
-	return applyIntervals(text, findHighlightIntervals(ansi.Strip(text), terms))
+	return applyIntervals(text, findHighlightIntervals(ansi.Strip(text), terms), -1)
 }
 
 // applyIntervals styles the given sorted, non-overlapping rune ranges of
-// text's printable characters.
-func applyIntervals(text string, intervals []highlightInterval) string {
+// text's printable characters. intervals[current] gets currentMatchStyle; pass -1
+// for none.
+func applyIntervals(text string, intervals []highlightInterval, current int) string {
 	if len(intervals) == 0 {
 		return text
 	}
@@ -75,6 +76,7 @@ func applyIntervals(text string, intervals []highlightInterval) string {
 	if !found || prefix == "" {
 		return text
 	}
+	currentPrefix, _, _ := strings.Cut(currentMatchStyle.Render(marker), marker)
 
 	var result strings.Builder
 	var sgrHistory strings.Builder
@@ -83,6 +85,12 @@ func applyIntervals(text string, intervals []highlightInterval) string {
 	visibleRune := 0
 	intervalIndex := 0
 	inHighlight := false
+	opening := func() string {
+		if intervalIndex == current {
+			return currentPrefix
+		}
+		return prefix
+	}
 	for len(text) > 0 {
 		sequence, _, bytesRead, newState := ansi.DecodeSequence(text, state, nil)
 		if bytesRead == 0 {
@@ -97,7 +105,7 @@ func applyIntervals(text string, intervals []highlightInterval) string {
 			if strings.HasPrefix(sequence, "\x1b[") && strings.HasSuffix(sequence, "m") {
 				sgrHistory.WriteString(sequence)
 				if inHighlight {
-					result.WriteString(prefix)
+					result.WriteString(opening())
 				}
 			}
 			continue
@@ -105,7 +113,7 @@ func applyIntervals(text string, intervals []highlightInterval) string {
 
 		for _, char := range plainSequence {
 			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].start {
-				result.WriteString(prefix)
+				result.WriteString(opening())
 				inHighlight = true
 			}
 			result.WriteRune(char)

@@ -436,7 +436,9 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 		"We will sign the renewal agreement after lunch."
 	open, closing, ok := strings.Cut(highlightStyle.Render("\x00"), "\x00")
 	require.True(t, ok)
-	highlighted := func(view string) string {
+	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	styled := func(view, open string) string {
 		var sb strings.Builder
 		for _, part := range strings.Split(view, open)[1:] {
 			text, _, _ := strings.Cut(part, closing)
@@ -466,10 +468,13 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 				model, _ = sendKey(t, model, keyEnter())
 
 				require.Len(t, model.detailSearchMatches, tt.count)
+				view := strings.ReplaceAll(model.messageDetailView(), currentOpen, open)
 				assert.Equal(strings.Repeat(strings.ReplaceAll(tt.query, " ", ""), tt.count),
-					highlighted(model.messageDetailView()))
+					styled(view, open))
 				for index := range tt.count {
 					assert.Equal(index, model.detailSearchMatchIndex)
+					assert.Equal(strings.ReplaceAll(tt.query, " ", ""),
+						styled(model.messageDetailView(), currentOpen))
 					assert.Contains(stripANSI(model.messageDetailView()),
 						fmt.Sprintf("[%d/%d]", index+1, tt.count))
 					var marked strings.Builder
@@ -498,5 +503,33 @@ func TestDetailFindSpacesDroppedAtWrap(t *testing.T) {
 		return len(model.detailFindMatches(" "))
 	}
 	assert.Equal(t, count(100), count(24))
-	assert.Equal(t, highlightStyle.Render("ab"), applyIntervals("ab", []highlightInterval{{0, 3}}))
+	assert.Equal(t, highlightStyle.Render("ab"), applyIntervals("ab", []highlightInterval{{0, 3}}, -1))
+}
+
+// Two matches on one screen line are separate n/N stops, so the current one has
+// its own style.
+func TestDetailFindStylesCurrentMatch(t *testing.T) {
+	assert := assert.New(t)
+	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	model := NewBuilder().
+		WithDetail(&query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "budget and budget"}).
+		WithLevel(levelMessageDetail).WithSize(80, 40).WithPageSize(35).Build()
+	model.loading = false
+	model, _ = sendKey(t, model, key('/'))
+	model.detailSearchInput.SetValue("budget")
+	model, _ = sendKey(t, model, keyEnter())
+	// The visible text to the left of the current match.
+	leftOfCurrent := func() string {
+		for line := range strings.SplitSeq(model.messageDetailView(), "\n") {
+			if left, _, found := strings.Cut(line, currentOpen); found {
+				return stripANSI(left)
+			}
+		}
+		return ""
+	}
+
+	assert.Equal("▶ ", leftOfCurrent())
+	model, _ = sendKey(t, model, key('n'))
+	assert.Equal("▶ budget and ", leftOfCurrent())
 }

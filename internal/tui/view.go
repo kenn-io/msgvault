@@ -116,9 +116,11 @@ func newStyles(hasDarkBackground bool) tuiStyles {
 
 var (
 	highlightStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#000000")).
-		Background(lipgloss.Color("#e8d44d")).
-		Bold(true)
+			Foreground(lipgloss.Color("#000000")).
+			Background(lipgloss.Color("#e8d44d")).
+			Bold(true)
+	// currentMatchStyle tells the find match that n/N is on from the others.
+	currentMatchStyle = highlightStyle.Background(lipgloss.Color("#ff8c1a"))
 )
 
 // viewTypeAbbrev returns view type name for column headers and top-level breadcrumb.
@@ -929,14 +931,14 @@ func (m Model) messageDetailView() string {
 
 	// Detail search highlighting overrides global search highlighting.
 	found := make(map[int][]highlightInterval)
-	current := make(map[int]bool)
+	current := make(map[int]int) // screen line to its index in found
 	if m.detailSearchQuery != "" {
 		for index, spans := range m.detailFindMatches(m.detailSearchQuery) {
 			for _, span := range spans {
-				found[span.line] = append(found[span.line], span.highlightInterval)
 				if index == m.detailSearchMatchIndex {
-					current[span.line] = true
+					current[span.line] = len(found[span.line])
 				}
+				found[span.line] = append(found[span.line], span.highlightInterval)
 			}
 		}
 	}
@@ -944,12 +946,16 @@ func (m Model) messageDetailView() string {
 	var sb strings.Builder
 	for lineIdx, line := range visibleLines {
 		absLine := startLine + lineIdx
+		at, isCurrent := current[absLine]
+		if !isCurrent {
+			at = -1
+		}
 		if m.detailSearchQuery != "" {
-			line = applyIntervals(line, found[absLine])
+			line = applyIntervals(line, found[absLine], at)
 		} else if m.searchQuery != "" {
 			line = highlightTerms(line, m.searchQuery)
 		}
-		if current[absLine] {
+		if isCurrent {
 			// Current match lines get a subtle indicator
 			line = "▶ " + line
 		}
