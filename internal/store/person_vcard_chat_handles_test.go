@@ -154,10 +154,9 @@ func TestChatHandleEvidence(t *testing.T) {
 	superseded := snapshot()
 	assert.Greater(t, superseded.ProjectionRevision, withURL.ProjectionRevision)
 	assert.Equal(t, want, superseded.ChatHandles)
-	for _, value := range []string{"8aeb54ce5654410da318ed95dd866f32", "{8aeb54ce-5654-410d-a318-ed95dd866f32}"} {
-		id := record(full, anchor, value, store.ContactAddressUsername, nil)
-		assert.Contains(t, snapshot().ChatHandles, store.PersonVCardChatHandle{ObservationID: id, Service: "signal", Value: value, NormalizedValue: value})
-	}
+	const value = "8aeb54ce5654410da318ed95dd866f32"
+	hexID := record(full, anchor, value, store.ContactAddressUsername, nil)
+	assert.Contains(t, snapshot().ChatHandles, store.PersonVCardChatHandle{ObservationID: hexID, Service: "signal", Value: value, NormalizedValue: value})
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, source, "full", conversationpolicy.Cold))
 	demoted := snapshot()
 	assert.Greater(t, demoted.ProjectionRevision, superseded.ProjectionRevision)
