@@ -138,6 +138,53 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 	})
 }
 
+// TestSpaceIgnoresACursorRowThatIsNotDrawn shrinks the terminal under the
+// cursor, so that "space" then "d" cannot stage a row drawn below the screen.
+func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
+	t.Run("message list", func(t *testing.T) {
+		messages := deletionScopeMessages(30)
+		for i := range messages {
+			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
+		}
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		for range 10 {
+			model = applyMessageListKey(t, model, key('j'))
+		}
+		model = resizeModel(t, model, 100, 12)
+		require.Equal(t, 10, model.cursor)
+		require.NotContains(t, stripANSI(model.renderView()), "subject-011")
+
+		model = applyMessageListKey(t, model, key(' '))
+		assert.Empty(t, model.selection.messageIDs)
+
+		model = applyMessageListKey(t, model, key('d'))
+
+		assert.Empty(t, model.selection.messageIDs)
+		assertPendingManifestCleared(t, model)
+	})
+	t.Run("groups", func(t *testing.T) {
+		rows := make([]query.AggregateRow, 30)
+		for i := range rows {
+			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
+		}
+		model := NewBuilder().WithRows(rows...).WithGmailIDs("msg1").Build()
+		for range 10 {
+			model = applyAggregateKey(t, model, key('j'))
+		}
+		model = resizeModel(t, model, 100, 12)
+		require.Equal(t, 10, model.cursor)
+		require.NotContains(t, stripANSI(model.renderView()), "group-011")
+
+		model = applyAggregateKey(t, model, key(' '))
+		assertSelectionCount(t, model, 0)
+
+		model = applyAggregateKey(t, model, key('d'))
+
+		assertSelectionCount(t, model, 0)
+		assertPendingManifestCleared(t, model)
+	})
+}
+
 func TestSelectionClearedOnViewSwitch(t *testing.T) {
 	model := NewBuilder().
 		WithRows(makeRow("alice@example.com", 10)).

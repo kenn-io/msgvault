@@ -588,7 +588,7 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 	}
 	switch msg.String() {
 	case "space": // Space to toggle selection
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if m.cursor < m.visibleEnd(len(m.messages)) {
 			id := m.messages[m.cursor].ID
 			if m.selection.messageIDs[id] {
 				delete(m.selection.messageIDs, id)
@@ -1990,7 +1990,7 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 }
 
 func (m *Model) toggleAggregateSelection() {
-	if len(m.rows) > 0 && m.cursor < len(m.rows) {
+	if m.cursor < m.visibleEnd(len(m.rows)) {
 		key := m.rows[m.cursor].Key
 		if m.selection.aggregateKeys[key] {
 			delete(m.selection.aggregateKeys, key)
