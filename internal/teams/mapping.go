@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -44,10 +45,10 @@ type cardElement struct {
 	Columns   []cardElement `json:"columns"`
 }
 
-// adaptiveCardText returns the visible TextBlock text of an embedded Adaptive
-// Card attachment, one block per line, or "" for any other attachment.
-func adaptiveCardText(att Attachment) string {
-	if att.ContentType != adaptiveCardContentType || len(att.Content) == 0 {
+const forwardedMessageContentType = "forwardedMessageReference"
+
+func attachmentText(att Attachment) string {
+	if (att.ContentType != adaptiveCardContentType && att.ContentType != forwardedMessageContentType) || len(att.Content) == 0 {
 		return ""
 	}
 	payload := []byte(att.Content)
@@ -57,6 +58,18 @@ func adaptiveCardText(att Attachment) string {
 			return ""
 		}
 		payload = []byte(s)
+	}
+	if att.ContentType == forwardedMessageContentType {
+		var forward struct {
+			OriginalMessageContent string `json:"originalMessageContent"`
+		}
+		if err := json.Unmarshal(payload, &forward); err != nil {
+			return ""
+		}
+		if text := htmlToText(forward.OriginalMessageContent); text != "" {
+			return msgsegment.ForwardedSeparator + "\n" + text
+		}
+		return ""
 	}
 	var card cardElement
 	if err := json.Unmarshal(payload, &card); err != nil {
@@ -85,22 +98,22 @@ func adaptiveCardText(att Attachment) string {
 	return strings.Join(lines, "\n")
 }
 
-// bodyHTML returns the HTML body to store for gm. Adaptive Card text lives in
+// bodyHTML returns the HTML body to store for gm. Card and forward text lives in
 // attachments, not in the HTML, which holds only an <attachment> placeholder:
 // when the HTML has no other content it is dropped so viewers show the text
-// body, and otherwise the escaped card text is appended to it.
+// body, and otherwise the escaped attachment text is appended to it.
 func bodyHTML(gm *ChatMessage) sql.NullString {
 	if gm.Body.ContentType != "html" {
 		return sql.NullString{}
 	}
 	content := gm.Body.Content
-	var cards []string
+	var lines []string
 	for _, att := range gm.Attachments {
-		if t := adaptiveCardText(att); t != "" {
-			cards = append(cards, t)
+		if t := attachmentText(att); t != "" {
+			lines = append(lines, t)
 		}
 	}
-	if len(cards) == 0 {
+	if len(lines) == 0 {
 		return sql.NullString{String: content, Valid: true}
 	}
 	if htmlToText(content) == "" && !strings.Contains(strings.ToLower(content), "<img") {
@@ -108,7 +121,7 @@ func bodyHTML(gm *ChatMessage) sql.NullString {
 	}
 	var b strings.Builder
 	b.WriteString(content)
-	for _, t := range cards {
+	for _, t := range lines {
 		b.WriteString("<p>")
 		b.WriteString(strings.ReplaceAll(html.EscapeString(t), "\n", "<br>"))
 		b.WriteString("</p>")
@@ -128,7 +141,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		if att.ContentURL != "" {
 			attCount++
 		}
-		if line := adaptiveCardText(att); line != "" {
+		if line := attachmentText(att); line != "" {
 			if text != "" {
 				text += "\n" + line
 			} else {

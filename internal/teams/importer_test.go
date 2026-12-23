@@ -4655,6 +4655,13 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		"attachments":[{"id":"a2","contentType":"application/vnd.microsoft.card.adaptive","content":` +
 		jsonString(t, `{"type":"AdaptiveCard","body":[{"type":"TextBlock","text":"Bay 7 & <loading>"},`+
 			`{"type":"TextBlock","text":"Forklift ready"}]}`) + `}]}`
+	forward := `{"id":"m4","createdDateTime":"2025-01-01T00:00:03Z","lastModifiedDateTime":"2025-01-01T00:00:03Z",
+ "body":{"contentType":"html","content":"<attachment id=\"f1\"></attachment>"},
+ "attachments":[{"id":"f1","contentType":"forwardedMessageReference","content":` +
+		jsonString(t, `{"originalMessageContent":"<p>Revised itinerary</p>","originalMessageSender":{"user":{"displayName":null}}}`) + `}]}`
+	commented := `{"id":"m5","createdDateTime":"2025-01-01T00:00:04Z","lastModifiedDateTime":"2025-01-01T00:00:04Z",
+ "body":{"contentType":"html","content":"<p>See below</p><attachment id=\"f2\"></attachment>"},
+ "attachments":[{"id":"f2","contentType":"forwardedMessageReference","content":{"originalMessageContent":"<p>Itinerary &amp; &lt;map&gt;</p>"}}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
@@ -4666,7 +4673,7 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
-			_, _ = w.Write([]byte(`{"value":[` + paragraph + `,` + card + `,` + mixed + `]}`))
+			_, _ = w.Write([]byte(`{"value":[` + paragraph + `,` + card + `,` + mixed + `,` + forward + `,` + commented + `]}`))
 		default:
 			http.Error(w, "404", http.StatusNotFound)
 		}
@@ -4698,6 +4705,13 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 	assert.Equal(`<p>Dock note</p><attachment id="a2"></attachment>`+
 		`<p>Bay 7 &amp; &lt;loading&gt;<br>Forklift ready</p>`, mixedHTML.String)
 
+	_, forwardText, forwardHTML := body("m4")
+	assert.Equal("---------- Forwarded message ----------\nRevised itinerary", forwardText.String)
+	assert.False(forwardHTML.Valid)
+	_, commentText, commentHTML := body("m5")
+	assert.Equal("See below\n---------- Forwarded message ----------\nItinerary & <map>", commentText.String)
+	assert.Equal(`<p>See below</p><attachment id="f2"></attachment><p>---------- Forwarded message ----------<br>Itinerary &amp; &lt;map&gt;</p>`, commentHTML.String)
+
 	// The archived provider JSON keeps the original body and card.
 	for id, msg := range map[int64]string{cardID: card, mixedID: mixed} {
 		raw, err := st.GetMessageRawContext(t.Context(), id)
@@ -4705,7 +4719,7 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		assert.JSONEq(msg, string(raw))
 	}
 
-	for query, want := range map[string]int{"Northgate": 2, "Gate": 1, "draft": 0, "Forklift": 1, "Dock": 1} {
+	for query, want := range map[string]int{"Northgate": 2, "Gate": 1, "draft": 0, "Forklift": 1, "Dock": 1, "itinerary": 2} {
 		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
 		require.NoError(err)
 		assert.Len(matches, want, "search %q", query)
