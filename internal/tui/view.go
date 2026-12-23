@@ -941,10 +941,8 @@ func (m Model) threadView() string {
 	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
-	// Calculate visible rows (account for header + separator + notification line)
-	visibleRows := max(
-		// header, breadcrumb, table header, separator, footer
-		m.height-5, 1)
+	// Same row count the scroll keys use, so the cursor row stays on screen
+	visibleRows := m.visibleRows()
 
 	// Determine visible range
 	endRow := min(m.threadScrollOffset+visibleRows, len(m.threadMessages))
@@ -1014,8 +1012,8 @@ func (m Model) threadView() string {
 		sb.WriteString("\n")
 	}
 
-	// Fill remaining space (minus 1 for notification line)
-	for i := endRow - m.threadScrollOffset; i < visibleRows-1; i++ {
+	// Fill remaining space
+	for i := endRow - m.threadScrollOffset; i < visibleRows; i++ {
 		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
