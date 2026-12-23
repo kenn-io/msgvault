@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	testemail "go.kenn.io/msgvault/internal/testutil/email"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 // panicOnBatchAPI wraps a MockAPI and panics when GetMessagesRawBatch is called.
@@ -3100,14 +3101,14 @@ func TestFullSync_Latin1InFromName(t *testing.T) {
 	// Verify the participant display_name in the participants table is valid UTF-8.
 	// Before the fix, raw Latin-1 bytes would be stored as-is, causing DuckDB errors
 	// when exporting to Parquet.
-	displayName, err := env.Store.InspectParticipantDisplayName("sender@example.com")
+	displayName, err := msginspect.ParticipantDisplayName(env.Store, "sender@example.com")
 	require.NoError(err, "InspectParticipantDisplayName")
 	// EnsureUTF8 should convert the Latin-1 \xC9 to the UTF-8 É (U+00C9)
 	want := "Jane DoeÉric"
 	assert.Equal(want, displayName, "participant display_name")
 
 	// Also verify the message_recipients display_name is valid
-	recipDisplayName, err := env.Store.InspectDisplayName("msg", "from", "sender@example.com")
+	recipDisplayName, err := msginspect.DisplayName(env.Store, "msg", "from", "sender@example.com")
 	require.NoError(err, "InspectDisplayName")
 	assert.Equal(want, recipDisplayName, "recipient display_name")
 }
@@ -3151,14 +3152,14 @@ func TestFullSync_InvalidUTF8InAllAddressFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		// Verify participants table has valid UTF-8
-		displayName, err := env.Store.InspectParticipantDisplayName(tt.email)
+		displayName, err := msginspect.ParticipantDisplayName(env.Store, tt.email)
 		require.NoError(err, "InspectParticipantDisplayName(%s)", tt.email)
 		titled := strings.ToUpper(tt.recipType[:1]) + tt.recipType[1:]
 		want := "\u201c" + titled + "\u201d Name"
 		assert.Equal(want, displayName, "participant %s display_name", tt.email)
 
 		// Verify message_recipients table has valid UTF-8
-		recipName, err := env.Store.InspectDisplayName("msg", tt.recipType, tt.email)
+		recipName, err := msginspect.DisplayName(env.Store, "msg", tt.recipType, tt.email)
 		require.NoError(err, "InspectDisplayName(%s, %s)", tt.recipType, tt.email)
 		assert.Equal(want, recipName, "recipient %s/%s display_name", tt.recipType, tt.email)
 	}
@@ -3198,7 +3199,7 @@ func TestFullSync_InvalidUTF8InAttachmentFilename(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertAttachmentCount(t, env.Store, 1)
 
-	filename, mimeType, err := env.Store.InspectAttachment("msg-attach")
+	filename, mimeType, err := msginspect.Attachment(env.Store, "msg-attach")
 	require.NoError(t, err, "InspectAttachment")
 
 	// Enmime replaces the invalid \xE9 byte with U+FFFD (replacement character).
@@ -3244,7 +3245,7 @@ func TestFullSync_InvalidPartContentType(t *testing.T) {
 	require.Len(results, 1)
 	assert.Equal("Statement ready", results[0].Subject)
 
-	filename, mimeType, err := env.Store.InspectAttachment("msg-invalid-content-type")
+	filename, mimeType, err := msginspect.Attachment(env.Store, "msg-invalid-content-type")
 	require.NoError(err)
 	assert.Equal("statement.pdf", filename)
 	assert.Equal("application/octet-stream", mimeType)
@@ -3274,17 +3275,17 @@ func TestFullSync_MultipleEncodingIssuesSameMessage(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1)), Errors: new(int64(0))})
 
 	// From name: Latin-1 \xC9 → UTF-8 É
-	fromName, err := env.Store.InspectParticipantDisplayName("from@example.com")
+	fromName, err := msginspect.ParticipantDisplayName(env.Store, "from@example.com")
 	require.NoError(err, "InspectParticipantDisplayName(from)")
 	assert.Equal("DoeÉric", fromName, "from display_name")
 
 	// To name: Windows-1252 \x93/\x94 → Unicode left/right double quotes
-	toName, err := env.Store.InspectParticipantDisplayName("to@example.com")
+	toName, err := msginspect.ParticipantDisplayName(env.Store, "to@example.com")
 	require.NoError(err, "InspectParticipantDisplayName(to)")
 	assert.Equal("\u201cQuoted\u201d", toName, "to display_name")
 
 	// Subject: Latin-1 \xE9 → UTF-8 é (already validated by existing code path)
-	insp, err := env.Store.InspectMessage("msg")
+	insp, err := msginspect.Message(env.Store, "msg")
 	require.NoError(err, "InspectMessage")
 	assert.Contains(insp.RecipientDisplayName["from:from@example.com"], "É", "from recipient display_name should contain É")
 }
@@ -3548,7 +3549,7 @@ func TestFullSyncImplausibleDateUsesOldestReceivedTimestamp(t *testing.T) {
 
 	runFullSync(t, env)
 
-	sentAt, internalDate, err := env.Store.InspectMessageDates("msg-implausible-date")
+	sentAt, internalDate, err := msginspect.MessageDates(env.Store, "msg-implausible-date")
 	require.NoError(err, "InspectMessageDates")
 	assert.Contains(sentAt, "2007-01-02", "sent_at")
 	assert.Contains(internalDate, "2015-05-05", "internal_date")

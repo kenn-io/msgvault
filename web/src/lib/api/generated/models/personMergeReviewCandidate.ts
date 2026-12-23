@@ -3,9 +3,13 @@
  */
 
 export interface PersonMergeReviewCandidate {
+  /** Absorbed value returned only by the merge detail read. */
+  absorbed_value?: string;
   absorbed_value_id: number;
   created_at: string;
   definition_id: number;
+  /** Field name returned by merge detail and merge creation, omitted from candidate decisions. */
+  field_label?: string;
   id: number;
   merge_id: number;
   person_id: number;
@@ -13,6 +17,8 @@ export interface PersonMergeReviewCandidate {
   reviewed_at?: string;
   reviewed_by?: string;
   state: string;
+  /** Survivor value returned only by the merge detail read. */
+  survivor_value?: string;
   survivor_value_id: number;
   [key: string]: unknown;
 }

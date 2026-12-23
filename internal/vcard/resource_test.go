@@ -581,13 +581,13 @@ func TestResourceEnvelopeConvertsTelephoneSyntaxAcrossV3AndV4(t *testing.T) {
 
 	v4, err := v3Envelope.RenderView(Version40)
 	require.NoError(err)
-	assert.Contains(string(v4), "TEL;TYPE=work;PREF=1:tel:+1(202)555-0123")
+	assert.Contains(string(v4), "TEL;TYPE=work;PREF=1;VALUE=text:+1 (202) 555-0123")
 
 	v4Envelope, err := ParseResourceEnvelope(v4)
 	require.NoError(err)
 	v3, err := v4Envelope.RenderView(Version30)
 	require.NoError(err)
-	assert.Contains(string(v3), "TEL;TYPE=work,pref:+1(202)555-0123")
+	assert.Contains(string(v3), "TEL;TYPE=work,pref:+1 (202) 555-0123")
 	assert.NotContains(string(v3), "VALUE=uri")
 }
 

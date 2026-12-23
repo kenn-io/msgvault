@@ -19,12 +19,13 @@ func newImportInstagramCmd() *cobra.Command {
 	var opts instagramCLIOptions
 	command := &cobra.Command{
 		Use:   "instagram --account <handle> --self-name <display-name> <export-dir>",
-		Short: "Import Instagram inbox JSON from a Meta data export",
-		Long: `Import retained Instagram inbox chats and available media from an extracted
-Meta JSON account download.
+		Short: "Import Instagram message JSON from a Meta data export",
+		Long: `Import retained Instagram inbox chats, message requests, and available media
+from an extracted Meta JSON account download.
 
-Only your_instagram_activity/messages/inbox/<thread>/message_<N>.json is
-supported; HTML, ZIP files, and other layouts are not imported.
+Only <thread>/message_<N>.json files in inbox and message_requests under
+your_instagram_activity/messages are supported; HTML, ZIP files, and other
+layouts are not imported.
 
 --account identifies the Instagram handle and --self-name marks sent messages
 on an exact decoded display-name match without confirming participant identity.

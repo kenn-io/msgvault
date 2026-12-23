@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestTeamsTeamRosterFetchDoesNotAdmitRichIdentity(t *testing.T) {
@@ -24,7 +25,7 @@ func TestTeamsTeamRosterFetchDoesNotAdmitRichIdentity(t *testing.T) {
 		_, _ = w.Write([]byte(`{"value":[{"id":"synthetic-member","userId":"synthetic-object","email":"teams-roster@example.test","displayName":"Fetched team name"}]}`))
 	}))
 	defer srv.Close()
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "synthetic", nil }, unlimited))
 	roster := imp.resolveTeamRoster(t.Context(), "synthetic-team")
 	requirements.NoError(roster.err)
 	assertions.Equal(1, roster.memberCount)
@@ -68,7 +69,7 @@ func TestTeamsTeamRosterFetchDoesNotAdmitRichIdentity(t *testing.T) {
 	requirements.True(persisted)
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address IN ('changed-cold@example.test','cold-sender@example.test','cold-reactor@example.test') OR display_name IN ('Changed cold name','Cold sender','Cold mention','Cold reactor')`).Scan(&rich))
 	assertions.Zero(rich, "cached roster and every message identity still require current origin admission")
-	archived, err := st.InspectMessage("retained-message")
+	archived, err := msginspect.Message(st, "retained-message")
 	requirements.NoError(err)
 	assertions.Equal("Retained Teams text", archived.BodyText)
 	assertions.Equal(1, archived.RecipientCounts["mention"])

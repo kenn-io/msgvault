@@ -263,7 +263,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		}
 		if len(recurrence) > 0 && r.Scope != scopeFuture {
 			// Google requires an explicit expansion time zone for timed series.
-			// Use the target calendar's zone when no event zone was supplied.
+			// Keep the series zone when an update supplies only an offset.
 			for _, bounds := range []struct {
 				target **gcal.EventDateTime
 				prior  gcal.EventDateTime
@@ -275,13 +275,10 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 				if value.IsZero() || value.IsAllDay() {
 					continue
 				}
-				if value.TimeZone == "" {
-					value.TimeZone = cal.TimeZone
+				*bounds.target, err = recurrenceTimeZone(&value, bounds.prior.TimeZone, cal.TimeZone)
+				if err != nil {
+					return nil, err
 				}
-				if value.TimeZone == "" {
-					return nil, invalid("timed recurrence requires a time zone on the event or target calendar")
-				}
-				*bounds.target = &value
 			}
 		}
 	}

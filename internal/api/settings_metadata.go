@@ -91,6 +91,7 @@ var settingsGroups = []SettingGroup{
 			{ID: "discord", Label: "Discord"},
 			{ID: "teams", Label: "Teams"},
 			{ID: "imessage", Label: "iMessage"},
+			{ID: sourceTypeTelegram, Label: "Telegram"},
 		},
 	},
 	{
@@ -225,6 +226,8 @@ var settingsMetadata = map[string]settingMetadata{
 	"telegram.chats":                {"Included Telegram chats", "Chat keys to sync, such as user123 or chat456. Empty means all chats that are not excluded.", sourceTypeTelegram},
 	"telegram.exclude_chats":        {"Excluded Telegram chats", "Chat keys to skip. Exclusions win over included chats.", sourceTypeTelegram},
 	"telegram.channels":             {"Telegram broadcast channels", "When all chats sync, sync broadcast channels too. A channel that you choose always syncs.", sourceTypeTelegram},
+	"telegram.media":                {"Download Telegram media", "Download photos, files, and voice notes of new messages in future Telegram syncs.", sourceTypeTelegram},
+	"telegram.max_media_mb":         {"Telegram maximum size", "Largest Telegram file to download, in MiB.", sourceTypeTelegram},
 	"slack.enabled":                 {"Scheduled Slack sync", "Sync Slack channels on the schedule below.", sourceTypeSlack},
 	"slack.schedule":                {"Slack schedule", "When Slack sync runs.", sourceTypeSlack},
 	"slack.channels":                {"Included Slack channels", "Channel names to sync. One-to-one and group DMs follow their own settings.", sourceTypeSlack},
@@ -269,7 +272,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"integrations.tasks.default_project":      {"Default task project", "Project used when creating or looking up tasks.", ""},
 	"integrations.kata.enabled":               {"Kata person agendas", "Show live Kata tasks linked to people.", ""},
 	"integrations.kata.trust_private_network": {"Trust private network", "Allow plaintext HTTP, including the API key, on a network you trust.", ""},
-	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer (macOS and Linux).", ""},
+	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer.", ""},
 	"integrations.kata.api_key":               {"Kata API key", "Bearer key the daemon sends to Kata.", ""},
 	"integrations.kata.default_project":       {"Kata project", "Kata project used for person agendas.", ""},
 }
@@ -341,6 +344,7 @@ var settingsValidation = map[string]SettingValidation{
 	"discord.max_media_mb":            mediaSizeOff("Discord", config.DefaultDiscordMaxMediaBytes),
 	"teams.max_media_mb":              mediaSizeOff("Teams", config.DefaultChatMaxMediaBytes),
 	"imessage.max_media_mb":           mediaSizeOff("iMessage", config.DefaultChatMaxMediaBytes),
+	"telegram.max_media_mb":           mediaSizeOff("Telegram", config.DefaultTelegramMaxMediaBytes),
 
 	"activity.timezone":                {Hint: "UTC or an IANA name such as America/New_York.", Required: true},
 	"activity.max_direct_counterparts": numberRange(1, 10_000),
@@ -351,7 +355,9 @@ var settingsValidation = map[string]SettingValidation{
 	"people.enrichment.batch_size":     atLeast(1),
 	"people.enrichment.lease_duration": {Hint: "Duration such as 5m or 1h.", Required: true},
 	"integrations.tasks.endpoint":      {Hint: "HTTPS URL, loopback HTTP URL, or a Unix socket you own."},
-	"integrations.kata.endpoint":       {Hint: "HTTPS, loopback HTTP, trusted private-network HTTP, or a Unix socket you own."},
+	"integrations.kata.endpoint":       {Hint: "Leave blank for Kata on this computer."},
+	"integrations.tasks.api_key":       {Hint: "Required for HTTP addresses."},
+	"integrations.kata.api_key":        {Hint: "Required for HTTP addresses."},
 }
 
 func atLeast(minimum float64) SettingValidation {
