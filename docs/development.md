@@ -482,7 +482,7 @@ jobs warn when a test fails that selection would have skipped, and show how much
 test time selection would have saved. Each saves its comparison as an
 `affected-tests-*` artifact, which `affected-tests gather` adds up.
 
-[`.github/affected-tests.json`](../.github/affected-tests.json) lists what
+[`.github/affected-tests.json`](https://github.com/kenn-io/msgvault/blob/main/.github/affected-tests.json) lists what
 imports cannot show. When a test reads another package's files, or builds a
 command, add it under `inputs`. The
 [`affected-tests` action](https://github.com/kenn-io/actions/tree/main/affected-tests)
