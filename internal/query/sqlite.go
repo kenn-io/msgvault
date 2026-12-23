@@ -2164,7 +2164,16 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		return conditions, args, ""
 	}
 
-	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.FromAddrs, "from")
+	dateConditions, dateArgs := e.searchDateConditions(q)
+	if len(q.FromAddrs) > 0 && !rowIDs && e.narrowSenderCandidates(ctx, q.TextTerms, dateConditions, dateArgs) {
+		for _, address := range q.FromAddrs {
+			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.SenderEligibility)
+			conditions = append(conditions, condition)
+			args = append(args, senderArgs...)
+		}
+	} else {
+		conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.FromAddrs, "from")
+	}
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.ToAddrs, "to")
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.CcAddrs, "cc")
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.BccAddrs, "bcc")
@@ -2240,14 +2249,8 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// Date range filters use backend-native instant comparisons. PostgreSQL
 	// retains typed TIMESTAMPTZ comparisons; SQLite parses both operands so
 	// mixed UTC and offset-bearing DATETIME strings compare chronologically.
-	if q.AfterDate != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*q.AfterDate))
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*q.BeforeDate))
-	}
+	conditions = append(conditions, dateConditions...)
+	args = append(args, dateArgs...)
 
 	// Size filters
 	if q.LargerThan != nil {
@@ -2440,6 +2443,39 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	return conditions, args
 }
 
+func (e *SQLiteEngine) searchDateConditions(q *search.Query) (conditions []string, args []any) {
+	if q.AfterDate != nil {
+		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
+		args = append(args, e.dialect.DateParam(*q.AfterDate))
+	}
+	if q.BeforeDate != nil {
+		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
+		args = append(args, e.dialect.DateParam(*q.BeforeDate))
+	}
+	return conditions, args
+}
+
+// Check each index separately so a common word or wide date range costs
+// only a bounded probe. Keep the sender index for broad or unknown sets.
+func (e *SQLiteEngine) narrowSenderCandidates(ctx context.Context, terms, dates []string, dateArgs []any) bool {
+	if _, ok := e.dialect.(SQLiteQueryDialect); !ok {
+		return false
+	}
+	const limit = 2048
+	if len(terms) > 0 && e.hasFTSTable(ctx) {
+		_, term := e.dialect.BuildFTSTerm(terms)
+		if hits, err := e.cappedFTSHits(ctx, term, limit); err == nil && hits < limit {
+			return true
+		}
+	}
+	if len(dates) == 0 {
+		return false
+	}
+	var hits int
+	err := e.queryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE "+strings.Join(dates, " AND ")+" LIMIT ?)", append(dateArgs, limit)...).Scan(&hits)
+	return err == nil && hits < limit
+}
+
 // appendSQLiteAddressCondition resolves matching participants first and looks
 // messages up by rowid. A correlated EXISTS scans every message for a rare
 // address; this semi-join also avoids multiplying result rows.
@@ -2510,14 +2546,20 @@ func (e *SQLiteEngine) searchWalkWindowSize() int {
 	return searchWalkWindow
 }
 
+func (e *SQLiteEngine) cappedFTSHits(ctx context.Context, term any, limit int) (int, error) {
+	var hits int
+	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, term, limit).Scan(&hits)
+	return hits, err
+}
+
 func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, conditions []string, args []any, ftsJoin string, limit, offset int) ([]MessageSummary, bool, error) {
 	// Text-only means visibility, room policy, and the FTS match.
 	if ftsJoin == "" || len(conditions) != 3 || q.DeletionScope == search.DeletionScopeDeleted || limit <= 0 || limit+offset <= 0 || limit+offset > searchWalkMaxResults {
 		return nil, false, nil
 	}
 	window := e.searchWalkWindowSize() * (limit + offset)
-	var hits int
-	if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits); err != nil {
+	hits, err := e.cappedFTSHits(ctx, args[0], window)
+	if err != nil {
 		return nil, false, fmt.Errorf("count search hits for newest-first page: %w", err)
 	}
 	if hits == 0 {

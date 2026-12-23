@@ -226,3 +226,22 @@ func TestSearchFromDomainManyMatchesPagesNewestFirst(t *testing.T) {
 		assert.False(first[i].SentAt.After(first[i-1].SentAt), "newest first")
 	}
 }
+
+func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
+	for range 100 {
+		env.AddMessage(dbtest.MessageOpts{Subject: "Routine", FromID: sender, SentAt: "2020-01-01"})
+	}
+	want := env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar", FromID: sender, SentAt: "2026-12-21"})
+	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar", SentAt: "2026-12-22"})
+	env.EnableFTS()
+
+	for _, text := range []string{"from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20"} {
+		q := search.Parse(text)
+		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{want})
+		plan := explainSearchPlan(t, env, q)
+		assert.NotContains(t, plan, "UNION", text+"\n"+plan)
+	}
+}
