@@ -1073,7 +1073,7 @@ func TestRunCLICommandDisconnectsOnStalledCancel(t *testing.T) {
 
 		start := time.Now()
 		err = c.RunCLICommand(ctx, CLIRunRequest{Args: []string{"import-mbox"}, DrainOnCancel: true}, nil)
-		assert.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 5*time.Second, time.Since(start))
 	})
 }
