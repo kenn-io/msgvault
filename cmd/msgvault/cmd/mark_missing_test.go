@@ -86,3 +86,32 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 	require.Len(t, result.Rows, 1)
 	assert.EqualValues(t, 1, result.Rows[0][0], "views built from the cache stop counting the marked messages")
 }
+
+func TestDeletionMarkRefreshesCachedMessages(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	ctx := withStoreResolverConfig(t, cfg)
+	markDaemonCLISubprocessForTest(t)
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.DB().ExecContext(ctx, `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'mbox', 'demo');
+		INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread');
+		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at)
+		VALUES (101, 1, 1, 'm1', 'email', '2024-01-01 10:00:00');`)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	_, err = buildCache(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	require.NoError(t, err)
+
+	for _, undo := range []bool{false, true} {
+		cmd := newDeletionMarkCommand()
+		cmd.SetArgs([]string{"--ids", "101", "--undo=" + strconv.FormatBool(undo)})
+		require.NoError(t, cmd.ExecuteContext(ctx))
+
+		engine, err := query.NewDuckDBEngine(ctx, cfg.AnalyticsDir(), "", nil)
+		require.NoError(t, err)
+		result, err := engine.QuerySQL(ctx, "SELECT deleted_from_source_at IS NULL FROM messages WHERE id = 101")
+		require.NoError(t, errors.Join(err, engine.Close()))
+		require.Len(t, result.Rows, 1)
+		assert.Equal(t, undo, result.Rows[0][0])
+	}
+}

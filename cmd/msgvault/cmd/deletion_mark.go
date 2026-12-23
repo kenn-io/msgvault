@@ -49,9 +49,9 @@ inline) clears the mark before 'msgvault gc' runs.`,
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Marked %d message(s) deleted at the source.\n", len(messageIDs))
 			}
 			if err != nil {
-				return fmt.Errorf("write output: %w", err)
+				err = fmt.Errorf("write output: %w", err)
 			}
-			return nil
+			return errors.Join(err, rebuildCacheAfterWrite(cmd.Context(), state.cfg.DatabaseDSN(), state))
 		},
 	}
 	cmd.Flags().StringVar(&ids, "ids", "", "comma-separated internal message IDs to mark")
