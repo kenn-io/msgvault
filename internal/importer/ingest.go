@@ -319,10 +319,6 @@ func repairSavedMessage(ctx context.Context, st *store.Store, sourceID int64, at
 	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, textutil.EnsureUTF8(parsed.Subject), textutil.EnsureUTF8(parsed.GetBodyText()), textutil.EnsureUTF8(parsed.BodyHTML), log, images, true, true)
 }
 
-func useStoredAttachmentCount(dir string, stored, parsed int) bool {
-	return dir != "" || stored > parsed
-}
-
 func emailFTSDoc(parsed *mime.Message, subject, body string) *store.FTSDoc {
 	return &store.FTSDoc{
 		Subject: subject, Body: body,
@@ -375,7 +371,7 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if useStoredAttachmentCount(attachmentsDir, storedCount, attachmentCount) {
+		} else if attachmentsDir != "" || storedCount > attachmentCount {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",
