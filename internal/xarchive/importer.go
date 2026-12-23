@@ -153,7 +153,7 @@ func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *
 			at, err := time.Parse(time.RFC3339Nano, update.CreatedAt)
 			if err != nil || update.Name == nil {
 				summary.InvalidRecords++
-				return nil
+				return nil //nolint:nilerr // Count malformed renames and continue importing.
 			}
 			if previous, ok := names[convID]; !ok || at.After(previous.at) {
 				names[convID] = groupName{*update.Name, at}
