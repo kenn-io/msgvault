@@ -995,12 +995,7 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 	if err != nil {
 		return nil, fmt.Errorf("open serve log: %w", err)
 	}
-	closeLog := true
-	defer func() {
-		if closeLog {
-			_ = logFile.Close()
-		}
-	}()
+	defer func() { _ = logFile.Close() }()
 	if _, err := fmt.Fprintf(logFile,
 		"\n--- msgvault serve background start %s ---\n",
 		time.Now().Format(time.RFC3339),
@@ -1026,6 +1021,15 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 	child.Stdin = devNull
 	child.Stdout = logFile
 	child.Stderr = logFile
+	proc, err := launchBackgroundServe(child)
+	if err != nil {
+		return nil, err
+	}
+	proc.LogPath = logPath
+	return proc, nil
+}
+
+func launchBackgroundServe(child *exec.Cmd) (*backgroundServeProcess, error) {
 	commandConfig, err := configureServeBackgroundCommandForRun(child)
 	if err != nil {
 		return nil, fmt.Errorf("configure background process tree: %w", err)
@@ -1048,8 +1052,6 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		}
 	}
 	closeProcessTree = false
-	closeLog = false
-	_ = logFile.Close()
 
 	waitCh := make(chan error, 1)
 	go func() {
@@ -1059,7 +1061,6 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 		PID:         child.Process.Pid,
 		Process:     child.Process,
 		ProcessTree: processTree,
-		LogPath:     logPath,
 		Wait:        waitCh,
 	}, nil
 }
