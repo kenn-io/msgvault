@@ -18,26 +18,15 @@ import (
 // while message_type values live in fixed lists across the query layer.
 const messageType = "beeper"
 
-// htmlElementRe matches an opening or closing tag of an HTML element Beeper
-// actually emits in message text. Matching a known element name (rather than
-// any "<...>") keeps ordinary prose containing angle brackets — "a < b", "<3",
-// "see <name> below" — from being mistaken for markup and mangled.
-var htmlElementRe = regexp.MustCompile(`(?i)</?(a|b|i|u|s|p|br|em|strong|del|code|pre|span|div|img|ul|ol|li|h[1-6]|blockquote|font|table|tr|td|th|mx-reply)(\s[^<>]*)?/?>`)
-
 // mxReplyFallbackRe removes Matrix's quoted reply fallback before generic HTML
 // conversion. The block repeats the parent message for clients that do not
 // understand reply relations; keeping it would index the parent as new text.
 var mxReplyFallbackRe = regexp.MustCompile(`(?is)<mx-reply(?:\s[^<>]*)?>.*?</mx-reply\s*>`)
 
-// htmlEntityRe matches the named and numeric entities that show up in
-// otherwise tag-free text (e.g. "at 2:15&amp;k?"). A bare "&" is left alone,
-// so plain messages like "Help & About" are never rewritten.
-var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
-
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
-	if !htmlElementRe.MatchString(text) {
+	if !mime.HasHTMLTag(text) {
 		return ""
 	}
 	var body strings.Builder
@@ -65,13 +54,10 @@ func MessageHTML(m *Message) string {
 func plainText(s string) string {
 	s = mxReplyFallbackRe.ReplaceAllString(s, "")
 	var text string
-	switch {
-	case htmlElementRe.MatchString(s):
+	if mime.HasHTMLTag(s) {
 		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
-	case htmlEntityRe.MatchString(s):
-		text = html.UnescapeString(s)
-	default:
-		text = s
+	} else {
+		text = mime.VisibleText(s)
 	}
 	return textutil.SanitizeTerminalMultiline(text)
 }

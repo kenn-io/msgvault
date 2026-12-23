@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -341,7 +342,7 @@ func serializeBody(ev gcal.Event) string {
 	if ev.Location != "" {
 		writeLine("Location: " + ev.Location)
 	}
-	writeLine(ev.Description)
+	writeLine(mime.VisibleText(ev.Description))
 
 	var names []string
 	for _, a := range ev.Attendees {

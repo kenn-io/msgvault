@@ -1059,3 +1059,9 @@ func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
 	assert.Empty(t, file.Disposition)
 	assert.False(t, file.IsInline)
 }
+
+func TestVisibleText(t *testing.T) {
+	for input, want := range map[string]string{"a < b": "a < b", "<https://example.org>": "<https://example.org>", "A &amp; B": "A & B", "a<br>b": "a\nb"} {
+		assert.Equal(t, want, VisibleText(input), input)
+	}
+}

@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1246,4 +1247,26 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), []int64{row.id})
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[row.id])
+}
+
+func TestFullLinkedDescription(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("trip", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	for _, desc := range []string{"Westbridge station", "Westbridge <a href=\"https://example.org/map\">station</a>"} {
+		ev.Description = desc
+		m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+		_, err := s.Full(t.Context())
+		require.NoError(t, err)
+		_, total, err := st.SearchMessagesQuery(search.Parse("\"Westbridge station\""), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, total)
+	}
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	raw, err := st.GetMessageRawContext(t.Context(), row.id)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "href")
 }
