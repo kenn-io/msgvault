@@ -113,7 +113,9 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 		lines []string
 		count int
 	}{
-		{"all", []string{"Alice", "hello", bad, "Bob", "bye", "another date"}, 2},
+		{"all", []string{"Alice", "hello", bad, "Bob", "bye", bad}, 2},
+		{"name in body", []string{"Alice", "please call", "Bob", "tomorrow", good}, 0},
+		{"missing date", []string{"Alice", "private message"}, 0},
 		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
 		{"name", []string{"Alice", "Bob", good}, 0},
 		{"next message empty", []string{"Alice", bad, "Bob", good}, 1},
@@ -125,7 +127,16 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 			assert.Equal(t, tc.count, thread.UnreadDates)
 			if tc.count > 0 {
 				assert.Equal(t, bad, thread.UnreadDateExample)
+			} else {
+				assert.Empty(t, thread.UnreadDateExample)
 			}
 		})
 	}
+	t.Run("photo after unread date", func(t *testing.T) {
+		var thread Thread
+		_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlImageRef{{LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+		assert.Equal(t, 1, thread.UnreadDates)
+		require.Len(t, messages, 1)
+		assert.Equal(t, "[photo]", messages[0].Body)
+	})
 }

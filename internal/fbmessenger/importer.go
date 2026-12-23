@@ -548,10 +548,6 @@ func writeThreadToStore(
 		_ = st.EnsureConversationParticipantContext(ctx, convID, pid, "member")
 	}
 
-	// Determine label IDs for this thread.
-	parentLabelID := labelIDs["Messenger"]
-	sectionLabelID := labelIDs[sectionLabelName(td.Section)]
-
 	// Keep attachment identities stable across moves. AbsPath still
 	// points to the file in the current export.
 	if current := td.Section + "/" + td.Name; current != threadKey {
@@ -747,14 +743,6 @@ func writeThreadToStore(
 		}
 		_ = st.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames)
 
-		// Labels.
-		if parentLabelID != 0 {
-			_ = st.LinkMessageLabel(ctx, messageID, parentLabelID)
-		}
-		if sectionLabelID != 0 {
-			_ = st.LinkMessageLabel(ctx, messageID, sectionLabelID)
-		}
-
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
@@ -860,7 +848,40 @@ func writeThreadToStore(
 	}
 	// The writes above log and skip failures, so a cancellation may have
 	// skipped one; report it so ImportDYI does not checkpoint past this thread.
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return setThreadLabels(ctx, st, convID, td.Section, labelIDs)
+}
+
+// A newer export can omit older messages or leave their contents unchanged.
+// Apply the folder to the whole conversation, including those messages.
+func setThreadLabels(ctx context.Context, st *store.Store, convID int64, section string, labelIDs map[string]int64) error {
+	tx, err := st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	current := labelIDs[sectionLabelName(section)]
+	for _, id := range []int64{labelIDs["Messenger"], current} {
+		if id == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, st.Rebind(`INSERT INTO message_labels (message_id, label_id)
+			SELECT id, ? FROM messages WHERE conversation_id = ? ON CONFLICT DO NOTHING`), id, convID); err != nil {
+			return fmt.Errorf("label Messenger conversation: %w", err)
+		}
+	}
+	for _, folder := range sectionLabelNames() {
+		if current == 0 || folder.section == section {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, st.Rebind(`DELETE FROM message_labels WHERE label_id = ?
+			AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`), labelIDs[folder.name], convID); err != nil {
+			return fmt.Errorf("remove previous Messenger folder: %w", err)
+		}
+	}
+	return tx.Commit()
 }
 
 // saveFbmessengerCheckpoint marshals a fbmessengerCheckpoint JSON blob

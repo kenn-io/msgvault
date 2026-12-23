@@ -218,6 +218,38 @@ func TestImportDYI_AnsweredCallReimportUpdatesInPlace(t *testing.T) {
 	}
 }
 
+func TestImportDYI_PartialFolderMove(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	const first = `{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`
+	writeMessengerFile(t, dir, messengerJSON(first+`,{"sender_name":"Bob","timestamp_ms":1600000001000,"content":"bye"}`))
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	var source, id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT source_id, id FROM messages LIMIT 1").Scan(&source, &id))
+	label, err := st.EnsureLabel(t.Context(), source, "saved", "Saved", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(t.Context(), id, label))
+	moved := filepath.Join(filepath.Dir(filepath.Dir(dir)), "archived_threads", filepath.Base(dir))
+	require.NoError(t, os.MkdirAll(filepath.Dir(moved), 0755))
+	require.NoError(t, os.Rename(dir, moved))
+	writeMessengerFile(t, moved, messengerJSON(first))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	rows, err := st.DB().QueryContext(t.Context(), "SELECT name FROM labels JOIN message_labels ON labels.id = label_id")
+	require.NoError(t, err)
+	defer rows.Close()
+	var labels []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		labels = append(labels, name)
+	}
+	require.NoError(t, rows.Err())
+	assert.ElementsMatch(t, []string{"Messenger", "Messenger", "Messenger / Archived", "Messenger / Archived", "Saved"}, labels)
+}
+
 func TestImportDYI_ChatChangesFolder(t *testing.T) {
 	for _, positional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
