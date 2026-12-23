@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"go.kenn.io/msgvault/internal/vector"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -106,39 +105,6 @@ var settingsGroups = []SettingGroup{
 		ID: "integrations", Label: "Integrations",
 		Description: "Optional connections to outside services.",
 	},
-}
-
-// localVisualDescriptions replace the visual copy that says attachments are
-// sent out while no hosted visual provider is set.
-var localVisualDescriptions = map[string]string{
-	"vector.multimodal.include_images":      "Make still images searchable.",
-	"vector.multimodal.include_video":       "Videos need a hosted provider.",
-	"vector.multimodal.allow_image_queries": "Searching by image needs a hosted provider.",
-	"vector.multimodal.max_context_chars":   "Used only with Voyage.",
-}
-
-const localVisualSectionDescription = "Indexes photos on this computer. Semantic search must also be on."
-
-func hostedVisualProvider(cfg *config.Config) bool {
-	return cfg.Vector.Multimodal.Provider != "builtin" && (cfg.Vector.Enabled || cfg.MultimodalConfigured)
-}
-
-// settingsGroupsFor copies settingsGroups with the visual section describing
-// where the configured provider processes attachments.
-func settingsGroupsFor(cfg *config.Config) []SettingGroup {
-	groups := slices.Clone(settingsGroups)
-	if hostedVisualProvider(cfg) {
-		return groups
-	}
-	for i := range groups {
-		groups[i].Sections = slices.Clone(groups[i].Sections)
-		for j := range groups[i].Sections {
-			if groups[i].Sections[j].ID == sectionVisual {
-				groups[i].Sections[j].Description = localVisualSectionDescription
-			}
-		}
-	}
-	return groups
 }
 
 var settingsMetadata = map[string]settingMetadata{
