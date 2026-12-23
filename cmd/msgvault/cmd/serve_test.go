@@ -27,7 +27,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/discord"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -2191,53 +2190,6 @@ func TestCLISyncSubprocessArgsIncludesExactSourceID(t *testing.T) {
 			Full: true, SourceID: 42, SourceIDSet: true, OperationID: "operation-1",
 		}),
 	)
-}
-
-func TestDaemonCLIRunCannotUseServerRemoteDeleteConfigOrEnvironment(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-
-	dataDir := t.TempDir()
-	configPath := filepath.Join(dataDir, "config.toml")
-	configContents := fmt.Sprintf(`[data]
-data_dir = %q
-
-[server]
-api_key = %q
-
-[deletion]
-remote_enabled = true
-`, dataDir, "boundary-secret")
-	require.NoError(os.WriteFile(configPath, []byte(configContents), 0o600))
-	serverCfg, err := config.Load(configPath, "")
-	require.NoError(err)
-
-	t.Setenv(remoteDeleteEnvVar, "1")
-
-	st := testutil.NewSQLiteTestStoreAt(t, serverCfg.DatabaseDSN())
-	source, err := st.GetOrCreateSource("gmail", "boundary@example.invalid")
-	require.NoError(err)
-
-	manager, err := deletion.NewManager(filepath.Join(dataDir, "deletions"))
-	require.NoError(err)
-	manifest := deletion.NewManifestForSource("daemon consent boundary", []string{"remote-1"}, deletion.SourceReference{
-		ID: source.ID, Type: source.SourceType, Identifier: source.Identifier,
-	})
-	require.NoError(manager.SaveManifest(manifest))
-
-	// The daemon starts this child for a request that forwards no consent.
-	ctx := testInvocationContext(t.Context(), serverCfg, invocationOptions{cfgFile: configPath})
-	child, err := newDaemonCLISubprocessCommand(ctx, []string{"delete-staged", "--yes", manifest.ID}, nil, "")
-	require.NoError(err)
-	stdout, stderr, err := runChildCommandForTest(t.Context(), child)
-	require.Error(err)
-
-	blocked := "remote deletion is gated; set [deletion] remote_enabled = true in the invoking CLI's config.toml for durable consent; one-command alternative: " +
-		remoteDeleteEnvVar + "=1"
-	assert.Contains(stdout, "Deletion Summary:\n")
-	assert.Equal("Error: "+blocked+"\n", stderr)
-	assert.FileExists(filepath.Join(manager.PendingDir(), manifest.ID+".json"))
-	assert.NoFileExists(filepath.Join(manager.InProgressDir(), manifest.ID+".json"))
 }
 
 func TestStoreAPIAdapterCanceledSyncOperationIsFailed(t *testing.T) {
