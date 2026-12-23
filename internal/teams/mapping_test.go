@@ -175,7 +175,7 @@ func TestMapMessageMediaForwardWithCard(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"body":{"contentType":"html","content":"<p>See below</p>"},
 		"attachments":[
-			{"contentType":"forwardedMessageReference","content":{"originalMessageContent":"<img src='photo.png'>"}},
+			{"contentType":"forwardedMessageReference","content":`+jsonString(t, `{"originalMessageContent":"<img src='photo.png'>"}`)+`},
 			{"contentType":"application/vnd.microsoft.card.adaptive","content":{"body":[{"type":"TextBlock","text":"Photo details"}]}}
 		]}`), &gm))
 	_, text := mapMessage(&gm, 10, 20, "photo")
@@ -185,7 +185,7 @@ func TestMapMessageMediaForwardWithCard(t *testing.T) {
 	var commented ChatMessage
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"body":{"contentType":"html","content":"<p>See below</p><attachment id=\"f2\"></attachment>"},
-		"attachments":[{"id":"f2","contentType":"forwardedMessageReference","content":{"originalMessageContent":"<p>Itinerary &amp; &lt;map&gt;</p>"}}]
+		"attachments":[{"id":"f2","contentType":"forwardedMessageReference","content":`+jsonString(t, `{"originalMessageContent":"<p>Itinerary &amp; &lt;map&gt;</p>"}`)+`}]
 	}`), &commented))
 	msg, text := mapMessage(&commented, 10, 20, "commented")
 	assert.Equal(t, text, msg.Snippet.String)
