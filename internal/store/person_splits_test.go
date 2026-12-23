@@ -263,6 +263,16 @@ func TestSplitPersonMerge_ExactReversalRestoresExplicitFactPinState(t *testing.T
 	assert.Equal(postMergeEventID, *sourcePins[0].EventID)
 }
 
+func TestMergePersons_UnlinkedAddresses(t *testing.T) {
+	f := newPersonSplitFixtureWithAbsorbedSetup(t, func(st *store.Store, person *store.Person) {
+		_, err := st.UnlinkParticipants(person.ParticipantIDs[0], person.ParticipantIDs[1])
+		require.NoError(t, err)
+	})
+	members, err := f.store.ClusterMembers(f.survivorParticipant)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, append(f.absorbedParticipants, f.survivorParticipant), members)
+}
+
 func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -281,7 +291,11 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert.Equal([]int64{f.survivorParticipant, first, second}, members)
 	edges, err := f.store.ClusterEdges(f.survivorParticipant)
 	require.NoError(err)
-	assert.ElementsMatch([]store.LinkEdge{{A: first, B: second}, {A: f.survivorParticipant, B: first}}, edges)
+	assert.ElementsMatch([]store.LinkEdge{
+		{A: first, B: second},
+		{A: f.survivorParticipant, B: first},
+		{A: f.survivorParticipant, B: second},
+	}, edges)
 
 	result, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
@@ -1124,8 +1138,8 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
 	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
 	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	secondName, err := st.AddPersonNameContext(ctx, second.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Nested Second"),
@@ -1167,6 +1181,9 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	})
 	require.NoError(err)
 	assert.True(earlierSplit.ExactReversal)
+	members, err := st.ClusterMembers(first.ParticipantIDs[0])
+	require.NoError(err)
+	assert.ElementsMatch([]int64{first.ParticipantIDs[0], third.ParticipantIDs[0]}, members)
 
 	laterSplit, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: earlierSplit.SourcePerson.ID, MergeID: secondMerge.Merge.ID,

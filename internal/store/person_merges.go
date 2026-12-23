@@ -399,13 +399,13 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		// Join the identity clusters with one edge. A split cuts crossing
-		// edges and leaves each side's original links intact.
-		if len(survivor.ParticipantIDs) > 0 && len(absorbed.ParticipantIDs) > 0 {
-			lo, hi := normalizeEdge(survivor.ParticipantIDs[0], absorbed.ParticipantIDs[0])
-			if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b)
-				VALUES (?, ?) ON CONFLICT (participant_a, participant_b) DO NOTHING`, lo, hi); err != nil {
-				return fmt.Errorf("link merged participants: %w", err)
+		for _, a := range survivor.ParticipantIDs {
+			for _, b := range absorbed.ParticipantIDs {
+				lo, hi := normalizeEdge(a, b)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)
+					ON CONFLICT (participant_a, participant_b) DO NOTHING`, lo, hi); err != nil {
+					return fmt.Errorf("link merged participants: %w", err)
+				}
 			}
 		}
 		projectionIDs := []int64{}
