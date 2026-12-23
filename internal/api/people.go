@@ -143,7 +143,7 @@ func (s *Server) handleSearchParticipants(w http.ResponseWriter, r *http.Request
 	for index, row := range result.Rows {
 		ids[index] = row.ID
 	}
-	shared := s.sharedProfiles(r.Context(), ids)
+	shared := s.sharedProfiles(r.Context(), ids, false)
 	for index := range result.Rows {
 		result.Rows[index].SharedProfile = shared[result.Rows[index].ID]
 	}

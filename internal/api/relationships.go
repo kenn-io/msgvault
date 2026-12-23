@@ -224,7 +224,7 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 	for index, row := range result.Rows {
 		ids[index] = row.CanonicalID
 	}
-	shared := s.sharedProfiles(r.Context(), ids)
+	shared := s.sharedProfiles(r.Context(), ids, true)
 	for index := range result.Rows {
 		result.Rows[index].SharedProfile = shared[result.Rows[index].CanonicalID]
 	}
@@ -257,17 +257,27 @@ type relationshipDirectoryStore interface {
 // sharedProfileStore is optional for the same reason as
 // relationshipDirectoryStore.
 type sharedProfileStore interface {
-	SharedProfileParticipantsContext(ctx context.Context, participantIDs []int64) (map[int64]bool, error)
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
 }
 
 // sharedProfiles returns the listed participants whose saved profile also
 // covers another People row. A lookup failure only drops the row mark.
-func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64) map[int64]bool {
+func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64, ranked bool) map[int64]bool {
 	lookup, ok := s.store.(sharedProfileStore)
 	if !ok || len(participantIDs) == 0 {
 		return nil
 	}
-	shared, err := lookup.SharedProfileParticipantsContext(ctx, participantIDs)
+	index, ok := s.queryEngineForContext(ctx).(interface {
+		SharedProfileRows(context.Context, map[int64][]int64, bool) (map[int64]bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	peers, err := lookup.ProfilePeersContext(ctx, participantIDs)
+	var shared map[int64]bool
+	if err == nil && len(peers) > 0 {
+		shared, err = index.SharedProfileRows(ctx, peers, ranked)
+	}
 	if err != nil {
 		s.logger.Warn("omitting shared profile marks after lookup error", "error", err)
 		return nil

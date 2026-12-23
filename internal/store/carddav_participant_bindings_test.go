@@ -626,9 +626,9 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 					assert.Zero(result.ParticipantsUnbound)
 					assert.ElementsMatch([]int64{a, b, other}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 				}
-				shared, err := st.SharedProfileParticipantsContext(t.Context(), []int64{b})
+				shared, err := st.ProfilePeersContext(t.Context(), []int64{b})
 				require.NoError(err)
-				assert.True(shared[b], "the linked alias represents a profile shared with the work address")
+				assert.Equal([]int64{other}, shared[b], "the linked alias represents a profile shared with the work address")
 			})
 		}
 	})

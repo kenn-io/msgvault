@@ -100,12 +100,12 @@ func (s *Store) DirectoryPeopleForParticipantsAtContext(
 	return result, nil
 }
 
-// SharedProfileParticipantsContext marks requested participants whose cluster
-// shares a saved person with another cluster.
-func (s *Store) SharedProfileParticipantsContext(
+// ProfilePeersContext returns bindings outside each requested cluster that
+// share its saved profile. The analytical index determines which have rows.
+func (s *Store) ProfilePeersContext(
 	ctx context.Context, participantIDs []int64,
-) (map[int64]bool, error) {
-	shared := make(map[int64]bool)
+) (map[int64][]int64, error) {
+	shared := make(map[int64][]int64)
 	ids := uniquePositiveIDs(participantIDs)
 	if len(ids) == 0 {
 		return shared, nil
@@ -120,20 +120,21 @@ func (s *Store) SharedProfileParticipantsContext(
 			SELECT walk.root, CASE WHEN l.participant_a = walk.id THEN l.participant_b ELSE l.participant_a END
 			FROM walk JOIN participant_links l ON l.participant_a = walk.id OR l.participant_b = walk.id
 		)
-		SELECT walk.root FROM walk
+		SELECT walk.root, other.participant_id FROM walk
 		JOIN person_participants mine ON mine.participant_id = walk.id
-		GROUP BY walk.root, mine.person_id
-		HAVING COUNT(*) < (SELECT COUNT(*) FROM person_participants other WHERE other.person_id = mine.person_id)`, args...)
+		JOIN person_participants other ON other.person_id = mine.person_id
+		WHERE NOT EXISTS (SELECT 1 FROM walk member WHERE member.root = walk.root AND member.id = other.participant_id)
+		GROUP BY walk.root, other.participant_id`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("find shared saved profiles: %w", err)
 		}
 		for rows.Next() {
-			var root int64
-			if err := rows.Scan(&root); err != nil {
+			var root, peer int64
+			if err := rows.Scan(&root, &peer); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("scan shared saved profile: %w", err)
 			}
-			shared[root] = true
+			shared[root] = append(shared[root], peer)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
