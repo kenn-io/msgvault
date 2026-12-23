@@ -1,14 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -471,4 +474,52 @@ func TestDaemonCLIArgsFromCobraForwardsLoggingButSkipsOtherRootPersistentFlags(t
 	})
 
 	require.NoError(root.Execute(), "execute")
+}
+
+func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
+	for _, name := range []string{"import-mbox", "import-pst"} {
+		t.Run(name, func(t *testing.T) {
+			stopped := make(chan string, 1)
+			mux := http.NewServeMux()
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, srv.URL))
+			defer cancel()
+			mux.HandleFunc("DELETE /api/v1/cli/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+				stopped <- r.PathValue("id")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.WriteString(w, `{"status":"stopping"}`)
+			})
+			mux.HandleFunc("POST /api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
+				var req api.CLIRunRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.NotEmpty(t, req.RunID) {
+					return
+				}
+				cancel()
+				select {
+				case id := <-stopped:
+					assert.Equal(t, req.RunID, id)
+				case <-r.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+					assert.Fail(t, "missing cancellation request")
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"type":"stdout","data":"Import interrupted. Run again to resume.\nImported: 42\n"}
+{"type":"outcome","data":"interrupted"}
+{"type":"error","error":"context canceled"}
+`)
+			})
+			cmd := &cobra.Command{Use: name}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := runDaemonCLICommandHTTPWithEnv(cmd, []string{name, "me@example.com", "archive"}, nil, false, false)
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorAs(t, err, new(*mailImportInterruptedError))
+			assert.Equal(t, "Import interrupted. Run again to resume.\nImported: 42\n", out.String())
+		})
+	}
 }

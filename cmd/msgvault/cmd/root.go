@@ -499,7 +499,9 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 				)
 			}
 			exitLogged = true
-			renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
+			if !mailInterrupted || jsonMode {
+				renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
+			}
 			err = diagnostic
 		}
 	}

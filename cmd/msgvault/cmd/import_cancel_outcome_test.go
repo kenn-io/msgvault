@@ -85,7 +85,8 @@ func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := &cobra.Command{Use: "msgvault", SilenceUsage: true}
-			root.SetErr(io.Discard)
+			var stderr bytes.Buffer
+			root.SetErr(&stderr)
 			root.SetOut(io.Discard)
 			root.AddCommand(&cobra.Command{Use: "import-mbox", RunE: func(*cobra.Command, []string) error { return tc.err }})
 			root.SetArgs([]string{"import-mbox"})
@@ -95,6 +96,7 @@ func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
 			require.Error(t, err)
 			if tc.interrupted {
 				require.Equal(t, ExitCodeInterrupted, ExitCode(err))
+				require.Empty(t, stderr.String())
 			} else {
 				require.NotEqual(t, ExitCodeInterrupted, ExitCode(err))
 			}

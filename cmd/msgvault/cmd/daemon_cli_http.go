@@ -75,15 +75,17 @@ func runDaemonCLICommandHTTPWithEnv(
 		cwd = ""
 	}
 
-	var draftFailureReported, paused bool
+	var draftFailureReported, paused, interrupted bool
 	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,
+		DrainOnCancel: isMailImportCommand(args),
 	}, func(stream, data string) error {
 		switch stream {
 		case "outcome":
 			paused = paused || data == "paused"
+			interrupted = interrupted || data == "interrupted"
 		case cliStreamStdout:
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write CLI stdout: %w", err)
@@ -96,6 +98,9 @@ func runDaemonCLICommandHTTPWithEnv(
 		}
 		return nil
 	})
+	if interrupted && isMailImportCommand(args) {
+		return &mailImportInterruptedError{}
+	}
 	if runErr != nil && draftFailureReported {
 		// Draft stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
