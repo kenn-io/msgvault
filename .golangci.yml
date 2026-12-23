@@ -226,6 +226,8 @@ linters:
         - encoding/csv
         - net/http
         - path/filepath
+        # Atomic pointers return the error this program stored in them.
+        - sync/atomic
       extra-ignore-sigs:
         # ctx.Err() returns context.Canceled / context.DeadlineExceeded; callers
         # use errors.Is to distinguish, which wrapping would break.
@@ -258,6 +260,10 @@ linters:
 
   exclusions:
     rules:
+      # `<-done` waits for a goroutine to finish. Its error is dropped on purpose.
+      - linters: [errcheck]
+        source: '(^|[\s;])<-[\w.]+(:|;|\s*$|\s\})'
+
       # Workspace varies in Linux enrollment tests excluded from Windows builds.
       - linters: [unparam]
         path: internal/peoplesweep/codex_app_server_test\.go

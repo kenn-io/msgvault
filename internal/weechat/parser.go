@@ -20,8 +20,9 @@ import (
 const (
 	logPrefix = "irc."
 	logSuffix = ".weechatlog"
-	// timeLayout is the logger's default time_format, written in local time.
+	// WeeChat 4.8 changed the default from local time to UTC with microseconds.
 	timeLayout = "2006-01-02 15:04:05"
+	utcLayout  = "2006-01-02 15:04:05.000000Z"
 	// nickModes are the channel-status characters WeeChat puts before a nick.
 	nickModes = "@+%~&!"
 )
@@ -134,7 +135,7 @@ func IsChannel(buffer string) bool {
 // Line is one chat message or /me action from a log.
 type Line struct {
 	// ID is stable across imports: network, buffer, logged time, a digest of
-	// nick and text, and a counter for identical lines in the same second.
+	// nick and text, and a counter for identical lines with the same timestamp.
 	ID     string
 	SentAt time.Time
 	Nick   string
@@ -154,15 +155,6 @@ type Stats struct {
 	Deferred int64
 }
 
-// lineKey is what makes two chat lines of a buffer the same: the logged
-// second and the first six bytes of the digest of nick and text, the part of
-// the digest a message ID carries. It stands for that part of the ID in 16
-// bytes, since ReadLog keeps one for every message of a log.
-type lineKey struct {
-	second int64
-	digest [6]byte
-}
-
 // ReadLog calls yield for each chat line of one buffer's log, in file order.
 // A line without a timestamp continues the message before it. growing says
 // WeeChat may still be writing the log: its last message can gain lines, and
@@ -171,7 +163,7 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 	var stats Stats
 	var stamp, prefix, text string
 	open := false
-	seen := map[lineKey]int32{}
+	seen := map[[16]byte]int32{}
 	emit := func() error {
 		if !open {
 			return nil
@@ -182,16 +174,21 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			stats.Events++
 			return nil
 		}
-		sent, err := localTime(stamp, loc)
+		var sent time.Time
+		var err error
+		if len(stamp) == len(utcLayout) {
+			sent, err = time.Parse(utcLayout, stamp)
+		} else {
+			sent, err = localTime(stamp, loc)
+		}
 		if err != nil {
 			stats.Malformed++
 			return nil //nolint:nilerr // Count the unreadable line and keep importing.
 		}
 		sum := sha1.Sum([]byte(nick + "\x00" + body)) //nolint:gosec // See the import.
 		key := strings.Replace(stamp, " ", "T", 1) + "/" + hex.EncodeToString(sum[:])[:12]
-		wall, _ := time.Parse(timeLayout, stamp) // localTime read it above
-		counted := lineKey{second: wall.Unix()}
-		copy(counted.digest[:], sum[:])
+		digest := sha1.Sum([]byte(key)) //nolint:gosec // See the import.
+		counted := [16]byte(digest[:16])
 		n := seen[counted]
 		seen[counted] = n + 1
 		return yield(Line{
@@ -214,19 +211,19 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 			// a later run. Only a full timestamp shows the message before
 			// it is complete.
 			stats.Deferred++
-			if hasTimestamp(raw) {
+			if timestamp(raw) != "" {
 				return stats, emit()
 			}
 			return stats, nil
 		}
 		if raw != "" {
 			line := textutil.ReplaceNUL(strings.ToValidUTF8(strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r"), "�"))
-			if hasTimestamp(line) {
+			if next := timestamp(line); next != "" {
 				if err := emit(); err != nil {
 					return stats, err
 				}
-				stamp = line[:len(timeLayout)]
-				prefix, text, _ = strings.Cut(line[len(timeLayout)+1:], "\t")
+				stamp = next
+				prefix, text, _ = strings.Cut(line[len(stamp)+1:], "\t")
 				open = true
 			} else if open {
 				text += "\n" + line
@@ -248,21 +245,32 @@ func ReadLog(ctx context.Context, r io.Reader, network, buffer string, loc *time
 	}
 }
 
-// hasTimestamp reports whether a line starts "YYYY-MM-DD HH:MM:SS<tab>".
-func hasTimestamp(line string) bool {
-	if len(line) <= len(timeLayout) || line[len(timeLayout)] != '\t' {
-		return false
+// timestamp recognizes the shape even for invalid dates so they count as
+// malformed lines instead of continuing the previous message.
+func timestamp(line string) string {
+	stamp, _, ok := strings.Cut(line, "\t")
+	if !ok {
+		return ""
 	}
-	for i := range len(timeLayout) {
-		if digit := timeLayout[i] >= '0' && timeLayout[i] <= '9'; digit {
-			if line[i] < '0' || line[i] > '9' {
-				return false
+	var layout string
+	switch len(stamp) {
+	case len(timeLayout):
+		layout = timeLayout
+	case len(utcLayout):
+		layout = utcLayout
+	default:
+		return ""
+	}
+	for i := range len(layout) {
+		if layout[i] >= '0' && layout[i] <= '9' {
+			if stamp[i] < '0' || stamp[i] > '9' {
+				return ""
 			}
-		} else if line[i] != timeLayout[i] {
-			return false
+		} else if stamp[i] != layout[i] {
+			return ""
 		}
 	}
-	return true
+	return stamp
 }
 
 // chatLine returns the nick and message of a chat or action line, and false

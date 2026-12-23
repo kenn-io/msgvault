@@ -1811,7 +1811,7 @@ func TestGetMessage_Success(t *testing.T) {
 	assert.Equal("Test Subject", msg.Subject, "Subject")
 	assert.Equal("Hello, world!", msg.Body, "Body")
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
-	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg).RelatedMessageID)
+	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg, nil).RelatedMessageID)
 	require.Len(msg.Attachments, 1, "len(Attachments)")
 	assert.Equal("doc.pdf", msg.Attachments[0].Filename, "Attachments[0].Filename")
 }

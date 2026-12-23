@@ -274,15 +274,15 @@ func TestImportContractSelfAgentOwnershipFollowsIdentities(t *testing.T) {
 
 func TestImportContractPrivateExclusionKeepsActivityAndResumes(t *testing.T) {
 	t.Parallel()
-	for _, cap := range []int{1, 20} {
-		t.Run(strconv.Itoa(cap), func(t *testing.T) {
+	for _, pageSize := range []int{1, 20} {
+		t.Run(strconv.Itoa(pageSize), func(t *testing.T) {
 			t.Parallel()
 			assert, require := assert.New(t), require.New(t)
 			messages := []map[string]any{chatwootapi.Message(101, 1767225600, nil), chatwootapi.Message(102, 1767225601, nil), chatwootapi.Message(103, 1767225602, nil)}
 			messages[0]["private"] = true
 			messages[0]["content"] = "excluded-private-message"
 			messages[2]["message_type"] = 2
-			api := newContractAPI(t, cap, messages)
+			api := newContractAPI(t, pageSize, messages)
 			st := testutil.NewTestStore(t)
 			imp, _ := contractRegister(t, st, api)
 			sum, err := imp.Import(t.Context(), ImportOptions{InboxID: 7, Limit: 1})
@@ -763,4 +763,41 @@ func TestImportContractRelatedMessageSubset(t *testing.T) {
 	queried, err := engine.GetMessage(t.Context(), id)
 	must.NoError(err)
 	checks.Nil(queried.RelatedMessageID)
+}
+
+func TestImportContractShortPhone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"fresh", "previously_failed"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			contact := map[string]any{"id": int64(8), "type": "contact", "phone_number": "+12345"}
+			api := newContractAPI(t, 100, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+			api.AddMessage(43, 102, now())
+			st := testutil.NewTestStore(t)
+			imp, _ := contractRegister(t, st, api)
+			identifier := imp.actorIdentifier(Actor{ID: 8, Type: "contact"})
+			var previousID int64
+			if name == "previously_failed" {
+				// Older imports bound the participant before the phone observation failed.
+				var err error
+				previousID, err = st.EnsureParticipantByPhone(ctx, "+12345", "", SourceType)
+				require.NoError(t, err)
+				require.NoError(t, st.SetParticipantIdentifierContext(ctx, previousID, SourceType, identifier))
+			}
+			_, err := imp.Import(ctx, ImportOptions{InboxID: 7})
+			require.NoError(t, err)
+			assert.Equal(t, []int64{101, 102}, contractMessageIDs(t, st))
+			sender := contractSender(t, st, contractArchivedMessageID(t, st, "101"))
+			require.True(t, sender.Valid)
+			if previousID != 0 {
+				assert.Equal(t, previousID, sender.Int64)
+			} else {
+				id, hasPhone, err := st.ParticipantByIdentifierContext(ctx, SourceType, identifier)
+				require.NoError(t, err)
+				require.Equal(t, sender.Int64, id)
+				assert.False(t, hasPhone)
+			}
+		})
+	}
 }

@@ -3,6 +3,7 @@
   import { Disclosure, Button, CopyValue, IconButton, copyToClipboard } from '@kenn-io/kit-ui';
 
   import type { DomainSummary, PersonSummary } from '../../explore/models';
+  import { dialTarget } from '../../people/contact-links';
   import type { LinkOutcome } from '../../relationships/controller.svelte';
   import { identityChipText } from '../../relationships/identity-chip';
   import DetailRow from './DetailRow.svelte';
@@ -14,7 +15,7 @@
       onUnlinkParticipants: (a: number, b: number) => Promise<LinkOutcome>;
       onAnnounce?: (message: string) => void;
       /** Details already lists this profile's own emails and phones, so they show once, there. */
-      listedInDetails?: Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'>[];
+      listedInDetails?: (Pick<import('../../api/generated/models').PersonContactPoint, 'address_kind' | 'normalized_value'> & Partial<Pick<import('../../api/generated/models').PersonContactPoint, 'original_value'>>)[];
     } = $props();
   let confirmingParticipantID = $state<number | null>(null);
   let expanded = $state<Record<string, boolean>>({});
@@ -45,13 +46,18 @@
     const known = new Set(identifiers.map((identifier) => identifier.participant_id));
     return (detail.cluster.member_ids ?? []).filter((id) => id !== detail.id && !known.has(id));
   });
+  function addressKey(type: string, value: string): string {
+    const trimmed = value.trim();
+    const normalized = type === 'email' ? trimmed.toLowerCase() : type === 'phone' ? dialTarget(trimmed) ?? trimmed : trimmed;
+    return `${type}:${normalized}`;
+  }
   /** Each address shows once: with a saved profile, this person's own emails and phones are in Details,
    * and this section keeps only what it alone offers, linked profiles' addresses with Unlink and other identifiers. */
   const identifiers = $derived.by(() => {
     if (!detail || !isPersonDetail(detail)) return [];
     const all = detail.identifiers ?? [];
-    const listed = new Set(listedInDetails.map(point => `${point.address_kind}:${point.normalized_value}`));
-    return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(`${identifier.type}:${identifier.value}`));
+    const listed = new Set(listedInDetails.flatMap(point => [point.normalized_value, point.original_value].filter((value): value is string => !!value).map(value => addressKey(point.address_kind, value))));
+    return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
   });
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
 
@@ -60,6 +66,7 @@
   function identifierTooltip(identifier: { type: string; is_primary: boolean; provenance: string }): string {
     const parts = [identifier.type, identifier.is_primary ? 'primary' : 'secondary'];
     if (identifier.provenance === 'participant_identifiers') parts.push('stored identifier');
+    else if (identifier.provenance === 'participants') parts.push('archived address');
     else if (identifier.provenance) parts.push(identifier.provenance.replaceAll('_', ' '));
     return parts.join(' · ');
   }

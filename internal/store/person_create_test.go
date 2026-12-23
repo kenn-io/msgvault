@@ -138,10 +138,27 @@ func TestStandalonePersonRefusesContactInPromotedCluster(t *testing.T) {
 	assert.Equal(existing.ID, conflict.PersonID)
 }
 
+func TestStandalonePersonReusesDefaultOrganization(t *testing.T) {
+	f := storetest.New(t)
+	domain := "example.com"
+	org, err := f.Store.CreateOrganizationContext(t.Context(),
+		store.OrganizationInput{Name: "Example Cooperative", PrimaryDomain: &domain})
+	require.NoError(t, err)
+	person, err := f.Store.CreateStandalonePersonContext(t.Context(),
+		store.PersonCreateInput{Name: "Bea", Org: "Example Cooperative"})
+	require.NoError(t, err)
+	employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: person.ID})
+	require.NoError(t, err)
+	require.Len(t, employments, 1)
+	assert.Equal(t, org.ID, employments[0].OrganizationID)
+}
+
 func TestStandalonePersonReusesCompanyAndRefusesAmbiguousOrg(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
+	_, err := f.Store.CreateOrganizationContext(t.Context(), store.OrganizationInput{Name: "Example Company"})
+	require.NoError(err)
 	company, err := f.Store.CreateOrganizationContext(t.Context(),
 		store.OrganizationInput{Name: "Example Company", Kind: store.OrganizationKindCompany})
 	require.NoError(err)
@@ -676,8 +693,8 @@ func TestDisplayNameEditsRetireEnrichmentCreatedName(t *testing.T) {
 func TestDisplayNameEditPreservesEqualSavedNames(t *testing.T) {
 	for _, source := range []store.Provenance{store.ProvenanceUser, store.ProvenanceEnrichment} {
 		for _, owner := range []store.Provenance{store.ProvenanceUser, store.ProvenanceEnrichment} {
-			for _, clear := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%s/clear=%t", source, owner, clear), func(t *testing.T) {
+			for _, clearLabel := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/clear=%t", source, owner, clearLabel), func(t *testing.T) {
 					f := storetest.New(t)
 					person, err := f.Store.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{
 						Name: "Alex Example", Source: owner,
@@ -692,7 +709,7 @@ func TestDisplayNameEditPreservesEqualSavedNames(t *testing.T) {
 					person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 					require.NoError(t, err)
 					var label *string
-					if !clear {
+					if !clearLabel {
 						label = new("Alex Renamed")
 					}
 					person, err = f.Store.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, label)

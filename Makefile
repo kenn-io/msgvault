@@ -68,14 +68,12 @@ TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
 SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
-GOLANGCI_LINT_VERSION ?= v2.14.0
+# fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
+# .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
+# supports exactly one, so update both together.
+FASTGCL_VERSION := v0.0.3
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
-GO_INSTALL_BIN := $(shell go env GOBIN)
-ifeq ($(strip $(GO_INSTALL_BIN)),)
-GO_INSTALL_BIN := $(shell go env GOPATH)/bin
-endif
-GOLANGCI_LINT_BIN := $(GO_INSTALL_BIN)/golangci-lint
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
 GOEXE := $(shell go env GOEXE)
 CUSTOM_GCL_BIN := $(CI_TOOLS_BIN)/custom-gcl$(GOEXE)
@@ -595,22 +593,20 @@ smoke-standalone:
 fmt:
 	go fmt ./...
 
-# Install the pinned linter used by CI; lint-ci runs this first, so skip it when already installed.
-lint-tools:
-	@if [ "$$("$(GOLANGCI_LINT_BIN)" version --short 2>/dev/null)" = "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then exit 0; fi; \
-	$(DOWNLOAD_RETRY) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+# Prepare the linter in its own CI step.
+lint-tools: custom-gcl
 
 # Build golangci-lint with the plugins in .custom-gcl.yml into the
 # repository-owned tool path. Strip repo-local Git variables so a build run
 # from the commit hook does not inherit GIT_DIR. An existing binary is reused
-# while it is newer than .custom-gcl.yml and reports GOLANGCI_LINT_VERSION.
-custom-gcl: lint-tools
-	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in "$(GOLANGCI_LINT_VERSION)"-custom-gcl-*) exit 0;; esac; fi; \
+# while it comes from fastgcl and is newer than .custom-gcl.yml and this file,
+# which pin all versions.
+custom-gcl:
+	@if [ -x "$(CUSTOM_GCL_BIN)" ] && [ "$(CUSTOM_GCL_BIN)" -nt .custom-gcl.yml ] && [ "$(CUSTOM_GCL_BIN)" -nt Makefile ]; then case "$$("$(CUSTOM_GCL_BIN)" version --short 2>/dev/null)" in *-custom-gcl-fast-*) exit 0;; esac; fi; \
 	mkdir -p "$(CI_TOOLS_BIN)"; \
 	unset_args=$$(git rev-parse --local-env-vars 2>/dev/null | sed 's/^/-u /' | tr '\n' ' '); \
-	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) "$(GOLANGCI_LINT_BIN)" custom \
-		--destination "$(CI_TOOLS_BIN)" --name custom-gcl \
-		--version "$(GOLANGCI_LINT_VERSION)"
+	env $$unset_args GOFLAGS=-buildvcs=false $(DOWNLOAD_RETRY) go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) \
+		-destination "$(CI_TOOLS_BIN)" -name custom-gcl
 
 # Run linter (auto-fix)
 lint: custom-gcl

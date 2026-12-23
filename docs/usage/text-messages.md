@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -26,7 +26,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup |
 | [X DMs](#import-x) | Extracted X account archive |
-| [Instagram](#import-instagram) | Extracted account inbox JSON download |
+| [Instagram](#import-instagram) | Extracted account JSON download |
 | [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
@@ -228,6 +228,8 @@ under `--phone`.
 - **Reactions:** emoji reactions with who reacted.
 - **Attachments:** files from the backup directory, with captions added to the
   message text. Stickers are marked as stickers.
+- **Contact cards:** the name, organization, phone numbers, and email addresses
+  on a shared card, added to the message text.
 
 Contacts whose number Signal knows are matched by number, so they join the same
 person as their WhatsApp or SMS messages. Contacts Signal knows only by their
@@ -537,8 +539,8 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 
 ## import instagram
 
-Import retained Instagram chats and available media from an extracted account
-JSON download. This personal export import is separate
+Import retained Instagram chats, message requests, and available media from an
+extracted account JSON download. This personal export import is separate
 from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
@@ -546,11 +548,12 @@ from [professional account comment sync](instagram-comments.md) and
 msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
-Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
-supported. HTML, ZIP files, and other layouts are not imported. The summary
-reports sent records, skipped records, unsupported files, failed message files
-(with their export-relative paths and reasons), and missing or rejected media.
-Deleted, unsent, encrypted, and unexported history cannot be recovered.
+Only `<thread>/message_<N>.json` files in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported. HTML, ZIP files, and other
+layouts are not imported. The summary reports sent records, skipped records,
+unsupported files, failed message files (with their export-relative paths and
+reasons), and missing or rejected media. Deleted, unsent, encrypted, and
+unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
@@ -949,6 +952,11 @@ stay in conversation metadata, though it does not establish the final roster.
 The importer skips service and membership events as messages and counts them in
 the summary, with invalid records and unknown events counted separately.
 
+Named group chats use the most recent name recorded in the archive as their
+title. If you imported a group before msgvault read these names, run `import-x`
+again on the same archive to add its title. Importing an older archive later
+can bring back an earlier name.
+
 Local media comes from `direct_messages_media` or
 `direct_messages_group_media`. The archive viewer names each file
 `<messageCreate.id>-<URL filename>` in the corresponding directory, including
@@ -981,7 +989,10 @@ msgvault import weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
 Point the command at the directory that holds the
 `irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
 log format, where each line is a timestamp, a prefix, and the message,
-separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
+separated by tabs. It reads both default time layouts, even in one log: UTC,
+the default since WeeChat 4.8 (`2025-12-06 10:00:01.123456Z`), and local time,
+the default before it (`2025-12-06 10:00:01`). An upgraded WeeChat keeps
+writing local time until you run `/reset logger.file.time_format`. Logs in subdirectories, rotated or compressed logs, and logs
 with a customized time format or customized join, quit, network, error, or
 action prefixes are not read. Logs of other plugins and IRC server buffers are
 ignored. A network whose name holds dots, such as `irc.example.org`, is told
@@ -1006,17 +1017,23 @@ Members are set again on every run, so they follow a change to `--me`. In a
 private chat, your lines are addressed to the other person and theirs to the
 nick you last used there.
 
-Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
-Unix, msgvault uses the local zone when you omit it. A time that occurs twice
+`--timezone` names the zone WeeChat ran in. It applies only to local log times;
+UTC times ignore it. On Unix, msgvault uses the local zone when you omit it; on
+Windows it is always required. A local time that occurs twice
 when clocks go back is read as its first occurrence.
 
 You can import a growing log directory again and again: each run adds only
-the lines the archive lacks, and identical lines logged in the same second all
+the lines the archive lacks, and identical lines with the same timestamp all
 stay. A last line WeeChat is still writing waits for the next run. So does
 the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or
 WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.
+
+If v0.28.0 imported a log that mixes both time layouts, run
+`msgvault remove-account <network> --type weechat` and import again; this
+deletes that network's archived messages, so do it only if your logs still hold
+the full history.
 
 ## import signal-export
 

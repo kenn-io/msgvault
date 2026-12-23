@@ -853,7 +853,7 @@ func TestUpdatedOutlookContactReadsBackWithoutConflict(t *testing.T) {
 
 	assert.Equal(1, f.fake.patches)
 	updated := f.fake.contacts[f.fake.changes[0].contactID]
-	assert.Equal("+15550100", updated.MobilePhone, "the number stays in its Outlook field")
+	assert.Equal("+1 555 0100", updated.MobilePhone, "the mobile number keeps its formatting")
 	assert.Empty(updated.BusinessPhones)
 	assert.Contains(updated.EmailAddresses, emailAddress{Name: "Bob at home", Address: "bob@home.test"}, "the Outlook email name is kept")
 	conflicts, err := f.store.ListCardDAVConflictsContext(t.Context(), true, store.DefaultCardDAVAccountID)
@@ -1563,12 +1563,13 @@ func TestOutlookCopyOfPublishedContactSyncs(t *testing.T) {
 	require.Len(f.fake.published(), 1, "the copy stays")
 }
 
-// Deleting the published original in Outlook reads as a delete, and the copy,
+// Deleting the original in Outlook unpublishes its person. The copy,
 // even after msgvault updates it, stays a contact of its own.
 func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 	require := require.New(t)
 	f := newFixture(t)
-	require.NoError(f.service.PublishPerson(t.Context(), f.alice(t)))
+	personID := f.alice(t)
+	require.NoError(f.service.PublishPerson(t.Context(), personID))
 	f.sync(t)
 	original := *f.fake.published()[0]
 	copyID := f.fake.put("test", original)
@@ -1586,9 +1587,12 @@ func TestOutlookDeleteOfOriginalLeavesTheCopy(t *testing.T) {
 
 	f.sync(t)
 
-	_, err = f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
+	after, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, copyHref)
 	require.NoError(err, "the copy keeps its ID href")
-	require.Equal(2, f.fake.posts, "the person is published again instead of taking over the copy")
+	require.Equal(resource.PersonID, after.PersonID, "the copy keeps its own person")
+	require.Equal(1, f.fake.posts, "sync does not recreate the original")
+	_, err = f.store.GetCardDAVPublicationContext(t.Context(), personID)
+	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
 }
 
 // An Outlook contact that msgvault updated carries a saved vCard without a
@@ -1700,7 +1704,7 @@ func TestPublishWithThinListingsIsNoConflict(t *testing.T) {
 // A listing that leaves out or cuts short a contact's saved vCard sends no
 // update back and is not a conflict. The contact is read again. One that stays
 // thin fails the sync instead of reading as an Outlook edit that drops the
-// saved lines, and one deleted before the reread is published again.
+// saved lines. Deletion before the reread unpublishes the person.
 func TestThinListingIsReread(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1740,9 +1744,12 @@ func TestThinListingIsReread(t *testing.T) {
 			assert.Equal(0, f.fake.patches)
 			if tc.deleted {
 				assert.False(f.fake.deleteOnRead, "the sync reread the thin contact")
-				restored := f.fake.published()
-				require.Len(restored, 1)
-				assert.Contains(restored[0].property(vcardProperty), "https://alice.example.test")
+				assert.Empty(f.fake.published())
+				_, err = f.store.GetCardDAVPublicationContext(t.Context(), personID)
+				require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+				after, err := f.store.ListPersonContactPointsContext(t.Context(), personID, true)
+				require.NoError(err)
+				assert.Equal(before, after)
 				return
 			}
 			resource, err := f.store.GetCardDAVResourceContext(t.Context(), f.book.ID, f.book.CanonicalURL+"/uid/alice")

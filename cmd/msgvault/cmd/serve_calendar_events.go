@@ -13,3 +13,7 @@ func (a *storeAPIAdapter) ListCalendarOccurrencesContext(ctx context.Context, fr
 }
 
 var _ api.CalendarEventStore = (*storeAPIAdapter)(nil)
+
+func (a *storeAPIAdapter) AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error) {
+	return a.store.AllDayDates(ctx, ids)
+}
