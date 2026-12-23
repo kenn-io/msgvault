@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -608,4 +611,105 @@ func TestPersonPromoteReportsGateHolderWhileWaiting(t *testing.T) {
 	person, err := st.PersonForParticipants([]int64{participantID})
 	require.NoError(err)
 	require.NotNil(person)
+}
+
+func TestPersonMergeShowUnavailableValue(t *testing.T) {
+	var output bytes.Buffer
+	cmd := newPersonMergeShowCommand()
+	cmd.SetOut(&output)
+	empty := ""
+	detail := &generated.PersonMergeDetail{ReviewCandidates: []generated.PersonMergeReviewCandidate{
+		{ID: 1, State: "pending", AbsorbedValue: &empty},
+	}}
+	require.NoError(t, writePersonMergeCandidates(cmd, detail))
+	assert.Regexp(t, `(?m)survivor +\(unavailable\)$`, output.String())
+	assert.Regexp(t, `(?m)absorbed +""$`, output.String())
+}
+
+func TestPersonMergeShowNamesReviewCandidates(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	httpServer := mcpDraftTestDaemon(t, &storeAPIAdapter{store: st}, nil)
+	home := t.TempDir()
+	testCtx := withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
+		Remote: config.RemoteConfig{URL: httpServer.URL, APIKey: "owner-test-key", AllowInsecure: true}})
+
+	person := func(email, location string) *store.Person {
+		participantID, err := st.EnsureParticipantByIdentifier("email", email, "Alex Example")
+		require.NoError(err)
+		created, _, err := st.CreatePersonFromParticipant(participantID)
+		require.NoError(err)
+		_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+			PersonID: created.ID, DefinitionSlug: store.AttributeSlugLocation, Source: store.ProvenanceUser,
+			Value: store.AttributeValue{Type: store.AttributeValueText, Text: &location},
+		})
+		require.NoError(err)
+		current, err := st.GetPersonContext(t.Context(), created.ID)
+		require.NoError(err)
+		return current
+	}
+	merge := func(name, survivorLocation, absorbedLocation string) (*store.PersonMergeResult, []int64) {
+		survivor := person(name+"-survivor@example.com", survivorLocation)
+		absorbed := person(name+"-absorbed@example.com", absorbedLocation)
+		merged, err := st.MergePersonsContext(t.Context(), store.PersonMergeRequest{
+			SurvivorID: survivor.ID, AbsorbedID: absorbed.ID, ExpectedSurvivorRevision: survivor.Revision,
+			ExpectedAbsorbedRevision: absorbed.Revision, IdempotencyKey: name, Actor: "test",
+		})
+		require.NoError(err)
+		require.Len(merged.ReviewCandidates, 1)
+		return merged, absorbed.ParticipantIDs
+	}
+	show := func(mergeID int64) string {
+		return executePersonMergeCLI(testCtx, t, newPersonMergeShowCommand(), strconv.FormatInt(mergeID, 10))
+	}
+	row := func(candidateID int64, state, side, value string) *regexp.Regexp {
+		return regexp.MustCompile(fmt.Sprintf(`(?m)^%d +Location +%s +%s +%s$`,
+			candidateID, state, side, regexp.QuoteMeta(value)))
+	}
+
+	whitespace, _ := merge("whitespace", "New York", "New\nYork")
+	output := show(whitespace.Merge.ID)
+	id := whitespace.ReviewCandidates[0].ID
+	assert.Regexp(row(id, "pending", "survivor", `"New York"`), output)
+	assert.Regexp(row(id, "pending", "absorbed", `"New\nYork"`), output)
+
+	long := "Lyon, " + strings.Repeat("near the river ", 12) + "end"
+	decided, _ := merge("decided", "Paris", "first line\n\tsecond line of "+long)
+	candidateID := decided.ReviewCandidates[0].ID
+	quoted := `"first line\n\tsecond line of ` + long + `"`
+	output = show(decided.Merge.ID)
+	assert.Regexp(row(candidateID, "pending", "survivor", `"Paris"`), output)
+	assert.Regexp(row(candidateID, "pending", "absorbed", quoted), output)
+
+	executePersonMergeCLI(testCtx, t, newPersonMergeCandidateCommand(), strconv.FormatInt(candidateID, 10),
+		"--person-id", strconv.FormatInt(decided.Person.ID, 10),
+		"--revision", strconv.FormatInt(decided.Person.Revision, 10), "--decision", "accepted")
+	output = show(decided.Merge.ID)
+	assert.Regexp(row(candidateID, "accepted", "survivor", `"Paris"`), output)
+	assert.Regexp(row(candidateID, "accepted", "absorbed", quoted), output)
+
+	// An exact split rejects the candidate and moves the absorbed value to the new person.
+	undone, participantIDs := merge("undone", "Paris", "Lyon")
+	split, err := st.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
+		SourcePersonID: undone.Person.ID, MergeID: undone.Merge.ID, ParticipantIDs: participantIDs,
+		ExpectedSourceRevision: undone.Person.Revision, IdempotencyKey: "undo", Actor: "test",
+	})
+	require.NoError(err)
+	output = show(undone.Merge.ID)
+	assert.Regexp(row(undone.ReviewCandidates[0].ID, "rejected", "survivor", `"Paris"`), output)
+	assert.Regexp(row(undone.ReviewCandidates[0].ID, "rejected", "absorbed", `"Lyon"`), output)
+
+	// The original merge still shows Lyon after another merge moves it elsewhere.
+	third := person("third@example.com", "Nice")
+	moved, err := st.GetPersonContext(t.Context(), split.NewPerson.ID)
+	require.NoError(err)
+	_, err = st.MergePersonsContext(t.Context(), store.PersonMergeRequest{
+		SurvivorID: third.ID, AbsorbedID: moved.ID, ExpectedSurvivorRevision: third.Revision,
+		ExpectedAbsorbedRevision: moved.Revision, IdempotencyKey: "moved", Actor: "test",
+	})
+	require.NoError(err)
+	output = show(undone.Merge.ID)
+	assert.Regexp(row(undone.ReviewCandidates[0].ID, "rejected", "survivor", `"Paris"`), output)
+	assert.Regexp(row(undone.ReviewCandidates[0].ID, "rejected", "absorbed", `"Lyon"`), output)
 }

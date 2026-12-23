@@ -14797,9 +14797,14 @@ func (p PersonMergeResult) Validate() error {
 }
 
 type PersonMergeReviewCandidate struct {
-	AbsorbedValueID   int64      `json:"absorbed_value_id"`
-	CreatedAt         time.Time  `json:"created_at" validate:"required"`
-	DefinitionID      int64      `json:"definition_id"`
+	// AbsorbedValue Absorbed value returned only by the merge detail read.
+	AbsorbedValue   *string   `json:"absorbed_value,omitzero"`
+	AbsorbedValueID int64     `json:"absorbed_value_id"`
+	CreatedAt       time.Time `json:"created_at" validate:"required"`
+	DefinitionID    int64     `json:"definition_id"`
+
+	// FieldLabel Field name returned by merge detail and merge creation, omitted from candidate decisions.
+	FieldLabel        *string    `json:"field_label,omitzero"`
 	ID                int64      `json:"id"`
 	MergeID           int64      `json:"merge_id"`
 	PersonID          int64      `json:"person_id"`
@@ -14807,7 +14812,10 @@ type PersonMergeReviewCandidate struct {
 	ReviewedAt        *time.Time `json:"reviewed_at,omitempty"`
 	ReviewedBy        *string    `json:"reviewed_by,omitzero"`
 	State             string     `json:"state" validate:"required"`
-	SurvivorValueID   int64      `json:"survivor_value_id"`
+
+	// SurvivorValue Survivor value returned only by the merge detail read.
+	SurvivorValue   *string `json:"survivor_value,omitzero"`
+	SurvivorValueID int64   `json:"survivor_value_id"`
 }
 
 func (p PersonMergeReviewCandidate) Validate() error {

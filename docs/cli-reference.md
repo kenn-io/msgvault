@@ -5153,8 +5153,9 @@ accepts only `--json` and `--if-exists`. A login that already has a person is
 refused, or returned unchanged with `--if-exists return`. Organization accounts
 are refused. A value that does not validate is left out. An email another
 person's card or an unlinked participant holds is left out and reported. An
-email already linked to the new person's own participants is kept. A company
-that matches several organizations is left out. Add it with
+email already linked to the new person's own participants is kept. If several
+organizations match the company and `--org` could not pick one, the company is
+left out. Add it with
 `msgvault employment add --person <id> --organization <id>`. A blog that is a
 bare domain gets `https://`. A blog with another scheme, or one that is not a
 valid address, is left out. A profile with no name uses an observed name
@@ -5192,7 +5193,10 @@ not wait for a running sync or import.
 it, and records a reversible merge packet. Profiles with active CardDAV
 publication are rejected. `split` creates a new person and UID; repeat
 `--participant` to move multiple absorbed lineages, or omit it when the absorbed
-profile had no participants.
+profile had no participants. `merge-show` lists each review candidate's ID,
+field, state, and both values.
+Recorded values appear in quotes, including `""` for an empty string.
+If snapshot verification fails, both values appear as `(unavailable)`. `merge-candidate` takes that ID.
 
 | Merge flag | Applies to | Description |
 |---|---|---|
