@@ -290,7 +290,13 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 			keyExpr: "l.name",
 			joins: `JOIN message_labels ml ON ml.message_id = m.id
 				JOIN labels l ON l.id = ml.label_id`,
-			whereExpr: "",
+			whereExpr: `NOT EXISTS (
+				SELECT 1 FROM message_labels earlier
+				JOIN labels other ON other.id = earlier.label_id
+				WHERE earlier.message_id = ml.message_id
+				  AND earlier.label_id < ml.label_id
+				  AND other.name = l.name
+			)`,
 		}, nil
 	case ViewLists:
 		return aggDimension{

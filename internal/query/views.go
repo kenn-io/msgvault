@@ -823,9 +823,13 @@ SELECT
     l.name,
     COUNT(*) AS message_count,
     SUM(m.size_estimate) AS total_size
-FROM message_labels ml
-JOIN labels l ON l.id = ml.label_id
-JOIN messages m ON m.id = ml.message_id
+FROM (
+    SELECT ml.message_id, l.name
+    FROM message_labels ml
+    JOIN labels l ON l.id = ml.label_id
+    GROUP BY ml.message_id, l.name
+) l
+JOIN messages m ON m.id = l.message_id
 GROUP BY l.name
 `
 

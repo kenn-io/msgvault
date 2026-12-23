@@ -576,3 +576,24 @@ func TestMessageRecordsViewFollowsMessageTier(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, [][]any{{fullID}}, result.Rows, "records of messages hidden by conversation policy stay hidden")
 }
+
+func TestRegisterViewsLabelCounts(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	src := b.AddSource("owner@example.com")
+	id := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+	for _, name := range []string{"Work", "Work", "Receipts", "receipts"} {
+		b.AddMessageLabel(id, b.AddLabel(name))
+	}
+	dir, cleanup := b.Build()
+	defer cleanup()
+	engine := b.BuildEngine()
+	defer func() { _ = engine.Close() }()
+	require.NoError(t, RegisterViews(t.Context(), engine.db, dir))
+	for _, name := range []string{"Work", "Receipts", "receipts"} {
+		var count, size int64
+		require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT message_count, total_size FROM v_labels WHERE name = ?", name).Scan(&count, &size))
+		assert.Equal(t, int64(1), count)
+		assert.Equal(t, int64(100), size)
+	}
+}

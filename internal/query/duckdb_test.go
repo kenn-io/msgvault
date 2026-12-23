@@ -4976,3 +4976,39 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	assert.Equal(t, int64(len(listed)), rows[0].Count)
 	assert.Equal(t, int64(1000), rows[0].TotalSize)
 }
+
+func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
+	t.Parallel()
+	for _, spelling := range []string{"Work"} {
+		t.Run(spelling, func(t *testing.T) {
+			b := NewTestDataBuilder(t)
+			src := b.AddSource("owner@example.com")
+			first, second := b.AddLabel("Work"), b.AddLabel(spelling)
+			mail := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+			b.AddAttachment(mail, 30, "file.txt")
+			chat := b.AddMessage(MessageOpt{SourceID: src, MessageType: "sms"})
+			for _, id := range []int64{mail, chat} {
+				b.AddMessageLabel(id, first)
+				b.AddMessageLabel(id, second)
+			}
+			b.AddMessageLabel(b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 200}), second)
+			engine := b.BuildEngine()
+			defer func() { _ = engine.Close() }()
+			opts := DefaultAggregateOptions()
+			rows, err := engine.Aggregate(t.Context(), ViewLabels, opts)
+			require.NoError(t, err)
+			assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+			row := requireAggregateRow(t, rows, "Work")
+			assert.Equal(t, int64(300), row.TotalSize)
+			assert.Equal(t, int64(1), row.AttachmentCount)
+			assert.Equal(t, int64(30), row.AttachmentSize)
+			opts.SearchQuery = "wor"
+			rows, err = engine.SubAggregate(t.Context(), MessageFilter{SourceID: &src}, ViewLabels, opts)
+			require.NoError(t, err)
+			assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+			rows, err = engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
+			require.NoError(t, err)
+			assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
+		})
+	}
+}
