@@ -216,6 +216,25 @@ func TestPayloadTextExtraction(t *testing.T) {
 		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
 	})
 
+	t.Run("date without fallback keeps its timestamp", func(t *testing.T) {
+		const blob = `{"attachments":[{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+			{"type":"text","text":"Rollback scheduled for "},{"type":"date","timestamp":1720710212,"format":"{date_long}"}
+		]}]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Rollback scheduled for 2024-07-11 15:03 UTC", payloadText(&m, lookup))
+	})
+
+	t.Run("card image title replaces the placeholder fallback", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"image","image_url":"https://example.org/graph.png","alt_text":"graph",
+				"title":{"type":"plain_text","text":"Error rate for payments"}}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Error rate for payments", payloadText(&m, lookup))
+	})
+
 	t.Run("fallback covers the block text it states", func(t *testing.T) {
 		const blob = `{"attachments":[{"fallback":"Deploy failed. Migration timed out","blocks":[
 			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},

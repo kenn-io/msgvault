@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -203,10 +204,18 @@ func richTextInline(e *BlockElement) string {
 	case "emoji":
 		return ":" + e.Name + ":"
 	case "date":
-		return mrkdwnEscaper.Replace(e.Fallback)
+		return mrkdwnEscaper.Replace(dateText(e))
 	default:
 		return ""
 	}
+}
+
+// dateText is a date element's fallback, or its timestamp in UTC without one.
+func dateText(e *BlockElement) string {
+	if e.Fallback != "" || e.Timestamp == 0 {
+		return e.Fallback
+	}
+	return time.Unix(e.Timestamp, 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
 // payloadSources keeps attachment summaries alongside blocks. Top-level
@@ -265,8 +274,8 @@ func attachmentSources(a *LegacyAttachment) []payloadSource {
 	return src
 }
 
-// blockSources returns the texts of Block Kit blocks. Rich text and markdown
-// blocks are read only inside attachments.
+// blockSources returns the texts of Block Kit blocks. Rich text, markdown, and
+// image blocks are read only inside attachments.
 func blockSources(blocks []Block, attachment bool) []payloadSource {
 	var src []payloadSource
 	add := func(textType, text string) {
@@ -275,13 +284,9 @@ func blockSources(blocks []Block, attachment bool) []payloadSource {
 	for i := range blocks {
 		b := &blocks[i]
 		switch b.Type {
-		case "rich_text":
+		case "rich_text", "markdown", "image":
 			if attachment {
-				add("mrkdwn", richTextLines(b.Elements))
-			}
-		case "markdown":
-			if attachment && b.Text != nil {
-				add("plain_text", b.Text.Text)
+				src = appendCardSource(src, b)
 			}
 		case "section", "header":
 			if b.Text != nil {
@@ -295,6 +300,19 @@ func blockSources(blocks []Block, attachment bool) []payloadSource {
 				add(e.Type, e.Text)
 			}
 		}
+	}
+	return src
+}
+
+// appendCardSource adds the text of a block read only inside attachments.
+func appendCardSource(src []payloadSource, b *Block) []payloadSource {
+	switch {
+	case b.Type == "rich_text":
+		return appendSource(src, "mrkdwn", richTextLines(b.Elements))
+	case b.Type == "markdown" && b.Text != nil:
+		return appendSource(src, "plain_text", b.Text.Text)
+	case b.Type == "image" && b.Title != nil:
+		return appendSource(src, b.Title.Type, b.Title.Text)
 	}
 	return src
 }

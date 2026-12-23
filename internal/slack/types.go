@@ -149,6 +149,7 @@ type LegacyAttachment struct {
 type Block struct {
 	Type     string         `json:"type"`
 	Text     *BlockText     `json:"text"`
+	Title    *BlockText     `json:"title"` // image
 	Fields   []BlockText    `json:"fields"`
 	Elements []BlockElement `json:"elements"`
 }
@@ -179,9 +180,10 @@ type BlockElement struct {
 	UserID      string         `json:"user_id"`
 	ChannelID   string         `json:"channel_id"`
 	UsergroupID string         `json:"usergroup_id"`
-	Range       string         `json:"range"`    // broadcast
-	Name        string         `json:"name"`     // emoji
-	Fallback    string         `json:"fallback"` // date
+	Range       string         `json:"range"`     // broadcast
+	Name        string         `json:"name"`      // emoji
+	Fallback    string         `json:"fallback"`  // date
+	Timestamp   int64          `json:"timestamp"` // date
 }
 
 // UnmarshalJSON accepts strings, button text objects, and elements without text.
