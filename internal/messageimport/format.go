@@ -2,13 +2,13 @@ package messageimport
 
 import (
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"html"
 	"net/url"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
@@ -26,7 +26,7 @@ type Snapshot struct {
 	ConversationTitle    string
 	MessageType          string
 	Title                string
-	SentAt               sql.NullTime
+	SentAt               time.Time
 	BodyText             string
 	BodyHTML             string
 	Snippet              string
@@ -87,7 +87,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 		ConversationTitle:    message.Conversation.Title,
 		MessageType:          message.MessageType,
 		Title:                message.Title,
-		SentAt:               sql.NullTime{Time: req.SentAt, Valid: message.SentAt != ""},
+		SentAt:               req.SentAt,
 		BodyText:             bodyText,
 		BodyHTML:             bodyHTML,
 		Snippet:              textutil.PrefixRunes(bodyText, 200),

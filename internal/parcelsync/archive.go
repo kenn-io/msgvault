@@ -22,7 +22,7 @@ const (
 	statusMessageType = "parcel_delivery"
 	eventMessageType  = "parcel_event"
 	// Increment whenever the stored Parcel representation changes semantics.
-	storedVersion = 1
+	storedVersion = 2
 )
 
 var carrierCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -346,6 +346,16 @@ func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.L
 }
 
 func parseParcelTime(value string, loc *time.Location) (time.Time, error) {
+	if t, err := parseParcelTimestamp(value, loc); err == nil {
+		return t, nil
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	return parseParcelDate(value, loc)
+}
+
+func parseParcelTimestamp(value string, loc *time.Location) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, value); err == nil {
 		return t, nil
 	}
@@ -357,7 +367,7 @@ func parseParcelTime(value string, loc *time.Location) (time.Time, error) {
 			return t, nil
 		}
 	}
-	return parseParcelDate(value, loc)
+	return time.Time{}, fmt.Errorf("unrecognized Parcel timestamp %q", value)
 }
 
 func parseParcelDate(value string, loc *time.Location) (time.Time, error) {
@@ -376,7 +386,7 @@ func parcelExpected(timestamp int64, local string, loc *time.Location) string {
 	if date, err := parseParcelDate(local, time.UTC); err == nil {
 		return date.Format(time.DateOnly)
 	}
-	if t, err := parseParcelTime(local, loc); err == nil {
+	if t, err := parseParcelTimestamp(local, loc); err == nil {
 		return t.UTC().Format(time.RFC3339)
 	}
 	return ""
