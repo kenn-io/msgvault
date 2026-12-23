@@ -21,7 +21,7 @@ func TestFixtureRejectsReadsOfOmittedRelationshipDatasets(t *testing.T) {
 	for dataset, column := range map[string]string{
 		identityindex.DatasetPeople:                   "canonical_id",
 		identityindex.DatasetDomains:                  "domain",
-		identityindex.DatasetExploreGroupTotals:       "group_key",
+		identityindex.DatasetExploreGroupTotals:       "group_value",
 		identityindex.DatasetDomainMembers:            "domain",
 		identityindex.DatasetRelationshipDaily:        "canonical_id",
 		identityindex.DatasetLogicalContributions:     "canonical_id",
@@ -30,7 +30,8 @@ func TestFixtureRejectsReadsOfOmittedRelationshipDatasets(t *testing.T) {
 	} {
 		t.Run(dataset, func(t *testing.T) {
 			relation := "read_parquet('" + escapePath(engine.analyticsDir) + "/" + dataset + "/data.parquet')"
-			_, err := engine.db.ExecContext(t.Context(), "SELECT * FROM "+relation+" LIMIT 0")
+			// The column must exist, or the reads below would fail for that reason.
+			_, err := engine.db.ExecContext(t.Context(), "SELECT "+column+" FROM "+relation+" LIMIT 0")
 			require.NoError(t, err, "schema stays readable")
 			for _, filter := range []string{"", " WHERE " + column + "::VARCHAR = 'absent'", " WHERE " + column + " = '-99'"} {
 				var rows int64

@@ -97,7 +97,8 @@ func Build(
 		resultErr = errors.Join(resultErr, b.dropBuildTables(context.WithoutCancel(ctx)))
 	}()
 
-	if err := b.buildActivity(ctx); err != nil {
+	b, err = b.buildActivity(ctx)
+	if err != nil {
 		return BuildResult{}, err
 	}
 	activity := b.activityRelation()
@@ -185,7 +186,8 @@ func BuildActivity(ctx context.Context, db sqlExecutor, opts BuildOptions) error
 	if err != nil {
 		return err
 	}
-	return b.buildActivity(ctx)
+	_, err = b.buildActivity(ctx)
+	return err
 }
 
 func newBuilder(db sqlExecutor, opts BuildOptions) (builder, error) {
@@ -201,7 +203,8 @@ func newBuilder(db sqlExecutor, opts BuildOptions) (builder, error) {
 	return builder{db: db, opts: opts}, nil
 }
 
-func (b *builder) buildActivity(ctx context.Context) error {
+// buildActivity returns the builder with what it learned about the base data.
+func (b builder) buildActivity(ctx context.Context) (builder, error) {
 	db, opts := b.db, b.opts
 	for _, dataset := range baseIdentityDatasets {
 		root := opts.StagedBaseRoot
@@ -210,12 +213,12 @@ func (b *builder) buildActivity(ctx context.Context) error {
 			root = opts.CommittedRoot
 		}
 		if err := requireParquetDataset(root, dataset); err != nil {
-			return fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
+			return b, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
 		}
 	}
 	if opts.Mode == ModeIncremental {
 		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
-			return fmt.Errorf("build incremental relationship index: %w", err)
+			return b, fmt.Errorf("build incremental relationship index: %w", err)
 		}
 	}
 	// Standalone legacy fixtures may omit the optional policy projection. A
@@ -232,7 +235,7 @@ func (b *builder) buildActivity(ctx context.Context) error {
 		return columns, errors.Join(columnsErr, rowsErr, closeErr)
 	}()
 	if err != nil {
-		return err
+		return b, err
 	}
 	for _, column := range columns {
 		if column == "conversation_tier" {
@@ -241,11 +244,11 @@ func (b *builder) buildActivity(ctx context.Context) error {
 	}
 	for _, dataset := range RequiredDatasets {
 		if err := resetOutputDataset(opts.OutputRoot, dataset); err != nil {
-			return err
+			return b, err
 		}
 	}
 
-	return b.copyRelationshipActivity(ctx)
+	return b, b.copyRelationshipActivity(ctx)
 }
 
 var baseIdentityDatasets = []string{
