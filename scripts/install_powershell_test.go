@@ -76,8 +76,10 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 	stale := filepath.Join(dir, ".msgvault-install-01234567-89ab-cdef-0123-456789abcdef.exe.old")
 	require.NoError(t, os.WriteFile(manual, nil, 0o600))
 	require.NoError(t, os.WriteFile(stale, nil, 0o600))
-	assert.Contains(t, run(dir), "msgvault daemon restart")
+	upgrade := run(dir)
+	assert.Contains(t, upgrade, "Close and reopen any running msgvault programs")
+	assert.Contains(t, upgrade, "If you run the daemon, also run: msgvault daemon restart")
 	assert.FileExists(t, manual)
 	assert.NoFileExists(t, stale)
-	assert.NotContains(t, run(t.TempDir()), "msgvault daemon restart", "fresh install")
+	assert.NotContains(t, run(t.TempDir()), "Close and reopen", "fresh install")
 }
