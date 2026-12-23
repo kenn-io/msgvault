@@ -845,16 +845,6 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 	}
 }
 
-func TestPeopleActivityGroupsMissingDates(t *testing.T) {
-	model := NewBuilder().WithSize(100, 24).Build()
-	model.peopleState.location = time.FixedZone("West", -5*60*60)
-	model.peopleState.activity = []query.EntryRow{{Title: "Plans"}, {Title: "Re: Plans"}}
-	lines := model.peopleActivityLines()
-	assert.Contains(t, lines, " unknown")
-	assert.Contains(t, lines, "   │")
-	assert.NotContains(t, strings.Join(lines, "\n"), "19:00")
-}
-
 func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

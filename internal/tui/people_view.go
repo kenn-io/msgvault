@@ -605,7 +605,7 @@ func (m Model) peopleMeetingLines() []string {
 			indicator = " ▶ "
 		}
 		lines = append(lines, fmt.Sprintf(
-			"%s%s  %s  %s", indicator, textutil.FormatMessageDate(meeting.SentAt, "2006-01-02 15:04"),
+			"%s%s  %s  %s", indicator, meeting.SentAt.Format("2006-01-02 15:04"),
 			textutil.SanitizeTerminal(meeting.Subject), m.meetingSourceLabel(meeting.SourceID),
 		))
 	}
@@ -626,7 +626,7 @@ func (m Model) peopleFileLines() []string {
 		}
 		lines = append(lines, fmt.Sprintf(
 			"%s%s  %s  %s  %s  %s", indicator,
-			textutil.FormatMessageDate(file.OccurredAt, "2006-01-02 15:04"),
+			file.OccurredAt.Format("2006-01-02 15:04"),
 			textutil.SanitizeTerminal(file.Filename),
 			textutil.SanitizeTerminal(file.MimeType), formatBytes(file.Size),
 			peopleContentSource(file.SourceType, file.SourceIdentifier),
@@ -669,12 +669,10 @@ func (m Model) peopleActivityLines() []string {
 	for i := start; i < end; i++ {
 		entry := m.peopleState.activity[i]
 		localTime := entry.OccurredAt.In(location)
-		day := textutil.FormatMessageDate(localTime, time.DateOnly)
+		day := localTime.Format("2006-01-02")
 		if day != lastDay {
 			lines = append(lines, " "+day)
 			lastDay = day
-		} else {
-			lines = append(lines, "   │")
 		}
 		title := strings.TrimSpace(entry.Title)
 		if title == "" {
@@ -687,21 +685,20 @@ func (m Model) peopleActivityLines() []string {
 		if i == m.peopleState.cursor {
 			marker = "▶ "
 		}
-		clock := ""
-		if !localTime.IsZero() {
-			clock = localTime.Format("15:04") + "  "
-		}
 		if m.width < 60 {
 			lines = append(lines, fmt.Sprintf(
-				" %s● %s%s", marker, clock,
+				" %s● %s  %s", marker, localTime.Format("15:04"),
 				textutil.SanitizeTerminal(title),
 			))
 		} else {
 			lines = append(lines, fmt.Sprintf(
-				" %s● %s%s  %s  %s  %s", marker, clock,
+				" %s● %s  %s  %s  %s  %s", marker, localTime.Format("15:04"),
 				peopleActivitySource(entry), peopleActivityDirection(entry),
 				peopleActivityKind(entry), textutil.SanitizeTerminal(title),
 			))
+		}
+		if i+1 < end && m.peopleState.activity[i+1].OccurredAt.In(location).Format("2006-01-02") == day {
+			lines = append(lines, "   │")
 		}
 	}
 	return lines
