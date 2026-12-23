@@ -32,10 +32,10 @@ afterEach(() => {
 
 it('names the accounts and blocks staging when eligible mail spans accounts', async () => {
   const review = preflight({
-    unavailable_actions: [{ action: 'stage_deletion', reason: 'multi_account_selection:work-mail@example.test, home_mail@example.test' }]
+    unavailable_actions: [{ action: 'stage_deletion', reason: 'multi_account_selection:work-mail@example.test (gmail), home_mail@example.test (msmail)' }]
   });
   render(DeletionReview, { client: api(review), selection, onclose: vi.fn() });
-  expect(await screen.findByText(/work-mail@example.test, home_mail@example.test.*choose one account in the Account picker/)).toBeDefined();
+  expect(await screen.findByText(/work-mail@example.test \(Gmail\), home_mail@example.test \(Microsoft mail\).*choose one account in the Account picker/)).toBeDefined();
   expect((screen.getByRole('button', { name: 'Stage 2 messages' }) as HTMLButtonElement).disabled).toBe(true);
 });
 

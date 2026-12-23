@@ -1,4 +1,4 @@
-import { sourceDisplayName, sourceIcon } from '../sources/labels';
+import { sourceDisplayName, sourceIcon, sourceTypeLabel } from '../sources/labels';
 import { mailboxStateLabel } from './mailbox-state';
 import { groupingDimensionLabel, isGroupingDimension } from '../grouping/catalog';
 import type {
@@ -174,7 +174,8 @@ export const MULTI_ACCOUNT_PREFIX = 'multi_account_selection:';
 
 export function preflightReasonLabel(action: string, reason: string): string {
   if (action === 'stage_deletion' && reason.startsWith(MULTI_ACCOUNT_PREFIX)) {
-    return `You can stage mail from only one account at a time. This selection has mail from ${reason.slice(MULTI_ACCOUNT_PREFIX.length)}. Cancel, choose one account in the Account picker, then select the messages again.`;
+    const accounts = reason.slice(MULTI_ACCOUNT_PREFIX.length).replace(/ \((\w+)\)(?=, |$)/g, (_, type) => ` (${sourceTypeLabel(type)})`);
+    return `You can stage mail from only one account at a time. This selection has mail from ${accounts}. Cancel, choose one account in the Account picker, then select the messages again.`;
   }
   return REASONS[`${action}:${reason}`] ?? `${sentenceCase(reason)}.`;
 }
