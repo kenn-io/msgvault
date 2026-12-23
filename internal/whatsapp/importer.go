@@ -437,10 +437,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 				}
 
-				if msg.HasAttachments {
+				if isMediaType(waMsg.MessageType) {
 					if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-						syncErr = err
-						return nil, fmt.Errorf("recompute attachment stats: %w", err)
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("recompute attachment stats for message %s: %w", waMsg.KeyID, err))
 					}
 				}
 

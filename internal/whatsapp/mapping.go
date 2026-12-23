@@ -64,17 +64,16 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 	}
 
 	return store.Message{
-		ConversationID:  conversationID,
-		SourceID:        sourceID,
-		SourceMessageID: msg.KeyID,
-		MessageType:     "whatsapp",
-		SentAt:          sentAt,
-		SenderID:        senderID,
-		IsFromMe:        msg.FromMe == 1,
-		Snippet:         snippet,
-		HasAttachments:  isMediaType(msg.MessageType),
-		AttachmentCount: boolToInt(isMediaType(msg.MessageType)),
-		ArchivedAt:      time.Now(),
+		ConversationID:          conversationID,
+		SourceID:                sourceID,
+		SourceMessageID:         msg.KeyID,
+		MessageType:             "whatsapp",
+		SentAt:                  sentAt,
+		SenderID:                senderID,
+		IsFromMe:                msg.FromMe == 1,
+		Snippet:                 snippet,
+		PreserveAttachmentStats: isMediaType(msg.MessageType),
+		ArchivedAt:              time.Now(),
 	}
 }
 
@@ -109,7 +108,7 @@ func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 10, 90: // missed call or call
+	case 10: // missed call
 		return true
 	case 15: // deleted message
 		return true
@@ -209,11 +208,4 @@ func chatTitle(chat waChat) string {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

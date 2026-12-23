@@ -60,12 +60,12 @@ func TestIsMediaType(t *testing.T) {
 }
 
 func TestIsSkippedType(t *testing.T) {
-	skipped := []int{7, 10, 15, 64, 66, 90, 99, 11}
+	skipped := []int{7, 10, 15, 64, 66, 99, 11}
 	for _, typ := range skipped {
 		assert.True(t, isSkippedType(typ), "isSkippedType(%d) should be true", typ)
 	}
 
-	notSkipped := []int{0, 1, 2, 3, 4, 5, 9, 13, 20}
+	notSkipped := []int{0, 1, 2, 3, 4, 5, 9, 13, 20, 90}
 	for _, typ := range notSkipped {
 		assert.False(t, isSkippedType(typ), "isSkippedType(%d) should be false", typ)
 	}
