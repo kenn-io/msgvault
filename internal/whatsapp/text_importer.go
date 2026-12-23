@@ -148,8 +148,11 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	counts := make(map[string]int)
 	ids := make([]string, len(rows))
 	occurrences := make([]int, len(rows))
+	notices := textNoticeReplacer(senders)
 	for i, row := range rows {
-		if row.Sender != "" && row.Sender != opts.Me {
+		if row.Kind == "notice" {
+			row.Body = notices.Replace(row.Body)
+		} else if row.Sender != "" && row.Sender != opts.Me {
 			row.Sender = senders[row.Sender]
 		}
 		base := textMessageKey(opts.ChatID, row, 0)
@@ -190,7 +193,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 						label := senders[row.Sender]
 						pid, ok := participants[label]
 						if !ok {
-							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, label), row.Sender)
+							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, label), label)
 							if err != nil {
 								return summary, err
 							}
@@ -207,12 +210,16 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 				if err != nil {
 					return summary, err
 				}
+				from := row.Sender
+				if direction == "incoming" {
+					from = senders[row.Sender]
+				}
 				snippet := textutil.SnippetFromBody(row.Body)
 				messageID, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 					Message:      &store.Message{SourceID: source.ID, ConversationID: convID, SourceMessageID: ids[i], MessageType: "whatsapp", SentAt: sql.NullTime{Time: row.SentAt, Valid: true}, SenderID: sender, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(row.Body)), PreserveAttachmentStats: true},
 					Conversation: &store.ConversationPersistData{SourceConversationID: textChatKey(opts.ChatID), ConversationType: map[bool]string{true: "group_chat", false: "direct_chat"}[opts.ChatType == "group"], Title: opts.ChatTitle, Participants: members, PreserveExistingParticipants: true},
 					BodyText:     sql.NullString{String: row.Body, Valid: true}, RawMIME: raw, RawFormat: "whatsapp_txt", PreserveLabels: true,
-					FTS: &store.FTSDoc{Body: row.Body, FromAddr: row.Sender},
+					FTS: &store.FTSDoc{Body: row.Body, FromAddr: from},
 				})
 				if err != nil {
 					return summary, fmt.Errorf("line %d: persist TXT: %w", row.StartLine, err)
@@ -255,20 +262,19 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 		}
 	}
 	want := textAssumptionsFor(opts)
-	if raw, ok := metadata["whatsapp_txt"]; ok {
-		var got textAssumptions
-		if err := json.Unmarshal(raw, &got, json.RejectUnknownMembers(true)); err != nil {
+	settings := textChatSettings{want, senders}
+	raw, exists := metadata["whatsapp_txt"]
+	if exists {
+		settings.textAssumptions = textAssumptions{}
+		if err := json.Unmarshal(raw, &settings, json.RejectUnknownMembers(true)); err != nil {
 			return 0, fmt.Errorf("upgrade msgvault to import this chat: %w", err)
 		}
-		if got != want {
+		if settings.textAssumptions != want {
 			return 0, errors.New("TXT chat parsing assumptions conflict; reuse the original timezone, date order, chat type and --me value, or use a different --chat-id")
 		}
 	}
-	raw, err := json.Marshal(want)
+	raw, err = matchTextSenders(ctx, st, sourceID, opts, rows, settings, exists)
 	if err != nil {
-		return 0, err
-	}
-	if err := matchTextSenders(ctx, st, sourceID, opts, rows, metadata, senders); err != nil {
 		return 0, err
 	}
 	metadata["whatsapp_txt"] = raw

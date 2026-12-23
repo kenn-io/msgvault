@@ -396,17 +396,19 @@ func TestTextImportSavedContact(t *testing.T) {
 		require.NoError(t, err)
 		return s
 	}
-	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
+	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:00 - +44 7700 900123: station\n13/6/26, 10:01 - +44 7700 900123 added Sam\n"
 	load(old)
 	next := "13/6/26, 10:02 - Priya: later\n"
 	renamed := strings.ReplaceAll(old, "+44 7700 900123", "Priya") + next
 	s := load(renamed)
 	assert.Equal(t, 1, s.Added)
-	assert.Equal(t, 2, s.Unchanged)
+	assert.Equal(t, 3, s.Unchanged)
 	assert.Equal(t, 1, load(next+next).Added)
 	assert.Equal(t, 0, load(renamed).Added)
 	assert.Equal(t, 1, textCount(t, st, "participants"))
-	assert.Equal(t, 4, textCount(t, st, "messages"))
+	assert.Equal(t, 5, textCount(t, st, "messages"))
+	assert.Equal(t, 2, load("13/6/26, 10:03 - +44 7700 900123: hello\n13/6/26, 10:03 - Priya: hello\n").Added)
+	assert.Equal(t, 0, load(renamed).Added)
 }
 
 func TestTextImportAmbiguousContact(t *testing.T) {
