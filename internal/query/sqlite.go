@@ -1190,10 +1190,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		return nil, fmt.Errorf("unsupported message sort field: %d", filter.Sorting.Field)
 	}
 	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
-		if filter.Sorting.Field == MessageSortByDate {
-			orderBy += " NULLS LAST"
-		}
+		orderBy += " DESC NULLS LAST"
 	} else {
 		orderBy += " ASC"
 	}
@@ -1212,19 +1209,11 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		whereClause = strings.Join(conditions, " AND ")
 	}
 	offset := filter.Pagination.Offset
-	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg && filter.Sorting.Field == MessageSortByDate && filter.Sorting.Direction == SortDesc {
-		page, pageArgs := postgresNewestPage(filterJoins, whereClause, args, limit, offset)
-		whereClause = "m.id IN (" + page + ")"
-		args = pageArgs
-		filterJoins = ""
-		offset = 0
-	} else if membership {
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); membership || pg && orderBy == newestFirstOrder {
 		// Sort and page candidates before resolving display names and conversations.
 		// Otherwise those lookups run for every candidate before the sort's LIMIT.
-		whereClause = fmt.Sprintf(`m.id IN (SELECT m.id FROM messages m %s WHERE %s ORDER BY %s LIMIT ? OFFSET ?)`, filterJoins, whereClause, orderBy)
-		args = append(args, limit, offset)
-		filterJoins = ""
-		offset = 0
+		page, pageArgs := e.pageIDs(filterJoins, whereClause, orderBy, args, limit, offset)
+		whereClause, args, filterJoins, offset = "m.id IN ("+page+")", pageArgs, "", 0
 	}
 
 	query := fmt.Sprintf(`
@@ -2819,15 +2808,8 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
-	var query string
-	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg {
-		page, pageArgs := postgresNewestPage(pageSource, whereClause, args, limit, offset)
-		query = searchPageSQL(page)
-		args = pageArgs
-	} else {
-		query = searchResultsSQL(pageSource, whereClause)
-		args = append(args, limit, offset)
-	}
+	page, args := e.pageIDs(pageSource, whereClause, newestFirstOrder, args, limit, offset)
+	query := searchPageSQL(page)
 
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
@@ -2885,26 +2867,26 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	return results, nil
 }
 
-// searchResultsSQL selects the result page before loading sender and
-// conversation details. Tests EXPLAIN it to pin the plan.
-func searchResultsSQL(pageSource, whereClause string) string {
-	return searchPageSQL(fmt.Sprintf(`SELECT m.id FROM messages m
-		%s WHERE %s ORDER BY m.sent_at DESC NULLS LAST, m.id DESC LIMIT ? OFFSET ?`, pageSource, whereClause))
-}
+const newestFirstOrder = "m.sent_at DESC NULLS LAST, m.id DESC"
 
-// PostgreSQL's descending indexes put NULLs first. Read dated candidates
-// in index order and sort only the bounded candidates from each group.
-func postgresNewestPage(joins, where string, args []any, limit, offset int) (string, []any) {
-	return fmt.Sprintf(`WITH candidates AS NOT MATERIALIZED (
-		SELECT m.id, m.sent_at FROM messages m %s WHERE %s
-	)
-	SELECT id FROM (
-		(SELECT id, sent_at FROM candidates WHERE sent_at IS NOT NULL
-		 ORDER BY sent_at DESC, id DESC LIMIT (?::bigint + ?::bigint))
-		UNION ALL
-		(SELECT id, sent_at FROM candidates WHERE sent_at IS NULL
-		 ORDER BY id DESC LIMIT (?::bigint + ?::bigint))
-	) page ORDER BY sent_at DESC NULLS LAST, id DESC LIMIT ? OFFSET ?`, joins, where), append(args, limit, offset, limit, offset, limit, offset)
+// pageIDs selects one page of message IDs in orderBy order. PostgreSQL's
+// descending indexes put NULLs first, so its newest-first page reads dated and
+// undated messages separately and sorts at most one page of each.
+func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, offset int) (string, []any) {
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg && orderBy == newestFirstOrder {
+		return fmt.Sprintf(`WITH candidates AS NOT MATERIALIZED (
+			SELECT m.id, m.sent_at FROM messages m %s WHERE %s
+		)
+		SELECT id FROM (
+			(SELECT id, sent_at FROM candidates WHERE sent_at IS NOT NULL
+			 ORDER BY sent_at DESC, id DESC LIMIT (?::bigint + ?::bigint))
+			UNION ALL
+			(SELECT id, sent_at FROM candidates WHERE sent_at IS NULL
+			 ORDER BY id DESC LIMIT (?::bigint + ?::bigint))
+		) page ORDER BY sent_at DESC NULLS LAST, id DESC LIMIT ? OFFSET ?`, joins, where), append(args, limit, offset, limit, offset, limit, offset)
+	}
+	return fmt.Sprintf(`SELECT m.id FROM messages m
+		%s WHERE %s ORDER BY %s LIMIT ? OFFSET ?`, joins, where, orderBy), append(args, limit, offset)
 }
 
 func searchPageSQL(page string) string {
