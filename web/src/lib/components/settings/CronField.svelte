@@ -219,7 +219,8 @@
           allowClear
           clearLabel="Server time"
           {disabled}
-          onselect={(zone) => update(zone, parts.expression)}
+          allowCustom={typeof Intl.supportedValuesOf !== 'function'}
+          onselect={(zone) => update(zone.replaceAll(' ', '_'), parts.expression)}
         />
       </div>
     {/if}

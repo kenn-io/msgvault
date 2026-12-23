@@ -7,7 +7,8 @@ import { defineConfig } from 'vitest/config';
 // that an earlier file loaded, and a helper that registers its own hooks
 // registers them only when it is first loaded. CronField.svelte keeps the first
 // time zone list it reads, so a file that fakes the list must not share it.
-const needsOwnModules = /\bvi\.(mock|doMock|resetModules)\(|\bvi\.spyOn\(Intl, 'supportedValuesOf'\)/;
+const needsOwnModules =
+  /\bvi\.(mock|doMock|resetModules)\(|\b(vi\.spyOn|Object\.defineProperty)\(Intl, 'supportedValuesOf'/;
 const registersHooks = /^\s*(before|after)(Each|All)\(/m;
 const read = (file: string) => readFileSync(file, 'utf8');
 const hookHelpers = globSync('src/**/*.test-support.ts')

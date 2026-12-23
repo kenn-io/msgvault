@@ -1,0 +1,29 @@
+import { fireEvent, render, screen } from '@testing-library/svelte';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import CronField from './CronField.svelte';
+import { openTypeahead } from '../../../test/kit-ui';
+
+describe('CronField in a browser that cannot list time zones', () => {
+  const supportedValuesOf = Object.getOwnPropertyDescriptor(Intl, 'supportedValuesOf')!;
+  beforeAll(() => {
+    Object.defineProperty(Intl, 'supportedValuesOf', { value: undefined, configurable: true });
+  });
+  afterAll(() => {
+    Object.defineProperty(Intl, 'supportedValuesOf', supportedValuesOf);
+  });
+
+  it('stores a typed zone name, with spaces as underscores', async () => {
+    const oninput = vi.fn();
+    render(CronField, { value: '0 3 * * *', label: 'Schedule', oninput });
+
+    for (const [typed, stored] of [
+      ['Asia/Tokyo', 'Asia/Tokyo'],
+      ['America/New York', 'America/New_York'],
+    ]) {
+      await fireEvent.input(await openTypeahead('Time zone'), { target: { value: typed } });
+      await fireEvent.mouseDown(await screen.findByRole('option', { name: `Use "${typed}"` }));
+      expect(oninput).toHaveBeenLastCalledWith(`CRON_TZ=${stored} 0 3 * * *`);
+    }
+  });
+});
