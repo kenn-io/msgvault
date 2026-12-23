@@ -3,6 +3,7 @@ package teams
 import (
 	"context"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// unlimited lets tests call their local server without waiting for the rate limit.
+const unlimited = math.MaxFloat64
 
 func TestClientGetJSONPaging(t *testing.T) {
 	var calls atomic.Int32
@@ -29,7 +33,7 @@ func TestClientGetJSONPaging(t *testing.T) {
 	serverURL = srv.URL
 	defer srv.Close()
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "test-token", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "test-token", nil }, unlimited)
 	var got []Chat
 	delta, err := msgraph.PageThrough[Chat](t.Context(), c.Client, "/me/chats", func(page []Chat) { got = append(got, page...) })
 	require.NoError(t, err)
@@ -84,7 +88,7 @@ func TestClientGetRawLimitedRejectsDeclaredAndStreamedOversizeBodies(t *testing.
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tt.serve(w) }))
 			defer srv.Close()
-			client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+			client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 			_, err := client.GetRawLimited(t.Context(), "/hostedContents/1/$value", 10)
 			assert.ErrorIs(t, err, msgraph.ErrTooLarge)
 		})
@@ -104,7 +108,7 @@ func TestClientGetRawLimitedRetriesOversizedErrorResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	body, err := client.GetRawLimited(t.Context(), "/hostedContents/1/$value", 10)
 	require.NoError(t, err)
 	assert.Equal(t, []byte("media"), body)
@@ -123,7 +127,7 @@ func TestClientRetryAfter(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	_, err := msgraph.PageThrough[Chat](t.Context(), c.Client, "/x", func([]Chat) {})
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, calls.Load())
@@ -145,7 +149,7 @@ func TestListChatsAndMessages(t *testing.T) {
 
 	require := require.New(t)
 	assert := assert.New(t)
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	chats, err := c.ListChats(t.Context())
 	require.NoError(err)
 	require.Len(chats, 1)
@@ -169,7 +173,7 @@ func TestListChatMessagesUsesExclusiveCursor(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	_, _, err := c.ListChatMessages(t.Context(), "19:x@thread.v2", "2025-01-01T00:00:00Z", 0)
 	require.NoError(t, err)
 

@@ -120,6 +120,50 @@ func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
 	assert.Equal("fbmessenger_html", rawFormat, "raw_format")
 }
 
+func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ name, trigger string }{
+		{"skipped message", `CREATE TRIGGER reject BEFORE INSERT ON message_bodies
+			WHEN NEW.message_id = (SELECT MIN(id) FROM messages)
+			BEGIN SELECT RAISE(ABORT, 'synthetic body failure'); END`},
+		{"failed thread", `CREATE TRIGGER reject BEFORE INSERT ON conversations
+			BEGIN SELECT RAISE(ABORT, 'synthetic conversation failure'); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			tmp := t.TempDir()
+			t.Cleanup(saveMessengerState(t))
+			dbPath := filepath.Join(tmp, "msgvault.db")
+			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+			_, err := st.DB().ExecContext(t.Context(), tc.trigger)
+			require.NoError(err)
+			require.NoError(st.Close())
+
+			run := func() string {
+				var stdout bytes.Buffer
+				rootCmd.SetOut(&stdout)
+				rootCmd.SetErr(io.Discard)
+				rootCmd.SetArgs([]string{"--home", tmp, "import-messenger", "--me", "test.user@facebook.messenger", fixture})
+				require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
+				return stdout.String()
+			}
+			const hint = "To retry failed threads and skipped messages, run the import again."
+			assert.Contains(run(), hint)
+
+			st, err = store.Open(dbPath)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject`)
+			require.NoError(err)
+			require.NoError(st.Close())
+			assert.NotContains(run(), hint)
+		})
+	}
+}
+
 func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

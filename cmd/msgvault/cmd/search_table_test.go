@@ -100,6 +100,7 @@ func TestSearchTableHybridStateWithScoresAndSnippet(t *testing.T) {
 	lines := strings.Split(out.String(), "\n")
 	require.GreaterOrEqual(t, len(lines), 3)
 	assert.Contains(t, lines[2], "Lunch *")
+	assertTableColumn(t, lines[0], "DATE", lines[2], "unknown")
 	assertTableColumn(t, lines[0], "STATE", lines[2], "DRAFT")
 	assertTableColumn(t, lines[0], "SNIPPET", lines[2], "Tomorrow")
 }
@@ -129,7 +130,7 @@ func TestSearchTableTooNarrowPreservesFixedFields(t *testing.T) {
 	line := strings.Split(out.String(), "\n")[2]
 	assert.True(utf8.ValidString(line))
 	assert.Contains(line, "1234567890123")
-	assert.Contains(line, "0001-01-01")
+	assert.Contains(line, "unknown")
 	assert.Contains(line, "100.0M")
 	assert.Greater(uniseg.StringWidth(line), 20)
 }

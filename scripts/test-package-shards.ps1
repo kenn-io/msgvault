@@ -77,7 +77,9 @@ try {
         exit $LASTEXITCODE
     }
 
-    $compileArgs = @("test", "-c", "-o", $testBinary)
+    # Like go test without -c, leave out debugger data, which slows linking a lot.
+    # Stack traces do not need it.
+    $compileArgs = @("test", "-c", "-ldflags=-s -w", "-o", $testBinary)
     if ($Tags) {
         $compileArgs += @("-tags", $Tags)
     }

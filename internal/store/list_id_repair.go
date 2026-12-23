@@ -252,7 +252,7 @@ func (s *Store) nextListIDRepairBatch(
 	batchSize int,
 	rawSize int,
 ) ([]listIDRepairRow, error) {
-	where := "WHERE " + listIDRepairEmailMessagePredicate
+	where := "WHERE " + emailMessagePredicate
 	args := []any{rawSize}
 	if hasCursor {
 		where += " AND m.id > ?"
@@ -286,8 +286,6 @@ func (s *Store) nextListIDRepairBatch(
 	}
 	return batch, nil
 }
-
-const listIDRepairEmailMessagePredicate = "COALESCE(m.message_type, '') IN ('', 'email')"
 
 func decodeListIDHeader(row listIDRepairRow, maxHeaderBytes int) (string, error) {
 	if row.rawFormat != "mime" {
@@ -352,7 +350,7 @@ func (s *Store) applyListIDRepairBatch(
 				FROM messages m
 				JOIN message_raw mr ON mr.message_id = m.id
 				WHERE m.id = ?
-				  AND `+listIDRepairEmailMessagePredicate+`
+				  AND `+emailMessagePredicate+`
 				  AND m.list_id IS DISTINCT FROM ?
 				  AND mr.raw_format = ?
 				  AND mr.compression IS NOT DISTINCT FROM ?
