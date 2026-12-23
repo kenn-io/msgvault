@@ -331,7 +331,8 @@ install: build
 # Clean build artifacts
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
-	rm -rf bin/
+	rm -rf bin web/dist web/node_modules docs/.venv
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
@@ -775,7 +776,7 @@ help:
 	@echo "  smoke-web-release - Build and exercise an isolated release-style daemon"
 	@echo "  smoke-standalone - Check a built/downloaded executable (BINARY=./msgvault)"
 	@echo "  install-hooks  - Install pre-commit and pre-push hooks via prek"
-	@echo "  clean          - Remove build artifacts"
+	@echo "  clean          - Remove build artifacts and worktree-local dependencies"
 	@echo ""
 	@echo "  docs-install   - Install docs dependencies"
 	@echo "  docs-build     - Build docs site"
