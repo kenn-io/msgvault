@@ -38,13 +38,22 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 		key = link
 	}
 	if key == "" {
-		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, item.Description)
+		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, keyDescription(item))
 	}
 	key = hashParts(feedURL)[:feedPrefixChars] + ":" + key
 	if utf8.RuneCountInString(key) > maxExternalIDChars {
 		key = "sha256:" + hashParts(key)
 	}
 	return key
+}
+
+func keyDescription(item *gofeed.Item) string {
+	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Content) == "" && strings.TrimSpace(item.Description) == "" {
+		if body, _ := mediaDescription(item.Extensions["media"]); body != "" {
+			return body
+		}
+	}
+	return item.Description
 }
 
 // itemMessage maps one feed item to an import message. Relative links

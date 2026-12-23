@@ -140,9 +140,9 @@ func checkBaseExpansion(body []byte) error {
 // atomTextTypes reads Atom title and summary types, which gofeed's
 // atom.Entry doesn't keep.
 type atomTextTypes struct {
-	Title   atomTitleType `xml:"http://www.w3.org/2005/Atom title"`
+	Title   atomTitleType `xml:"title"`
 	Entries []struct {
-		Title   atomTitleType `xml:"http://www.w3.org/2005/Atom title"`
+		Title   atomTitleType `xml:"title"`
 		Summary *struct {
 			Type string `xml:"type,attr"`
 		} `xml:"summary"`
@@ -153,9 +153,24 @@ type atomTitleType struct {
 	Type string `xml:"type,attr"`
 }
 
+func (title *atomTitleType) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var err error
+	switch start.Name.Space {
+	case "", "http://www.w3.org/2005/Atom", "http://purl.org/atom/ns#":
+		type rawTitle atomTitleType
+		err = d.DecodeElement((*rawTitle)(title), &start)
+	default:
+		err = d.Skip()
+	}
+	if err != nil {
+		return fmt.Errorf("read Atom title: %w", err)
+	}
+	return nil
+}
+
 func (title atomTitleType) isHTML() bool {
 	switch strings.ToLower(strings.TrimSpace(title.Type)) {
-	case "html", "xhtml":
+	case "html", "xhtml", "text/html":
 		return true
 	}
 	return false
