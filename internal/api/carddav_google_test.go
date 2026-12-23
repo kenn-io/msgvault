@@ -661,6 +661,7 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 }
 
 func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+	lockGoogleCallbackPort(t)
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
