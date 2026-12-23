@@ -235,6 +235,21 @@ func TestPayloadTextExtraction(t *testing.T) {
 		assert.Equal(t, "Error rate for payments", payloadText(&m, lookup))
 	})
 
+	t.Run("card table keeps its cells by row", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Failed checks"}},
+			{"type":"table","rows":[
+				[{"type":"raw_text","text":"Check"},{"type":"raw_text","text":"Owner"}],
+				[{"type":"raw_text","text":"<@U999> latency"},
+					{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"user","user_id":"U123"}]}]}],
+				[{"type":"raw_text","text":""}]
+			]}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Failed checks\nCheck | Owner\n<@U999> latency | @U123", payloadText(&m, lookup))
+	})
+
 	t.Run("fallback covers the block text it states", func(t *testing.T) {
 		const blob = `{"attachments":[{"fallback":"Deploy failed. Migration timed out","blocks":[
 			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},

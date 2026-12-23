@@ -152,6 +152,8 @@ type Block struct {
 	Title    *BlockText     `json:"title"` // image
 	Fields   []BlockText    `json:"fields"`
 	Elements []BlockElement `json:"elements"`
+
+	Rows [][]BlockElement `json:"rows"` // table
 }
 
 // BlockText is a Block Kit text object (plain_text or mrkdwn).

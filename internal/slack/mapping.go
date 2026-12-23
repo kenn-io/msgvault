@@ -274,8 +274,8 @@ func attachmentSources(a *LegacyAttachment) []payloadSource {
 	return src
 }
 
-// blockSources returns the texts of Block Kit blocks. Rich text, markdown, and
-// image blocks are read only inside attachments.
+// blockSources returns the texts of Block Kit blocks. Rich text, markdown,
+// image, and table blocks are read only inside attachments.
 func blockSources(blocks []Block, attachment bool) []payloadSource {
 	var src []payloadSource
 	add := func(textType, text string) {
@@ -284,7 +284,7 @@ func blockSources(blocks []Block, attachment bool) []payloadSource {
 	for i := range blocks {
 		b := &blocks[i]
 		switch b.Type {
-		case "rich_text", "markdown", "image":
+		case "rich_text", "markdown", "image", "table":
 			if attachment {
 				src = appendCardSource(src, b)
 			}
@@ -313,8 +313,27 @@ func appendCardSource(src []payloadSource, b *Block) []payloadSource {
 		return appendSource(src, "plain_text", b.Text.Text)
 	case b.Type == "image" && b.Title != nil:
 		return appendSource(src, b.Title.Type, b.Title.Text)
+	case b.Type == "table":
+		for _, row := range b.Rows {
+			src = appendSource(src, "mrkdwn", tableRowText(row))
+		}
 	}
 	return src
+}
+
+// tableRowText joins a table row's non-blank cells, which are raw or rich text.
+func tableRowText(row []BlockElement) string {
+	var cells []string
+	for i := range row {
+		text := mrkdwnEscaper.Replace(row[i].Text)
+		if row[i].Type == "rich_text" {
+			text = richTextLines(row[i].Elements)
+		}
+		if strings.TrimSpace(text) != "" {
+			cells = append(cells, text)
+		}
+	}
+	return strings.Join(cells, " | ")
 }
 
 // appendSource adds a text to src unless it is blank.
