@@ -376,19 +376,8 @@ func withCarriedParameters(property, original vcard.Property, names []string) vc
 		if len(carried) == 0 {
 			continue
 		}
-		projected := property.ParametersNamed(name)
-		if len(projected) > 0 {
-			if name != "VALUE" || property.Name != "TEL" {
-				continue
-			}
-			// An imported phone's declared type overrides the inferred type.
-			if len(carried[0].Values) > 0 && strings.EqualFold(carried[0].Values[0].Decoded, "text") &&
-				strings.EqualFold(projected[0].Values[0].Decoded, "uri") {
-				property.RawValue = vcard.EscapeText(property.RawValue)
-			}
-			property.Parameters = slices.DeleteFunc(property.Parameters, func(p vcard.Parameter) bool {
-				return strings.EqualFold(p.Name, name)
-			})
+		if len(property.ParametersNamed(name)) > 0 {
+			continue
 		}
 		property.Parameters = append(property.Parameters, carried...)
 	}

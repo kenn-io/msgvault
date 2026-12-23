@@ -44,18 +44,18 @@ func (p PersonContactPoint) VCardValue() string {
 		return ""
 	}
 	value := strings.TrimSpace(p.OriginalValue)
-	if p.URI != nil {
-		uri := strings.TrimSpace(*p.URI)
-		if uri != "" && (p.AddressKind != ContactAddressPhone || vcard.IsURIValue(uri)) {
-			value = uri
-		}
-	}
-	if value == "" {
-		return ""
+	uri := strings.TrimSpace(derefString(p.URI))
+	if uri != "" && p.AddressKind != ContactAddressPhone {
+		value = uri
 	}
 	switch p.AddressKind {
-	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
-		return value
+	case ContactAddressPhone:
+		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") {
+			return uri
+		}
+		if decoded, err := vcard.UnescapeText(value); err == nil {
+			return decoded
+		}
 	case ContactAddressProviderIdentity, ContactAddressDisplayName:
 		return ""
 	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,

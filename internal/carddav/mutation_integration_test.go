@@ -1370,22 +1370,34 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	}
 }
 
+func TestPublishLegacyEscapedPhone(t *testing.T) {
+	t.Parallel()
+	point := store.PersonContactPoint{AddressKind: store.ContactAddressPhone, OriginalValue: `1800556\,\,123`}
+	projection, ok := point.VCardProjection()
+	require.True(t, ok)
+	assert.Equal(t, `1800556\,\,123`, projection.Value)
+}
+
 func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		version string
-		phones  []string
+		version     string
+		phones      []string
+		input, want []string
 	}{
-		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}},
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
 		{"4.0", []string{
 			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
 			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
-			"TEL;VALUE=text:tel:+16045550111", "TEL;VALUE=text:office:1234",
+			"TEL;VALUE=text:office:1234",
+			`TEL;VALUE=text:tel:020 7946 0018\;ext=5`,
+		}, []string{
+			"TEL;VALUE=text:tel:+16045550111",
 			`TEL;VALUE=text:tel:+16045550112\;ext=5`,
-		}},
+		}, []string{"TEL;VALUE=uri:tel:+16045550111", "TEL;VALUE=uri:tel:+16045550112;ext=5"}},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
-			body := importedContactCard(tc.version, "FN:Ann Diaz\r\n"+strings.Join(tc.phones, "\r\n"))
+			body := importedContactCard(tc.version, "FN:Ann Diaz\r\n"+strings.Join(append(tc.phones, tc.input...), "\r\n"))
 			fixture, _, st, personID := publishedImportFixture(t, body)
 			if tc.version == "4.0" {
 				points, err := st.ListPersonContactPointsContext(t.Context(), personID, true)
@@ -1403,7 +1415,7 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 					got = append(got, line)
 				}
 			}
-			assert.ElementsMatch(t, tc.phones, got)
+			assert.ElementsMatch(t, append(tc.phones, tc.want...), got)
 		})
 	}
 }
