@@ -22,3 +22,18 @@ func TestAtomTitles(t *testing.T) {
 		assert.Equal(t, want, itemMessage("https://example.org", "", feed, feed.Items[i], time.Time{}).Title)
 	}
 }
+
+func TestMediaDescription(t *testing.T) {
+	feed, err := parseFeed([]byte(`<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<entry><media:group><media:description>First line
+Second &amp; last</media:description></media:group></entry>
+<entry><summary>Summary</summary><media:description>Ignored</media:description></entry>
+<entry><media:description> </media:description><media:description type="html">&lt;b&gt;Video&lt;/b&gt;</media:description></entry></feed>`))
+	require.NoError(t, err)
+	require.Len(t, feed.Items, 3)
+	for i, want := range []string{"First line\nSecond & last", "Summary", "<b>Video</b>"} {
+		body, plain := itemBody(feed.Items[i])
+		assert.Equal(t, want, body)
+		assert.Equal(t, i != 2, plain)
+	}
+}

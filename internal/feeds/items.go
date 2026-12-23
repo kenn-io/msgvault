@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/extensions"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
 )
@@ -95,14 +96,32 @@ func itemMessage(
 
 func plainTitle(title string) string { return strings.Join(strings.Fields(mime.StripHTML(title)), " ") }
 
-// itemBody is the item's content, else its summary, and whether it is plain
+// itemBody is the item's content, summary, or media description, and whether it is plain
 // text rather than HTML. RSS bodies are HTML; parseFeed marks the Atom and
 // JSON Feed ones that are plain text.
 func itemBody(item *gofeed.Item) (string, bool) {
 	if content := strings.TrimSpace(item.Content); content != "" {
 		return content, item.Custom[customContentIsText] != ""
 	}
-	return strings.TrimSpace(item.Description), item.Custom[customDescriptionIsText] != ""
+	if summary := strings.TrimSpace(item.Description); summary != "" {
+		return summary, item.Custom[customDescriptionIsText] != ""
+	}
+	media := item.Extensions["media"]
+	for _, group := range media["group"] {
+		if body, plain := mediaDescription(group.Children["description"]); body != "" {
+			return body, plain
+		}
+	}
+	return mediaDescription(media["description"])
+}
+
+func mediaDescription(descriptions []ext.Extension) (string, bool) {
+	for _, d := range descriptions {
+		if body := strings.TrimSpace(d.Value); body != "" {
+			return body, !strings.EqualFold(d.Attrs["type"], "html")
+		}
+	}
+	return "", false
 }
 
 // itemSender names who wrote an item. An author with a URL is that site's
