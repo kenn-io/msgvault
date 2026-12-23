@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -257,6 +258,23 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		switch r.URL.Path {
 		case "/health":
 			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+		case "/api/v1/messages/9999/tags":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"message_not_found","message":"not found"}`))
+		case "/api/v1/messages/7/tags":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"stale_identity","message":"stale"}`))
+		case "/api/v1/messages/8/tags":
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"unsupported_provider","message":"unsupported provider"}`))
+		case "/api/v1/messages/9/tags":
+			assert.Equal(http.MethodPost, r.Method)
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"unsupported_keywords","message":"unsupported keywords"}`))
+		case "/api/v1/messages/10/archive":
+			assert.Equal(http.MethodPost, r.Method)
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"archive_unsupported","message":"archive unsupported"}`))
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
@@ -323,6 +341,55 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		assert.Equal("message_not_found", env.Error.Code)
 		assert.Equal(4, env.Error.ExitCode)
 		assert.Contains(env.Error.Hint, "msgvault search")
+	})
+
+	for _, tc := range []struct {
+		args string
+		exit int
+		code string
+		hint string
+	}{
+		{"message tags 9999", 4, "message_not_found", "msgvault search"},
+		{"message tags 7", 6, "stale_identity", ""},
+		{"message tags 8", 7, "unsupported_provider", "msgvault account list"},
+		{"message tags 9 --add work", 7, "unsupported_keywords", "msgvault message tags <id> --json"},
+		{"archive --message 10", 7, "archive_unsupported", "msgvault account list"},
+		{"message tags 0", 3, "validation", "--help"},
+		{"message tags 7 --dry-run", 2, "usage", "--help"},
+		{"sender list --limit 0", 2, "usage", "--help"},
+		{"domain list --after 2026-13-01", 3, "validation", "--help"},
+		{"label list --before 2026-13-01", 3, "validation", "--help"},
+		{"media search words --limit 0", 2, "usage", "--help"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			aggLimit, aggAfter, aggBefore = 50, "", ""
+			if tc.code == "unsupported_keywords" {
+				tags, _, err := rootCmd.Find([]string{"message", "tags"})
+				require.NoError(err)
+				add := tags.Flags().Lookup("add")
+				values, ok := add.Value.(pflag.SliceValue)
+				require.True(ok, "--add must implement pflag.SliceValue")
+				t.Cleanup(func() {
+					assert.NoError(values.Replace(nil))
+					add.Changed = false
+				})
+			}
+			stderr, err := run(strings.Fields(tc.args + " --json")...)
+			require.Error(err)
+			assert.Equal(tc.exit, ExitCode(err))
+			var env struct {
+				Error cliErrorRecord `json:"error"`
+			}
+			require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+			assert.Equal(tc.code, env.Error.Code)
+			assert.Contains(env.Error.Hint, tc.hint)
+		})
+	}
+
+	t.Run("missing collection exits 4", func(t *testing.T) {
+		_, err := run("collection", "show", "nope")
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
 	})
 
 	t.Run("missing attachment exits 4 with hint", func(t *testing.T) {
