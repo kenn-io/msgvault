@@ -295,7 +295,7 @@ func TestTKeyNoOpInSubAggregateWhenDrillIsTime(t *testing.T) {
 		WithPageSize(10).WithSize(100, 20).
 		WithLevel(levelDrillDown).WithViewType(query.ViewSenders).Build()
 	model.drillViewType = query.ViewTime
-	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024"}}
+	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}
 
 	// Press 't' in sub-aggregate where drill was from Time — should be a no-op
 	m := applyAggregateKey(t, model, key('t'))
@@ -324,7 +324,7 @@ func TestTKeyInMessageListJumpsToTimeSubGroup(t *testing.T) {
 }
 
 // TestTKeyInMessageListFromTimeDrillIsNoop verifies that pressing 't' when
-// the drill dimension is already Time is a no-op (avoids redundant sub-aggregate).
+// the list is already filtered to one day is a no-op.
 func TestTKeyInMessageListFromTimeDrillIsNoop(t *testing.T) {
 	model := NewBuilder().
 		WithMessages(
@@ -333,7 +333,7 @@ func TestTKeyInMessageListFromTimeDrillIsNoop(t *testing.T) {
 		WithPageSize(10).WithSize(100, 20).
 		WithLevel(levelMessageList).WithViewType(query.ViewTime).
 		Build()
-	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01"}}
+	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}
 	model.drillViewType = query.ViewTime
 
 	m := applyMessageListKey(t, model, key('t'))
@@ -1030,7 +1030,7 @@ func TestUsedGroupingIsNotOfferedAgain(t *testing.T) {
 		{name: "label", used: query.ViewLabels, filter: query.MessageFilter{Label: "work"}},
 		{name: "recipient", used: query.ViewRecipients, filter: query.MessageFilter{Recipient: "bob@example.com"}},
 		{name: "list", used: query.ViewLists, filter: query.MessageFilter{ListID: "<l.example.com>"}, jumpKeys: []rune{'l'}},
-		{name: "time", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024"}}, jumpKeys: []rune{'t'}},
+		{name: "day", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}, jumpKeys: []rune{'t'}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
@@ -1075,7 +1075,7 @@ func TestNoSubGroupWhenEveryGroupingIsUsed(t *testing.T) {
 	model.drillFilter = query.MessageFilter{
 		Sender: "alice@example.com", SenderName: "Alice", Recipient: "bob@example.com",
 		RecipientName: "Bob", Domain: "example.com", Label: "work",
-		ListID: "<l.example.com>", TimeRange: query.TimeRange{Period: "2024"},
+		ListID: "<l.example.com>", TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay},
 	}
 
 	for _, k := range []tea.KeyPressMsg{key('g'), keyTab()} {
@@ -1083,5 +1083,58 @@ func TestNoSubGroupWhenEveryGroupingIsUsed(t *testing.T) {
 		assertLevel(t, m, levelMessageList)
 		assert.Empty(t, m.breadcrumbs, "after %s", k)
 		assert.Empty(t, m.transitionBuffer, "after %s", k)
+	}
+}
+
+// TestTimeGroupingOnlyNarrowsThePeriod verifies that a year or month can still
+// be split by Time, and that no Time row widens it.
+func TestTimeGroupingOnlyNarrowsThePeriod(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		filter query.TimeRange
+		want   []query.TimeGranularity // after g reaches Time, then each t
+		row    string
+	}{
+		{
+			name:   "year",
+			filter: query.TimeRange{Period: "2024", Granularity: query.TimeYear},
+			want:   []query.TimeGranularity{query.TimeMonth, query.TimeDay, query.TimeMonth},
+			row:    "2024-06",
+		},
+		{
+			name:   "month",
+			filter: query.TimeRange{Period: "2024-06", Granularity: query.TimeMonth},
+			want:   []query.TimeGranularity{query.TimeDay, query.TimeDay},
+			row:    "2024-06-03",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			model := NewBuilder().
+				WithMessages(query.MessageSummary{ID: 1, Subject: "Test"}).
+				WithLevel(levelMessageList).Build()
+			model.drillViewType = query.ViewSenders
+			model.drillFilter = query.MessageFilter{Sender: "alice@example.com", TimeRange: tc.filter}
+			model.timeGranularity = tc.filter.Granularity
+
+			m := applyMessageListKey(t, model, key('g'))
+			for range query.ViewTypeCount {
+				if m.viewType == query.ViewTime {
+					break
+				}
+				m = applyAggregateKey(t, m, key('g'))
+			}
+			require.Equal(t, query.ViewTime, m.viewType)
+			assert.Equal(tc.want[0], m.timeGranularity)
+			for _, want := range tc.want[1:] {
+				m = applyAggregateKey(t, m, key('t'))
+				assert.Equal(want, m.timeGranularity)
+			}
+
+			m.rows = []query.AggregateRow{{Key: tc.row, Count: 1}}
+			m.loading = false
+			m = applyAggregateKey(t, m, keyEnter())
+			assert.Equal(tc.row, m.drillFilter.TimeRange.Period)
+		})
 	}
 }

@@ -211,6 +211,7 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 		// The saved rows and count predate a filter change.
 		pending = true
 		m.contextStats = nil
+		m.clearAllSelections() // The new filters may hide picked rows.
 		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
 		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
 		m.syncSearchScope()
@@ -235,11 +236,21 @@ func (m Model) reloadIfPending(pending bool) (tea.Model, tea.Cmd) {
 		m.searchRequestID++
 		return m, m.loadSearch(m.searchQuery)
 	}
+	m.restorePosition = true
 	return m.reloadCurrentView()
 }
 
 func (m *Model) ensureCursorVisible() {
 	m.scrollOffset = calculateScrollOffset(m.cursor, m.scrollOffset, m.visibleRows())
+}
+
+// clampCursor keeps a restored position inside rows that were loaded again.
+func (m *Model) clampCursor(count int) {
+	if m.cursor >= count {
+		m.cursor = max(count-1, 0)
+		m.scrollOffset = max(count-m.visibleRows(), 0)
+	}
+	m.ensureCursorVisible()
 }
 
 func (m *Model) pushBreadcrumb() {

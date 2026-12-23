@@ -1876,7 +1876,9 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.rows = msg.rows
 	// Only reset position on fresh loads, not when restoring from breadcrumb
-	if !m.restorePosition {
+	if m.restorePosition {
+		m.clampCursor(len(m.rows))
+	} else {
 		m.cursor = 0
 		m.scrollOffset = 0
 	}
@@ -2067,7 +2069,9 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 			m.msgListComplete = false // Reset on fresh load
 			// Only reset position on fresh loads, not when restoring from breadcrumb
-			if !m.restorePosition {
+			if m.restorePosition {
+				m.clampCursor(len(m.messages))
+			} else {
 				m.cursor = 0
 				m.scrollOffset = 0
 			}

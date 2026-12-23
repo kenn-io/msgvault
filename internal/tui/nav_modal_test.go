@@ -363,6 +363,35 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		assert.Nil(t, cmd)
 	})
 
+	t.Run("enter and T on the list during reload", func(t *testing.T) {
+		m, _ := attachmentFilterModel(t)
+		m.messages[0].ConversationID = 7
+		m, _ = toggleAttachmentsOnly(t, m)
+
+		for _, k := range []tea.KeyPressMsg{keyEnter(), key('T')} {
+			next, cmd := sendKey(t, m, k)
+			assertLevel(t, next, levelMessageList)
+			assert.Nil(t, cmd, "after %s", k)
+		}
+	})
+
+	t.Run("cursor and picks on return", func(t *testing.T) {
+		assert := assert.New(t)
+		m, engine := attachmentFilterModel(t)
+		m.breadcrumbs[0].state.rows = []query.AggregateRow{{Key: "a"}, {Key: "b"}, {Key: "c"}}
+		m.breadcrumbs[0].state.cursor = 2
+		m.breadcrumbs[0].state.selection.aggregateKeys = map[string]bool{"a": true}
+		m, cmd := toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+
+		engine.AggregateRows = []query.AggregateRow{{Key: "a"}, {Key: "b"}}
+		m, cmd = sendKey(t, m, keyEsc())
+		assert.Empty(m.selection.aggregateKeys)
+		m = deliver(t, m, cmd)
+		assert.Equal(1, m.cursor)
+		assert.Equal(0, m.scrollOffset)
+	})
+
 	t.Run("late reply from the child", func(t *testing.T) {
 		assert := assert.New(t)
 		m, engine := attachmentFilterModel(t)

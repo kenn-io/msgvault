@@ -476,7 +476,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	// View switching - 'g' cycles through groupings, Tab also works
-	// Sub-agg skips the groupings already filtering the list
+	// Sub-agg skips the groupings that can't narrow the list
 	case "g", keyNameTab:
 		m.cycleViewType(true)
 		m.resetViewState()
@@ -507,13 +507,13 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.viewType == query.ViewTime {
 			m.timeGranularity = (m.timeGranularity + 1) % query.TimeGranularityCount
-		} else if m.drillFilterKey(query.ViewTime) != "" {
-			// Can't sub-aggregate by a dimension that already filters the list
+		} else if !m.canGroupBy(query.ViewTime) {
 			return m, nil
 		} else {
 			m.viewType = query.ViewTime
 			m.resetViewState()
 		}
+		m.narrowTimeGranularity()
 		m.loading = true
 		m.aggregateRequestID++
 		return m, m.loadData()
@@ -604,16 +604,39 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 }
 
 // nextSubGroupView returns the next logical sub-group view type, stepping past
-// groupings that already filter the list. ok is false when every one does.
+// groupings that can't narrow the list. ok is false when none can.
 func (m Model) nextSubGroupView(current query.ViewType) (view query.ViewType, ok bool) {
-	view = defaultSubGroupView(current)
+	return m.openGrouping(defaultSubGroupView(current), 1)
+}
+
+// openGrouping returns the first grouping, from view in steps of step, that can
+// only narrow the list. ok is false when none can.
+func (m Model) openGrouping(view, step query.ViewType) (query.ViewType, bool) {
 	for range query.ViewTypeCount {
-		if m.drillFilterKey(view) == "" {
+		if m.canGroupBy(view) {
 			return view, true
 		}
-		view = (view + 1) % query.ViewTypeCount
+		view = (view + step) % query.ViewTypeCount
 	}
 	return view, false
+}
+
+// canGroupBy reports that opening a row grouped by view can't widen or replace
+// a filter: none filters by view yet, or Time can split its year or month.
+func (m Model) canGroupBy(view query.ViewType) bool {
+	if view == query.ViewTime && m.drillFilter.TimeRange.Period != "" {
+		return m.drillFilter.TimeRange.Granularity < query.TimeDay
+	}
+	return m.drillFilterKey(view) == ""
+}
+
+// narrowTimeGranularity keeps a grouped Time view finer than the period already
+// filtering the list, so no row widens it.
+func (m *Model) narrowTimeGranularity() {
+	period := m.drillFilter.TimeRange
+	if m.viewType == query.ViewTime && period.Period != "" && m.timeGranularity <= period.Granularity {
+		m.timeGranularity = period.Granularity + 1
+	}
 }
 
 // defaultSubGroupView returns the grouping that usually follows current.
@@ -733,6 +756,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
 			m.viewType = view
+			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -746,7 +770,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Drill down to message detail
 	case keyNameEnter:
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.rowsPending() && len(m.messages) > 0 && m.cursor < len(m.messages) {
 			m.transitionBuffer = m.renderView() // Freeze screen until data loads
 
 			// Save current state (include all fields for proper restoration)
@@ -792,11 +816,12 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
-		if m.hasDrillFilter() && m.drillFilterKey(query.ViewTime) == "" {
+		if m.hasDrillFilter() && m.canGroupBy(query.ViewTime) {
 			m.transitionBuffer = m.renderView()
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
 			m.viewType = query.ViewTime
+			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil
@@ -825,6 +850,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
 			m.viewType = view
+			m.narrowTimeGranularity()
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -887,7 +913,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// View thread
 	case "T":
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.rowsPending() && len(m.messages) > 0 && m.cursor < len(m.messages) {
 			convID := m.messages[m.cursor].ConversationID
 			if convID > 0 {
 				m.transitionBuffer = m.renderView() // Freeze screen until data loads
@@ -1572,19 +1598,15 @@ func (m Model) handleHelpKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// cycleViewType cycles the view type forward or backward, stepping past
-// groupings that already filter the list.
+// cycleViewType cycles the view type forward or backward through the groupings
+// that can narrow the list.
 func (m *Model) cycleViewType(forward bool) {
 	step := query.ViewType(1)
 	if !forward {
 		step = query.ViewTypeCount - 1
 	}
-	for range query.ViewTypeCount {
-		m.viewType = (m.viewType + step) % query.ViewTypeCount
-		if m.drillFilterKey(m.viewType) == "" {
-			return
-		}
-	}
+	m.viewType, _ = m.openGrouping((m.viewType+step)%query.ViewTypeCount, step)
+	m.narrowTimeGranularity()
 }
 
 // resetViewState resets cursor and selection state after a view type change.

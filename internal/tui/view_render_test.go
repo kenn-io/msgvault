@@ -1210,6 +1210,8 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 	sender.TimeRange.Period = "2024-06"
 	threeDeep := sender
 	threeDeep.ListID = "<l3.x>"
+	long := query.MessageFilter{Sender: "a-very-long-address@subdomain.example.com"}
+	long.TimeRange.Period = "2024-06"
 
 	for _, tc := range []struct {
 		name     string
@@ -1224,6 +1226,8 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 		{"sub-group", levelDrillDown, sender, query.ViewLists, 100, "S: bob@b.example > T: 2024-06 (by List ID)"},
 		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
 		{"cut to width", levelMessageList, threeDeep, query.ViewTime, 50, "S: bob@b.example > ..."},
+		{"two long values", levelMessageList, long, query.ViewTime, 50, "S: a-very-long-addr..."},
+		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, 50, "S: a-very-long-addr..."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := NewBuilder().

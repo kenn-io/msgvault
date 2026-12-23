@@ -228,8 +228,8 @@ func (m Model) buildTitleBar() string {
 }
 
 // drillPath names each filter that is on: the first drill-down's grouping, then
-// the others in ViewType order. A lone value gets loneWidth columns. With three
-// or more that don't fit in width, the middle ones become "…".
+// the others in ViewType order. A lone value gets loneWidth columns. A path
+// wider than width is cut to it, after three or more lose the middle to "…".
 func (m Model) drillPath(loneWidth, width int) string {
 	views := []query.ViewType{m.drillViewType}
 	for view := range query.ViewTypeCount {
@@ -247,10 +247,13 @@ func (m Model) drillPath(loneWidth, width int) string {
 		parts[i] = viewTypePrefix(view) + ": " + truncateRunes(value, valueWidth)
 	}
 	path := strings.Join(parts, " > ")
-	if len(parts) < 3 || lipgloss.Width(path) <= width {
+	if lipgloss.Width(path) <= width {
 		return path
 	}
-	return truncateRunes(parts[0]+" > … > "+parts[len(parts)-1], max(width, 0))
+	if len(parts) >= 3 {
+		path = parts[0] + " > … > " + parts[len(parts)-1]
+	}
+	return truncateRunes(path, max(width, 0))
 }
 
 // breadcrumbWidth is the room header line 2 leaves beside the stats.
