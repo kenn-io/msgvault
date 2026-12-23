@@ -320,6 +320,12 @@ func (s *Server) resolveSearchCoverageGeneration(
 }
 
 func (s *Server) embeddingBuildBusy() bool {
+	s.importMu.Lock()
+	localSetupRunning := s.localSetup.Running
+	s.importMu.Unlock()
+	if localSetupRunning {
+		return true
+	}
 	// Manual builds yield the archive gate to sync between batches.
 	if runner, ok := s.store.(interface{ EmbeddingsBuildRunning() bool }); ok && runner.EmbeddingsBuildRunning() {
 		return true

@@ -283,7 +283,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
       if (action === 'retry') return;
       const args = ['embeddings', 'build', '--full-rebuild', '--yes'];
       // First builds can resume a matching index or replace an unfinished one after a settings change.
-      if (status === 'unavailable') args.push('--setup-if-needed');
+      if (status === 'unavailable') args.push('--setup-if-needed', '--backstop');
       const { data, error, response } = await generatedRunCLI(
         { args },
         {

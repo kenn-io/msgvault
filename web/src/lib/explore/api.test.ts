@@ -337,7 +337,7 @@ describe('ExploreAPI routing', () => {
 
   it.each([
     { status: 'stale', flags: [] },
-    { status: 'unavailable', flags: ['--setup-if-needed'] },
+    { status: 'unavailable', flags: ['--setup-if-needed', '--backstop'] },
   ] as const)('requests a non-interactive rebuild for a $status index', async ({ status, flags }) => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {

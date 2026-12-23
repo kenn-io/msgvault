@@ -50,6 +50,11 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 }
 
 func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
+	t.Run("setup", func(t *testing.T) { testBuildBelowWatermark(t, false) })
+	t.Run("settings", func(t *testing.T) { testBuildBelowWatermark(t, true) })
+}
+
+func testBuildBelowWatermark(t *testing.T, settings bool) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
@@ -89,7 +94,11 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	t.Cleanup(server.Close)
 	cmd := &cobra.Command{}
 	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
-	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
+	if settings {
+		require.NoError(t, adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes", "--setup-if-needed", "--backstop"}}, nil))
+	} else {
+		require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
+	}
 	active, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, active)
@@ -303,6 +312,16 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
 	require.NoError(t, err)
 	defer func() { _ = backend.Close() }()
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Backend: backend, VectorCfg: cfg.Vector, VectorStatus: api.VectorStatusInitializing, Logger: testDiscardLogger()})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/search/coverage", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var coverage api.SearchCoverageResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &coverage))
+	assert.Equal(t, api.SearchCoverageInitializing, coverage.Status)
+	assert.Empty(t, coverage.Actions)
 	state := &invocation{cfg: cfg}
 	personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(cfg.Vector, currentSemanticPersonVectorConfigSource(state), st)
 	runtime, err := newEmbeddingRuntime(cfg.Vector, embeddingRuntimeDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, PersonGate: personGate, APIKey: "synthetic-key"})

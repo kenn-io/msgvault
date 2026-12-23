@@ -723,13 +723,21 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 	fingerprint := vectorCfg.GenerationFingerprint()
 	matching := vector.Generation{ID: 7, Fingerprint: fingerprint, State: vector.GenerationActive}
 	tests := []struct {
-		name              string
-		status            VectorStatus
-		backend           *filteredCoverageBackend
-		wantStatus        SearchCoverageStatus
-		manual, scheduled bool
-		wantAction        []SearchCoverageAction
+		name                     string
+		status                   VectorStatus
+		backend                  *filteredCoverageBackend
+		wantStatus               SearchCoverageStatus
+		manual, scheduled, local bool
+		wantAction               []SearchCoverageAction
 	}{
+		{
+			name: "local setup resuming first build", local: true, status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageInitializing,
+		},
 		{
 			name: "manual first build", manual: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
@@ -812,6 +820,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
 				Backend: tt.backend, VectorCfg: vectorCfg, VectorStatus: tt.status, Logger: testLogger(),
 			})
+			srv.localSetup.Running = tt.local
 			if tt.manual {
 				gate := NewSerialOperationGate()
 				srv.operationGate = gate
