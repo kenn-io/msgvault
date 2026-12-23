@@ -229,8 +229,8 @@ var unsupportedHints = map[string]string{
 	"is":          ", see label:",
 	"in":          ", see label:",
 	"category":    ", see label:",
-	"older":       ", see before:",
-	"newer":       ", see after:",
+	"older":       ", see before:/older_than:",
+	"newer":       ", see after:/newer_than:",
 	"size":        ", see larger:",
 	"deliveredto": ", see received:",
 	"rfc822msgid": "",
@@ -248,7 +248,7 @@ func (op UnsupportedOperator) validationError() error {
 	if negated {
 		literal = "-" + literal
 	}
-	return fmt.Errorf("to search for that text, quote %s (in a shell, put single quotes around that too); the %s: operator is not supported%s", literal, op.Name, unsupportedHints[op.Name])
+	return fmt.Errorf("to search for that text, quote %s (in a shell, escape it, quotes included); %s: not supported%s", literal, op.Name, unsupportedHints[op.Name])
 }
 
 // IsEmpty returns true if the query has no search criteria.

@@ -1112,8 +1112,8 @@ func TestParseUnsupportedOperators(t *testing.T) {
 		{"in:inbox party", ", see label:"},
 		{"-in:spam", ", see label:"},
 		{"category:updates", ", see label:"},
-		{"older:2020", ", see before:"},
-		{"newer:2020", ", see after:"},
+		{"older:2020", ", see before:/older_than:"},
+		{"newer:2020", ", see after:/newer_than:"},
 		{"size:10", ", see larger:"},
 		{"deliveredto:alice", ", see received:"},
 		{"rfc822msgid:abc", ""},
@@ -1124,7 +1124,7 @@ func TestParseUnsupportedOperators(t *testing.T) {
 			input, negated := strings.CutPrefix(tc.input, "-")
 			op, _, _ := splitOperatorToken(input)
 			require.Error(t, q.Err())
-			assert.True(t, strings.HasSuffix(q.Err().Error(), "the "+op+": operator is not supported"+tc.hint), q.Err())
+			assert.True(t, strings.HasSuffix(q.Err().Error(), "; "+op+": not supported"+tc.hint), q.Err())
 			if negated {
 				assert.Equal(t, strings.Fields(input), q.Exclude.TextTerms)
 			} else {
@@ -1132,8 +1132,9 @@ func TestParseUnsupportedOperators(t *testing.T) {
 			}
 		})
 	}
-	assert.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, put single quotes around that too)`)
-	assert.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, put single quotes around that too)`)
+	assert.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
+	assert.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
+	assert.ErrorContains(t, Parse("deliveredto:o'neil@example.com").Err(), `quote "deliveredto:o'neil@example.com" (in a shell, escape it, quotes included)`)
 	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
 	for _, input := range []string{`"is:unread"`, `-"in:spam"`, "the answer is: yes", `is:" "`, "foo:bar", "10:30", "https://example.com"} {
 		assert.NoError(t, Parse(input).Err(), input)
