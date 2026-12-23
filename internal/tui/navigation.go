@@ -40,6 +40,16 @@ type viewState struct {
 	searchQuery      string              // Active search query (for aggregate filtering)
 	searchFilter     query.MessageFilter // Context filter applied to search
 
+	// Pre-search snapshot: cached message list state before search began,
+	// so Esc can restore instantly without re-querying.
+	preSearchMessages     []query.MessageSummary
+	preSearchCursor       int
+	preSearchScrollOffset int
+	preSearchContextStats *query.TotalStats
+	// preSearchSnapshotInvalid marks that the saved list belongs to a
+	// previous filter scope. Clearing search must reload the current scope.
+	preSearchSnapshotInvalid bool
+
 	// Message list pagination
 	msgListOffset      int  // Current offset for non-search message pagination
 	msgListLoadingMore bool // True when loading additional message pages

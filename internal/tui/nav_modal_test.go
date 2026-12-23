@@ -493,3 +493,38 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		assert.Contains(m.buildStatsString(), "1 msgs")
 	})
 }
+
+func TestRecipientEscReturnsToFilteredGroupsDuringSenderSearch(t *testing.T) {
+	m := NewBuilder().WithLevel(levelMessageList).WithViewType(query.ViewSenders).WithSize(100, 20).WithPageSize(10).Build()
+	m.drillFilter.Sender = "alice@example.test"
+	m.drillViewType = query.ViewSenders
+	m.searchQuery = "invoice"
+	m.preSearchMessages = []query.MessageSummary{{ID: 1}}
+	m.preSearchContextStats = &query.TotalStats{MessageCount: 10}
+
+	m = applyMessageListKey(t, m, key('g'))
+	m.openFilterModal()
+	m, _ = applyModalKey(t, m, key(' '))
+	m, _ = applyModalKey(t, m, keyEnter())
+	m.loading = false
+	m.rows = []query.AggregateRow{{Key: "bob@example.test", Count: 1}}
+	next, _ := m.enterDrillDown(m.rows[0])
+	m = next.(Model)
+	m.loading = false
+	m = applyMessageListKey(t, m, keyEsc())
+
+	assertLevel(t, m, levelDrillDown)
+	assert.Equal(t, "invoice", m.searchQuery)
+	assert.True(t, m.drillFilter.WithAttachmentsOnly)
+	assert.Empty(t, m.messages)
+}
+
+func TestFilterCloseKeepsDrillCountWhenUnchanged(t *testing.T) {
+	m := NewBuilder().WithLevel(levelMessageList).Build()
+	m.drillFilter.Sender = "alice@example.test"
+	stats := &query.TotalStats{MessageCount: 12}
+	m.contextStats = stats
+	m.openFilterModal()
+	m, _ = applyModalKey(t, m, keyEnter())
+	assert.Same(t, stats, m.contextStats)
+}

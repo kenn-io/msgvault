@@ -1485,11 +1485,11 @@ func (m *Model) syncDrillCheckboxes() {
 	if m.drillFilter.WithAttachmentsOnly != m.filters.attachmentsOnly ||
 		m.drillFilter.HideDeletedFromSource != m.filters.hideDeletedFromSource {
 		m.rows, m.messages = nil, nil
+		m.contextStats = nil // The reload counts again.
 		m.clearAllSelections()
 	}
 	m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
 	m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
-	m.contextStats = nil // The reload counts again.
 }
 
 func (m Model) handleExportAttachmentsKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1660,6 +1660,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 
 	m.transitionBuffer = m.renderView() // Freeze screen until data loads
 	m.pushBreadcrumb()
+	m.clearPreSearchSnapshot()
 
 	m.contextStats = &query.TotalStats{
 		MessageCount:    row.Count,
@@ -1685,8 +1686,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 	m.filterKey = row.Key
 	m.allMessages = false
 	m.level = levelMessageList
-	m.cursor = 0
-	m.scrollOffset = 0
+	m.cursor, m.scrollOffset = 0, 0
 	m.messages = nil // Clear stale messages from previous drill-down
 	m.msgListOffset = 0
 	m.msgListLoadingMore = false
