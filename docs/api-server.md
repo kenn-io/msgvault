@@ -3651,11 +3651,13 @@ Gmail and Microsoft Graph mail subset that can be staged, and the difference is
 the number of items staging skips. A chat conversation counts as one item.
 
 `unavailable_actions` lists actions this selection does not support. A
-`stage_deletion` entry means staging this selection would fail, for one of two
-reasons:
+`stage_deletion` entry means staging this selection would fail, for one of
+three reasons:
 
-- Nothing in the selection can be deleted from its source. Staging returns
-  `409 selection_not_deletable`.
+- The selection matches no items. Staging returns `400 no_messages_matched`.
+  The `reason` is the same as when nothing can be deleted.
+- The selection matches items, but none can be deleted from their source.
+  Staging returns `409 selection_not_deletable`.
 - The deletable items come from more than one account. Staging returns
   `400 multi_account_selection`. The `reason` is `multi_account_selection:`
   followed by the account names, such as
