@@ -1574,14 +1574,14 @@ func TestImportGenuinePermission403FailsSync(t *testing.T) {
 
 func TestDraftInvitation(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		keep, walk bool
-		want       int
-	}{{"removed", false, false, 0}, {"sent", true, false, 1}, {"removed before full walk", false, true, 0}} {
+		name                          string
+		keep, walk, discarded, failed bool
+		want                          int
+	}{{name: "removed"}, {name: "sent", keep: true, want: 1}, {name: "removed before full walk", walk: true}, {name: "discarded", discarded: true, keep: true}, {name: "download failed", failed: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)
-			f.folders = []string{"drafts", "sentitems"}
+			f.folders = []string{"drafts", "sentitems", "deleteditems"}
 			f.invite = true
 			f.put("tour", "drafts")
 			check := func(want int) {
@@ -1594,9 +1594,15 @@ func TestDraftInvitation(t *testing.T) {
 			check(0)
 			f.invite = tc.keep
 			f.expired["sentitems"] = tc.walk
-			f.put("tour", "sentitems")
+			folder := "sentitems"
+			if tc.discarded {
+				folder = "deleteditems"
+			}
+			f.put("tour", folder)
+			f.badValue["tour"] = tc.failed
 			check(tc.want)
 			require.EqualValues(t, 2, f.mimeCalls.Load(), "sending a draft refreshes its MIME")
+			f.badValue["tour"] = false
 			check(tc.want)
 		})
 	}

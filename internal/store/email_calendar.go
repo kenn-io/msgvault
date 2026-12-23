@@ -68,6 +68,12 @@ func markEmailCalendarPending(q querier, messageID int64) error {
 	return err
 }
 
+// ClearPendingEmailCalendarContext prevents a retry from processing stale MIME.
+func (s *Store) ClearPendingEmailCalendarContext(ctx context.Context, messageID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM email_calendar_pending WHERE message_id = ?`, messageID)
+	return err
+}
+
 // PendingEmailCalendarsContext finds messages whose invitations still need processing.
 func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
 	pending := make(map[string]bool)
@@ -167,7 +173,8 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 		var kind string
 		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
+		unsentSQL := s.activityUnsentSQL() + ` OR (m.draft_authored AND NOT ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+unsentSQL+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}

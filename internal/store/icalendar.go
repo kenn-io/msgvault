@@ -193,7 +193,7 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 		out = append(out, PreparedICS{component: c, fromEmail: fromEmail, meta: calevent.ICSMetadata{Sequence: c.Sequence, Stamp: c.Stamp, Status: c.Event.Status, AllDay: c.Event.AllDay}})
 	}
 	// Only a complete file or server resource can establish a cross-organizer link.
-	if !fromEmail && len(out) > 1 {
+	if !fromEmail {
 		masters := make(map[string]string)
 		for _, item := range out {
 			if item.component.Event.Kind == calendarExceptionKind {
@@ -239,17 +239,17 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var metadata sql.NullString
 		var format string
 		var sender sql.NullInt64
-		lookup := func(key string) error {
-			return q.QueryRow(`SELECT m.id,m.metadata,m.sender_id,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, key, key, key).Scan(&id, &metadata, &sender, &format, &sourceMessageID)
+		lookup := func(key, organizer string) error {
+			return q.QueryRow(`SELECT m.id,m.metadata,m.sender_id,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) AND (?='' OR m.sender_id IS NULL OR EXISTS (SELECT 1 FROM participants p WHERE p.id=m.sender_id AND LOWER(p.email_address)=LOWER(?))) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, key, key, organizer, organizer, key).Scan(&id, &metadata, &sender, &format, &sourceMessageID)
 		}
-		err := lookup(e.ProviderEventID)
+		err := lookup(e.ProviderEventID, "")
 		firstGuest := false
 		if errors.Is(err, sql.ErrNoRows) && !item.fromEmail && !item.current && item.component.OrganizerEmail != "" {
 			occurrence := ""
 			if e.Original != nil {
 				occurrence = e.Original.Key()
 			}
-			err = lookup(calevent.ICSMessageID("", item.component.UID, occurrence))
+			err = lookup(calevent.ICSMessageID("", item.component.UID, occurrence), item.component.OrganizerEmail)
 			firstGuest = err == nil && !sender.Valid
 		}
 
@@ -277,13 +277,23 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 			continue
 		}
-		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
+		familyKey := e.ProviderEventID
+		if series := item.EditedSeries(); series != "" {
+			familyKey = series
+		}
+		familyKey, err = s.icsFamily(ctx, tx, sourceID, id, familyKey)
 		if err != nil {
 			return err
 		}
 		sameRevision := item.meta.Sequence == old.Sequence && item.meta.Stamp.Equal(old.Stamp)
 		apply := !exists || item.current || icsRevisionNewer(item.component, old) || (firstGuest && sameRevision && old.Status != SyncStatusCancelled)
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
+		if !apply && sameRevision && item.SeriesID() != "" && item.SeriesID() != old.SeriesID {
+			old.SeriesID = item.SeriesID()
+			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
+				return err
+			}
+			apply = true
+		} else if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err

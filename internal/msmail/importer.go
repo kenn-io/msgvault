@@ -724,6 +724,13 @@ func (s *syncer) download(ctx context.Context, folderID string, msgs []DeltaMess
 			continue
 		}
 		retried := s.cursors[retryPrefix+r.msg.ID] != ""
+		if r.err != nil && r.msg.archiveID != 0 {
+			if err := s.st.ClearPendingEmailCalendarContext(ctx, r.msg.archiveID); err != nil {
+				storeErr = err
+				cancel()
+				continue
+			}
+		}
 		if errors.Is(r.err, msgraph.ErrNotFound) || isHiddenItemForbidden(r.err) {
 			// An archived message keeps an attachment failure after the provider removes it.
 			if (retried || s.unresolved[r.msg.ID]) && r.msg.archiveID == 0 {

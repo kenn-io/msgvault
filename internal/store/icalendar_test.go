@@ -549,6 +549,32 @@ func TestICalendarFirstGuest(t *testing.T) {
 	raw, err := st.GetMessageRawContext(t.Context(), ids[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "guest@example.org")
+	other := strings.Replace(props, "host@", "other@", 1) + "\r\nSEQUENCE:2"
+	_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", other))
+	require.NoError(t, err)
+	assert.Len(t, emailEvents(t, st, source), 2)
+}
+
+func TestICalendarSeriesFirstGuest(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			raw := calendarFamilyDocument()
+			if existing {
+				_, err := importICalendarForTest(t, st, source, raw)
+				require.NoError(t, err)
+			}
+			withGuest := strings.Replace(string(raw), "RRULE:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRRULE:", 1)
+			sum, err := importICalendarForTest(t, st, source, []byte(withGuest))
+			require.NoError(t, err)
+			assert.Equal(t, 2, sum.Changed)
+			var conversations, series int
+			require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT m.conversation_id), COUNT(DISTINCT e.series_provider_id) FROM messages m JOIN calendar_events e ON e.message_id=m.id WHERE m.source_id=?`, source).Scan(&conversations, &series))
+			assert.Equal(t, 1, conversations)
+			assert.Equal(t, 1, series)
+		})
+	}
 }
 
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
