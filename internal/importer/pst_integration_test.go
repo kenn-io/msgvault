@@ -551,7 +551,7 @@ func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
 	// Without attachment storage, the missing attachments stay missing.
 	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
-	require.Equal([]string{"earlier: couldn't read the attachments"}, rerun.NotImported)
+	require.Equal([]string{"earlier: couldn't read some attachments"}, rerun.NotImported)
 	opts.AttachmentsDir = t.TempDir()
 	var archivedID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = ?`, messageID).Scan(&archivedID))
@@ -1282,4 +1282,53 @@ func TestPstNamedParticipants(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, results, 1, query)
 	}
+}
+
+func TestImportPst_PartialAttachmentRead(t *testing.T) {
+	st := openIntegrationStore(t)
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	opts := PstImportOptions{Identifier: "owner@example.test", NoResume: true, AttachmentsDir: t.TempDir()}
+	filename := "first.txt"
+	readPstAttachments = func(msg *pstlib.Message, maxBytes int64) ([]pstreader.AttachmentEntry, error) {
+		if msg.Identifier != 2097540 {
+			return pstreader.ReadAttachments(msg, maxBytes)
+		}
+		return []pstreader.AttachmentEntry{{Filename: filename, MIMEType: "text/plain", Content: []byte(filename)}}, errors.New("another file failed")
+	}
+	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
+	for _, name := range []string{"first.txt", "second.txt"} {
+		filename = name
+		summary, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		require.Len(t, summary.NotImported, 1)
+		var stored string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT a.filename FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_message_id = ?`, supportImportantID).Scan(&stored))
+		assert.Equal(t, "first.txt", stored)
+	}
+	readPstAttachments = pstreader.ReadAttachments
+	summary, err := ImportPst(t.Context(), st, path, opts)
+	require.NoError(t, err)
+	assert.Empty(t, summary.NotImported)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(t, err)
+	assert.Empty(t, unresolved.Groups)
+}
+
+func TestImportPst_PartialAttachmentsExceedEncodedLimit(t *testing.T) {
+	st := openIntegrationStore(t)
+	readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
+		if msg.Identifier != 2097540 {
+			return pstreader.ReadAttachments(msg, limit)
+		}
+		return []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, errors.New("another file failed")
+	}
+	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "owner@example.test", MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	require.Len(t, summary.NotImported, 1)
+	var hasAttachments bool
+	var body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.has_attachments, b.body_text FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id=?`, supportImportantID).Scan(&hasAttachments, &body))
+	assert.False(t, hasAttachments)
+	assert.NotEmpty(t, body)
 }

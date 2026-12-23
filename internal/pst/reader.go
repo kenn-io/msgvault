@@ -351,23 +351,57 @@ var ErrAttachmentsOverLimit = errors.New("attachments exceed the size limit")
 // Individual attachment read errors are returned as a non-nil error.
 // Attachments past maxBytes are left out, with the ones read and ErrAttachmentsOverLimit.
 func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, error) {
-	iter, err := msg.GetAttachmentIterator()
+	count, err := msg.GetAttachmentCount()
 	if noAttachments(err) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get attachment iterator: %w", err)
+		return nil, fmt.Errorf("get attachment count: %w", err)
 	}
+	return collectAttachments(count, func(i int) (*properties.Attachment, io.WriterTo, error) {
+		att, err := msg.GetAttachment(i)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &att.Attachment, att, nil
+	}, maxBytes)
+}
 
+func collectAttachments(count int, get func(int) (*properties.Attachment, io.WriterTo, error), maxBytes int64) ([]AttachmentEntry, error) {
+	var failures []error
 	var attachments []AttachmentEntry
 	var totalBytes int64
-
-	for iter.Next() {
-		att := iter.Value()
-
+	for i := range count {
+		att, data, err := get(i)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("get attachment %d: %w", i, err))
+			continue
+		}
 		filename := att.GetAttachLongFilename()
 		if filename == "" {
 			filename = att.GetAttachFilename()
+		}
+
+		switch att.GetAttachMethod() {
+		case 2, 4, 7: // By reference, by reference only, or web reference.
+			path := att.GetAttachLongPathname()
+			if path == "" {
+				path = att.GetAttachPathname()
+			}
+			if filename == "" {
+				filename = "attachment"
+			}
+			if path == "" {
+				path = "No address was stored for this attachment.\n"
+			}
+			totalBytes += int64(len(path))
+			if maxBytes > 0 && totalBytes > maxBytes {
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
+			}
+			attachments = append(attachments, AttachmentEntry{
+				Filename: filename + ".link.txt", MIMEType: "text/plain", Content: []byte(path), Size: int32(len(path)),
+			})
+			continue
 		}
 
 		mimeType := att.GetAttachMimeTag()
@@ -380,7 +414,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if maxBytes > 0 {
 			estimatedSize := int64(att.GetAttachSize())
 			if estimatedSize > 0 && totalBytes+estimatedSize > maxBytes {
-				return attachments, ErrAttachmentsOverLimit
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 			}
 		}
 
@@ -391,13 +425,14 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		if maxBytes > 0 {
 			w = &limitWriter{w: &buf, remaining: maxBytes - totalBytes}
 		}
-		written, err := att.WriteTo(w)
+		written, err := data.WriteTo(w)
 		if err != nil {
 			// ErrAttachmentTooLarge means we hit the cap; stop reading further attachments.
 			if errors.Is(err, errAttachmentTooLarge) {
-				return attachments, ErrAttachmentsOverLimit
+				return attachments, errors.Join(append(failures, ErrAttachmentsOverLimit)...)
 			}
-			return nil, fmt.Errorf("read attachment %q: %w", filename, err)
+			failures = append(failures, fmt.Errorf("read attachment %q: %w", filename, err))
+			continue
 		}
 		totalBytes += written
 
@@ -410,10 +445,7 @@ func ReadAttachments(msg *pstlib.Message, maxBytes int64) ([]AttachmentEntry, er
 		})
 	}
 
-	if err := iter.Err(); err != nil {
-		return attachments, fmt.Errorf("attachment iterator: %w", err)
-	}
-	return attachments, nil
+	return attachments, errors.Join(failures...)
 }
 
 // isExchangeDN reports whether s looks like an Exchange Distinguished Name.

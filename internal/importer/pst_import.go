@@ -781,11 +781,14 @@ func importPstWithBatchSize(
 			} else if err != nil {
 				attachmentKind = "pst_attachments_unreadable"
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
-				// Continue without attachments rather than skipping the message.
-				attachments = nil
 			}
 
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
+			if err == nil && attachmentKind != "" && len(attachments) > 0 && opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
+				// MIME encoding can push a partial read over the limit. Keep the message text.
+				attachments = nil
+				raw, err = pstreader.BuildRFC5322(entry, nil)
+			}
 			if err != nil {
 				if !archivedComplete() {
 					omit(sourceMsgID, failureKind("pst_build_failed", attachmentKind), where)
@@ -945,7 +948,7 @@ var pstOmissionReasons = map[string]string{
 	"pst_build_failed":            "couldn't convert the message",
 	"pst_too_large":               "the message is over the size limit",
 	"pst_attachments_too_large":   "some attachments are over the size limit",
-	"pst_attachments_unreadable":  "couldn't read the attachments",
+	"pst_attachments_unreadable":  "couldn't read some attachments",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
 	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",
