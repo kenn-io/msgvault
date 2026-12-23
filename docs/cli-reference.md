@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-23"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6961,9 +6961,16 @@ as equivalent. The same applies to `line` and `sh-line`, and `x` and `sh-twitter
 Each source must have exactly one recognized service name for an alias to
 apply. Its conversation metadata must omit `network` and `service` or record
 only that exact observed name. If both sources contain the same room ID,
-conflicting `network` or `service` values still block the merge. Network errors
-list recognized names on each side and group other names under `unknown` to
-avoid exposing account identifiers.
+conflicting `network` or `service` values still block the merge.
+
+For Messenger, `facebookgo` and `sh-meta` are equivalent only when the bridge
+type proves it, because a self-hosted Meta bridge can also carry Instagram.
+Beeper sync records the bridge type with each chat. At least one chat in the
+`sh-meta` source must have the type `facebookgo`, and no chat in either source
+may have a different type. A bridge that reports only `meta` stays blocked.
+
+Network errors list recognized names on each side and group other names under
+`unknown` to avoid exposing account identifiers.
 
 The merge namespaces incoming provider message and conversation IDs and hides
 only unambiguous duplicate pairs matched by an email `Message-ID` or a full
