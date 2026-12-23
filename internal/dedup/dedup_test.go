@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/dedup"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/importer"
+	"go.kenn.io/msgvault/internal/loops"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -1863,6 +1864,133 @@ func TestEngine_MetadataQualityBeforeLabels(t *testing.T) {
 			require.Len(report.Groups, 1)
 			group := report.Groups[0]
 			assert.Equal(t, richer, group.Messages[group.Survivor].ID)
+		})
+	}
+}
+
+func TestEngine_KeepQuestionWithReply(t *testing.T) {
+	const me = "me@example.com"
+	const oldAddress = "old-backup@example.com"
+	const alex = "alex@example.com"
+	for _, tc := range []struct {
+		name                                                                                               string
+		outgoing, reverse, missingReply, larger, both, labelOnly, missingQuestion, twoAddresses, recipient bool
+		notes                                                                                              int
+	}{
+		{name: "I asked", outgoing: true},
+		{name: "I asked current first", outgoing: true, reverse: true},
+		{name: "I answered"},
+		{name: "I answered current first", reverse: true},
+		{name: "missing reply", missingReply: true},
+		{name: "larger backup question", larger: true},
+		{name: "sent label only", labelOnly: true},
+		{name: "both confirmed different larger copies", both: true, larger: true},
+		{name: "earlier messages", notes: 2},
+		{name: "earlier messages without reply", notes: 2, missingReply: true},
+		{name: "background and reply only", notes: 1, missingQuestion: true, outgoing: true},
+		{name: "answered from both addresses", twoAddresses: true},
+		{name: "recipient inbox and sender sent", recipient: true, larger: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			source := func(address string) *store.Source {
+				t.Helper()
+				src, err := st.GetOrCreateSource("mbox", address)
+				require.NoError(t, err)
+				return src
+			}
+			backup := oldAddress
+			if tc.recipient {
+				backup = alex
+			}
+			old, cur := source(backup), source(me)
+			sources := []*store.Source{old, cur}
+			if tc.reverse {
+				sources[0], sources[1] = cur, old
+			}
+			now := time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC)
+			var currentReply int64
+			for _, src := range sources {
+				msg := func(id, from, to, body string, hours int) int64 {
+					t.Helper()
+					raw := "From: " + from + "\r\nTo: " + to + "\r\nMessage-ID: <" + id + "@example.com>\r\nReferences: <root@example.com>\r\nSubject: Contract draft\r\n\r\n" + body + "\r\n"
+					if (src == old && tc.larger && id == "question") || (src == cur && tc.both && id == "reply") || (tc.recipient && src == old && id == "reply") {
+						raw = "Received: from mail.example.com\r\n" + raw
+					}
+					return ingestRawMessage(t, st, src, id, []byte(raw), now.Add(-time.Duration(hours)*time.Hour))
+				}
+				if src == old {
+					for i := range tc.notes {
+						msg(fmt.Sprintf("note%d", i), oldAddress, alex, "Here is some background.", 100+i)
+					}
+				}
+				if tc.twoAddresses {
+					msg("first", alex, oldAddress, "Can you send the invoice?", 95)
+					msg("sent", oldAddress, alex, "I sent the invoice.", 90)
+				}
+				from, to := alex, me
+				if tc.outgoing {
+					from, to = to, from
+				}
+				if src == cur || !tc.missingQuestion {
+					msg("question", from, to, "Can you send the contract?", 72)
+				}
+				if src == old && tc.missingReply {
+					continue
+				}
+				if tc.labelOnly {
+					to = "alias@example.com"
+				}
+				id := msg("reply", to, from, "I sent it this morning.", 48)
+				if src == cur {
+					currentReply = id
+					if tc.labelOnly || tc.recipient {
+						linkLabel(t, st, src.ID, id, "SENT", "Sent", "system")
+					}
+				}
+			}
+			identities := map[int64]map[string]struct{}{}
+			confirm := func(src *store.Source, address string) {
+				t.Helper()
+				require.NoError(t, st.AddAccountIdentity(src.ID, address, "test"))
+				identities[src.ID] = map[string]struct{}{address: {}}
+			}
+			confirm(cur, me)
+			if tc.both {
+				confirm(old, me)
+			} else if tc.notes > 0 || tc.twoAddresses || tc.recipient {
+				confirm(old, backup)
+			}
+			if tc.labelOnly {
+				alias := source("other@example.com")
+				require.NoError(t, st.AddAccountIdentity(alias.ID, "alias@example.com", "test"))
+			}
+			before, err := loops.List(t.Context(), st, loops.Options{}, now)
+			require.NoError(t, err)
+			if tc.missingReply {
+				assert.Len(t, before.Loops, 1)
+			} else {
+				assert.Empty(t, before.Loops)
+			}
+			eng := dedup.NewEngine(st, dedup.Config{AccountSourceIDs: []int64{old.ID, cur.ID}, ScopeIsCollection: true, IdentityAddressesBySource: identities}, nil)
+			report, err := eng.Scan(t.Context())
+			require.NoError(t, err)
+			_, err = eng.Execute(t.Context(), report, "thread")
+			require.NoError(t, err)
+			after, err := loops.List(t.Context(), st, loops.Options{}, now)
+			require.NoError(t, err)
+			assert.Empty(t, after.Loops)
+			if tc.recipient {
+				assertSoftDeleted(t, st, currentReply, false)
+				return
+			}
+			if tc.twoAddresses {
+				return
+			}
+			var messages, conversations int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT conversation_id) FROM messages WHERE deleted_at IS NULL AND source_message_id IN ('question','reply')`).Scan(&messages, &conversations))
+			assert.Equal(t, 2, messages)
+			assert.Equal(t, 1, conversations)
 		})
 	}
 }

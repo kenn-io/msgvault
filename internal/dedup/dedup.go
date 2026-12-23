@@ -198,6 +198,8 @@ type DuplicateMessage struct {
 	FromEmail        string
 	MatchedIdentity  bool
 
+	conversationID int64
+	conversation   conversationRank
 	normalizedHash string
 	appleParts     []msgmime.PartFingerprint
 }
@@ -400,9 +402,17 @@ func rawMessageIDs(messagesByGroup map[string][]store.DuplicateMessageRow) []int
 	return ids
 }
 
+type conversationRank struct {
+	count  int
+	pinned bool
+	latest time.Time
+}
+
 func (e *Engine) appendMessageIDGroups(
 	ctx context.Context, report *Report, data scanData,
 ) error {
+	movable := make(map[int64]bool)
+	var ids []int64
 	for _, storeGroup := range data.groups {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -426,8 +436,44 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		e.selectSurvivor(&group)
 		report.Groups = append(report.Groups, group)
+		for _, m := range group.Messages {
+			movable[m.ID] = true
+			ids = append(ids, m.conversationID)
+		}
+		// If all eligible copies are in one conversation, it must keep this message.
+		eligible := eligibleCopies(&group)
+		id := group.Messages[eligible[0]].conversationID
+		if !slices.ContainsFunc(eligible, func(i int) bool { return group.Messages[i].conversationID != id }) {
+			for _, i := range eligible {
+				delete(movable, group.Messages[i].ID)
+			}
+		}
+	}
+	slices.Sort(ids)
+	rows, err := e.store.DuplicateConversationMessages(ctx, slices.Compact(ids), e.config.AccountSourceIDs...)
+	if err != nil {
+		return fmt.Errorf("load duplicate conversations: %w", err)
+	}
+	ranks := make(map[int64]conversationRank)
+	for _, m := range rows {
+		rank := ranks[m.ConversationID]
+		rank.count++
+		if !movable[m.ID] {
+			rank.pinned = true
+			if m.SentAt.Valid && m.SentAt.Time.After(rank.latest) {
+				rank.latest = m.SentAt.Time
+			}
+		}
+		ranks[m.ConversationID] = rank
+	}
+	for i := range report.Groups {
+		group := &report.Groups[i]
+		for j := range group.Messages {
+			m := &group.Messages[j]
+			m.conversation = ranks[m.conversationID]
+		}
+		e.selectSurvivor(group)
 	}
 	return nil
 }
@@ -451,7 +497,7 @@ func (e *Engine) duplicateMessage(
 		HasAttachments: row.HasAttachments, LabelCount: row.LabelCount,
 		ArchivedAt: row.ArchivedAt, IsFromMe: row.IsFromMe,
 		HasSentLabel: row.HasSentLabel, FromEmail: row.FromEmail,
-		MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
+		conversationID: row.ConversationID, MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
 		appleParts: rawInfo.appleParts,
 	}
 }
@@ -902,18 +948,7 @@ func applePlaceholderCount(parts []msgmime.PartFingerprint) int {
 	return count
 }
 
-// selectSurvivor picks the best message to keep in a duplicate group.
-func (e *Engine) selectSurvivor(group *DuplicateGroup) {
-	if len(group.Messages) <= 1 {
-		group.Survivor = 0
-		return
-	}
-
-	priorityMap := make(map[string]int)
-	for i, st := range e.config.SourcePreference {
-		priorityMap[st] = i
-	}
-
+func eligibleCopies(group *DuplicateGroup) []int {
 	candidates := allIndexes(len(group.Messages))
 	var currentIndexes []int
 	for _, i := range candidates {
@@ -933,6 +968,23 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	if len(sentIdxs) > 0 {
 		candidates = sentIdxs
 	}
+
+	return candidates
+}
+
+// selectSurvivor picks the best message to keep in a duplicate group.
+func (e *Engine) selectSurvivor(group *DuplicateGroup) {
+	if len(group.Messages) <= 1 {
+		group.Survivor = 0
+		return
+	}
+
+	priorityMap := make(map[string]int)
+	for i, st := range e.config.SourcePreference {
+		priorityMap[st] = i
+	}
+
+	candidates := eligibleCopies(group)
 
 	// Restored MIME may differ only at placeholder positions. Gate the entire
 	// group so unrelated same-ID collisions retain the deterministic fallback
@@ -1059,6 +1111,22 @@ func (e *Engine) isBetter(
 			return better
 		}
 	}
+	a, b := candidate.conversation, current.conversation
+	if candidate.conversationID != current.conversationID && (a.count > 1 || b.count > 1) {
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if !a.latest.Equal(b.latest) {
+			return a.latest.After(b.latest)
+		}
+		if (a.count > 1) != (b.count > 1) {
+			return a.count > 1
+		}
+		return candidate.conversationID < current.conversationID
+	}
+	if usePayloadCompleteness && candidate.PayloadBytes != current.PayloadBytes {
+		return candidate.PayloadBytes > current.PayloadBytes
+	}
 	if candidate.MetadataQuality != current.MetadataQuality {
 		return candidate.MetadataQuality > current.MetadataQuality
 	}
@@ -1077,9 +1145,6 @@ func payloadCompletenessPreference(candidate, current DuplicateMessage) (bool, b
 	}
 	if candidate.HasAttachments != current.HasAttachments {
 		return candidate.HasAttachments, true
-	}
-	if candidate.PayloadBytes != current.PayloadBytes {
-		return candidate.PayloadBytes > current.PayloadBytes, true
 	}
 	return false, false
 }
@@ -1829,7 +1894,8 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > larger payload; then metadata quality > more labels > " +
+		"more attachments > attachment signal > for Message-ID groups with a thread, conversation with the newest pinned message > " +
+		"multi-message conversation > lower conversation ID > when normalized MIME matches, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")
 	sb.WriteString("  Metadata quality: one point each for native provider message ID, threading evidence, and Message-ID.\n\n")
 }

@@ -30,11 +30,15 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 3. Fewer Apple Mail attachment placeholders.
 4. More attachments.
 5. An attachment-presence signal when attachment counts tie.
-6. A larger payload.
-7. Higher source metadata quality.
-8. Richer label or folder metadata.
-9. Earlier archive timestamp.
-10. A stable row ID, as the final tie-breaker.
+6. For Message-ID groups, a conversation with a message that can only survive there (a pinned message). Prefer the newest pinned message, with dated messages ahead of undated ones.
+7. On a tie, a conversation with multiple messages, then the lower conversation ID. Skip steps 6 and 7 when both conversations contain just one message.
+8. A larger payload.
+9. Higher source metadata quality.
+10. Richer label or folder metadata.
+11. Earlier archive timestamp.
+12. A stable row ID, as the final tie-breaker.
+
+A message is pinned if it has no duplicate or all its eligible copies are in one conversation. This helps keep questions with replies. A thread can still split if different conversations have pinned messages or a higher priority decides which copy survives. To apply this rule to a previous deduplication, undo it and run it again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
@@ -79,12 +83,16 @@ flowchart TD
     Q --> G{All eligible normalized MIME hashes match?}
     G -- Yes --> H[4. Attachment count]
     H --> I[5. Attachment presence]
-    I --> J[6. Payload size]
-    J --> K[7. Source metadata quality]
-    G -- No --> K
-    K --> L[8. Label or folder richness]
-    L --> M[9. Earlier archive timestamp]
-    M --> N[10. Stable row ID]
+    I --> R[6. Message-ID groups with a thread: newest pinned message]
+    G -- No --> R
+    R --> S[7. On a tie: multiple messages then lower conversation ID]
+    S --> T{All eligible normalized MIME hashes match?}
+    T -- Yes --> J[8. Payload size]
+    J --> K[9. Source metadata quality]
+    T -- No --> K
+    K --> L[10. Label or folder richness]
+    L --> M[11. Earlier archive timestamp]
+    M --> N[12. Stable row ID]
 ```
 
 ## Choose a scope
