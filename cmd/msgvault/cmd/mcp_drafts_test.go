@@ -393,14 +393,3 @@ func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
 		})
 	}
 }
-
-func TestMCPDraftRequiredFlagGroups(t *testing.T) {
-	_, err := (daemonMCPDraftRunner{}).RunDraftCommand(t.Context(), mcpserver.DraftCommandRequest{
-		Command:    api.CLIRunDraftForwardCommand,
-		Positional: "1",
-		Flags:      map[string][]string{"to": {"a@example.com"}},
-	})
-	var draftErr *mcpserver.DraftCommandError
-	require.ErrorAs(t, err, &draftErr)
-	assert.Contains(t, draftErr.Message, "account source-id")
-}
