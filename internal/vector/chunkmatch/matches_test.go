@@ -11,14 +11,15 @@ import (
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
 
-func TestBuild_ForwardBelowSignature(t *testing.T) {
+func TestBuild_SubjectBodyHitInsideForwardBelowSignature(t *testing.T) {
 	t.Parallel()
 
+	const subject = "Budget"
 	const body = "See below.\n-- \nAlex\n-------- Forwarded Message --------\nBudget update."
 	const forwarded = "Budget update."
-	indexed, _ := embed.Preprocess("", body, 0, embed.PreprocessConfigFor(vector.Config{}))
+	indexed, _ := embed.Preprocess(subject, body, 0, embed.PreprocessConfigFor(vector.Config{}))
 	start, end := sourceRuneSpan(indexed, forwarded, 0)
-	matches, _ := Build("", body, vector.Config{}, []vector.ChunkHit{{
+	matches, _ := Build(subject, body, vector.Config{}, []vector.ChunkHit{{
 		ChunkCharStart: start, ChunkCharEnd: end, SourceBasis: vector.SourceBasisSubjectBody, Score: 0.9,
 	}}, 0, 1, 200)
 

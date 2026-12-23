@@ -53,14 +53,6 @@ func TestPreprocess(t *testing.T) {
 			wantTrunc: false,
 		},
 		{
-			name:      "SignatureBeforeThunderbird",
-			body:      "See below.\n-- \nAlex\n-------- Forwarded Message --------\nBudget update.",
-			maxChars:  1000,
-			cfg:       PreprocessConfigFor(vector.Config{}),
-			checkWant: true,
-			want:      "See below.\n-------- Forwarded Message --------\nBudget update.",
-		},
-		{
 			name:      "NestedForwardSignatures",
 			body:      "Cover\n-- \nAlex\n-------- Forwarded Message --------\nUpdate\n-- \nSam\nBegin forwarded message:\nDetails\n-- \nLee",
 			maxChars:  1000,
@@ -69,7 +61,7 @@ func TestPreprocess(t *testing.T) {
 			want:      "Cover\n-------- Forwarded Message --------\nUpdate\n--\nSam\nBegin forwarded message:\nDetails\n--\nLee",
 		},
 		{
-			name:      "SignatureBeforeGerman",
+			name:      "SignatureBeforeGermanForwardCRLF",
 			body:      "See below.\r\n-- \r\nAlex\r\n-------- Weitergeleitete Nachricht --------\r\nBudget update.",
 			maxChars:  1000,
 			cfg:       PreprocessConfigFor(vector.Config{}),
@@ -77,7 +69,7 @@ func TestPreprocess(t *testing.T) {
 			want:      "See below.\n-------- Weitergeleitete Nachricht --------\nBudget update.",
 		},
 		{
-			name:      "SignatureBeforeGmail",
+			name:      "BareSignatureBeforeGmailForward",
 			body:      "See below.\n--\nAlex\n---------- Forwarded message ----------\nBudget update.",
 			maxChars:  1000,
 			cfg:       PreprocessConfigFor(vector.Config{}),
