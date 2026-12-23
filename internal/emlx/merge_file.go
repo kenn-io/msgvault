@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 )
 
@@ -24,11 +23,11 @@ func MergeAttachmentsFromFile(
 	if dir == "" || !bytes.Contains(original, []byte(applePlaceholderHeader)) {
 		return result, nil
 	}
-	orig, err := splitParts(original)
+	orig, keys, err := attachmentLayout(original)
 	if err != nil {
 		return result, err
 	}
-	old, err := splitParts(archived)
+	old, oldKeys, err := attachmentLayout(archived)
 	if err != nil {
 		return result, err
 	}
@@ -36,7 +35,7 @@ func MergeAttachmentsFromFile(
 		return result, errors.New("incompatible EMLX attachment layout")
 	}
 	for i := range orig {
-		if stablePartKey(orig[i]) != stablePartKey(old[i]) {
+		if keys[i] != oldKeys[i] || stablePartKey(orig[i]) != stablePartKey(old[i]) {
 			return result, fmt.Errorf("incompatible EMLX part %d", i)
 		}
 	}
@@ -47,7 +46,10 @@ func MergeAttachmentsFromFile(
 	}
 	var shrinking, growing []candidate
 	var restoreErr error
-	for i := 1; i < len(orig)-1; i++ {
+	for i, key := range keys {
+		if key == "" {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -57,7 +59,7 @@ func MergeAttachmentsFromFile(
 			continue
 		}
 		header := lines[1:end]
-		file, size, err := resolveAttachment(dir, strconv.Itoa(i), findFilename(header))
+		file, size, err := resolveAttachment(dir, key, findFilename(header))
 		if err != nil {
 			result.Incomplete = true
 			restoreErr = errors.Join(restoreErr, err)
@@ -66,25 +68,16 @@ func MergeAttachmentsFromFile(
 		if file == "" {
 			continue
 		}
-		cr := ""
-		if strings.HasSuffix(lines[0], "\r") {
-			cr = "\r"
-		}
-		// Boundary, restored headers, separator and encoded body. Empty base64 also
-		// emits one blank line, matching restoreSelectedAttachments exactly.
-		encoded := encodedSize(size, len(cr)+1)
-		if size == 0 {
-			encoded = int64(len(cr) + 1)
-		}
-		freshSize := int64(len(lines[0])+1+len(strings.Join(attachmentHeaders(header, cr), "\n"))+1+len(cr)+1) + encoded
-		if i == len(orig)-2 && len(orig[len(orig)-1]) == 0 {
+		prefix, cr := attachmentPrefix(lines[0], header)
+		freshSize := int64(len(prefix)) + attachmentBodySize(size, cr)
+		if i == len(orig)-1 {
 			// At EOF the restorer emits no LF after the final encoded line.
 			freshSize--
 		}
 		if int64(len(original))+freshSize-int64(len(orig[i])) > maxBytes {
 			continue
 		}
-		c := candidate{key: strconv.Itoa(i), index: i, size: freshSize}
+		c := candidate{key: key, index: i, size: freshSize}
 		if freshSize <= int64(len(old[i])) {
 			shrinking = append(shrinking, c)
 		} else {

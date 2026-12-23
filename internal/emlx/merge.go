@@ -19,7 +19,7 @@ type MergeResult struct {
 	SourceParts  map[string]string
 }
 
-// MergeAttachments overlays supported top-level parts using the original layout.
+// MergeAttachments overlays attachment parts using the original layout.
 // It never charges preserved bytes against a lower new-material budget. A part
 // in preserve that the occurrence has not acknowledged keeps its archived
 // bytes; the occurrence only records the content it holds, so a later change
@@ -36,23 +36,27 @@ func MergeAttachments(
 	if len(parts) == 0 {
 		return result, nil
 	}
-	orig, err := splitParts(original)
+	orig, origKeys, err := attachmentLayout(original)
 	if err != nil {
 		return result, err
 	}
-	fresh, err := splitParts(restored)
+	fresh, freshKeys, err := attachmentLayout(restored)
 	if err != nil {
 		return result, err
 	}
-	old, err := splitParts(result.Raw)
+	old, oldKeys, err := attachmentLayout(result.Raw)
 	if err != nil {
 		return result, err
 	}
 	if len(orig) != len(fresh) || len(orig) != len(old) {
 		return result, errors.New("incompatible EMLX attachment layout")
 	}
+	indices := make(map[string]int)
 	for i := range orig {
-		if stablePartKey(orig[i]) != stablePartKey(fresh[i]) || stablePartKey(orig[i]) != stablePartKey(old[i]) {
+		if origKeys[i] != "" {
+			indices[origKeys[i]] = i
+		}
+		if origKeys[i] != freshKeys[i] || origKeys[i] != oldKeys[i] || stablePartKey(orig[i]) != stablePartKey(fresh[i]) || stablePartKey(orig[i]) != stablePartKey(old[i]) {
 			return result, fmt.Errorf("incompatible EMLX part %d", i)
 		}
 	}
@@ -61,8 +65,8 @@ func MergeAttachments(
 	// Apply shrinking replacements first so their released space can admit additions.
 	var candidates []int
 	for _, part := range parts {
-		i, err := strconv.Atoi(part.Key)
-		if err != nil || i <= 0 || i >= len(orig)-1 {
+		i, ok := indices[part.Key]
+		if !ok {
 			return result, errors.New("invalid EMLX part key")
 		}
 		switch part.State {
@@ -111,7 +115,7 @@ func MergeAttachments(
 		if part.State != RestorationSupplied || part.ContentHash == "" {
 			continue
 		}
-		i, _ := strconv.Atoi(part.Key) // Every key was validated above.
+		i := indices[part.Key]
 		// Only selected bytes can become new contribution evidence. Rejected
 		// replacements retain their previous acknowledgment and remain retryable.
 		if bytes.Equal(chosen[i], fresh[i]) || observed[part.Key] {
@@ -169,21 +173,62 @@ func readPart(part []byte) ([]string, string, error) {
 	return lines[1:end], strings.Join(lines[end+1:], "\n"), nil
 }
 
-// PopulatedParts reports which top-level parts of archived MIME already hold
+// PopulatedParts reports which parts of archived MIME already hold
 // content rather than an Apple Mail placeholder.
 func PopulatedParts(archived []byte) map[string]bool {
-	parts, err := splitParts(archived)
+	parts, partsKeys, err := attachmentLayout(archived)
 	if err != nil {
 		return nil
 	}
 	populated := make(map[string]bool)
-	for i := 1; i < len(parts)-1; i++ {
+	for i, key := range partsKeys {
+		if key == "" {
+			continue
+		}
 		lines := strings.Split(string(parts[i]), "\n")
 		if end := indexBlank(lines, 1); end >= 0 && !hasPlaceholder(lines[1:end]) {
-			populated[strconv.Itoa(i)] = true
+			populated[key] = true
 		}
 	}
 	return populated
+}
+
+// attachmentLayout keeps MIME framing as unkeyed chunks. Only leaves get
+// Apple Mail paths, so replacing a leaf never rewrites its siblings or parents.
+func attachmentLayout(raw []byte) (chunks [][]byte, keys []string, err error) {
+	root, err := splitParts(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	add := func(part []byte, key string) {
+		chunks = append(chunks, part)
+		keys = append(keys, key)
+	}
+	var walk func([][]byte, string)
+	walk = func(parts [][]byte, prefix string) {
+		add(parts[0], "")
+		for i := 1; i < len(parts)-1; i++ {
+			part := parts[i]
+			key := prefix + strconv.Itoa(i)
+			// Skip the enclosing delimiter when parsing a child's headers.
+			start := bytes.IndexByte(part, '\n') + 1
+			if start > 0 {
+				if children, err := splitParts(part[start:]); err == nil {
+					children[0] = part[:start+len(children[0])]
+					walk(children, key+".")
+					continue
+				}
+			}
+			add(part, key)
+		}
+		// An unclosed multipart has an empty trailer. Omit it so a leaf
+		// is last exactly when its encoded body ends at message EOF.
+		if trailer := parts[len(parts)-1]; len(trailer) != 0 {
+			add(trailer, "")
+		}
+	}
+	walk(root, "")
+	return chunks, keys, nil
 }
 
 // splitParts keeps every original byte, including mixed line endings and the

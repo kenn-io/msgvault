@@ -107,7 +107,7 @@ func Parse(data []byte) (*Message, error) {
 // For a Messages/<num>.partial.emlx file, Apple Mail keeps attachment bytes
 // out of the MIME payload and stores them in a sibling Attachments/<num>/
 // directory instead, leaving an X-Apple-Content-Length placeholder in the
-// part header. ParseFile restores top-level attachment parts into Raw as
+// part header. ParseFile restores attachment parts into Raw as
 // base64. Nested attachments keep their placeholders.
 // Attachments are only restored while the message, with the
 // restored parts base64-encoded, stays within maxBytes; a part that would

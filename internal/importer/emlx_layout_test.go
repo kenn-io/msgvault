@@ -184,3 +184,36 @@ func TestImportEmlxIgnoresPlaceholderInEpilogue(t *testing.T) {
 	r.NoError(err)
 	a.Equal(raw, archived, "the epilogue is archived unchanged")
 }
+
+func TestImportEmlxNestedSignedAttachments(t *testing.T) {
+	r := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	raw := []byte("From: bob@example.test\nSubject: Signed\nMIME-Version: 1.0\nContent-Type: multipart/signed; boundary=s\n\n--s\nContent-Type: multipart/alternative; boundary=a\n\n--a\nContent-Type: text/plain\n\ntext\n--a\n")
+	raw = append(raw, partialRaw(nil, "old.bin", "new.bin")...)
+	raw = append(raw, "--a--\n--s\nContent-Type: application/pgp-signature\n\nsignature\n--s--\n"...)
+	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
+	opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
+	cacheAttachment(t, root, "1", "1.2.2", "old.bin", []byte("complete"))
+	first, err := ImportEmlxDir(t.Context(), st, root, opts)
+	r.NoError(err)
+	r.Equal(int64(1), first.AttachmentsUnresolved)
+	r.Equal(int64(1), first.AttachmentsRestored)
+	cacheAttachment(t, root, "1", "1.2.2", "old.bin", []byte("comp"))
+	cacheAttachment(t, root, "1", "1.2.3", "new.bin", []byte("new"))
+	second, err := ImportEmlxDir(t.Context(), st, root, opts)
+	r.NoError(err)
+	r.Equal(int64(1), second.MessagesUpdated)
+	r.Equal(int64(1), second.AttachmentsRestored)
+	r.Zero(second.AttachmentsUnresolved)
+	var id int64
+	r.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages").Scan(&id))
+	archived, err := st.GetMessageRawContext(t.Context(), id)
+	r.NoError(err)
+	r.Contains(string(archived), "Y29tcGxldGU=")
+	r.Contains(string(archived), "bmV3")
+	r.True(bytes.HasSuffix(archived, []byte("signature\n--s--\n")))
+	warm, err := ImportEmlxDir(t.Context(), st, root, opts)
+	r.NoError(err)
+	r.Equal(int64(1), warm.FilesUnchanged)
+}

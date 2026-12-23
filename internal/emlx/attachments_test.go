@@ -567,3 +567,15 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 		assert.Equal(tc.want, findBoundary([]string{tc.header}), tc.header)
 	}
 }
+
+func TestParseFile_NestedCachedAttachment(t *testing.T) {
+	raw := "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nplain\r\n--a\r\n" +
+		placeholderMIME("\n", "inner", "invoice.pdf", 7) + "\r\n--a--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2.2/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "2.2", msg.RestorationParts[0].Key)
+	assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==\n--inner--")
+	assert.True(t, bytes.HasSuffix(msg.Raw, []byte("\r\n--a--\r\n")))
+}

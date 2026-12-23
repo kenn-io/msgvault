@@ -424,6 +424,7 @@ func importAutoAccounts(
 		grandTotal.FilesUnchanged += summary.FilesUnchanged
 		grandTotal.PartialFiles += summary.PartialFiles
 		grandTotal.AttachmentsRestored += summary.AttachmentsRestored
+		grandTotal.AttachmentsUnresolved += summary.AttachmentsUnresolved
 		grandTotal.Errors += summary.Errors
 		if summary.HardErrors {
 			grandTotal.HardErrors = true
@@ -500,6 +501,9 @@ func printImportStats(out io.Writer, summary importer.EmlxImportSummary) {
 	)
 	if summary.FilesUnchanged > 0 {
 		_, _ = fmt.Fprintf(out, "  Unchanged:      %d files (content reads avoided)\n", summary.FilesUnchanged)
+	}
+	if summary.AttachmentsUnresolved > 0 {
+		_, _ = fmt.Fprintf(out, "  Unresolved attachment placeholders: %d\n", summary.AttachmentsUnresolved)
 	}
 	if summary.PartialFiles > 0 {
 		_, _ = fmt.Fprintf(out,

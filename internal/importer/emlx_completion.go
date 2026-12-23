@@ -59,8 +59,8 @@ const (
 )
 
 type emlxOutcome struct {
-	kind              emlxOutcomeKind
-	partial, restored int64
+	kind                          emlxOutcomeKind
+	partial, restored, unresolved int64
 }
 
 // emlxRetryableError marks per-file work that stays pending for a later run
@@ -442,6 +442,14 @@ func (r *emlxOccurrenceImporter) importCold(
 			out.kind = emlxOutcomeSkipped
 		}
 		return out, err
+	}
+	if len(c.msg.RestorationParts) > 0 {
+		populated := emlx.PopulatedParts(c.merged.Raw)
+		for _, part := range c.msg.RestorationParts {
+			if !populated[part.Key] {
+				out.unresolved++
+			}
+		}
 	}
 	if r.needsIngest(v, c) {
 		intent := &emlxIntent{Occurrence: v.id, Parts: c.merged.SourceParts, Raw: emlxRawDigest(c.merged.Raw)}
