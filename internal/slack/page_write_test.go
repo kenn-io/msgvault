@@ -59,8 +59,9 @@ func TestThreadDrainRollsBackResumePointWithFailedPage(t *testing.T) {
 		},
 	}}}}
 	imp, opts := testImporter(t, f)
-	// A slow write would otherwise pass the batch budget and commit the first reply on its own.
-	imp.now = func() time.Time { return tsBase }
+	// A slow write would otherwise pass the batch budget and commit the first
+	// reply on its own. Stay after every message, so history still finds them.
+	imp.now = func() time.Time { return tsBase.Add(time.Hour) }
 	limited := opts
 	limited.Limit = 1
 	_, err := imp.Import(t.Context(), limited)
