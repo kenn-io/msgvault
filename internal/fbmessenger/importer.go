@@ -150,7 +150,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	}
 
 	matchesFormat := func(td ThreadDir) bool {
-		return !(format == formatJSON && td.Format == "html" || format == "html" && td.Format == formatJSON)
+		return (format != formatJSON || td.Format != "html") && (format != "html" || td.Format != formatJSON)
 	}
 	if !slices.ContainsFunc(threads, matchesFormat) {
 		return nil, fmt.Errorf("fbmessenger: no Messenger threads in %s match format %q", absRoot, format)

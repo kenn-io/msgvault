@@ -971,7 +971,7 @@ func TestImportDYI_WrongRoot(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: tc.root, Format: tc.format})
 			require.ErrorContains(t, err, tc.want)
-			assert.ErrorContains(t, err, filepath.Base(tc.root))
+			require.ErrorContains(t, err, filepath.Base(tc.root))
 			sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
 			require.NoError(t, err)
 			assert.Empty(t, sources)

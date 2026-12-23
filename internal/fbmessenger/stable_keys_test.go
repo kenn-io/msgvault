@@ -239,7 +239,7 @@ func TestImportDYI_PartialFolderMove(t *testing.T) {
 	require.NoError(t, err)
 	rows, err := st.DB().QueryContext(t.Context(), "SELECT name FROM labels JOIN message_labels ON labels.id = label_id")
 	require.NoError(t, err)
-	defer rows.Close()
+	defer func() { require.NoError(t, rows.Close()) }()
 	var labels []string
 	for rows.Next() {
 		var name string
