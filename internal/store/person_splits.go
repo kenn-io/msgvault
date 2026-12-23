@@ -854,8 +854,7 @@ func loadPersonMergeJoinsTx(
 	}, nil
 }
 
-// personSplitNeighborsTx groups the source person's remaining addresses that
-// link directly to a selected one, by the component they share.
+// personSplitNeighborsTx groups remaining source addresses by the component being split.
 func (s *Store) personSplitNeighborsTx(
 	ctx context.Context, tx *loggedTx, sourceID int64, selected []int64,
 ) ([][]int64, error) {
@@ -877,16 +876,10 @@ func (s *Store) personSplitNeighborsTx(
 		}
 		component := componentOf(id, edges)
 		maps.Copy(seen, component)
-		neighbors := make(map[int64]bool)
-		for _, e := range edges {
-			if slices.Contains(selected, e.a) {
-				neighbors[e.b] = true
-			}
-			if slices.Contains(selected, e.b) {
-				neighbors[e.a] = true
-			}
-		}
-		groups = append(groups, slices.DeleteFunc(slices.Clone(kept), func(id int64) bool { return !neighbors[id] }))
+		groups = append(groups, slices.DeleteFunc(slices.Clone(kept), func(id int64) bool {
+			_, ok := component[id]
+			return !ok
+		}))
 	}
 	return groups, nil
 }

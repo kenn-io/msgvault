@@ -1151,6 +1151,57 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
 }
 
+func TestSplitPersonMerge_UnlinkedPairs(t *testing.T) {
+	for _, name := range []string{"partial split", "reverse after manual link"} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			pair := func(first, second string) *store.Person {
+				person := mustPromotedPerson(ctx, t, st, first+"@example.com", first)
+				alias, err := st.EnsureParticipant(second+"@example.com", second, "example.com")
+				require.NoError(err)
+				_, err = st.LinkParticipants(person.ParticipantIDs[0], alias)
+				require.NoError(err)
+				_, err = st.UnlinkParticipants(person.ParticipantIDs[0], alias)
+				require.NoError(err)
+				current, err := st.GetPersonContext(ctx, person.ID)
+				require.NoError(err)
+				require.Len(current.ParticipantIDs, 2)
+				return current
+			}
+			left, right := pair("a", "b"), pair("c", "d")
+			merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+				SurvivorID: left.ID, AbsorbedID: right.ID,
+				ExpectedSurvivorRevision: left.Revision, ExpectedAbsorbedRevision: right.Revision,
+				IdempotencyKey: "merge-pairs", Actor: "test",
+			})
+			require.NoError(err)
+			a, b := left.ParticipantIDs[0], left.ParticipantIDs[1]
+			selected := right.ParticipantIDs[:1]
+			want := []int64{a, b, right.ParticipantIDs[1]}
+			if name == "reverse after manual link" {
+				alias, err := st.EnsureParticipant("alias@example.com", "Alias", "example.com")
+				require.NoError(err)
+				_, err = st.LinkParticipants(a, alias)
+				require.NoError(err)
+				selected = right.ParticipantIDs
+				want = []int64{a, alias}
+			}
+			current, err := st.GetPersonContext(ctx, left.ID)
+			require.NoError(err)
+			_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+				SourcePersonID: left.ID, MergeID: merged.Merge.ID, ParticipantIDs: selected,
+				ExpectedSourceRevision: current.Revision, IdempotencyKey: "split-pairs", Actor: "test",
+			})
+			require.NoError(err)
+			members, err := st.ClusterMembers(a)
+			require.NoError(err)
+			assert.ElementsMatch(t, want, members)
+		})
+	}
+}
+
 func TestSplitPersonMerge_ReversalKeepsEarlierUnlink(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
