@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -37,7 +39,13 @@ func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path s
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
-	require.NoError(t, err)
+	if err != nil {
+		// On Windows a reply has gone missing after the server logged it.
+		// The goroutines show what the daemon was doing at that moment.
+		var goroutines strings.Builder
+		_ = pprof.Lookup("goroutine").WriteTo(&goroutines, 1)
+		require.NoError(t, err, "GET %s\n%s", path, goroutines.String())
+	}
 	defer func() { _ = resp.Body.Close() }()
 	require.Equal(t, http.StatusOK, resp.StatusCode, path)
 	return resp.Header.Clone()
