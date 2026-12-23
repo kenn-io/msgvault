@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 	"net/mail"
 	"slices"
 	"strconv"
@@ -113,7 +112,7 @@ func (s *Store) LatestTimelineActivityDateContext(ctx context.Context, before st
 // via message_recipients, sender_id fallback (when no 'from' recipient exists), or
 // conversation_participants fallback (when no direct to/cc/bcc recipients exist).
 func timelineParticipantPredicate(participantID int64, edges []linkEdge) (string, []any) {
-	members := slices.Sorted(maps.Keys(componentOf(participantID, edges)))
+	members := sortedComponentMembers(participantID, edges)
 	match := " IN (" + int64Placeholders(len(members)) + ")"
 	pred := `(
 		EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ae.message_id AND mr.participant_id` + match + `)
