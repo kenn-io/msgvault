@@ -228,8 +228,9 @@ func (m Model) buildTitleBar() string {
 }
 
 // drillPath names each filter that is on: the first drill-down's grouping, then
-// the others in ViewType order. A lone value gets loneWidth columns. A path
-// wider than width is cut to it, after three or more lose the middle to "…".
+// the others in ViewType order. A lone value gets loneWidth columns, cut to
+// width. Several wider than width lose the middle to "…", then all but the
+// first, so they never read like a lone value.
 func (m Model) drillPath(loneWidth, width int) string {
 	views := []query.ViewType{m.drillViewType}
 	for view := range query.ViewTypeCount {
@@ -250,10 +251,22 @@ func (m Model) drillPath(loneWidth, width int) string {
 	if lipgloss.Width(path) <= width {
 		return path
 	}
+	if len(parts) == 1 {
+		return truncateRunes(path, max(width, 0))
+	}
 	if len(parts) >= 3 {
 		path = parts[0] + " > … > " + parts[len(parts)-1]
+		if lipgloss.Width(path) <= width {
+			return path
+		}
 	}
-	return truncateRunes(path, max(width, 0))
+	const rest = " > …"
+	room := width - lipgloss.Width(rest)
+	// A cut first part needs room for some of its value, not just "S: ...".
+	if lipgloss.Width(parts[0]) > room && room <= lipgloss.Width(viewTypePrefix(views[0])+": ...") {
+		return "…"
+	}
+	return truncateRunes(parts[0], room) + rest
 }
 
 // breadcrumbWidth is the room header line 2 leaves beside the stats.
@@ -281,7 +294,12 @@ func (m Model) buildBreadcrumb() string {
 		return m.drillPath(30, m.breadcrumbWidth()-lipgloss.Width(suffix)) + suffix
 	case levelMessageList:
 		if m.searchQuery != "" {
-			return "Search Results"
+			const results = "Search Results"
+			if !m.hasDrillFilter() {
+				return results
+			}
+			suffix := " > " + results
+			return m.drillPath(40, m.breadcrumbWidth()-lipgloss.Width(suffix)) + suffix
 		}
 		if m.allMessages {
 			return "All Messages"
