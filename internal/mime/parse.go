@@ -889,12 +889,12 @@ func PreserveTextLines(s string) string {
 	if !strings.Contains(s, "\n") {
 		return s
 	}
-	z := xhtml.NewTokenizer(strings.NewReader(s))
+	z := xhtml.NewTokenizer(strings.NewReader(strings.ReplaceAll(s, "\r\n", "\n")))
 	var out strings.Builder
 	for {
 		kind := z.Next()
 		raw := string(z.Raw())
-		if kind == xhtml.TextToken && strings.TrimSpace(raw) != "" {
+		if kind == xhtml.TextToken && (strings.TrimSpace(raw) != "" || strings.Trim(raw, "\r\n") == "") {
 			raw = strings.ReplaceAll(raw, "\n", "<br>")
 		}
 		out.WriteString(raw)

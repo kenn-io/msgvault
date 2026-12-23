@@ -626,6 +626,13 @@ func TestHTMLBodyTextMatchesParse(t *testing.T) {
 	}
 }
 
+func TestPreserveTextLines(t *testing.T) {
+	assert.Equal(t, "<pre>one<br>two</pre>", PreserveTextLines("<pre>one\r\ntwo</pre>"))
+	assert.Equal(t, "<b>one</b><br><i>two</i>", PreserveTextLines("<b>one</b>\n<i>two</i>"))
+	const indented = "<b>one</b>\n  <i>two</i>"
+	assert.Equal(t, indented, PreserveTextLines(indented))
+}
+
 func TestStripHTML(t *testing.T) {
 	tests := []struct {
 		name  string
