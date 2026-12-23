@@ -45,9 +45,8 @@ from direct and group chats and link replies to quoted messages in the archive.
 Reading the native macOS WhatsApp store may require Full Disk Access in
 System Settings > Privacy & Security.
 
-To import an encrypted Android msgstore.db.crypt15 backup, save its 64-digit key
-in a text file and pass that file with --key-file. Backups protected by a
-password or passkey, and crypt12 and crypt14 backups, are not supported.
+An encrypted Android msgstore.db.crypt15 backup needs --key-file. crypt12,
+crypt14, password and passkey backups are not supported.
 
 For an unpacked per-chat TXT export, select --format text and supply --chat-id,
 --chat-type, --date-order and --timezone (plus optional --me for your sender

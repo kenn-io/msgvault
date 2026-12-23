@@ -21,7 +21,6 @@ import (
 func TestSanitizeArgsDraftBody(t *testing.T) {
 	assert.Equal(t, []string{"draft-reply", "42", "--body", "<redacted>", "--body=<redacted>"}, sanitizeArgs([]string{"draft-reply", "42", "--body", "body-secret-731", "--body=body-secret-731"}))
 	assert.Equal(t, []string{"import-whatsapp", "--key-file", "<redacted>", "--key-file=<redacted>"}, sanitizeArgs([]string{"import-whatsapp", "--key-file", "secret", "--key-file=secret"}))
-	assert.Equal(t, []string{"import", "whatsapp", "--key-file", "<redacted>", "--key-file=<redacted>"}, sanitizeArgs([]string{"import", "whatsapp", "--key-file", "secret", "--key-file=secret"}))
 }
 
 func TestErrOAuthNotConfigured(t *testing.T) {

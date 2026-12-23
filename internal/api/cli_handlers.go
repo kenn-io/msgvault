@@ -1600,8 +1600,7 @@ func RedactedCLIRunArgs(args []string) []string {
 	switch {
 	case len(args) >= 2 && args[0] == "comment" && args[1] == "reply":
 		flag = "--body"
-	case len(args) >= 1 && args[0] == "import-whatsapp",
-		len(args) >= 2 && args[0] == "import" && args[1] == "whatsapp":
+	case len(args) >= 1 && args[0] == "import-whatsapp":
 		flag = "--key-file"
 	default:
 		return args

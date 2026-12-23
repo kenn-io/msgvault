@@ -75,7 +75,8 @@ msgvault import-whatsapp msgstore.db --phone +14155551234 \
 ### Encrypted Android backups
 
 You can import `msgstore.db.crypt15` directly if you protected the backup with
-a 64-digit encryption key.
+a 64-digit encryption key. crypt12, crypt14, password, and passkey backups are
+not supported.
 
 1. In WhatsApp, open **Settings → Chats → Chat backup → End-to-end encrypted
    backup**. If WhatsApp offers a passkey, tap **More options**, then choose the
@@ -101,19 +102,16 @@ does not open older backups. See
 for the current steps.
 
 The import gives the same result as importing the decrypted `msgstore.db`, and
-the other Android options work the same way. If the key is wrong,
-the encrypted database is damaged, or the header is unreadable, the command
-reports an error and adds nothing to your archive.
+the other Android options work the same way. If the key is wrong, the encrypted
+database is damaged, or the header is unreadable, the command reports an error
+and adds nothing to your archive.
 
 Leave enough space in the msgvault data directory for the full decrypted
-database, which is larger than the backup. If msgvault cannot create a
-temporary directory there, it tries the system temporary directory and then
-`~/.msgvault/tmp`. It removes the decrypted copy on success or failure.
-If you interrupt decryption or the process stops before cleanup, check those
-locations and delete the leftover `msgvault-whatsapp-*` directory. msgvault does not delete your key file.
-
-crypt12 and crypt14 backups, and backups protected by a password or passkey, are
-not supported.
+database, which is larger than the backup. msgvault removes this copy on success
+or failure. If the process stops before cleanup, delete the leftover
+`msgvault-whatsapp-*` directory there, or in the system temporary directory or
+`~/.msgvault/tmp` if msgvault could not use the data directory. msgvault does
+not delete your key file.
 
 ### Per-chat TXT exports
 

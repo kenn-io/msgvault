@@ -3237,7 +3237,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--date-order` | Text | `dmy`, `mdy` or `ymd`; no guessing; fixed per `--chat-id` |
 | `--timezone` | Text | Concrete IANA zone or UTC; caller assumption |
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
-| `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup; spaces and line breaks are allowed |
+| `--key-file` | Encrypted backup | Database only: file containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--contacts` | No | Database only: path to contacts `.vcf` file for name resolution |
 | `--media-dir` | No | Android Media directory or unpacked TXT export media directory; Apple database imports are text-only |
 | `--limit` | No | Database only: limit number of messages (for testing) |
@@ -3251,11 +3251,9 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
 
-Pass `--key-file` only with an encrypted backup. If the key is wrong, the
-encrypted database is damaged, or the header is unreadable, the command reports
-an error and adds nothing to the archive. crypt12, crypt14, password, and
-passkey backups are not supported. See
-[Encrypted Android backups](/docs/usage/text-messages/#encrypted-android-backups).
+Pass `--key-file` only with an encrypted backup. See
+[Encrypted Android backups](/docs/usage/text-messages/#encrypted-android-backups)
+for supported backups, errors, and disk space.
 
 `--format text` requires all flags marked Text and rejects database-only flags
 `--key-file`, `--contacts`, `--limit`, `--display-name`, `--full`, `--after`,
