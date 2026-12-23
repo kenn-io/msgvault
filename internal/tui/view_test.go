@@ -87,18 +87,29 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
 	m := Model{searchMode: searchModeSemantic}
 	assert.NoError(t, m.searchInputValidationError("alpha | gamma"))
-	assert.ErrorContains(t, m.searchInputValidationError("from:alice trip is:unread"), "label:UNREAD")
+	assert.ErrorContains(t, m.searchInputValidationError("from:alice trip is:unread"), "see label:")
 }
 
 func TestInlineSearchJoinedErrors(t *testing.T) {
-	m := NewBuilder().WithSize(400, 30).Build()
-	err := search.Parse("is:unread in:inbox").Err()
-	require.Error(t, err)
-	m.inlineSearchError = err.Error()
-	line := stripANSI(m.inlineSearchLine("Search", "S"))
-	assert.NotContains(t, line, "\n")
-	assert.Contains(t, line, "label:UNREAD; the in: operator is not supported")
-	assert.Contains(t, line, "label:INBOX")
+	for _, tc := range []struct {
+		width       int
+		query, want string
+	}{
+		{400, "is:unread in:inbox", `see label:; to search for that text, quote "in:inbox"`},
+		{80, "is:unread", "is:unread"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			m := NewBuilder().WithSize(tc.width, 30).Build()
+			m.searchInput.SetValue(tc.query)
+			err := search.Parse(tc.query).Err()
+			require.Error(t, err)
+			m.inlineSearchError = err.Error()
+			line := stripANSI(m.inlineSearchLine("[Fast]", "[Fast]"))
+			assert.NotContains(t, line, "\n")
+			assert.Contains(t, line, tc.want)
+			assert.Contains(t, line, "operator is not supported, see label:")
+		})
+	}
 }
 
 func TestMeetingSearchPipeOR(t *testing.T) {

@@ -4950,7 +4950,7 @@ func TestHandleSearchInvalidOperatorValueReturns400(t *testing.T) {
 		query     string
 		wantValue string
 	}{
-		{"unsupported", "is:unread", "label:UNREAD"},
+		{"unsupported", "is:unread", "see label:"},
 		{"bad_date", "test before:2025-13-45", "2025-13-45"},
 		{"bad_size", "larger:5X", "5X"},
 		{"bad_age", "older_than:99q", "99q"},
@@ -9758,7 +9758,7 @@ func TestParseAggregateOptionsInvalidSearchValues(t *testing.T) {
 	t.Run("alpha is:unread", func(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query=alpha+is:unread", nil)
 		_, err := parseAggregateOptions(request)
-		require.ErrorContains(t, err, "label:UNREAD")
+		require.ErrorContains(t, err, "see label:")
 	})
 	t.Run("alpha | before:invalid", func(t *testing.T) {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape("alpha | before:invalid"), nil)

@@ -226,13 +226,13 @@ type UnsupportedOperator struct {
 }
 
 var unsupportedHints = map[string]string{
-	"is":          "use a Gmail label, such as label:UNREAD",
-	"in":          "use a Gmail label, such as label:INBOX",
-	"category":    "use a Gmail label, such as label:CATEGORY_UPDATES",
-	"older":       "use a date filter, such as before:2024-06-01",
-	"newer":       "use a date filter, such as after:2024-01-01",
-	"size":        "use a size filter, such as larger:5M",
-	"deliveredto": "use a confirmed address, such as received:work@example.org",
+	"is":          ", see label:",
+	"in":          ", see label:",
+	"category":    ", see label:",
+	"older":       ", see before:",
+	"newer":       ", see after:",
+	"size":        ", see larger:",
+	"deliveredto": ", see received:",
 	"rfc822msgid": "",
 }
 
@@ -245,17 +245,10 @@ func (q *Query) recordUnsupported(op, value, token string) {
 func (op UnsupportedOperator) validationError() error {
 	token, negated := strings.CutPrefix(op.Token, "-")
 	literal := formatSearchValue(token, true)
-	prefix := ""
 	if negated {
 		literal = "-" + literal
-		prefix = "-- "
 	}
-	shell := prefix + "'" + strings.ReplaceAll(literal, "'", `'\''`) + "'"
-	hint := unsupportedHints[op.Name]
-	if hint != "" {
-		hint = ", or " + hint
-	}
-	return fmt.Errorf("the %s: operator is not supported; to search for that text, quote %s (in a shell, %s)%s", op.Name, literal, shell, hint)
+	return fmt.Errorf("to search for that text, quote %s (in a shell, put single quotes around that too); the %s: operator is not supported%s", literal, op.Name, unsupportedHints[op.Name])
 }
 
 // IsEmpty returns true if the query has no search criteria.

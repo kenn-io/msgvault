@@ -1107,28 +1107,34 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 
 func TestParseUnsupportedOperators(t *testing.T) {
 	for _, tc := range []struct{ input, hint string }{
-		{"is:unread", "use a Gmail label, such as label:UNREAD"},
-		{"in:inbox party", "label:INBOX"},
-		{"category:updates", "label:CATEGORY_UPDATES"},
-		{"older:2020", "before:2024-06-01"},
-		{"newer:2020", "after:2024-01-01"},
-		{"size:10", "larger:5M"},
-		{"deliveredto:alice", "received:work@example.org"},
-		{"rfc822msgid:abc", `quote "rfc822msgid:abc" (in a shell, '"rfc822msgid:abc"')`},
-		{"IS:unread", "label:UNREAD"},
+		{"is:unread", ", see label:"},
+		{"is:read", ", see label:"},
+		{"in:inbox party", ", see label:"},
+		{"-in:spam", ", see label:"},
+		{"category:updates", ", see label:"},
+		{"older:2020", ", see before:"},
+		{"newer:2020", ", see after:"},
+		{"size:10", ", see larger:"},
+		{"deliveredto:alice", ", see received:"},
+		{"rfc822msgid:abc", ""},
+		{"IS:unread", ", see label:"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			q := Parse(tc.input)
-			op, _, _ := splitOperatorToken(tc.input)
-			require.ErrorContains(t, q.Err(), "the "+op+": operator is not supported")
-			assert.ErrorContains(t, q.Err(), tc.hint)
-			assert.Equal(t, strings.Fields(tc.input), q.TextTerms)
+			input, negated := strings.CutPrefix(tc.input, "-")
+			op, _, _ := splitOperatorToken(input)
+			require.Error(t, q.Err())
+			assert.True(t, strings.HasSuffix(q.Err().Error(), "the "+op+": operator is not supported"+tc.hint), q.Err())
+			if negated {
+				assert.Equal(t, strings.Fields(input), q.Exclude.TextTerms)
+			} else {
+				assert.Equal(t, strings.Fields(input), q.TextTerms)
+			}
 		})
 	}
-	q := Parse("-in:spam")
-	assert.Equal(t, []string{"in:spam"}, q.Exclude.TextTerms)
-	assert.ErrorContains(t, q.Err(), `quote -"in:spam" (in a shell, -- '-"in:spam"')`)
-	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "label:UNREAD")
+	assert.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, put single quotes around that too)`)
+	assert.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, put single quotes around that too)`)
+	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
 	for _, input := range []string{`"is:unread"`, `-"in:spam"`, "the answer is: yes", `is:" "`, "foo:bar", "10:30", "https://example.com"} {
 		assert.NoError(t, Parse(input).Err(), input)
 	}

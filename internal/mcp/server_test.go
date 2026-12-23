@@ -662,7 +662,7 @@ func TestSearchMessageBodies(t *testing.T) {
 			op    string
 			want  string
 		}{
-			{name: "unsupported", query: "needle is:unread", op: "is:", want: "label:UNREAD"},
+			{name: "unsupported", query: "needle is:unread", op: "is:", want: "see label:"},
 			{name: "bad date", query: "needle before:not-a-date", op: "before:", want: "invalid value"},
 			{name: "bad size", query: "needle larger:5X", op: "larger:", want: "invalid value"},
 		}
@@ -3333,7 +3333,7 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("unsupported operator", func(t *testing.T) {
 		h := &handlers{engine: eng, dataDir: t.TempDir()}
 		r := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "-in:spam"})
-		assert.Contains(t, resultText(t, r), "label:INBOX")
+		assert.Contains(t, resultText(t, r), "see label:")
 	})
 	t.Run("query and filters rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
