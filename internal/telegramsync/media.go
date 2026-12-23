@@ -92,7 +92,7 @@ func (f *mediaFetcher) page(ctx context.Context, items []mediaItem, before map[s
 				return err
 			}
 			if slices.ContainsFunc(refs, func(ref store.AttachmentRef) bool {
-				return ref.ContentHash != "" || !attachmentpolicy.RetryEligible(ref.State)
+				return ref.ContentHash != "" || (ref.State != "" && ref.State != attachmentpolicy.StatePending)
 			}) {
 				continue
 			}

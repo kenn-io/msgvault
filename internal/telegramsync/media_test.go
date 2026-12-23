@@ -271,11 +271,14 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 		want func(t *testing.T, summary *SyncSummary, err error)
 		// counted is the conversation's message count after the stopped run.
 		// Only a canceled run leaves it to the next one.
-		counted int
+		counted    int
+		photoState attachmentpolicy.DownloadState
 	}{
 		{
-			name: "flood wait",
+			name:       "flood wait",
+			photoState: attachmentpolicy.StateFailed,
 			stop: func(server *fakeMediaServer, _ string, _ context.CancelFunc) {
+				server.fileErr[photoID] = tgerr.New(400, "FILE_ID_INVALID")
 				server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
 			},
 			want: func(t *testing.T, summary *SyncSummary, err error) {
@@ -287,7 +290,8 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			counted: 2,
 		},
 		{
-			name: "canceled",
+			name:       "canceled",
+			photoState: attachmentpolicy.StateStored,
 			stop: func(server *fakeMediaServer, _ string, cancel context.CancelFunc) {
 				server.onFile = func(id int64) {
 					if id == documentID {
@@ -301,7 +305,8 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			},
 		},
 		{
-			name: "attachment storage fails",
+			name:       "attachment storage fails",
+			photoState: attachmentpolicy.StateStored,
 			// A file sits where the folder for the document's hash has to go.
 			stop: func(_ *fakeMediaServer, blocker string, _ context.CancelFunc) {
 				require.NoError(t, os.WriteFile(blocker, nil, 0o600))
@@ -315,7 +320,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			st, sourceID := newSyncStore(t)
-			// A page is read newest first, so the photo is stored before the document stops the run.
+			// A page is read newest first, so the photo is attempted before the document stops the run.
 			server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
 			server.files[photoID] = []byte("jpeg")
 			server.files[documentID] = []byte("%PDF-")
@@ -328,7 +333,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			summary, err := Sync(ctx, server.client(), st, sourceID, opts)
 			tt.want(t, summary, err)
 			assert.Equal(t, int64(2), summary.MessagesAdded)
-			assert.Equal(t, attachmentpolicy.StateStored, slotOfMessage(t, st, sourceID, "user11:2").State)
+			assert.Equal(t, tt.photoState, slotOfMessage(t, st, sourceID, "user11:2").State)
 			assert.Empty(t, slotOfMessage(t, st, sourceID, "user11:1").ContentHash)
 			var counted int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE source_id = ?"), sourceID).Scan(&counted))
@@ -345,7 +350,8 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 
 			assert.Zero(t, summary.MessagesAdded)
 			assert.Equal(t, int64(1), summary.MediaDownloaded)
-			assert.Equal(t, 1, server.getFiles, "the stored photo is not downloaded again")
+			assert.Equal(t, 1, server.getFiles, "only the unfinished document is requested")
+			assert.Equal(t, tt.photoState, slotOfMessage(t, st, sourceID, "user11:2").State)
 			assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), []byte("%PDF-"))
 			after, err := st.DerivedDataRevisionContext(t.Context())
 			require.NoError(t, err)
