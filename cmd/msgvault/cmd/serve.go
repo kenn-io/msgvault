@@ -2606,7 +2606,7 @@ var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
 var _ api.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
 var _ interface {
-	ProfilePeersContext(context.Context, []int64) (map[int64][]int64, error)
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
 } = (*storeAPIAdapter)(nil)
 
 // personagenda.IdentityStore backs the live person agenda routes; without the

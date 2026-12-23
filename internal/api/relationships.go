@@ -268,7 +268,7 @@ func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64, ran
 		return nil
 	}
 	index, ok := s.queryEngineForContext(ctx).(interface {
-		SharedProfileRows(context.Context, map[int64][]int64, bool) (map[int64]bool, error)
+		SharedProfileRows(ctx context.Context, peers map[int64][]int64, ranked bool) (map[int64]bool, error)
 	})
 	if !ok {
 		return nil
