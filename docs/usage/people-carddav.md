@@ -341,6 +341,10 @@ When a card has no formatted name (`FN`), msgvault uses its structured name
 (`N`), or its organization (`ORG`) without the department. `N:Diaz;Ann` becomes
 "Ann Diaz", and `ORG:Acme;Sales` becomes "Acme".
 
+Contacts that earlier msgvault versions synced without a name stay unnamed
+until their card changes on the server. If you've edited the profile, or the
+card was matched to an existing person, name that person yourself.
+
 A new card is attached to an existing person when one of its addresses
 belongs to one of that person's participants, under the same matching rules,
 instead of becoming a second profile. People already attached to a different
