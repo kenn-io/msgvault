@@ -262,8 +262,6 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:3"), []byte("%PDF-"))
 }
 
-// A run can stop anywhere in a page. The next run has to fetch the media that
-// is still missing, and nothing twice.
 func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	opts := mediaOptions(t)
@@ -285,6 +283,8 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), server.files[documentID])
 }
 
+// A run can stop anywhere in a page. The next run has to fetch the media that
+// is still missing, and nothing twice.
 func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 	for _, tt := range []struct {
 		name string
