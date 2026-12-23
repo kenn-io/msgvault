@@ -198,6 +198,8 @@ type DuplicateMessage struct {
 	FromEmail        string
 	MatchedIdentity  bool
 
+	conversationID int64
+	conversation   conversationRank
 	normalizedHash string
 	appleParts     []msgmime.PartFingerprint
 }
@@ -400,9 +402,45 @@ func rawMessageIDs(messagesByGroup map[string][]store.DuplicateMessageRow) []int
 	return ids
 }
 
+type copyStatus uint8
+
+const (
+	pinned copyStatus = iota // A message outside duplicate groups stays where it is.
+	movable
+	excluded
+)
+
+type conversationRank struct {
+	newest       time.Time
+	count        int
+	pinned       bool
+	newestPinned time.Time
+}
+
+func rankConversations(rows []store.DuplicateConversationMessage, status map[int64]copyStatus) map[int64]conversationRank {
+	ranks := make(map[int64]conversationRank)
+	for _, m := range rows {
+		rank := ranks[m.ConversationID]
+		rank.count++
+		if status[m.ID] != excluded && m.SentAt.Valid && m.SentAt.Time.After(rank.newest) {
+			rank.newest = m.SentAt.Time
+		}
+		if status[m.ID] == pinned {
+			rank.pinned = true
+			if m.SentAt.Valid && m.SentAt.Time.After(rank.newestPinned) {
+				rank.newestPinned = m.SentAt.Time
+			}
+		}
+		ranks[m.ConversationID] = rank
+	}
+	return ranks
+}
+
 func (e *Engine) appendMessageIDGroups(
 	ctx context.Context, report *Report, data scanData,
 ) error {
+	status := make(map[int64]copyStatus)
+	var ids []int64
 	for _, storeGroup := range data.groups {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -426,8 +464,34 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		e.selectSurvivor(&group)
 		report.Groups = append(report.Groups, group)
+		for _, m := range group.Messages {
+			status[m.ID] = excluded
+			ids = append(ids, m.conversationID)
+		}
+		finalists, _ := e.survivorCandidates(&group)
+		id := group.Messages[finalists[0]].conversationID
+		state := pinned
+		if slices.ContainsFunc(finalists, func(i int) bool { return group.Messages[i].conversationID != id }) {
+			state = movable
+		}
+		for _, i := range finalists {
+			status[group.Messages[i].ID] = state
+		}
+	}
+	slices.Sort(ids)
+	rows, err := e.store.DuplicateConversationMessages(ctx, slices.Compact(ids), e.config.AccountSourceIDs...)
+	if err != nil {
+		return fmt.Errorf("load duplicate conversations: %w", err)
+	}
+	ranks := rankConversations(rows, status)
+	for i := range report.Groups {
+		group := &report.Groups[i]
+		for j := range group.Messages {
+			m := &group.Messages[j]
+			m.conversation = ranks[m.conversationID]
+		}
+		e.selectSurvivor(group)
 	}
 	return nil
 }
@@ -451,7 +515,7 @@ func (e *Engine) duplicateMessage(
 		HasAttachments: row.HasAttachments, LabelCount: row.LabelCount,
 		ArchivedAt: row.ArchivedAt, IsFromMe: row.IsFromMe,
 		HasSentLabel: row.HasSentLabel, FromEmail: row.FromEmail,
-		MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
+		conversationID: row.ConversationID, MatchedIdentity: matched, normalizedHash: rawInfo.normalizedHash,
 		appleParts: rawInfo.appleParts,
 	}
 }
@@ -909,6 +973,18 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 		return
 	}
 
+	candidates, matchingPayload := e.survivorCandidates(group)
+	useConversation := slices.ContainsFunc(candidates, func(i int) bool { return group.Messages[i].conversation.count > 1 })
+	group.Survivor = candidates[0]
+	for _, i := range candidates[1:] {
+		if isBetter(group.Messages[i], group.Messages[group.Survivor], matchingPayload, useConversation) {
+			group.Survivor = i
+		}
+	}
+}
+
+// survivorCandidates keeps every copy tied at the conversation rule.
+func (e *Engine) survivorCandidates(group *DuplicateGroup) ([]int, bool) {
 	priorityMap := make(map[string]int)
 	for i, st := range e.config.SourcePreference {
 		priorityMap[st] = i
@@ -939,8 +1015,8 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	// and pairwise comparisons cannot introduce ordering cycles. Only copies
 	// of the preferred source can survive, so only they must match. Content-hash
 	// groups carry no part fingerprints, so the gate stays off for them.
-	useAppleCompleteness := appleCopiesMatch(
-		group.Messages, preferredSourceCandidates(group.Messages, candidates, priorityMap))
+	preferred := preferredSourceCandidates(group.Messages, candidates, priorityMap)
+	useAppleCompleteness := appleCopiesMatch(group.Messages, preferred)
 
 	// Pairwise content checks can create a comparison cycle in mixed-hash
 	// groups. Enable completeness as one group-wide ordering tier instead.
@@ -953,16 +1029,17 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 		}
 	}
 
-	best := candidates[0]
-	for _, i := range candidates[1:] {
-		if e.isBetter(
-			group.Messages[i], group.Messages[best], priorityMap,
-			usePayloadCompleteness, useAppleCompleteness,
-		) {
-			best = i
+	best := preferred[:1]
+	for _, i := range preferred[1:] {
+		better, decided := copyPreference(group.Messages[i], group.Messages[best[0]], usePayloadCompleteness, useAppleCompleteness)
+		if better {
+			best = best[:0]
+		}
+		if better || !decided {
+			best = append(best, i)
 		}
 	}
-	group.Survivor = best
+	return best, usePayloadCompleteness
 }
 
 func preferredSourceCandidates(
@@ -1031,33 +1108,42 @@ func allIndexes(n int) []int {
 	return out
 }
 
-// isBetter returns true if candidate is a better survivor than current.
-// Attachment and payload-size metadata are trusted only when normalized raw
-// MIME proves that every eligible row contains the same message content.
-func (e *Engine) isBetter(
-	candidate, current DuplicateMessage,
-	priorityMap map[string]int,
-	usePayloadCompleteness, useAppleCompleteness bool,
-) bool {
-	candPri := sourcePriority(candidate.SourceType, priorityMap)
-	currPri := sourcePriority(current.SourceType, priorityMap)
-	if candPri != currPri {
-		return candPri < currPri
-	}
+func copyPreference(candidate, current DuplicateMessage, usePayloadCompleteness, useAppleCompleteness bool) (bool, bool) {
 	if candidate.HasRawMIME != current.HasRawMIME {
-		return candidate.HasRawMIME
+		return candidate.HasRawMIME, true
 	}
 	if useAppleCompleteness {
 		candPlaceholders := applePlaceholderCount(candidate.appleParts)
 		currPlaceholders := applePlaceholderCount(current.appleParts)
 		if candPlaceholders != currPlaceholders {
-			return candPlaceholders < currPlaceholders
+			return candPlaceholders < currPlaceholders, true
 		}
 	}
 	if usePayloadCompleteness {
-		if better, decided := payloadCompletenessPreference(candidate, current); decided {
-			return better
+		return payloadCompletenessPreference(candidate, current)
+	}
+	return false, false
+}
+
+func isBetter(candidate, current DuplicateMessage, usePayloadCompleteness, useConversation bool) bool {
+	a, b := candidate.conversation, current.conversation
+	if useConversation && candidate.conversationID != current.conversationID {
+		if !a.newest.Equal(b.newest) {
+			return a.newest.After(b.newest)
 		}
+		if a.pinned != b.pinned {
+			return a.pinned
+		}
+		if !a.newestPinned.Equal(b.newestPinned) {
+			return a.newestPinned.After(b.newestPinned)
+		}
+		if a.count != b.count {
+			return a.count > b.count
+		}
+		return candidate.conversationID < current.conversationID
+	}
+	if usePayloadCompleteness && candidate.PayloadBytes != current.PayloadBytes {
+		return candidate.PayloadBytes > current.PayloadBytes
 	}
 	if candidate.MetadataQuality != current.MetadataQuality {
 		return candidate.MetadataQuality > current.MetadataQuality
@@ -1077,9 +1163,6 @@ func payloadCompletenessPreference(candidate, current DuplicateMessage) (bool, b
 	}
 	if candidate.HasAttachments != current.HasAttachments {
 		return candidate.HasAttachments, true
-	}
-	if candidate.PayloadBytes != current.PayloadBytes {
-		return candidate.PayloadBytes > current.PayloadBytes, true
 	}
 	return false, false
 }
@@ -1829,7 +1912,9 @@ func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
 	}
 	sb.WriteString("  Tiebreakers: has raw MIME > for Message-ID groups whose preferred-source copies parse and match " +
 		"outside placeholders, fewer X-Apple-Content-Length placeholders > when all eligible copies have matching normalized MIME, " +
-		"more attachments > attachment signal > larger payload; then metadata quality > more labels > " +
+		"more attachments > attachment signal > for Message-ID groups with any remaining copy in a conversation with several messages, " +
+		"newest message the conversation can keep after earlier rules > newest message only that conversation can keep > " +
+		"most messages in the conversation > lower conversation ID > when all eligible copies have matching normalized MIME, larger payload; then metadata quality > more labels > " +
 		"earlier archived_at > lower id.\n")
 	sb.WriteString("  Metadata quality: one point each for native provider message ID, threading evidence, and Message-ID.\n\n")
 }
