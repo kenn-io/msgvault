@@ -597,7 +597,7 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 			}
 		}
 	case "S": // Select all visible (only on-screen items)
-		endRow := min(m.scrollOffset+m.pageSize, len(m.messages))
+		endRow := min(m.scrollOffset+m.visibleRows(), len(m.messages))
 		for i := m.scrollOffset; i < endRow; i++ {
 			m.selection.messageIDs[m.messages[i].ID] = true
 		}
@@ -2001,7 +2001,7 @@ func (m *Model) toggleAggregateSelection() {
 }
 
 func (m *Model) selectVisibleAggregates() {
-	endRow := min(m.scrollOffset+m.pageSize, len(m.rows))
+	endRow := min(m.scrollOffset+m.visibleRows(), len(m.rows))
 	for i := m.scrollOffset; i < endRow; i++ {
 		m.selection.aggregateKeys[m.rows[i].Key] = true
 	}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,7 +43,7 @@ func TestSelectAllVisible(t *testing.T) {
 			makeRow("row1", 10), makeRow("row2", 9), makeRow("row3", 8),
 			makeRow("row4", 7), makeRow("row5", 6), makeRow("row6", 5),
 		).
-		WithPageSize(3).
+		WithPageSize(4).
 		Build()
 
 	model = applyAggregateKey(t, model, key('S'))
@@ -61,7 +63,7 @@ func TestSelectAllVisibleWithScroll(t *testing.T) {
 			makeRow("row1", 10), makeRow("row2", 9), makeRow("row3", 8),
 			makeRow("row4", 7), makeRow("row5", 6), makeRow("row6", 5),
 		).
-		WithPageSize(3).
+		WithPageSize(4).
 		Build()
 	model.scrollOffset = 2 // Scrolled down, showing row3-row5
 
@@ -74,6 +76,52 @@ func TestSelectAllVisibleWithScroll(t *testing.T) {
 	assertSelected(t, model, "row4")
 	assertSelected(t, model, "row5")
 	assertNotSelected(t, model, "row6")
+}
+
+// TestSelectAllVisibleStopsAtTheLastDrawnRow checks "S" against the rendered
+// screen, so that "d" cannot stage a row drawn below it.
+func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
+	t.Run("message list", func(t *testing.T) {
+		assert := assert.New(t)
+		messages := deletionScopeMessages(30)
+		for i := range messages {
+			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
+		}
+		engine := &querytest.MockEngine{
+			GetDeletionTargetsByMessageIDsFunc: func(_ context.Context, ids []int64) ([]query.DeletionTarget, error) {
+				var picked []query.MessageSummary
+				for _, msg := range messages {
+					if slices.Contains(ids, msg.ID) {
+						picked = append(picked, msg)
+					}
+				}
+				return deletionScopeTargets(picked), nil
+			},
+		}
+		model := deletionScopeModel(t, engine, messages)
+		screen := stripANSI(model.renderView())
+		drawn := strings.Count(screen, "subject-")
+		require.Positive(t, drawn)
+
+		model = applyMessageListKey(t, model, key('S'))
+		model = applyMessageListKey(t, model, key('d'))
+
+		assertPendingManifestGmailIDs(t, model, drawn)
+		assert.NotContains(screen, fmt.Sprintf("subject-%03d", drawn+1))
+	})
+	t.Run("groups", func(t *testing.T) {
+		rows := make([]query.AggregateRow, 30)
+		for i := range rows {
+			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
+		}
+		model := NewBuilder().WithRows(rows...).Build()
+		drawn := strings.Count(stripANSI(model.renderView()), "group-")
+		require.Positive(t, drawn)
+
+		model = applyAggregateKey(t, model, key('S'))
+
+		assertSelectionCount(t, model, drawn)
+	})
 }
 
 func TestSelectionClearedOnViewSwitch(t *testing.T) {
