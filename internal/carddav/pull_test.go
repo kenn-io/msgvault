@@ -1663,3 +1663,35 @@ func TestCardDAVSyncPersistsBindingConflictCount(t *testing.T) {
 	require.Len(runs, 1)
 	assert.Equal(new(int64(1)), runs[0].BindingConflicts)
 }
+
+func TestSyncNamesContactWithoutFormattedName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ fields, want string }{
+		{"N:Diaz;Ann", "Ann Diaz"},
+		{"ORG:Acme;Sales", "Acme"},
+		{"FN: \r\nN:Diaz;Ann", "Ann Diaz"},
+		{"FN:Annie\r\nN:Diaz;Ann", "Annie"},
+		{"N;CHARSET=X-UNKNOWN:Diaz;Ann\r\nORG:Acme;Sales", "Acme"},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			_, _, person := syncImportedContact(t, "4.0", tc.fields)
+			assert.Equal(t, new(tc.want), person.DisplayName)
+		})
+	}
+}
+
+func syncImportedContact(t *testing.T, version, fields string) (*Service, *mutationFixture, *store.Person) {
+	t.Helper()
+	fixture := &mutationFixture{etag: `"one"`, body: []byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:person\r\n" + fields + "\r\nEMAIL:ann@example.test\r\nEND:VCARD\r\n")}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, book := newPullService(t, server, false)
+	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(t, err)
+	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/person.vcf")
+	require.NoError(t, err)
+	require.NotNil(t, resource.PersonID)
+	person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
+	require.NoError(t, err)
+	return service, fixture, person
+}

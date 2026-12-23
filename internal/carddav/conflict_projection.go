@@ -137,6 +137,11 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 			summary.Phones = append(summary.Phones, clipped)
 		}
 	}
+	if summary.DisplayName == "" {
+		name, truncated := capPublicCardDAVText(normalizePublicCardDAVText(envelope.FallbackFullName()))
+		summary.DisplayName = name
+		summary.Truncated = summary.Truncated || truncated
+	}
 	return summary
 }
 

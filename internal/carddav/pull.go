@@ -445,6 +445,9 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			}
 		}
 	}
+	if resource.DisplayName == "" {
+		resource.DisplayName = envelope.FallbackFullName()
+	}
 	return resource, nil
 }
 

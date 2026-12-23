@@ -91,22 +91,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 			}
 		}
 		if contact.FullName == "" {
-			// N is only a fallback name, so an undecodable one is skipped
-			// rather than failing the import of the card's phones and emails.
-			for _, property := range card.PropertiesNamed("N") {
-				raw, decodeErr := DecodeLegacyRawValue(property)
-				if decodeErr != nil {
-					continue
-				}
-				components, splitErr := SplitStructuredText(raw)
-				if splitErr != nil {
-					continue
-				}
-				if name := structuredNameText(components); name != "" {
-					contact.FullName = name
-					break
-				}
-			}
+			contact.FullName = card.structuredName()
 		}
 		if contact.FullName != "" || len(contact.Phones) > 0 || len(contact.Emails) > 0 {
 			contacts = append(contacts, contact)
@@ -305,4 +290,48 @@ func TelephoneParameters(raw string) []string {
 // TelephoneNumber extracts the subscriber and phone context without URI parameters.
 func TelephoneNumber(raw string) string {
 	return normalizeLegacyPhone(strings.TrimSpace(raw), func(value string) string { return value })
+}
+
+func (c Card) structuredName() string {
+	for _, property := range c.PropertiesNamed("N") {
+		if name := structuredNameText(fallbackComponents(property)); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// Skip unreadable fallback fields so the rest of the card can still be imported.
+func fallbackComponents(property Property) []string {
+	raw, err := DecodeLegacyRawValue(property)
+	if err != nil {
+		return nil
+	}
+	parts, err := SplitStructuredText(raw)
+	if err != nil {
+		return nil
+	}
+	return parts
+}
+
+// FallbackFullName prefers a structured name to the organization without its units.
+func (e ResourceEnvelope) FallbackFullName() string {
+	var card Card
+	for _, occurrence := range e.PropertyTree {
+		p := occurrence.Property
+		if strings.EqualFold(p.Name, "N") || strings.EqualFold(p.Name, "ORG") {
+			card.Properties = append(card.Properties, p)
+		}
+	}
+	if name := card.structuredName(); name != "" {
+		return name
+	}
+	for _, property := range card.PropertiesNamed("ORG") {
+		if parts := fallbackComponents(property); len(parts) > 0 {
+			if name := strings.TrimSpace(parts[0]); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }
