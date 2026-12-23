@@ -3176,8 +3176,8 @@ func cliVerifySubprocessArgs(req api.CLIVerifyRequest) []string {
 	if req.JSON {
 		args = append(args, "--json")
 	}
-	args = append(args, req.Email)
-	return args
+	// The address is user data and must not be read as a flag.
+	return append(args, "--", req.Email)
 }
 
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
