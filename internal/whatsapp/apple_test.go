@@ -622,7 +622,11 @@ const appleFixtureSchema = `
 func createAppleChatFixture(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
-	execAppleFixture(t, path, appleFixtureSchema+`
+	execAppleFixture(t, path, appleChatFixtureSQL)
+	return path
+}
+
+const appleChatFixtureSQL = appleFixtureSchema + `
 		INSERT INTO ZWACHATSESSION VALUES
 			(1, '15555550101@s.whatsapp.net', 'Alice Test', 0, 700000002),
 			(2, '120363000000000000@g.us', 'Test Group', 1, 700000010),
@@ -643,9 +647,7 @@ func createAppleChatFixture(t *testing.T) string {
 			(8, 2, 10, 'duplicate-text', 0, 700000007, 'second duplicate', 0, '120363000000000000@g.us'),
 			(9, 1, NULL, '   ', 0, 700000008, 'missing stanza', 0, '15555550101@s.whatsapp.net'),
 			(10, 1, NULL, 'empty-text', 0, 700000009, '   ', 0, '15555550101@s.whatsapp.net');
-	`)
-	return path
-}
+	`
 
 func createAppleType7Fixture(t *testing.T) string {
 	t.Helper()
@@ -702,9 +704,10 @@ func createAppleType7DuplicateFixture(t *testing.T) string {
 
 func createAppleLIDFixture(t *testing.T, dir string) {
 	t.Helper()
-	db, err := sql.Open("sqlite3", filepath.Join(dir, "LID.sqlite")+"?_synchronous=OFF")
-	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `
+	execAppleFixture(t, filepath.Join(dir, "LID.sqlite"), appleLIDFixtureSQL)
+}
+
+const appleLIDFixtureSQL = `
 		CREATE TABLE ZWAZACCOUNT (
 			ZIDENTIFIER TEXT,
 			ZPHONENUMBER TEXT
@@ -712,10 +715,7 @@ func createAppleLIDFixture(t *testing.T, dir string) {
 		INSERT INTO ZWAZACCOUNT VALUES
 			('999999999999999@lid', '15555550102'),
 			('888888888888888@lid', '15555550103');
-	`)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-}
+	`
 
 func createApplePushNameFixture(t *testing.T) string {
 	t.Helper()

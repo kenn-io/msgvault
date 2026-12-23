@@ -16,11 +16,13 @@ import (
 func createAppleMarkerFixture(t *testing.T) string {
 	t.Helper()
 	path := createAppleChatFixture(t)
-	execAppleFixture(t, path, appleMarkerSchema+`
-		INSERT INTO Z_METADATA VALUES (1, 'store-uuid-a', NULL);
-	`)
+	execAppleFixture(t, path, appleMarkerFixtureSQL)
 	return path
 }
+
+const appleMarkerFixtureSQL = appleMarkerSchema + `
+ INSERT INTO Z_METADATA VALUES (1, 'store-uuid-a', NULL);
+`
 
 // appleMarkerSchema extends appleFixtureSchema with the change-marker inputs.
 const appleMarkerSchema = `

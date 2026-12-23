@@ -16,7 +16,12 @@ import (
 
 func execAppleFixture(tb testing.TB, path, statements string) {
 	tb.Helper()
-	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
+	execAppleSQL(tb, path+"?_synchronous=OFF", statements)
+}
+
+func execAppleSQL(tb testing.TB, dsn, statements string) {
+	tb.Helper()
+	db, err := sql.Open("sqlite3", dsn)
 	require.NoError(tb, err)
 	_, err = db.ExecContext(tb.Context(), statements)
 	require.NoError(tb, err)
@@ -110,10 +115,11 @@ func (p afterFirstAppleMessage) OnProgress(processed, _, _ int64) {
 }
 
 func TestImportAppleWALSnapshot(t *testing.T) {
-	chatDBPath := createAppleMarkerFixture(t)
-	createAppleLIDFixture(t, filepath.Dir(chatDBPath))
+	chatDBPath := filepath.Join(t.TempDir(), "ChatStorage.sqlite")
+	execAppleSQL(t, chatDBPath, appleChatFixtureSQL+appleMarkerFixtureSQL)
+	execAppleSQL(t, filepath.Join(filepath.Dir(chatDBPath), "LID.sqlite"), appleLIDFixtureSQL)
 	// Read the direct chat first, with direct-in and direct-out on separate pages.
-	execAppleFixture(t, chatDBPath, `PRAGMA journal_mode=WAL; `+appleDirectChatFirst)
+	execAppleSQL(t, chatDBPath, `PRAGMA journal_mode=WAL; `+appleDirectChatFirst)
 	opts := appleTestOptions()
 	opts.BatchSize = 1
 	st := testutil.NewTestStore(t)
@@ -121,7 +127,7 @@ func TestImportAppleWALSnapshot(t *testing.T) {
 	defer cancel()
 
 	progress := afterFirstAppleMessage{write: func() {
-		execAppleFixture(t, chatDBPath, `
+		execAppleSQL(t, chatDBPath, `
 			UPDATE ZWAMESSAGE SET ZTEXT = 'edited between pages', Z_OPT = Z_OPT + 1
 			WHERE ZSTANZAID = 'direct-out';
 		`)

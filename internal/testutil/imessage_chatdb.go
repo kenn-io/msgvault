@@ -13,13 +13,13 @@ import (
 // handle, and chat tables and no rows beyond one handle.
 func NewIMessageChatDB(t *testing.T) (string, *sql.DB) {
 	t.Helper()
-	return newIMessageChatDB(t, "?_journal_mode=WAL&_synchronous=OFF")
+	return newIMessageChatDB(t, "?_synchronous=OFF")
 }
 
 // NewIMessageJournalDB keeps SQLite's default durability for journal mode tests.
 func NewIMessageJournalDB(t *testing.T) (string, *sql.DB) {
 	t.Helper()
-	return newIMessageChatDB(t, "?_journal_mode=WAL")
+	return newIMessageChatDB(t, "")
 }
 
 func newIMessageChatDB(t *testing.T, params string) (string, *sql.DB) {
@@ -29,6 +29,7 @@ func newIMessageChatDB(t *testing.T, params string) (string, *sql.DB) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.ExecContext(t.Context(), `
+ PRAGMA journal_mode=WAL;
  CREATE TABLE message (
   guid TEXT NOT NULL DEFAULT 'synthetic-message', text TEXT, attributedBody BLOB,
   date INTEGER NOT NULL, is_from_me INTEGER NOT NULL DEFAULT 0,

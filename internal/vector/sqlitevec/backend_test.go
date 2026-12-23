@@ -66,7 +66,7 @@ func TestBackend_ActivateGenerationIfConvergedRejectsStaleJournal(t *testing.T) 
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
-	mainDB, err := sql.Open("sqlite3", mainPath)
+	mainDB, err := sql.Open("sqlite3", mainPath+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mainDB.Close() })
 	_, err = mainDB.ExecContext(t.Context(), `
@@ -84,7 +84,7 @@ func TestBackend_ActivateGenerationIfConvergedRejectsStaleJournal(t *testing.T) 
 		INSERT INTO messages (id) VALUES (1);`)
 	require.NoError(t, err)
 
-	b, err := Open(t.Context(), Options{
+	b, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		Dimension: 4, MainDB: mainDB,
 	})
@@ -122,7 +122,7 @@ func TestBackend_ActivateGenerationIfConvergedRefusesEmptySourceScope(t *testing
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
-	mainDB, err := sql.Open("sqlite3", mainPath)
+	mainDB, err := sql.Open("sqlite3", mainPath+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mainDB.Close() })
 	_, err = mainDB.ExecContext(t.Context(), `
@@ -142,7 +142,7 @@ func TestBackend_ActivateGenerationIfConvergedRefusesEmptySourceScope(t *testing
 		INSERT INTO messages (id, source_id, message_type) VALUES (1, 1, 'beeper');`)
 	require.NoError(t, err)
 
-	b, err := Open(t.Context(), Options{
+	b, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		Dimension: 4, MainDB: mainDB,
 		BuildScope: vector.NewBuildScope(nil, []int64{99}),
@@ -506,7 +506,7 @@ func TestBackend_CreateGeneration_ScopeLimitsCoverage(t *testing.T) {
 	require.NoError(
 		err, "insert messages")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:       filepath.Join(t.TempDir(), "vectors.db"),
 		Dimension:  768,
 		MainDB:     main,
@@ -662,7 +662,7 @@ func TestBackend_CoverageGate_SkipsDedupHidden(t *testing.T) {
 	_, err = db.ExecContext(t.Context(), `INSERT INTO messages (id, deleted_at) VALUES (2, CURRENT_TIMESTAMP)`)
 	require.NoError(err, "insert dedup-hidden")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      t.TempDir() + "/vectors.db",
 		Dimension: 768,
 		MainDB:    db,
@@ -1850,7 +1850,7 @@ func TestBackend_Search_ExcludesDedupHidden(t *testing.T) {
 		`INSERT INTO messages (id, deleted_at) VALUES (1, NULL), (2, '2026-01-01 00:00:00')`)
 	require.NoError(err, "insert messages")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      t.TempDir() + "/vectors.db",
 		Dimension: 768,
 		MainDB:    db,
@@ -1904,7 +1904,7 @@ func TestBackend_FilteredMessageIDs_ExcludesDedupHidden(t *testing.T) {
 		(3, 1, NULL, '2026-01-01 00:00:00')`)
 	require.NoError(err, "insert messages")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      t.TempDir() + "/vectors.db",
 		Dimension: 768,
 		MainDB:    db,
