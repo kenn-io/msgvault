@@ -30,6 +30,7 @@ var (
 	searchMode          string
 	searchIncludeCold   bool
 	searchExplain       bool
+	searchRerank        bool
 	searchDeletionScope string
 	searchMessageTypes  []string
 )
@@ -173,6 +174,9 @@ Examples:
 			return usageErr(cmd, err)
 		}
 		if searchMode == searchModeFTS {
+			if searchRerank {
+				return usageErr(cmd, errors.New("--rerank requires --mode=vector or --mode=hybrid"))
+			}
 			parsed := search.ParseOR(queryStr)
 			for _, warning := range search.LiteralORWarnings(queryStr) {
 				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Warning:", warning); err != nil {
@@ -466,6 +470,8 @@ func init() {
 	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
 	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
+	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
+		"Rescore top hits with the configured [vector.rerank] provider (vector/hybrid modes); --rerank=false skips a configured default")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only; [search] default_deletion_scope sets the FTS default)")
 	searchCmd.Flags().StringSliceVar(&searchMessageTypes, "message-type", nil,

@@ -2793,3 +2793,85 @@ func TestBuiltinVisualDefaults(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadVectorRerankConfigGuards(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	// Custom rerank endpoint must not inherit OPENROUTER_API_KEY from defaults.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	require.NoError(os.WriteFile(path, []byte(`
+[vector]
+enabled = true
+
+[vector.embeddings]
+endpoint = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+dimension = 768
+
+[vector.rerank]
+enabled = true
+endpoint = "http://127.0.0.1:8000/v1"
+model = "BAAI/bge-reranker-v2-m3"
+`), 0o600))
+	cfg, err := Load(path, dir)
+	require.NoError(err)
+	assert.Empty(cfg.Vector.Rerank.APIKeyEnv)
+	assert.Empty(cfg.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Saving default config and later switching to a custom rerank endpoint must
+	// not persist or forward OPENROUTER_API_KEY.
+	savedDir := t.TempDir()
+	savedPath := filepath.Join(savedDir, "config.toml")
+	defCfg, err := Load("", savedDir)
+	require.NoError(err)
+	assert.Empty(defCfg.Vector.Rerank.APIKeyEnv)
+	assert.Equal("OPENROUTER_API_KEY", defCfg.Vector.Rerank.EffectiveAPIKeyEnv())
+	require.NoError(defCfg.Save())
+	rawSaved, err := os.ReadFile(savedPath)
+	require.NoError(err)
+	assert.NotContains(string(rawSaved), "OPENROUTER_API_KEY")
+
+	defCfg.Vector.Rerank.Endpoint = "https://custom.example/v1"
+	require.NoError(defCfg.Save())
+	reloaded, err := Load(savedPath, savedDir)
+	require.NoError(err)
+	assert.Empty(reloaded.Vector.Rerank.APIKeyEnv)
+	assert.Empty(reloaded.Vector.Rerank.EffectiveAPIKeyEnv())
+
+	// Enabling rerank with omitted vector.enabled and no configured text
+	// provider is valid so shared/automatic built-in search servers can enable
+	// reranking at startup, while invalid rerank settings still fail.
+	sharedPath := filepath.Join(dir, "shared.toml")
+	require.NoError(os.WriteFile(sharedPath, []byte(`
+[vector.rerank]
+enabled = true
+`), 0o600))
+	sharedCfg, err := Load(sharedPath, dir)
+	require.NoError(err)
+	assert.False(sharedCfg.Vector.Enabled)
+	assert.True(sharedCfg.Vector.Rerank.Enabled)
+
+	// Saving writes vector.enabled = false for the omitted setting. The daemon
+	// must still start from the file it saved.
+	require.NoError(sharedCfg.Save())
+	resavedCfg, err := Load(sharedCfg.ConfigFilePath(), sharedCfg.HomeDir)
+	require.NoError(err)
+	assert.False(resavedCfg.Vector.Enabled)
+	assert.True(resavedCfg.Vector.Rerank.Enabled)
+
+	sharedBadPath := filepath.Join(dir, "shared_bad.toml")
+	require.NoError(os.WriteFile(sharedBadPath, []byte(`
+[vector.rerank]
+enabled = true
+candidates = 101
+`), 0o600))
+	_, err = Load(sharedBadPath, dir)
+	require.ErrorContains(err, "vector.rerank.candidates")
+
+	// Reranking cannot run while the configured provider is disabled.
+	badPath := filepath.Join(dir, "configured_provider_disabled.toml")
+	require.NoError(os.WriteFile(badPath, []byte("[vector.embeddings]\nendpoint = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\n\n[vector.rerank]\nenabled = true\n"), 0o600))
+	_, err = Load(badPath, dir)
+	require.ErrorContains(err, "vector.rerank.enabled")
+}
