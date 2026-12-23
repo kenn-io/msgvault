@@ -844,3 +844,131 @@ func TestSelectVisibleAggregates_OffsetBeyondRows(t *testing.T) {
 
 	assert.Empty(t, m.selection.aggregateKeys, "expected no selections when scrollOffset > len(rows)")
 }
+
+// searchFor presses "/", types query, and presses Enter.
+func searchFor(t *testing.T, m Model, query string) Model {
+	t.Helper()
+	m, _ = sendKey(t, m, key('/'))
+	for _, r := range query {
+		m, _ = sendKey(t, m, key(r))
+	}
+	m, _ = sendKey(t, m, keyEnter())
+	return m
+}
+
+// TestSearchDropsHiddenMessageSelection covers selections made on a message
+// list that a search, or leaving one, then replaces.
+func TestSearchDropsHiddenMessageSelection(t *testing.T) {
+	messages := deletionScopeMessages(3)
+	setup := func(t *testing.T) Model {
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		model, _ = sendKey(t, model, keyDown())
+		model, _ = sendKey(t, model, key(' ')) // select message-002
+		return model
+	}
+	// The selected message is further down the results than the current row.
+	results := []query.MessageSummary{messages[2], messages[1]}
+
+	stagesCurrentRow := func(t *testing.T, model Model, want string) {
+		model, _ = sendKey(t, model, key('d'))
+		require.NotNil(t, model.pendingManifest, model.modalResult)
+		assert.Equal(t, []string{want}, model.pendingManifest.GmailIDs)
+	}
+
+	t.Run("search results", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		stagesCurrentRow(t, model, "message-003")
+	})
+
+	t.Run("live results", func(t *testing.T) {
+		model, _ := sendKey(t, setup(t), key('/'))
+		model, _ = sendKey(t, model, key('i'))
+		model = sendMsg(t, model, searchDebounceMsg{query: "i", debounceID: model.inlineSearchDebounce})
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, keyEnter())
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		stagesCurrentRow(t, model, "message-003")
+	})
+
+	t.Run("Esc back to the full list", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, keyEsc())
+		stagesCurrentRow(t, model, "message-002")
+	})
+
+	t.Run("Esc from a second search", func(t *testing.T) {
+		model := searchFor(t, setup(t), "invoice")
+		model = applySearchResults(t, model, model.searchRequestID, results, 2)
+		model, _ = sendKey(t, model, key(' ')) // select message-003
+		model, _ = sendKey(t, model, key('/'))
+		model, _ = sendKey(t, model, keyEsc())
+		stagesCurrentRow(t, model, "message-002")
+	})
+
+	t.Run("search cancelled before any results keeps selection", func(t *testing.T) {
+		model, _ := sendKey(t, setup(t), key('/'))
+		model, _ = sendKey(t, model, keyEsc())
+		assert.Equal(t, map[int64]bool{2: true}, model.selection.messageIDs)
+	})
+}
+
+// TestSearchDropsHiddenGroupSelection covers the same for grouped views.
+func TestSearchDropsHiddenGroupSelection(t *testing.T) {
+	alice, bob := makeRow("alice@example.com", 1), makeRow("bob@example.com", 1)
+	engine := &querytest.MockEngine{}
+	target := func(sender string) []query.DeletionTarget {
+		return []query.DeletionTarget{{
+			MessageID: 1, SourceID: 1, SourceType: "gmail",
+			SourceIdentifier: "user@example.com", SourceMessageID: sender,
+		}}
+	}
+	engine.GetDeletionTargetsByFilterFunc = func(_ context.Context, f query.MessageFilter) ([]query.DeletionTarget, error) {
+		return target(f.Sender), nil
+	}
+	engine.GetDeletionTargetsByAggregateSearchFunc = func(_ context.Context, _ string, _ query.MessageFilter, _ query.ViewType, sender string) ([]query.DeletionTarget, error) {
+		return target(sender), nil
+	}
+	setup := func(t *testing.T) Model {
+		model := NewBuilder().WithRows(alice, bob).Build()
+		model.actions = NewActionController(engine, t.TempDir(), nil)
+		model, _ = sendKey(t, model, keyDown())
+		model, _ = sendKey(t, model, key(' ')) // select bob
+		return model
+	}
+	load := func(t *testing.T, m Model, rows ...query.AggregateRow) Model {
+		return sendMsg(t, m, dataLoadedMsg{rows: rows, requestID: m.aggregateRequestID})
+	}
+	stagesCurrentRow := func(t *testing.T, model Model) {
+		model, _ = sendKey(t, model, key('d'))
+		require.NotNil(t, model.pendingManifest, model.modalResult)
+		assert.Equal(t, []string{"alice@example.com"}, model.pendingManifest.GmailIDs)
+	}
+
+	t.Run("search results", func(t *testing.T) {
+		model := load(t, searchFor(t, setup(t), "invoice"), alice)
+		stagesCurrentRow(t, model)
+	})
+
+	t.Run("live results", func(t *testing.T) {
+		model, _ := sendKey(t, setup(t), key('/'))
+		model, _ = sendKey(t, model, key('i'))
+		model = sendMsg(t, model, searchDebounceMsg{query: "i", debounceID: model.inlineSearchDebounce})
+		model = load(t, model, alice)
+		model, _ = sendKey(t, model, keyEnter())
+		stagesCurrentRow(t, model)
+	})
+
+	t.Run("Esc back to all groups", func(t *testing.T) {
+		model := setup(t)
+		model, _ = sendKey(t, model, key('x')) // nothing selected before the search
+		model = load(t, searchFor(t, model, "invoice"), bob)
+		model, _ = sendKey(t, model, key(' ')) // select bob among the results
+		assertSelected(t, model, "bob@example.com")
+		model, _ = sendKey(t, model, keyEsc())
+		model = load(t, model, alice, bob)
+		stagesCurrentRow(t, model)
+	})
+}

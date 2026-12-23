@@ -400,6 +400,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			if m.searchQuery != "" {
 				m.searchQuery = ""
+				m.clearAllSelections()
 				m.contextStats = nil
 				m.searchInput.SetValue("")
 				m.aggregateRequestID++
@@ -410,6 +411,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// Top-level: clear search filter
 		if m.searchQuery != "" {
 			m.searchQuery = ""
+			m.clearAllSelections()
 			m.contextStats = nil
 			m.searchInput.SetValue("")
 			m.aggregateRequestID++
@@ -1762,15 +1764,21 @@ func (m *Model) recordInlineSearch(queryStr string) {
 }
 
 // clearSearchState clears search query and invalidates pending requests.
+// Leaving a search also drops selections made among its results.
 func (m *Model) clearSearchState() {
+	if m.searchQuery != "" {
+		m.clearAllSelections()
+	}
 	m.searchQuery = ""
 	m.searchRequestID++
 	m.contextStats = nil
 }
 
 // prepareSearchReplacement removes results and presentation state tied to the
-// previous search mode or filter before a non-append search starts.
+// previous search mode or filter before a non-append search starts. Selections
+// go too, so "d" cannot stage something the new results do not show as picked.
 func (m *Model) prepareSearchReplacement() {
+	m.clearAllSelections()
 	m.messages = nil
 	m.contextStats = nil
 	m.cursor = 0
@@ -1825,6 +1833,7 @@ func (m Model) commitInlineSearch() (tea.Model, tea.Cmd) {
 		return m, tea.Batch(spinCmd, m.loadSearch(queryStr))
 	}
 	if aggregateReloadNeeded {
+		m.clearAllSelections()
 		m.aggregateRequestID++
 		m.inlineSearchLoading = true
 		spinCmd := m.startSpinner()
@@ -1871,6 +1880,7 @@ func (m Model) cancelInlineSearch() (tea.Model, tea.Cmd) {
 
 // clearMessageListSearch clears an active search in message list view and restores previous state.
 func (m Model) clearMessageListSearch() (tea.Model, tea.Cmd) {
+	m.clearAllSelections()
 	m.searchQuery = ""
 	m.searchFilter = query.MessageFilter{}
 	m.searchInput.SetValue("")

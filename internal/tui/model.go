@@ -2277,6 +2277,7 @@ func (m Model) handleSearchDebounce(msg searchDebounceMsg) (tea.Model, tea.Cmd) 
 	}
 
 	m.inlineSearchError = ""
+	m.clearAllSelections()
 	m.searchQuery = msg.query
 	if m.searchQuery == "" {
 		m.contextStats = nil
