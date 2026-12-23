@@ -5400,6 +5400,10 @@ components:
           type: string
         sender_label:
           type: string
+        sender_participant_id:
+          description: Participant who sent the anchor message, when known.
+          format: int64
+          type: integer
         source_id:
           format: int64
           type: integer
@@ -19591,7 +19595,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.129.0
+  version: 5.130.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

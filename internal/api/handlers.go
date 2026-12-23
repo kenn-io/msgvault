@@ -2993,9 +2993,11 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
+			}
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
 		if s.writeIfContextError(w, err) {

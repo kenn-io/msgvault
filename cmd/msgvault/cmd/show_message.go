@@ -150,7 +150,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	_, _ = fmt.Fprintf(output, "Subject: %s\n", msg.Subject)
 
 	// Date
-	_, _ = fmt.Fprintf(output, "Date:    %s\n", msg.SentAt.Format(time.RFC1123))
+	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
 	// Size
 	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))

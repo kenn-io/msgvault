@@ -8479,31 +8479,41 @@ func TestHandleSearch_UnknownMode(t *testing.T) {
 	assert.Equal(t, "invalid_mode", errResp.Error, "error")
 }
 
-func TestHandleQuery_SQLiteEngine503(t *testing.T) {
+func TestHandleQuery_EngineUnavailable503(t *testing.T) {
 	t.Parallel()
-	engine := query.NewSQLiteEngine(nil)
+	for _, tc := range []struct {
+		name    string
+		engine  query.Engine
+		mode    string
+		message string
+	}{
+		{
+			name:    "PostgreSQL",
+			engine:  query.NewPostgreSQLEngine(nil),
+			mode:    AnalyticsModePostgres,
+			message: "SQL queries require a SQLite archive; this archive uses PostgreSQL",
+		},
+		{
+			name:    "SQLite",
+			engine:  query.NewSQLiteEngine(nil),
+			message: ErrSQLQueryEngineUnavailable.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServerWithOptions(ServerOptions{
+				Config:        &config.Config{},
+				Engine:        tc.engine,
+				AnalyticsMode: tc.mode,
+				Logger:        testLogger(),
+			})
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{APIPort: 8080},
+			w := postExploreJSON(t, srv, "/api/v1/query", `{"sql":"SELECT 1"}`)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			resp := decodeErrorEnvelope(t, w)
+			assert.Equal(t, "engine_unavailable", resp.Error)
+			assert.Equal(t, tc.message, resp.Message)
+		})
 	}
-	srv := NewServerWithOptions(ServerOptions{
-		Config: cfg,
-		Engine: engine,
-		Logger: testLogger(),
-	})
-
-	body := `{"sql": "SELECT 1"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/query", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-
-	var errResp ErrorResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
-	assert.Equal(t, "engine_unavailable", errResp.Error, "error")
 }
 
 func TestHandleQuery_DuckDBInitializing503(t *testing.T) {

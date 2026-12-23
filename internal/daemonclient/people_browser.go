@@ -870,6 +870,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		ParticipantIDs:             append([]int64(nil), row.ParticipantIds...),
 		ParticipantLabels:          append([]string(nil), row.ParticipantLabels...),
 		SenderLabel:                stringValue(row.SenderLabel),
+		SenderParticipantID:        copyInt64(row.SenderParticipantID),
 		MatchedSenderIdentities:    append([]string(nil), row.MatchedSenderIdentities...),
 		MatchedRecipientIdentities: append([]string(nil), row.MatchedRecipientIdentities...),
 		MessageCount:               row.MessageCount, HasAttachments: row.HasAttachments,
