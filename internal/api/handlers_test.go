@@ -8975,6 +8975,25 @@ func TestHandleMessageInline_ImagePNG(t *testing.T) {
 	assert.Equal(imgData, w.Body.Bytes(), "response body")
 }
 
+func TestHandleMessageInline_ReservedCharactersInContentID(t *testing.T) {
+	t.Parallel()
+	for _, cid := range []string{"part1.abc+def@x.example", "part1%20abc@x.example"} {
+		t.Run(cid, func(t *testing.T) {
+			t.Parallel()
+			engine := &querytest.MockEngine{
+				RawMessages: map[int64][]byte{1: rawMIMEWithInlineImage(cid, "image/png", []byte("png"))},
+			}
+			srv := newTestServerWithEngine(t, engine)
+
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, cid), nil))
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			assert.Equal(t, "png", w.Body.String())
+		})
+	}
+}
+
 // TestHandleMessageInline_NonInlineSkipped ensures that a part with a matching
 // Content-ID but Content-Disposition: attachment is not served via the inline
 // endpoint — only parts flagged IsInline by the MIME parser should be reachable.
