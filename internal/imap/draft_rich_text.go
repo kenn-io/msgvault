@@ -503,6 +503,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
+	delta := 0
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
 		// An insertion at the beginning of a displayed address may extend it,
@@ -510,17 +511,21 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		if edit.Start == edit.End && i < len(spans) && spans[i].start == edit.Start && spans[i].linkAddress {
 			return "", errors.New("edit changes a link address")
 		}
-		// A replacement attaching non-whitespace directly to a displayed address
-		// changes the visible URL or email without updating its href.
-		if edit.Start < edit.End && len(edit.New) > 0 {
-			if i > 0 && spans[i-1].end == edit.Start && spans[i-1].linkAddress && !draftTextSpace(edit.New[0]) {
+		// A deletion or replacement that leaves non-whitespace directly attached
+		// to a displayed address changes the visible URL or email without
+		// updating its href.
+		if edit.Start < edit.End {
+			newStart := edit.Start + delta
+			newEnd := newStart + len(edit.New)
+			if i > 0 && spans[i-1].end == edit.Start && spans[i-1].linkAddress && newStart < len(edited) && !draftTextSpace(edited[newStart]) {
 				return "", errors.New("edit changes a link address")
 			}
 			after := sort.Search(len(spans), func(k int) bool { return spans[k].start >= edit.End })
-			if after < len(spans) && spans[after].start == edit.End && spans[after].linkAddress && !draftTextSpace(edit.New[len(edit.New)-1]) {
+			if after < len(spans) && spans[after].start == edit.End && spans[after].linkAddress && newEnd > 0 && !draftTextSpace(edited[newEnd-1]) {
 				return "", errors.New("edit changes a link address")
 			}
 		}
+		delta += len(edit.New) - (edit.End - edit.Start)
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
 			// A layout span belongs to the boundary, not the following text.

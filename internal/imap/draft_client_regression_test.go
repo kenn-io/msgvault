@@ -335,6 +335,8 @@ func TestRichDraftLinkAddressEdits(t *testing.T) {
 		{`<p>Email <a href="mailto:alice@example.com">alice@example.com</a></p>`, "Email alice@example.com", "Email bob@example.com"},
 		{`<p>Visit <a href="https://example.test/">example.test</a></p>`, "Visit example.test", "Visit other.test"},
 		{`<p><a href="https://example.test">https://example.test</a> hello</p>`, "https://example.test hello", "https://example.test/evil"},
+		{`<p><a href="https://example.test">https://example.test</a> hello</p>`, "https://example.test hello", "https://example.testhello"},
+		{`<p>hello <a href="https://example.test">https://example.test</a></p>`, "hello https://example.test", "hellohttps://example.test"},
 		{`<p>See <a href="https://example.test">https://example.test</a></p>`, "See https://example.test", "https://evil.test/?u=https://example.test"},
 	} {
 		_, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
@@ -346,6 +348,15 @@ func TestRichDraftLinkAddressEdits(t *testing.T) {
 	got, err = editDraftHTML(`<p>See <a href="https://example.test">https://example.test</a> hello</p>`, "See https://example.test hello", "Check https://example.test world")
 	require.NoError(t, err)
 	require.Equal(t, `<p>Check <a href="https://example.test">https://example.test</a> world</p>`, got)
+	got, err = editDraftHTML(`<p><a href="https://example.test">https://example.test</a> hello</p>`, "https://example.test hello", "https://example.test")
+	require.NoError(t, err)
+	require.Equal(t, `<p><a href="https://example.test">https://example.test</a></p>`, got)
+	got, err = editDraftHTML(`<p>hello <a href="https://example.test">https://example.test</a></p>`, "hello https://example.test", "https://example.test")
+	require.NoError(t, err)
+	require.Equal(t, `<p><a href="https://example.test">https://example.test</a></p>`, got)
+	got, err = editDraftHTML(`<p><a href="https://example.test">https://example.test</a> hello world</p>`, "https://example.test hello world", "https://example.test world")
+	require.NoError(t, err)
+	require.Equal(t, `<p><a href="https://example.test">https://example.test</a> world</p>`, got)
 	markup := `<p>Hello <a href="https://example.test/old"><b>read</b> this</a></p>`
 	got, err = editDraftHTML(markup, "Hello read this <https://example.test/old>", "Hi read that <https://example.test/old>")
 	require.NoError(t, err)
