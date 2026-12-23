@@ -52,9 +52,11 @@ type Message struct {
 	InReplyTo       string
 	ListID          string
 	AutoSubmitted   string
+	AutoRespond     string
 	Precedence      string
 	ListUnsubscribe bool
 	HasCalendarPart bool
+	HasReactionPart bool
 	References      []string
 	BodyText        string
 	BodyHTML        string
@@ -123,9 +125,9 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	restoreDeclaredUTF8(raw, root)
 	normalizeMalformedContentTypes(root)
 
-	env, err := envelopeParser.EnvelopeFromPart(root)
+	env, err := envelopeFromPart(root)
 	if err != nil {
-		return nil, fmt.Errorf("read MIME envelope: %w", err)
+		return nil, err
 	}
 	if err := env.GatherNestedErrors(); err != nil {
 		return nil, fmt.Errorf("read MIME envelope: gather nested errors: %w", err)
@@ -139,9 +141,11 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		BodyText:        env.Text,
 		BodyHTML:        env.HTML,
 		AutoSubmitted:   env.GetHeader("Auto-Submitted"),
+		AutoRespond:     env.GetHeader("X-Autorespond"),
 		Precedence:      env.GetHeader("Precedence"),
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
+		HasReactionPart: hasReactionPart(root),
 	}
 
 	// Parse date
@@ -233,6 +237,7 @@ func salvageHeaders(raw []byte) *Message {
 		InReplyTo:       strings.ToValidUTF8(firstHeader(headers, "in-reply-to"), "\uFFFD"),
 		ListID:          NormalizeListID(firstHeader(headers, "list-id")),
 		AutoSubmitted:   firstHeader(headers, "auto-submitted"),
+		AutoRespond:     firstHeader(headers, "x-autorespond"),
 		Precedence:      firstHeader(headers, "precedence"),
 		ListUnsubscribe: len(headers["list-unsubscribe"]) > 0,
 	}
@@ -824,7 +829,7 @@ var blockTagRe = regexp.MustCompile(`(?i)<(/?)(p|div|br|hr|h[1-6]|li|tr|td|th|bl
 var scriptTagRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
 var styleTagRe = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
 var headTagRe = regexp.MustCompile(`(?is)<head[^>]*>.*?</head>`)
-var htmlTagRe = regexp.MustCompile(`<` + tagRest)
+var htmlTagRe = regexp.MustCompile(`<[a-zA-Z/!?]` + tagRest)
 
 // StripHTML removes HTML tags, decodes entities, and normalizes whitespace.
 // Block elements are converted to line breaks for readable plain text output.

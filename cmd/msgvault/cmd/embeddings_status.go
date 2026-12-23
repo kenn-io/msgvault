@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -164,6 +165,9 @@ func writeEmbeddingStatus(out io.Writer, s vector.EmbeddingStatus, asJSON bool) 
 		fmt.Sprintf("Scheduler: registered=%t schedule=%q after sync=%t slot=%s",
 			s.Scheduler.Registered, s.Scheduler.Schedule, s.Scheduler.RunAfterSync, s.Scheduler.SlotHolder),
 		fmt.Sprintf("Throughput: %s  ETA: %s  window: %d batches / %.1fs", rate, eta, s.WindowBatches, s.WindowSeconds),
+	}
+	if s.Generation.Model == embedlocal.Nemotron35Embed8BModel && s.Generation.State == "building" && s.ActiveGeneration != nil {
+		lines = append(lines, nemotronBackfillNotice)
 	}
 	if !s.CoverageSampledAt.IsZero() {
 		lines = append(lines, fmt.Sprintf("Coverage sampled: %s (%.1fs ago)", s.CoverageSampledAt.UTC().Format(time.RFC3339), max(0, s.SampledAt.Sub(s.CoverageSampledAt).Seconds())))

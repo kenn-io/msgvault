@@ -1110,7 +1110,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		}
 		return 0, false, nil
 	}
-	msg, text := mapMessage(gm, convID, sourceID, sourceMessageID)
+	msg, text, markup := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {
 		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From), convID)
 		if rerr != nil {
@@ -1129,7 +1129,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err != nil {
 		return 0, false, err
 	}
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
+	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, markup); err != nil {
 		return messageID, !exists, err
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {

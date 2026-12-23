@@ -58,12 +58,8 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	// Auto-migrate the main schema before any embed_gen access. On an
-	// upgraded SQLite DB whose messages table predates the embed_gen
-	// column, InitSchema's LegacyColumnMigrations adds it; without this
-	// the backfill UPDATE and CoverageCounts below fail with "no such
-	// column: embed_gen". serve.go does the same before setupVectorFeatures.
-	if err := s.InitSchemaContext(ctx); err != nil {
+	// Older archives need the full upgrade to add embed_gen before vector access.
+	if err := s.InitSchemaUnlessCurrentContext(ctx); err != nil {
 		return fmt.Errorf("init schema: %w", err)
 	}
 
@@ -153,6 +149,12 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 	}
 	defer func() { _ = closeFn() }()
 	if before := api.BeforeGeneration(ctx); before != nil {
+		// Account families may have gained sources while a staged build
+		// waited for the operation gate. Compare the scope the worker will use.
+		approved, ok := api.PublishedVectorConfig(ctx)
+		if !ok || approved.Embed.Scope.BuildScope().Fingerprint() != cfg.Vector.Embed.Scope.BuildScope().Fingerprint() {
+			return errors.New("embedding scope changed while waiting to build; review setup again")
+		}
 		if err := before(ctx, backend); err != nil {
 			return err
 		}
@@ -458,7 +460,7 @@ type embedGenerationOpts struct {
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
 	if opts.SetupIfNeeded {
-		if err := refuseNewerActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
+		if _, err := setupActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
 			return 0, false, err
 		}
 	}

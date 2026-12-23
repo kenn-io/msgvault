@@ -198,6 +198,24 @@ func TestListRecomputesPortLinkCachedAsAQuestion(t *testing.T) {
 	require.Empty(list(t, f, loops.Options{}).Loops)
 }
 
+func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Please\u00a0confirm the booking.", SentAt: ago(3 * day)})
+
+	// Version 3 missed request phrases joined by a nonbreaking space. A list
+	// must replace those retained facts instead of reusing them.
+	const previousVersion = 3<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+	_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), id, previousVersion)
+	require.NoError(err)
+	require.False(hit)
+	require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), id, previousVersion, token, store.LoopMessageEvidence{}))
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
 func TestListUsesStoredMIMEForAttachmentOnlyRepliesWithoutAttachmentRows(t *testing.T) {
 	const pdfOriginal = "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=proof\r\n\r\n" +
@@ -761,4 +779,29 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert.Equal(question, result.Loops[0].Anchor.ID)
 	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
+}
+
+func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
+	const fallback = "👍 Ann reacted via Gmail https://example.test/reaction"
+	const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
+		"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + fallback + "\r\n" +
+		"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
+
+	for _, tt := range []struct {
+		name, body, raw string
+	}{
+		{"X-Autorespond", "I am away.", "X-Autorespond: yes\r\n\r\nI am away."},
+		{"Precedence", "I am away.", "Precedence: auto_reply\r\n\r\nI am away."},
+		{"Gmail reaction", fallback, gmailReaction},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := storetest.New(t)
+			question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
+			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: tt.body, Raw: tt.raw, SentAt: ago(4 * day)})
+			result := list(t, f, loops.Options{})
+			require.Len(t, result.Loops, 1)
+			assert.Equal(t, question, result.Loops[0].Anchor.ID)
+		})
+	}
 }

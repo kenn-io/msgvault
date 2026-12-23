@@ -17,7 +17,7 @@ func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
-	mainDB, err := sql.Open("sqlite3", mainPath)
+	mainDB, err := sql.Open("sqlite3", mainPath+"?_synchronous=OFF")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = mainDB.Close() })
 	_, err = mainDB.ExecContext(t.Context(), `
@@ -30,7 +30,7 @@ func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.
 		INSERT INTO messages (id) VALUES (1), (2), (3);`)
 	require.NoError(t, err)
 
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath,
 		Dimension: 4, MainDB: mainDB,
 	})

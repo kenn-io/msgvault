@@ -90,8 +90,14 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 		}
 		var value, uri string
 		if name == "FN" {
-			value, err = vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+			value, err = vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, property)
 		} else {
+			// Show the addresses a pull reads, which skips undecodable ones.
+			decoded, decodeErr := vcard.DecodeLegacyRawValue(property)
+			if decodeErr != nil {
+				continue
+			}
+			property.RawValue = decoded
 			value, uri, err = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
 			if uri != "" {
 				value = uri[len("tel:"):]
@@ -136,6 +142,11 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 			phones[dedupeKey] = struct{}{}
 			summary.Phones = append(summary.Phones, clipped)
 		}
+	}
+	if summary.DisplayName == "" {
+		name, truncated := capPublicCardDAVText(normalizePublicCardDAVText(envelope.FallbackFullName()))
+		summary.DisplayName = name
+		summary.Truncated = summary.Truncated || truncated
 	}
 	return summary
 }

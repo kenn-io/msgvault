@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-22"
 title: RSS, Atom and JSON Feeds
 description: Follow feeds and keep every item msgvault has seen, searchable next to your mail and chats.
 ---
@@ -38,7 +38,9 @@ To fetch feeds immediately, run `msgvault source feeds sync`. After you set a
 schedule, the **Sources** page shows **Sync now** for the **Feeds** source.
 
 - If a feed has not changed since the last check, msgvault does not download
-  it again. To download every feed again, run `source feeds sync --full`.
+  it again. If the feed's URL now redirects to a different document, msgvault
+  downloads that document. To download every feed again, run
+  `source feeds sync --full`.
 - Each sync starts with the least recently checked feeds, so if a scheduled
   sync pauses for other work, the next run picks up the feeds it did not reach.
 - If a feed fails, msgvault records the error on the sync run and continues
@@ -68,10 +70,10 @@ msgvault search "release notes" --message-type feed_item
 
 | Item part | Where it goes |
 |---|---|
-| Title | The message subject; if the item has no title or text, its link becomes the subject |
-| Content, or the summary when there is none | The message body. HTML is kept, with a plain-text form for search and previews; plain text, such as JSON Feed `content_text` or Atom text content, is kept as text |
+| Title | The message subject; if the item has no title or text, its link becomes the subject. HTML in Atom titles is converted to plain text |
+| Content, else the summary, else the media description (`media:description`), such as a YouTube video's | The message body. HTML is kept, with a plain-text form for search and previews; plain text, such as JSON Feed `content_text` or Atom text content, is kept as text |
 | Link | The end of the body; relative links and images in the HTML are made absolute. For a JSON Feed item with an `id` and no `url`, title, or text, msgvault uses `external_url` |
-| Published time, else updated time | The message date; an item without one is dated when first seen |
+| Published time, else updated time | The message date; an item with no readable date is dated when first seen |
 | Categories, enclosures, and image | The message's metadata |
 
 msgvault archives each item once per feed, identifying it by its RSS `guid`,
@@ -80,8 +82,12 @@ guarantee unique IDs only within themselves, so if two feeds publish the same
 item, msgvault archives a copy in each. Later edits to an item do not change
 the archived copy.
 
+If msgvault cannot read a new item's published or updated date, it logs a
+warning with the feed, the item, and the date text.
+
 The sender comes from the item's author. If an author includes a URL, msgvault
-treats them as a participant for that site. If an author has only a name,
+treats them as a participant for that site. `https://example.com` and
+`https://example.com/` count as the same site. If an author has only a name,
 msgvault scopes that participant to the feed, so an "Admin" in two different
 feeds stays two separate people. Items without an author come from the feed's
 site. msgvault ignores author email addresses. Many feeds publish one

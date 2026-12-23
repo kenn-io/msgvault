@@ -105,6 +105,7 @@ Examples:
 	cmd.Flags().StringArrayVar(&syncBeeperAccounts, "account", nil, "Beeper accountID to sync (repeatable; default: all registered accounts)")
 	cmd.Flags().BoolVar(&syncBeeperNoMedia, "no-media", false, "skip attachment downloads for this run")
 	cmd.AddCommand(newSyncBeeperReanchorCmd())
+	cmd.AddCommand(newSyncBeeperRepairMergedCmd())
 	return cmd
 }
 

@@ -1371,10 +1371,10 @@ type CalendarRequest struct {
 	Action       CalendarRequestAction `json:"action" validate:"required"`
 	AddAttendees []string              `json:"add_attendees,omitempty"`
 
-	// CalendarID Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids.
+	// CalendarID Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids.
 	CalendarID *string `json:"calendar_id,omitzero"`
 
-	// CalendarIds Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted.
+	// CalendarIds Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars.
 	CalendarIds []string        `json:"calendar_ids,omitempty"`
 	Destination *string         `json:"destination,omitzero"`
 	DryRun      *bool           `json:"dry_run,omitempty"`
@@ -6916,6 +6916,7 @@ type HybridSearchItem struct {
 	Matches           []HybridSearchMatch `json:"matches,omitempty"`
 	MatchesTruncated  *bool               `json:"matches_truncated,omitempty"`
 	MessageType       *string             `json:"message_type,omitzero"`
+	Recipients        *MessageRecipients  `json:"recipients,omitempty"`
 	Score             *ScoreBreakdown     `json:"score,omitempty"`
 	SentAt            string              `json:"sent_at" validate:"required"`
 	SizeBytes         int64               `json:"size_bytes"`
@@ -6935,6 +6936,13 @@ func (h HybridSearchItem) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("Matches[%d]", i), err)
+			}
+		}
+	}
+	if h.Recipients != nil {
+		if v, ok := any(h.Recipients).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Recipients", err)
 			}
 		}
 	}
@@ -9133,6 +9141,7 @@ type MessageDetail struct {
 	// LinkedMessageIds Visible messages explicitly linked from either side of an import
 	LinkedMessageIds []int64            `json:"linked_message_ids,omitempty"`
 	MessageType      *string            `json:"message_type,omitzero"`
+	Recipients       *MessageRecipients `json:"recipients,omitempty"`
 	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
 	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
@@ -9193,6 +9202,13 @@ func (m MessageDetail) Validate() error {
 	}
 	if err := typesValidator.Var(m.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
+	}
+	if m.Recipients != nil {
+		if v, ok := any(m.Recipients).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Recipients", err)
+			}
+		}
 	}
 	if m.SenderAuth != nil {
 		if v, ok := any(m.SenderAuth).(runtime.Validator); ok {
@@ -9395,6 +9411,41 @@ func (m MessageListResponse) Validate() error {
 	return errors
 }
 
+type MessageRecipients struct {
+	Bcc []Address `json:"bcc,omitempty"`
+	Cc  []Address `json:"cc,omitempty"`
+	To  []Address `json:"to,omitempty"`
+}
+
+func (m MessageRecipients) Validate() error {
+	var errors runtime.ValidationErrors
+	for i, item := range m.Bcc {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Bcc[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range m.Cc {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Cc[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range m.To {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("To[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type MessageRecord struct {
 	Account              string     `json:"account" validate:"required"`
 	ConversationID       int64      `json:"conversation_id"`
@@ -9475,31 +9526,52 @@ func (m MessageReference) Validate() error {
 }
 
 type MessageSummary struct {
-	AttachmentCount   *int64   `json:"attachment_count,omitempty"`
-	Bcc               []string `json:"bcc,omitempty"`
-	Cc                []string `json:"cc,omitempty"`
-	ConversationID    *int64   `json:"conversation_id,omitempty"`
-	DeletedAt         *string  `json:"deleted_at,omitzero"`
-	From              string   `json:"from"`
-	FromEmail         *string  `json:"from_email,omitzero"`
-	FromName          *string  `json:"from_name,omitzero"`
-	FromPhone         *string  `json:"from_phone,omitzero"`
-	HasAttachments    bool     `json:"has_attachments"`
-	HiddenTextPresent bool     `json:"hidden_text_present"`
-	ID                int64    `json:"id"`
-	Labels            []string `json:"labels" validate:"required"`
-	MessageType       *string  `json:"message_type,omitzero"`
-	SentAt            string   `json:"sent_at" validate:"required"`
-	SizeBytes         int64    `json:"size_bytes"`
-	Snippet           string   `json:"snippet"`
-	SourceID          *int64   `json:"source_id,omitempty"`
-	SourceMessageID   *string  `json:"source_message_id,omitzero"`
-	Subject           string   `json:"subject"`
-	To                []string `json:"to" validate:"required"`
+	AttachmentCount   *int64             `json:"attachment_count,omitempty"`
+	Bcc               []string           `json:"bcc,omitempty"`
+	Cc                []string           `json:"cc,omitempty"`
+	ConversationID    *int64             `json:"conversation_id,omitempty"`
+	DeletedAt         *string            `json:"deleted_at,omitzero"`
+	From              string             `json:"from" validate:"required"`
+	FromEmail         *string            `json:"from_email,omitzero"`
+	FromName          *string            `json:"from_name,omitzero"`
+	FromPhone         *string            `json:"from_phone,omitzero"`
+	HasAttachments    bool               `json:"has_attachments"`
+	HiddenTextPresent bool               `json:"hidden_text_present"`
+	ID                int64              `json:"id"`
+	Labels            []string           `json:"labels" validate:"required"`
+	MessageType       *string            `json:"message_type,omitzero"`
+	Recipients        *MessageRecipients `json:"recipients,omitempty"`
+	SentAt            string             `json:"sent_at" validate:"required"`
+	SizeBytes         int64              `json:"size_bytes"`
+	Snippet           string             `json:"snippet" validate:"required"`
+	SourceID          *int64             `json:"source_id,omitempty"`
+	SourceMessageID   *string            `json:"source_message_id,omitzero"`
+	Subject           string             `json:"subject" validate:"required"`
+	To                []string           `json:"to" validate:"required"`
 }
 
 func (m MessageSummary) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(m.Labels, "required"); err != nil {
+		errors = errors.Append("Labels", err)
+	}
+	if m.Recipients != nil {
+		if v, ok := any(m.Recipients).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Recipients", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(m.SentAt, "required"); err != nil {
+		errors = errors.Append("SentAt", err)
+	}
+	if err := typesValidator.Var(m.To, "required"); err != nil {
+		errors = errors.Append("To", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type MessageTag struct {

@@ -44,6 +44,7 @@ const rfc822CanonicalIndexName = "idx_messages_rfc822_message_id_canonical"
 // DuplicateMessageRow holds metadata needed to select the survivor in a
 // duplicate group. Lightweight return type for the store layer.
 type DuplicateMessageRow struct {
+	ConversationID   int64
 	ID               int64
 	SourceID         int64
 	SourceType       string
@@ -266,6 +267,34 @@ func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64
 	return groups, rows.Err()
 }
 
+type DuplicateConversationMessage struct {
+	ID, ConversationID int64
+	SentAt             sql.NullTime
+}
+
+// DuplicateConversationMessages includes live messages without duplicates in the selected conversations.
+func (s *Store) DuplicateConversationMessages(ctx context.Context, ids []int64, sourceIDs ...int64) ([]DuplicateConversationMessage, error) {
+	query := `SELECT m.id, m.conversation_id, m.sent_at FROM messages m WHERE ` + LiveMessagesWhere("m", true)
+	var args []any
+	if len(sourceIDs) > 0 {
+		filter, sources := messageExportInClause("m.source_id", sourceIDs)
+		query += " AND " + filter
+		args = sources
+	}
+	scope, scopeArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+	query += scope + " AND m.conversation_id IN (%s)"
+	var out []DuplicateConversationMessage
+	err := queryInChunksContext(ctx, s.db, ids, append(args, scopeArgs...), query, func(rows *loggedRows) error {
+		var m DuplicateConversationMessage
+		if err := rows.Scan(&m.ID, &m.ConversationID, &m.SentAt); err != nil {
+			return err
+		}
+		out = append(out, m)
+		return nil
+	})
+	return out, err
+}
+
 // duplicateGroupMessageColumns is the SELECT column list shared by
 // GetDuplicateGroupMessages and GetDuplicateGroupMessagesBatch: the message
 // metadata, correlated subqueries (label count and from address), and EXISTS
@@ -274,7 +303,7 @@ func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64
 // can't drift apart; GetDuplicateGroupMessagesBatch prepends
 // m.rfc822_message_id (needed to key its result map) since it has no per-call
 // rfc822ID to bind.
-var duplicateGroupMessageColumns = `m.id, m.source_id, s.source_type, s.identifier,
+var duplicateGroupMessageColumns = `m.id, m.conversation_id, m.source_id, s.source_type, s.identifier,
 		       m.source_message_id,
 		       COALESCE(m.subject, ''), m.sent_at, m.archived_at,
 		       COALESCE(m.rfc822_message_id, ''), COALESCE(CAST(m.metadata AS TEXT), ''),
@@ -359,7 +388,7 @@ func (s *Store) GetDuplicateGroupMessages(
 		var evidence duplicateMetadataEvidence
 		var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 		if err := rows.Scan(
-			&dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
+			&dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
@@ -466,7 +495,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			var evidence duplicateMetadataEvidence
 			var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 			if err := rows.Scan(
-				&rfc822ID, &dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
+				&rfc822ID, &dm.ID, &dm.ConversationID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,

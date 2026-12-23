@@ -26,7 +26,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup |
 | [X DMs](#import-x) | Extracted X account archive |
-| [Instagram](#import-instagram) | Extracted account inbox JSON download |
+| [Instagram](#import-instagram) | Extracted account JSON download |
 | [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
@@ -537,8 +537,8 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 
 ## import instagram
 
-Import retained Instagram chats and available media from an extracted account
-JSON download. This personal export import is separate
+Import retained Instagram chats, message requests, and available media from an
+extracted account JSON download. This personal export import is separate
 from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
@@ -546,11 +546,12 @@ from [professional account comment sync](instagram-comments.md) and
 msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
-Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
-supported. HTML, ZIP files, and other layouts are not imported. The summary
-reports sent records, skipped records, unsupported files, failed message files
-(with their export-relative paths and reasons), and missing or rejected media.
-Deleted, unsent, encrypted, and unexported history cannot be recovered.
+Only `<thread>/message_<N>.json` files in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported. HTML, ZIP files, and other
+layouts are not imported. The summary reports sent records, skipped records,
+unsupported files, failed message files (with their export-relative paths and
+reasons), and missing or rejected media. Deleted, unsent, encrypted, and
+unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
@@ -949,12 +950,17 @@ stay in conversation metadata, though it does not establish the final roster.
 The importer skips service and membership events as messages and counts them in
 the summary, with invalid records and unknown events counted separately.
 
+Named group chats use the most recent name recorded in the archive as their
+title. If you imported a group before msgvault read these names, run `import-x`
+again on the same archive to add its title. Importing an older archive later
+can bring back an earlier name.
+
 Local media comes from `direct_messages_media` or
 `direct_messages_group_media`. The archive viewer names each file
 `<messageCreate.id>-<URL filename>` in the corresponding directory, including
 video URLs. Video naming has synthetic test coverage against the viewer code,
 and no real video record is included in the fixtures. msgvault never fetches
-URLs. Nonregular, missing, unsafe, or oversized files remain missing
+URLs. Nonregular, missing, empty, unsafe, or oversized files remain missing
 attachments, and the existing 250 MiB chat attachment limit applies. Each JSON
 event is capped at 1 MiB, while whole conversations stream with no
 conversation-size limit.

@@ -43,3 +43,19 @@ func TestImportSynctechSMSCommandRuns(t *testing.T) {
 	cmd.SetArgs([]string{"import-synctech-sms", "--owner-phone", "+15550000001", input})
 	require.NoError(t, cmd.Execute(), "Execute")
 }
+
+func TestImportSynctechSMSNoBackup(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	input := filepath.Join(t.TempDir(), "other.xml")
+	require.NoError(t, os.WriteFile(input, []byte("<other/>"), 0600))
+	for _, path := range []string{input, t.TempDir()} {
+		cfg := config.NewDefaultConfig()
+		cfg.HomeDir = t.TempDir()
+		cfg.Data.DataDir = cfg.HomeDir
+		cmd := newTestRootCmd()
+		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd.AddCommand(newImportSynctechSMSCmd())
+		cmd.SetArgs([]string{"import-synctech-sms", "--owner-phone", "+15550000001", path})
+		require.ErrorContains(t, cmd.Execute(), "no SMS Backup & Restore backup found in "+path)
+	}
+}

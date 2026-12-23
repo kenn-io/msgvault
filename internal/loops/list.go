@@ -49,7 +49,7 @@ func OverrideListEvidenceBudgetForTest(budget int) func() {
 }
 
 // loopEvidenceRuleVersion changes when detection or body classification changes.
-const loopEvidenceRuleVersion = 3
+const loopEvidenceRuleVersion = 5
 
 // evidenceVersion packs detector, text preprocessing, and MIME producer
 // versions into separate 10-bit fields. Keep each value below 1024.
@@ -120,7 +120,7 @@ func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 	if err != nil {
 		return e, err
 	}
-	e = classify(body, signals, attachment, unreadable)
+	e = classify(body, signals, attachment, unreadable, r.chat)
 	return e, r.st.SaveLoopMessageEvidenceContext(r.ctx, id, evidenceVersion, token, e)
 }
 

@@ -2046,7 +2046,8 @@ msgvault backfill-discord-media 123456789012345678 --only-incomplete
 By default, the command scans every archived Discord message with attachments
 and skips downloads for messages that are already complete. If you omit the
 selector, guilds run sequentially with the same aggregate-failure behavior as
-`sync-discord`.
+`sync-discord`. Channels left out by the guild's `include` and `exclude`
+settings are not scanned.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -2510,6 +2511,29 @@ msgvault sync-beeper --full
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
 
+### `source beeper sync repair-merged`
+
+Preview older cross-account merged-chat copies without changing the archive.
+The report counts copies eligible for hiding per account and lists retained
+candidates with their reasons. A copy is eligible only when the owning account
+has a matching live row and the archived payload, message content, sender,
+conversation policy tier, attachment, and transcript evidence agree. Missing or
+conflicting evidence leaves rows visible, for example a copy of a message that
+was later edited, a sender bound to a different person profile, or reactions
+and mentions stored under a different account's participants.
+
+```bash
+msgvault source beeper sync repair-merged
+msgvault source beeper sync repair-merged --yes
+msgvault source beeper sync repair-merged --undo <batch>
+```
+
+`--yes` rechecks the evidence and hides eligible copies atomically, returning a
+batch ID. Use `--undo` with that ID to restore the batch. The separate
+`msgvault deletion purge-deduped --all-hidden` operation permanently deletes
+all hidden duplicates, including these copies, and ends undo availability. It
+requires a separate interactive confirmation even when `--yes` is supplied.
+
 ### `sync-beeper reanchor`
 
 Preview and apply safe anchor recovery for a Beeper account whose local message
@@ -2878,7 +2902,7 @@ permissions. You can pass `primary`, a calendar ID, or an alias from
 | `calendar move` | Move an event to another calendar |
 | `calendar respond` | Set your RSVP for an event |
 | `calendar freebusy` | Show busy time ranges for calendars |
-| `calendar conflicts` | Find overlapping events in a time range |
+| `calendar conflicts` | Find overlapping busy times between two or more calendars |
 
 ```bash
 msgvault calendar create <calendar-id> --account <name|email> --summary <title> --from <start> --to <end>
@@ -2909,7 +2933,7 @@ msgvault calendar conflicts <calendar-id> --account <name|email> --from <start> 
 | `--original-start` | Update/delete/respond | Original occurrence start, RFC3339 or all-day date; required for single on a series ID and future edits |
 | `--destination` | Move | Required calendar ID or configured alias; standalone events only |
 | `--status` | Respond | Required self RSVP: `accepted`, `declined`, or `tentative` |
-| `--calendars` | Availability | Selected IDs or aliases; default is the positional calendar; at most 50 |
+| `--calendars` | Availability | IDs or aliases, at most 50 calendars. `freebusy` checks only these, or the positional calendar by default; `conflicts` compares them with the positional calendar and needs at least two different calendars |
 
 Commands return completed Google writes along with their archive message IDs. If
 a remote write partly fails or archiving fails, the command prints the receipts
@@ -3585,8 +3609,8 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ## import instagram
 
-Import retained personal Instagram inbox JSON and available media from an
-extracted Meta account download.
+Import retained personal Instagram inbox and message request JSON and available
+media from an extracted Meta account download.
 
 ```bash
 msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
@@ -3600,8 +3624,9 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only
-numbered JSON inbox shards under `your_instagram_activity/messages/inbox` are
-supported; HTML, ZIP, and other layouts are ignored or rejected. See
+numbered JSON shards in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported; HTML, ZIP, and other layouts
+are ignored or rejected. See
 [Instagram imports](usage/text-messages.md#import-instagram) for coverage and
 identity limits. Run local file imports on the daemon host.
 
@@ -6613,7 +6638,9 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
+The [Nemotron message preset](usage/vector-search.md#use-nemotron-for-message-search) needs `--embedding-server` in this command and defaults to 4,096 dimensions on SQLite. It changes only message search. Switching with this command keeps the old index available during backfill.
+
+For other models, pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
 
 1. Setup prints the plan. Each moved lane names the server, what it sends, any stored key it will remove, and that its index rebuilds. One `server` consent covers the switch.
 2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the expected document and query prefixes for `gemini-embedding-2`, `nomic-embed-text`, and known shared-server models (such as Nemotron and Nomic GGUF models), and no prefix for unrecognized models.
@@ -6641,7 +6668,7 @@ msgvault setup providers --yes
 
 | Flag                   | Default             | Description                                                                                                                                                                                                       |
 | ---------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions`; cannot be combined with `--local-embeddings` |
+| `--embedding-server` | absent | Embedding server API base URL. Requires `--embedding-model` and, except for Nemotron, `--embedding-dimensions`. Incompatible with `--local-embeddings` |
 | `--embedding-model` | absent | Server embedding model |
 | `--embedding-dimensions` | absent | Positive vector width |
 | `--provider` | absent | Explicit people inference preset: `openai`, `openrouter`, or `venice`; requires model and privacy decisions |
@@ -7493,7 +7520,8 @@ msgvault repair-encoding
 Report email messages whose canonical `sent_at` is missing, earlier than 1990,
 or more than 30 days in the future. Replacements are chosen in order from a
 plausible `Date` header, the oldest plausible `Received` timestamp, or stored
-source metadata.
+source metadata. Outlook PST messages imported by v0.28.0 or earlier, whose
+stored dates are thousands of years in the future, get their real date back.
 
 By default, this runs as a read-only report. Pass `--apply` to write repaired
 dates to the archive and record a JSON audit ledger under your data directory.

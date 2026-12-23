@@ -58,6 +58,8 @@ With daemon API schema 3.1.0 or newer, you get seven calendar tools:
 requires `account`, and event mutations also require `calendar_id`.
 Availability checks require `time_min` and `time_max`, and accept
 `calendar_ids`; `calendar_id` applies only when `calendar_ids` is empty.
+`calendar_conflicts` requires at least two different calendars in
+`calendar_ids`.
 Mutation tools appear only when you pass `--allow-calendar-writes`, and HTTP
 also requires `--http-allow-writes` and protocol `2026-07-28` or newer.
 
@@ -900,11 +902,17 @@ routes for a person:
 
 `archive_verified` means the route matches stored direct-chat evidence. Groups
 stay `group_context`, and Beeper merged containers stay `merged_container` with
-member IDs that need independent evidence. `unresolved` and `reasons` explain
-missing metadata, incomplete membership, stale sources, and failures. Curated
-phone numbers, names, provider IDs, and unreviewed suggestions do not prove
-WhatsApp, and archive evidence neither authorizes sending nor confirms live
-reachability.
+member IDs that need independent evidence. After Beeper merges chats again,
+an incoming message from a participant bound to the person can identify the
+new container even when its roster omits that participant. Look for
+`sender_only` in the route's `reasons`.
+
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
+
+Other reasons explain missing metadata, incomplete membership, stale sources,
+and failures. Curated phone numbers, names, provider IDs, and unreviewed
+suggestions do not prove WhatsApp, and archive evidence neither authorizes
+sending nor confirms live reachability.
 
 Follow each section's `has_more` and `next_after_id`, including on empty
 filtered route pages. Discovery never creates drafts, sends messages, accepts

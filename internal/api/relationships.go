@@ -49,13 +49,13 @@ type RelationshipCalendarHTTPResponse struct {
 	ParticipantID int64 `json:"participant_id"`
 }
 
-func (s *Server) registerRelationshipRoutes(api huma.API) {
+func registerRelationshipRoutes(api huma.API) {
 	registerExploreRoute[RelationshipsHTTPRequest, RelationshipsHTTPResponse](
-		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", s.handleRelationships,
+		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", withServer((*Server).handleRelationships),
 	)
 	registerExploreRoute[RelationshipTimelineHTTPRequest, RelationshipTimelineHTTPResponse](
 		api, "getRelationshipTimeline", "/relationships/{id}/timeline",
-		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", s.handleRelationshipTimeline,
+		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", withServer((*Server).handleRelationshipTimeline),
 	)
 	calendar := rawAPIV1Operation("getRelationshipCalendar", http.MethodPost,
 		"/relationships/{id}/calendar",
@@ -66,7 +66,7 @@ func (s *Server) registerRelationshipRoutes(api huma.API) {
 	addErrorResponses(api, calendar.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	calendar.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, calendar, s.handleRelationshipCalendar)
+	registerRawHumaRoute(api, calendar, withServer((*Server).handleRelationshipCalendar))
 }
 
 func (s *Server) handleRelationshipCalendar(w http.ResponseWriter, r *http.Request) {

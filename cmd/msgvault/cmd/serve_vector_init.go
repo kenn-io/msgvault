@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/operations"
@@ -148,7 +149,23 @@ func startVectorInit(
 		h.mu.Lock()
 		h.vf = vf
 		h.mu.Unlock()
-		if cfg.Vector.Enabled {
+		publish := cfg.Vector.Enabled
+		if publish && cfg.Vector.Embeddings.Model == embedlocal.Nemotron35Embed8BModel {
+			// A crash can leave the new recipe on disk before activation.
+			// Let Start verify the archive and scope before scheduling work.
+			file, err := config.ReadConfigFile(cfg.ConfigFilePath())
+			if err != nil {
+				apiServer.SetVectorInitError(err)
+				return
+			}
+			digest, marker, err := graniteMigrationDigest(file)
+			if err != nil {
+				apiServer.SetVectorInitError(err)
+				return
+			}
+			publish = marker["target"] != "nemotron" || !graniteMigrationPending(digest, marker)
+		}
+		if publish {
 			if err := publishTextVectorFeatures(ctx, s, apiServer, sched, vf, state); err != nil {
 				logger.Error("register vector jobs failed", "error", err)
 			}
@@ -630,10 +647,14 @@ func newSchedulerEmbedJob(vf *vectorFeatures, s *store.Store, logger *slog.Logge
 	}
 }
 
-func publishTextVectorFeatures(ctx context.Context, s *store.Store, apiServer *api.Server, sched *scheduler.Scheduler, vf *vectorFeatures, state *invocation) error {
-	logger := state.logger
+func publishEmbeddingStatus(ctx context.Context, s *store.Store, apiServer *api.Server, vf *vectorFeatures) {
 	status := embeddingStatusSource{st: s, backend: vf.Backend, cfg: vf.Cfg, coverage: newEmbeddingCoverageCache(ctx, nil)}
 	apiServer.SetEmbeddingStatus(status.read, vf.Cfg.Embeddings.ETAWindow)
+}
+
+func publishTextVectorFeatures(ctx context.Context, s *store.Store, apiServer *api.Server, sched *scheduler.Scheduler, vf *vectorFeatures, state *invocation) error {
+	logger := state.logger
+	publishEmbeddingStatus(ctx, s, apiServer, vf)
 	apiServer.SetVectorFeatures(
 		vf.HybridEngine, vf.PersonSearchEngine, vf.Backend, vf.Cfg,
 	)

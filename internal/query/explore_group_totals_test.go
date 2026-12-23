@@ -10,7 +10,7 @@ import (
 )
 
 func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	gmail := b.AddSourceWithType("owner@example.test", "gmail")
 	beeper := b.AddSourceWithType("chat@example.test", "beeper")
 	alice := b.AddParticipant("alice@alpha.test", "alpha.test", "Alice")
@@ -59,7 +59,7 @@ func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
 }
 
 func TestExploreGroupTotalsNullMessageSize(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "gmail")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -67,6 +67,7 @@ func TestExploreGroupTotalsNullMessageSize(t *testing.T) {
 	b.AddAttachment(message, 100, "attachment.txt")
 
 	pb := newParquetBuilder(t)
+	pb.relationshipIndex = true
 	b.addMessageTables(pb)
 	values := b.messages[0].sqlValues()
 	values[7] = "NULL::BIGINT"

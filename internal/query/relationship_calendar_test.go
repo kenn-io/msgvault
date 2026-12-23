@@ -116,7 +116,7 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 	require := require.New(t)
 	currentYear := time.Now().UTC().Year()
 	effectiveAt := time.Date(currentYear-1, time.December, 31, 12, 0, 0, 0, time.UTC)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -142,7 +142,7 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 
 func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -187,7 +187,7 @@ func TestRelationshipCalendarUsesArchiveWideMeetingCopyForAnnualScore(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
@@ -246,7 +246,7 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 	effectiveAt := time.Date(2025, time.December, 31, 23, 30, 0, 0, time.UTC)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -285,7 +285,7 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -317,7 +317,7 @@ func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
 func TestRelationshipCalendarHandlesExtremeOffsetsDSTFractionalOffsetsAndLeapDays(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -377,7 +377,7 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	primaryID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -409,7 +409,7 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 
 func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T) {
 	const rosterSize = 150
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -463,7 +463,7 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 func TestRelationshipCalendarKeepsSourceNativeOwnerWithoutOwnerParticipants(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	subject := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -502,7 +502,7 @@ func TestRelationshipCalendarCivilDateTransitions(t *testing.T) {
 			require.NoError(t, err)
 			location, err := time.LoadLocation(tc.zone)
 			require.NoError(t, err)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("owner@example.test", "imessage")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 			person := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -541,7 +541,7 @@ func TestRelationshipCalendarCivilDateTransitions(t *testing.T) {
 }
 
 func TestRelationshipCalendarStopsAtLocalDateDuringMidnightRollback(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -558,7 +558,7 @@ func TestRelationshipCalendarStopsAtLocalDateDuringMidnightRollback(t *testing.T
 }
 
 func TestRelationshipCalendarIncludesActivityBeforeMidnightRollback(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("person@example.test", "example.test", "Person")
