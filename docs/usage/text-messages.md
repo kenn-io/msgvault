@@ -954,7 +954,7 @@ Local media comes from `direct_messages_media` or
 `<messageCreate.id>-<URL filename>` in the corresponding directory, including
 video URLs. Video naming has synthetic test coverage against the viewer code,
 and no real video record is included in the fixtures. msgvault never fetches
-URLs. Nonregular, missing, unsafe, or oversized files remain missing
+URLs. Nonregular, missing, empty, unsafe, or oversized files remain missing
 attachments, and the existing 250 MiB chat attachment limit applies. Each JSON
 event is capped at 1 MiB, while whole conversations stream with no
 conversation-size limit.

@@ -613,9 +613,8 @@ func TestDraftRecoverReportsProviderRefusal(t *testing.T) {
 	_, err := fixture.store.ClaimIMAPDraftContext(t.Context(), fixture.draft.DraftID, 1, store.IMAPDraftOperationDelete, nil)
 	requirements.NoError(err)
 	fixture.adapter.draftClientFactory = func(context.Context, *store.Source) (*imaplib.Client, error) {
-		return imaplib.NewClient(&imaplib.Config{
-			Host: "127.0.0.1", Port: 1, Username: testutil.IMAPTestUsername,
-		}, testutil.IMAPTestPassword), nil
+		// The server rejects this login. An unreachable server would be retried for a minute.
+		return imaplib.NewClient(fixture.config, "wrong-password"), nil
 	}
 
 	events, err := runReviewLifecycle(t, fixture.adapter, draftRecoverCommand, fixture.draft.DraftID, "--revision", "1", "--json")

@@ -248,10 +248,8 @@ func TestMergeParticipantsUsesIndexedLinkAndCandidateQueries(t *testing.T) {
 func TestInitSchemaAddsCandidateRightIndexBeforeLegacyMerge(t *testing.T) {
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "existing.db")
-	st, err := OpenForTest(t.Context(), path)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	_, err = st.db.ExecContext(t.Context(), `DROP INDEX idx_identity_match_candidates_right;
+	st := sqliteTestStoreAt(t, path)
+	_, err := st.db.ExecContext(t.Context(), `DROP INDEX idx_identity_match_candidates_right;
   DROP INDEX idx_participants_phone;
   DELETE FROM applied_migrations WHERE name = '`+migrationPhoneUniqueIndex+`';
   INSERT INTO participants (phone_number, display_name) VALUES ('+15550000001', 'First'), ('+15550000001', 'Second')`)

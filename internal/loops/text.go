@@ -21,9 +21,11 @@ var (
 
 // ownText removes loop-specific quotations while preserving replies above and below them.
 // A leading newline lets signature stripping recognize a delimiter at the start.
+// Each run of Unicode whitespace becomes one space last, because quote and
+// signature removal need line breaks and \s in Go regular expressions is ASCII only.
 func ownText(body string) string {
 	text, _ := preprocess.Preprocess("", "\n"+preprocess.StripReplyQuotes(body), 0, preprocess.Config{StripSignatures: true})
-	return text
+	return strings.Join(strings.Fields(text), " ")
 }
 
 // asks reports whether the sender's own text asks a question or makes a request.
@@ -41,7 +43,6 @@ func stripURLTokens(text string) string {
 }
 
 func isAcknowledgementOnly(text string) bool {
-	text = strings.Join(strings.Fields(text), " ")
 	text = strings.ReplaceAll(text, "\ufe0f", "")
 	return utf8.RuneCountInString(text) <= 60 && acknowledgement.MatchString(text)
 }
@@ -51,7 +52,7 @@ func isAcknowledgementOnly(text string) bool {
 func classify(body string, signals mime.AutomationSignals, attachment, unreadable bool) store.LoopMessageEvidence {
 	text := ownText(body)
 	return store.LoopMessageEvidence{
-		Empty: strings.TrimSpace(text) == "", Acknowledgement: isAcknowledgementOnly(text), Asks: asks(text),
+		Empty: text == "", Acknowledgement: isAcknowledgementOnly(text), Asks: asks(text),
 		Automated:  signals.AutoSubmitted || signals.CalendarPart || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
 		Attachment: attachment, Unreadable: unreadable,
 	}

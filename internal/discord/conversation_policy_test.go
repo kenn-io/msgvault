@@ -2,6 +2,7 @@ package discord
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -174,4 +175,75 @@ func TestImporterIdleSyncSkipsExclusiveFenceAndGuildShrinkPromotesRoom(t *testin
 	_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
 	requirements.NoError(err)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "301"))
+}
+
+// Pinning a post is not a reply to it: the notice keeps its target in metadata
+// but leaves the room's last personal activity alone.
+func TestImporterPinNoticeKeepsTargetWithoutPersonalActivity(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("discord", "200")
+	requirements.NoError(err)
+	requirements.NoError(st.AddAccountIdentity(source.ID, "self-user", "manual"))
+
+	replyTime := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	pinTime := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+	trailMap := importerTestMessage(importerTestSnowflake(t, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), 1), "300", "trail map")
+	trailMap.Author.ID = "self-user"
+	reply := importerTestMessage(importerTestSnowflake(t, replyTime, 2), "300", "thanks for the map")
+	reply.Type = 19
+	reply.MessageReference = &MessageReference{MessageID: trailMap.ID, ChannelID: "300", GuildID: "200"}
+	ordinary := importerTestMessage(importerTestSnowflake(t, time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC), 3), "300", "spring plans")
+	pin := importerTestMessage(importerTestSnowflake(t, pinTime, 4), "300", "")
+	pin.Type = 6
+	pin.MessageReference = &MessageReference{MessageID: trailMap.ID, ChannelID: "300", GuildID: "200"}
+
+	api := newImporterFakeAPI(importerTestChannel("300", "trails"))
+	api.messages["300"] = []Message{trailMap, reply, ordinary, pin}
+	imp := newTestImporter(st, api)
+	now := pinTime.Add(time.Hour)
+	imp.now = func() time.Time { return now }
+	incremental := ImportOptions{GuildID: "200", EditRescanWindow: 7 * 24 * time.Hour}
+
+	sum, err := imp.Import(t.Context(), incremental)
+	requirements.NoError(err)
+	requirements.EqualValues(4, sum.MessagesAdded)
+
+	var room int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM conversations WHERE source_conversation_id = '300'`).Scan(&room))
+	assertReplyIsLatest := func(step string) {
+		t.Helper()
+		activity, err := st.ConversationLastActivityContext(t.Context(), room, now)
+		requirements.NoError(err)
+		assertions.Equal(replyTime, activity, step)
+	}
+	assertReplyIsLatest("first import")
+
+	var body, metadata string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT mb.body_text, m.metadata FROM messages m
+		JOIN message_bodies mb ON mb.message_id = m.id
+		WHERE m.source_message_id = ?`), pin.ID).Scan(&body, &metadata))
+	assertions.Equal("user-"+pin.ID+" pinned a message. (message "+trailMap.ID+")", body)
+	var decoded messageMetadata
+	requirements.NoError(json.Unmarshal([]byte(metadata), &decoded))
+	assertions.Equal(trailMap.ID, decoded.ReferencedMessageID)
+
+	// The missing reply link is final, so later syncs do not rewrite the notice.
+	sum, err = imp.Import(t.Context(), incremental)
+	requirements.NoError(err)
+	assertions.Zero(sum.MessagesUpdated)
+
+	// Earlier versions linked the notice as a reply; importing it again drops
+	// that link, on a full sync or inside the edit rescan window.
+	for _, full := range []bool{false, true} {
+		requirements.NoError(st.SetReplyToContext(t.Context(), source.ID, pin.ID, trailMap.ID))
+		repair := incremental
+		repair.Full = full
+		_, err = imp.Import(t.Context(), repair)
+		requirements.NoError(err)
+		assertReplyIsLatest("repair with full=" + strconv.FormatBool(full))
+	}
 }

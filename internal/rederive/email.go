@@ -16,7 +16,7 @@ import (
 )
 
 // Bump the version when parsing the same retained MIME produces different text or calendar events.
-const emailVersion = "email-v3"
+const emailVersion = "email-v4"
 
 // emailRetrySlots caps exact failed-row markers; later failures widen one
 // overflow range, so retry state is at most emailRetrySlots+2 ledger rows.
