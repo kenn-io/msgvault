@@ -266,3 +266,39 @@ func TestTextHeaderHasNoTotalOverMessages(t *testing.T) {
 	require.True(t, search.textState.globalSearchTimeline)
 	assert.NotContains(t, search.textHeaderView(), "msgs")
 }
+
+func TestTextListFooterOffersKeysThatWork(t *testing.T) {
+	assertFooter := func(model Model, back bool) {
+		t.Helper()
+		footer := model.textFooterView()
+		assert.Contains(t, footer, "A acct")
+		assert.LessOrEqual(t, lipgloss.Width(footer), model.width)
+		if back {
+			assert.Contains(t, footer, "Esc back")
+		} else {
+			assert.NotContains(t, footer, "Esc back")
+		}
+	}
+
+	model := textDrillModel(t)
+	model.width = 80
+	assertFooter(model, false) // first conversation list
+
+	model = textPress(t, model, keyTab())
+	assertFooter(model, false) // grouped list reached with Tab
+
+	model = textPress(t, model, keyEnter())
+	require.Equal(t, textLevelDrillConversations, model.textState.level)
+	assertFooter(model, true) // opened row of a grouped list
+
+	model = textPress(t, model, keyTab())
+	assertFooter(model, true) // grouped list inside the opened row
+
+	for model.textState.viewType != query.TextViewConversations {
+		model = textPress(t, model, keyTab())
+	}
+	assertFooter(model, true) // conversation list reached with Tab
+
+	model = textPress(t, model, keyEsc())
+	assertFooter(model, false)
+}

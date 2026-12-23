@@ -698,31 +698,16 @@ func (m Model) textFooterView() string {
 	var posStr string
 
 	switch m.textState.level {
-	case textLevelConversations, textLevelDrillConversations:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			"Tab group", "s sort", "A acct",
-			helpLabelMode, helpLabelHelp,
+	case textLevelConversations, textLevelAggregate,
+		textLevelDrillConversations:
+		keys = []string{helpLabelVertical, helpLabelEnter}
+		// Without a breadcrumb, Esc has nowhere to go.
+		if len(m.textState.breadcrumbs) > 0 {
+			keys = append(keys, helpLabelBack)
 		}
-		if m.textState.level == textLevelDrillConversations {
-			keys = append([]string{helpLabelUp, helpLabelDown, helpLabelEnter,
-				helpLabelBack, "Tab group", "s sort",
-				helpLabelMode, helpLabelHelp}, []string{}...)
-		}
-		n := len(m.textState.conversations)
-		if n > 0 {
-			posStr = fmt.Sprintf(
-				" %d/%d ", m.textState.cursor+1, n,
-			)
-		}
-
-	case textLevelAggregate:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			helpLabelBack, "Tab group", "s sort",
-			helpLabelMode, helpLabelHelp,
-		}
-		n := len(m.textState.aggregateRows)
+		keys = append(keys, "Tab group", "s sort", "A acct",
+			helpLabelMode, helpLabelHelp)
+		n := m.textRowCount()
 		if n > 0 {
 			posStr = fmt.Sprintf(
 				" %d/%d ", m.textState.cursor+1, n,
