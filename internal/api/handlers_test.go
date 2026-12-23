@@ -8992,6 +8992,61 @@ func TestHandleMessageInline_ReservedCharactersInContentID(t *testing.T) {
 			assert.Equal(t, "png", w.Body.String())
 		})
 	}
+
+	t.Run("percent-encoded header matches unencoded cid fallback", func(t *testing.T) {
+		t.Parallel()
+		engine := &querytest.MockEngine{
+			RawMessages: map[int64][]byte{1: rawMIMEWithInlineImage("part1.abc%2Bdef@x.example", "image/png", []byte("encoded-png"))},
+		}
+		srv := newTestServerWithEngine(t, engine)
+
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc+def@x.example"), nil))
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "encoded-png", w.Body.String())
+	})
+
+	t.Run("exact Content-ID takes precedence over decoded fallback", func(t *testing.T) {
+		t.Parallel()
+		raw := []byte(
+			"From: sender@example.org\r\n" +
+				"To: recipient@example.org\r\n" +
+				"Subject: Inline priority\r\n" +
+				"MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/related; boundary=\"prio-bound\"\r\n" +
+				"\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: text/html; charset=utf-8\r\n" +
+				"\r\n" +
+				"<img src=\"cid:part1.abc+def@x.example\"><img src=\"cid:part1.abc%2Bdef@x.example\">\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: <part1.abc%2Bdef@x.example>\r\n" +
+				"\r\n" +
+				"encoded-png\r\n" +
+				"--prio-bound\r\n" +
+				"Content-Type: image/png\r\n" +
+				"Content-Disposition: inline\r\n" +
+				"Content-ID: <part1.abc+def@x.example>\r\n" +
+				"\r\n" +
+				"literal-png\r\n" +
+				"--prio-bound--\r\n",
+		)
+		engine := &querytest.MockEngine{RawMessages: map[int64][]byte{1: raw}}
+		srv := newTestServerWithEngine(t, engine)
+
+		wLiteral := httptest.NewRecorder()
+		srv.Router().ServeHTTP(wLiteral, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc+def@x.example"), nil))
+		require.Equal(t, http.StatusOK, wLiteral.Code, wLiteral.Body.String())
+		assert.Equal(t, "literal-png", wLiteral.Body.String())
+
+		wEncoded := httptest.NewRecorder()
+		srv.Router().ServeHTTP(wEncoded, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(1, "part1.abc%2Bdef@x.example"), nil))
+		require.Equal(t, http.StatusOK, wEncoded.Code, wEncoded.Body.String())
+		assert.Equal(t, "encoded-png", wEncoded.Body.String())
+	})
 }
 
 // TestHandleMessageInline_NonInlineSkipped ensures that a part with a matching
