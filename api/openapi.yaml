@@ -15066,6 +15066,9 @@ components:
     PersonMergeReviewCandidate:
       additionalProperties: true
       properties:
+        absorbed_value:
+          description: Absorbed value returned only by the merge detail read.
+          type: string
         absorbed_value_id:
           format: int64
           type: integer
@@ -15075,6 +15078,9 @@ components:
         definition_id:
           format: int64
           type: integer
+        field_label:
+          description: Field name returned by merge detail and merge creation, omitted from candidate decisions.
+          type: string
         id:
           format: int64
           type: integer
@@ -15093,6 +15099,9 @@ components:
         reviewed_by:
           type: string
         state:
+          type: string
+        survivor_value:
+          description: Survivor value returned only by the merge detail read.
           type: string
         survivor_value_id:
           format: int64
@@ -19907,7 +19916,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.120.0
+  version: 5.121.0
 openapi: 3.1.0
 paths:
   /api/ping:

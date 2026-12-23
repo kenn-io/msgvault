@@ -349,7 +349,7 @@ func (s *Store) addStandalonePersonDetailsTx(
 }
 
 // createPersonEmploymentTx resolves org with the person-fact organization
-// resolver, so creation reuses the same company rows and aliases that sweeps
+// resolver, so creation reuses the same organizations and aliases that sweeps
 // and employment facts match.
 func (s *Store) createPersonEmploymentTx(
 	ctx context.Context, tx *loggedTx, personID int64, org, title string, source Provenance,
