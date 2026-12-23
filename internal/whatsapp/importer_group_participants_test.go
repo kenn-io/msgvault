@@ -27,7 +27,7 @@ func createGroupParticipantsImportFixture(t *testing.T, setup func(*sql.DB)) str
 	require := require.New(t)
 
 	path := filepath.Join(t.TempDir(), "msgstore.db")
-	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
+	db, err := sql.Open("sqlite3", path)
 	require.NoError(err)
 
 	_, err = db.ExecContext(t.Context(), `

@@ -268,7 +268,7 @@ func TestResumeTracksGroupStore(t *testing.T) {
 			case "same-size":
 				before, err := os.Stat(group)
 				require.NoError(err)
-				db, err := sql.Open("sqlite3", group+"?_synchronous=OFF")
+				db, err := sql.Open("sqlite3", group)
 				require.NoError(err)
 				_, err = db.ExecContext(t.Context(), `UPDATE ZUNIFIEDGROUP SET ZNAME = 'New  club'`)
 				require.NoError(err)

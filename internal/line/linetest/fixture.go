@@ -91,7 +91,7 @@ func WriteBackup(tb testing.TB, root string, accounts ...Fixture) string {
 	tb.Helper()
 	ctx := tb.Context()
 	const domain = "AppDomainGroup-group.com.linecorp.line"
-	db, err := sql.Open("sqlite3", filepath.Join(root, "Manifest.db")+"?_synchronous=OFF")
+	db, err := sql.Open("sqlite3", filepath.Join(root, "Manifest.db"))
 	require.NoError(tb, err)
 	_, err = db.ExecContext(ctx, `CREATE TABLE Files (fileID TEXT PRIMARY KEY, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB)`)
 	require.NoError(tb, err)
@@ -118,7 +118,7 @@ func WriteBackup(tb testing.TB, root string, accounts ...Fixture) string {
 func writeStore(tb testing.TB, path string, f Fixture) {
 	tb.Helper()
 	ctx := tb.Context()
-	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
+	db, err := sql.Open("sqlite3", path)
 	require.NoError(tb, err)
 	_, err = db.ExecContext(ctx, storeSchema)
 	require.NoError(tb, err)
@@ -206,7 +206,7 @@ func copyFixtureFile(tb testing.TB, from, to string) {
 func writeGroups(tb testing.TB, path string, f Fixture) {
 	tb.Helper()
 	ctx := tb.Context()
-	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
+	db, err := sql.Open("sqlite3", path)
 	require.NoError(tb, err)
 	defer func() { require.NoError(tb, db.Close()) }()
 	_, err = db.ExecContext(ctx, groupsSchema)
