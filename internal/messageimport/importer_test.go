@@ -656,7 +656,7 @@ func TestWriterReusesSlashlessSender(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSourceContext(t.Context(), "feeds", "owner")
 	require.NoError(t, err)
-	participant, err := st.EnsureParticipantByIdentifierContext(t.Context(), SenderIdentifierType, "url:https://example.org?x=/", "Author")
+	participant, err := st.EnsureParticipantByIdentifierContext(t.Context(), SenderIdentifierType, "url:https://example.org?x=/", "")
 	require.NoError(t, err)
 	message := validRequest(t).Message
 	message.Sender = MessageImportSender{URL: "https://EXAMPLE.org/?x=/", Name: "Author"}
@@ -665,4 +665,7 @@ func TestWriterReusesSlashlessSender(t *testing.T) {
 	var sender int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sender))
 	assert.Equal(t, participant, sender)
+	var name string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), sender).Scan(&name))
+	assert.Equal(t, "Author", name)
 }

@@ -125,14 +125,14 @@ func renderBodies(body string, format BodyFormat, messageURL string) (string, st
 // an email or phone. A URL names the same sender in every source. An ID or a
 // name means something only inside its source, so it carries the source
 // identifier, escaped so that it cannot contain the ":" separator.
-func senderIdentifier(sourceIdentifier string, sender MessageImportSender) string {
+func senderIdentifier(sourceIdentifier string, sender MessageImportSender) (canonical, legacy string) {
 	switch {
 	case sender.ID != "":
-		return boundedIdentifier("id", url.QueryEscape(sourceIdentifier)+":"+sender.ID)
+		return boundedIdentifier("id", url.QueryEscape(sourceIdentifier)+":"+sender.ID), ""
 	case sender.URL != "":
-		return boundedIdentifier("url", identityURL(sender.URL))
+		return identityURL(sender.URL)
 	default:
-		return boundedIdentifier("name", url.QueryEscape(sourceIdentifier)+":"+sender.Name)
+		return boundedIdentifier("name", url.QueryEscape(sourceIdentifier)+":"+sender.Name), ""
 	}
 }
 
@@ -153,16 +153,18 @@ func boundedIdentifier(kind, value string) string {
 	return kind + "-sha256:" + hex.EncodeToString(digest[:])
 }
 
-// identityURL folds the case-insensitive parts of a URL so that one site is
-// one sender. Validation has already accepted the URL.
-func identityURL(value string) string {
+// identityURL returns the canonical identifier and, for HTTP roots,
+// the slashless spelling that older archives may already use.
+func identityURL(value string) (canonical, legacy string) {
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return value
+		return boundedIdentifier("url", value), ""
 	}
 	parsed.Host = strings.ToLower(parsed.Host)
-	if parsed.Path == "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+	if (parsed.Scheme == "http" || parsed.Scheme == "https") && (parsed.EscapedPath() == "" || parsed.EscapedPath() == "/") {
+		parsed.Path = ""
+		legacy = boundedIdentifier("url", parsed.String())
 		parsed.Path = "/"
 	}
-	return parsed.String()
+	return boundedIdentifier("url", parsed.String()), legacy
 }
