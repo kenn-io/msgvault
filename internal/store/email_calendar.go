@@ -60,8 +60,27 @@ func upsertEmailRaw(q querier, messageID int64, rawData []byte, format string) e
 	if err := upsertMessageRawWithFormat(q, messageID, rawData, format); err != nil || format != emailLinkageRawFormat || !hasCalendarToken(rawData) {
 		return err
 	}
+	return markEmailCalendarPending(q, messageID)
+}
+
+func markEmailCalendarPending(q querier, messageID int64) error {
 	_, err := q.Exec(`INSERT INTO email_calendar_pending (message_id) VALUES (?) ON CONFLICT (message_id) DO NOTHING`, messageID)
 	return err
+}
+
+// PendingEmailCalendarsContext finds messages whose invitations still need processing.
+func (s *Store) PendingEmailCalendarsContext(ctx context.Context, sourceID int64, keys []string) (map[string]bool, error) {
+	pending := make(map[string]bool)
+	err := queryInChunksContext(ctx, s.db, keys, []any{sourceID},
+		"SELECT m.source_message_id FROM messages m JOIN email_calendar_pending p ON p.message_id=m.id WHERE m.source_id=? AND m.source_message_id IN (%s)", func(rows *loggedRows) error {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			pending[key] = true
+			return nil
+		})
+	return pending, err
 }
 
 // RetryPendingEmailCalendarsContext retries invitation derives left by raw writes.
@@ -146,14 +165,19 @@ func (s *Store) RefreshArchivedEmailCalendarContext(ctx context.Context, sourceI
 			return err
 		}
 		var kind string
+		var unsent bool
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := q.QueryRow(`SELECT COALESCE(message_type,'') FROM messages WHERE id=? AND source_id=?`, item.MessageID, sourceID).Scan(&kind); err != nil {
+		if err := q.QueryRow(`SELECT COALESCE(m.message_type,''), `+s.activityUnsentSQL()+` FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=? AND m.source_id=?`, item.MessageID, sourceID).Scan(&kind, &unsent); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
 		if IsEmailMessageType(kind) && len(parsed.CalendarParts) > 0 {
+			if unsent {
+				// A folder change alone can send a draft without rewriting its MIME.
+				return markEmailCalendarPending(q, item.MessageID)
+			}
 			var err error
 			summary, err = s.persistEmailCalendarPartsWith(ctx, tx, item.MessageID, sourceID, parsed)
 			if err != nil {

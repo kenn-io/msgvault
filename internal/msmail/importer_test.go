@@ -46,6 +46,7 @@ type fakeGraph struct {
 	// before isRead was selected do.
 	omitReadInDelta bool
 
+	invite         bool
 	withAttachment map[string]bool      // message IDs whose MIME carries a file
 	shifted        map[string]bool      // message IDs whose file moves to another part
 	attachmentBody map[string]string    // message ID -> base64 file content
@@ -183,6 +184,9 @@ func (f *fakeGraph) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := raw(id, f.version[id])
+		if f.invite {
+			body = "From: a@example.com\r\nSubject: Tour\r\nMIME-Version: 1.0\r\nContent-Type: text/calendar; method=REQUEST\r\nContent-Disposition: attachment; filename=visit.ics\r\n\r\nBEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:visit@example.org\r\nORGANIZER:mailto:a@example.com\r\nDTSTAMP:20270101T120000Z\r\nDTSTART:20270102T120000Z\r\nSUMMARY:Tour\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		}
 		if f.withAttachment[id] {
 			body = rawWithAttachment(id, f.shifted[id], f.attachmentBody[id])
 		}
@@ -1564,6 +1568,36 @@ func TestImportGenuinePermission403FailsSync(t *testing.T) {
 			got := state(t, st)
 			assert.Equal("Inbox", got["m2"], "message must not be marked deleted on a permission failure")
 			assert.NotContains(got, "s1", "sync must abort before advancing to later folders")
+		})
+	}
+}
+
+func TestDraftInvitation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		keep, walk bool
+		want       int
+	}{{"removed", false, false, 0}, {"sent", true, false, 1}, {"removed before full walk", false, true, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			f := newFakeGraph(t)
+			f.folders = []string{"drafts", "sentitems"}
+			f.invite = true
+			f.put("tour", "drafts")
+			check := func(want int) {
+				_, err := f.sync(t, st)
+				require.NoError(t, err)
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM calendar_events").Scan(&count))
+				assert.Equal(t, want, count)
+			}
+			check(0)
+			f.invite = tc.keep
+			f.expired["sentitems"] = tc.walk
+			f.put("tour", "sentitems")
+			check(tc.want)
+			require.EqualValues(t, 2, f.mimeCalls.Load(), "sending a draft refreshes its MIME")
+			check(tc.want)
 		})
 	}
 }

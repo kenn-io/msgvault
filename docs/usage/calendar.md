@@ -20,7 +20,7 @@ events if you opt in to write consent and source permissions.
 
 You can list archived events across Google Calendar, Microsoft 365/Outlook.com,
 and CalDAV calendar syncs, imported iCalendar files, and invitations extracted from archived
-email. To import an iCalendar
+email. Invitations in drafts appear only after you send the email with the invitation. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
 
