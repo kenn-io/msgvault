@@ -29,6 +29,7 @@ func TestServersSharingRoutesKeepTheirOwnState(t *testing.T) {
 		}).Router()
 	}
 	get := func(t *testing.T, server int, key string) *httptest.ResponseRecorder {
+		t.Helper()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/stats", nil)
 		r.Header.Set("X-Api-Key", key)
@@ -46,7 +47,9 @@ func TestServersSharingRoutesKeepTheirOwnState(t *testing.T) {
 				var stats struct {
 					TotalMessages int64 `json:"total_messages"`
 				}
-				assert.NoError(t, json.Unmarshal(w.Body.Bytes(), &stats))
+				if !assert.NoError(t, json.Unmarshal(w.Body.Bytes(), &stats)) {
+					return
+				}
 				assert.Equal(t, int64(100+i), stats.TotalMessages)
 				assert.Equal(t, http.StatusUnauthorized, get(t, i, fmt.Sprintf("key-%d", (i+1)%servers)).Code)
 			}
