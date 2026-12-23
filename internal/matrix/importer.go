@@ -174,9 +174,10 @@ type ImportSummary struct {
 }
 
 type Importer struct {
-	store   *store.Store
-	runtime *Runtime
-	users   map[id.UserID]int64
+	store       *store.Store
+	runtime     *Runtime
+	users       map[id.UserID]int64
+	memberNames map[id.UserID]string
 	// added holds placeholders this run archived, so recovering one does not count it twice.
 	added                  map[int64]bool
 	mediaAttempted         map[string]bool
@@ -475,9 +476,21 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	if rs.PendingTitle != nil {
 		title = *rs.PendingTitle
 	}
+	imp.memberNames = make(map[id.UserID]string)
 	members, memberNames, err := imp.members(ctx, roomID)
 	if err != nil {
 		return err
+	}
+	// Keep the newest available name. State precedes the timeline.
+	for _, evt := range slices.Backward(room.Timeline.Events) {
+		if err := imp.rememberMember(ctx, evt); err != nil {
+			return err
+		}
+	}
+	for _, evt := range slices.Backward(room.State.Events) {
+		if err := imp.rememberMember(ctx, evt); err != nil {
+			return err
+		}
 	}
 	if newRoom {
 		// Save the first boundary before checkpointing any archived events.
@@ -732,6 +745,12 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 		if err != nil {
 			return fmt.Errorf("read Matrix room %s history: %w", roomID, roomRequestError(err))
 		}
+		// Backward pagination already returns newest events first.
+		for _, evt := range page.Chunk {
+			if err := imp.rememberMember(ctx, evt); err != nil {
+				return err
+			}
+		}
 		for _, evt := range slices.Backward(page.Chunk) {
 			if err := ingest(evt); err != nil {
 				return err
@@ -855,6 +874,7 @@ func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.Con
 	refs := make([]store.ConversationParticipantRef, 0, len(resp.Joined))
 	names := make([]string, 0, len(resp.Joined))
 	for userID, member := range resp.Joined {
+		imp.memberNames[userID] = member.DisplayName
 		pid, err := imp.participant(ctx, userID, member.DisplayName)
 		if err != nil {
 			return nil, nil, err
@@ -870,6 +890,31 @@ func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.Con
 	}
 	slices.Sort(names)
 	return refs, names, nil
+}
+
+// A leave or kick names the former member in state_key, not necessarily sender.
+func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
+	if evt == nil || evt.Type != event.StateMember || evt.StateKey == nil || *evt.StateKey == "" || evt.Unsigned.RedactedBecause != nil || !parseContent(evt) {
+		return nil
+	}
+	name := strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsMember().Displayname))
+	if prev := evt.Unsigned.PrevContent; name == "" && prev != nil {
+		if prev.Parsed != nil || prev.ParseRaw(event.StateMember) == nil {
+			name = strings.TrimSpace(textutil.SanitizeTerminal(prev.AsMember().Displayname))
+		}
+	}
+	userID := id.UserID(*evt.StateKey)
+	if name == "" || imp.memberNames[userID] != "" {
+		return nil
+	}
+	imp.memberNames[userID] = name
+	// A prior sync may already have archived this sender without a name.
+	pid, _, err := imp.store.ParticipantByIdentifierContext(ctx, SourceType, userID.String())
+	if err != nil || pid == 0 {
+		return err
+	}
+	_, err = imp.store.EnsureParticipantByIdentifierContext(ctx, SourceType, userID.String(), name)
+	return err
 }
 
 func (imp *Importer) participant(ctx context.Context, userID id.UserID, displayName string) (int64, error) {
@@ -1048,6 +1093,10 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	if err != nil {
 		return err
 	}
+	senderID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
+	if err != nil {
+		return err
+	}
 	if existingID := existing[evt.ID.String()]; existingID != 0 && !evt.Mautrix.WasEncrypted {
 		// Matrix events never change, so only a reply link or the media an
 		// interrupted run did not record may still be missing.
@@ -1063,10 +1112,6 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 			return imp.rememberPendingReply(ctx, existingID, content.RelatesTo.GetReplyTo())
 		}
 		return nil
-	}
-	senderID, err := imp.participant(ctx, evt.Sender, "")
-	if err != nil {
-		return err
 	}
 	when := time.UnixMilli(evt.Timestamp).UTC()
 	msg := &store.Message{
@@ -1419,7 +1464,7 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	if target.ConversationID != convID {
 		return nil
 	}
-	participantID, err := imp.participant(ctx, evt.Sender, "")
+	participantID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
 	if err != nil {
 		return err
 	}

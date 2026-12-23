@@ -591,7 +591,7 @@ func TestPersistExistingReplyKeepsEditedBodyAndLinksTarget(t *testing.T) {
 	})
 	require.NoError(err)
 	reply := &event.Event{
-		ID: "$reply", Type: event.EventMessage,
+		ID: "$reply", Type: event.EventMessage, Sender: "@member:example.org",
 		Content: event.Content{Parsed: &event.MessageEventContent{
 			MsgType: event.MsgText, Body: "original reply",
 			RelatesTo: &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: "$target"}},
@@ -1873,4 +1873,51 @@ func TestImporterAliasChangeKeepsCurrentName(t *testing.T) {
 	var title string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT title FROM conversations WHERE source_conversation_id = '!room:example.org'`).Scan(&title))
 	assert.Equal(t, "Current room", title)
+}
+
+func TestImporterFormerMemberNamesOnReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous string
+		replay         bool
+	}{
+		{"full", "", true},
+		{"latest", "", false},
+		{"previous", `,"unsigned":{"prev_content":{"membership":"join","displayname":"Ann Latest"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			msg := f.message(t, "$old", "hello", 10)
+			msg.Sender = "@ann:example.org"
+			if tc.replay {
+				f.timeline = []*event.Event{msg}
+				_, err := f.run(t, false, false)
+				require.NoError(t, err)
+			}
+			f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$join","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann"}}`)}
+			if tc.previous == "" {
+				f.timeline = append(f.timeline, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$rename","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann Latest"}}`))
+			}
+			f.timeline = append(f.timeline, msg, matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","sender":"@mod:example.org","content":{"membership":"leave"}`+tc.previous+`}`))
+			_, err := f.run(t, false, tc.replay)
+			require.NoError(t, err)
+			var name string
+			require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(p.display_name, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '$old'`).Scan(&name))
+			assert.Equal(t, "Ann Latest", name)
+		})
+	}
+}
+
+func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
+	f := newRecoveryFixture(t)
+	msg := f.message(t, "$old", "hello", 10)
+	msg.Sender = "@ann:example.org"
+	f.timeline = []*event.Event{msg}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"m.room.member","event_id":"$leave","state_key":"@ann:example.org","content":{"membership":"leave"},"unsigned":{"prev_content":{"displayname":"Ann"}}}`)}
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	var name string
+	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(p.display_name, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '$old'`).Scan(&name))
+	assert.Equal(t, "Ann", name)
 }
