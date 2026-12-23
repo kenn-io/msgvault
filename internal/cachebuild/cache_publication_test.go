@@ -279,3 +279,40 @@ func TestCachePublicationHonorsCancellationWhileWaitingForPolicyFence(t *testing
 	assertions.Equal(oldMarker, currentMarker)
 	assertions.Equal(query.CacheReady, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 }
+
+func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
+	f := cachetest.NewUnsentSource(t)
+	dbPath, analyticsDir := f.DBPath, f.Analytics
+	db := f.Store.DB()
+	oldID, err := f.Store.EnsureParticipant("old@old.example", "Old", "old.example")
+	require.NoError(t, err)
+	newID, err := f.Store.EnsureParticipant("new@new.example", "New", "new.example")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.ConversationID, oldID)
+	require.NoError(t, err)
+	_, err = Build(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	count := func(domain string) int64 {
+		t.Helper()
+		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, engine.Close()) }()
+		result, err := engine.Explore(t.Context(), query.ExploreRequest{
+			Context: query.Context{Domains: []string{domain}},
+			Page:    query.PageSpec{Limit: 10},
+		})
+		require.NoError(t, err)
+		return result.TotalCount
+	}
+	assert.Equal(t, int64(2), count("old.example"))
+	assert.Zero(t, count("new.example"))
+
+	_, err = db.ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id = ? AND participant_id = ?`, f.ConversationID, oldID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.ConversationID, newID)
+	require.NoError(t, err)
+	_, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	assert.Zero(t, count("old.example"))
+	assert.Equal(t, int64(2), count("new.example"))
+}

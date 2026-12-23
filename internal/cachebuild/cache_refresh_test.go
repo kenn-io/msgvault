@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -854,4 +855,113 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	readiness, err := query.InspectCacheReadiness(analyticsDir)
 	requirements.NoError(err)
 	assertions.Equal(query.CacheReady, readiness)
+}
+
+func TestScheduledCacheBuildDelay(t *testing.T) {
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name         string
+		staleness    Staleness
+		interval     time.Duration
+		wantDelay    time.Duration
+		wantThrottle bool
+	}{
+		{
+			name: "disabled interval",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(-time.Minute),
+			},
+		},
+		{
+			name: "unusable publication",
+			staleness: Staleness{
+				PublishedAt: now.Add(-time.Minute),
+			},
+			interval: 6 * time.Hour,
+		},
+		{
+			name: "recent publication",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(-time.Hour),
+			},
+			interval:     6 * time.Hour,
+			wantDelay:    5 * time.Hour,
+			wantThrottle: true,
+		},
+		{
+			name: "elapsed interval",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(-6 * time.Hour),
+			},
+			interval: 6 * time.Hour,
+		},
+		{
+			name: "small future skew",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(time.Hour),
+			},
+			interval:     6 * time.Hour,
+			wantDelay:    7 * time.Hour,
+			wantThrottle: true,
+		},
+		{
+			name: "maximum future skew",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(6 * time.Hour),
+			},
+			interval:     6 * time.Hour,
+			wantDelay:    12 * time.Hour,
+			wantThrottle: true,
+		},
+		{
+			name: "large future skew",
+			staleness: Staleness{
+				HasUsablePublication: true,
+				PublishedAt:          now.Add(6*time.Hour + time.Nanosecond),
+			},
+			interval: 6 * time.Hour,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			delay, throttle := ScheduledCacheBuildDelay(tt.staleness, tt.interval, now)
+			assert.Equal(t, tt.wantThrottle, throttle)
+			assert.Equal(t, tt.wantDelay, delay)
+		})
+	}
+}
+
+func TestDaemonDuckDBEnginesUseIsolatedSpillDirectories(t *testing.T) {
+	requirements := require.New(t)
+	c, s := cachetest.OpenAnalyticsStore(t)
+	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	requirements.NoError(err)
+
+	longLived, err := OpenDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+	defer func() { _ = longLived.Close() }()
+	temporary, err := OpenDaemonDuckDBEngine(t.Context(), c, s)
+	requirements.NoError(err)
+
+	spillParent := filepath.Join(c.HomeDir, "tmp",
+		fmt.Sprintf("duckdb-query-%d", os.Getpid()))
+	entries, err := os.ReadDir(spillParent)
+	requirements.NoError(err)
+	requirements.Len(entries, 2, "each engine owns its own spill subdirectory")
+
+	requirements.NoError(temporary.Close())
+	_, err = longLived.QuerySQL(t.Context(), "SELECT 1")
+	requirements.NoError(err,
+		"closing a temporary engine must not disturb the live engine")
+	entries, err = os.ReadDir(spillParent)
+	requirements.NoError(err)
+	assert.Len(t, entries, 1,
+		"a closing engine removes only its own spill subdirectory")
+	requirements.NoError(longLived.Close())
 }

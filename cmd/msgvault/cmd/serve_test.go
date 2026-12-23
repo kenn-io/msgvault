@@ -1676,35 +1676,6 @@ func TestOpenDaemonAnalyticsEngineAutoBuildsCacheAtStartup(t *testing.T) {
 	assert.Equal(startupCacheBuildOutcomeNone, outcome, "automatic builds have no explicit outcome")
 }
 
-func TestDaemonDuckDBEnginesUseIsolatedSpillDirectories(t *testing.T) {
-	requirements := require.New(t)
-	c, s := openTestDaemonAnalyticsStore(t)
-	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	requirements.NoError(err)
-
-	longLived, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-	requirements.NoError(err)
-	defer func() { _ = longLived.Close() }()
-	temporary, err := cachebuild.OpenDaemonDuckDBEngine(t.Context(), c, s)
-	requirements.NoError(err)
-
-	spillParent := filepath.Join(c.HomeDir, "tmp",
-		fmt.Sprintf("duckdb-query-%d", os.Getpid()))
-	entries, err := os.ReadDir(spillParent)
-	requirements.NoError(err)
-	requirements.Len(entries, 2, "each engine owns its own spill subdirectory")
-
-	requirements.NoError(temporary.Close())
-	_, err = longLived.QuerySQL(t.Context(), "SELECT 1")
-	requirements.NoError(err,
-		"closing a temporary engine must not disturb the live engine")
-	entries, err = os.ReadDir(spillParent)
-	requirements.NoError(err)
-	assert.Len(t, entries, 1,
-		"a closing engine removes only its own spill subdirectory")
-	requirements.NoError(longLived.Close())
-}
-
 func TestOpenDaemonAnalyticsEngineAutoFallsBackWhenStartupBuildFails(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

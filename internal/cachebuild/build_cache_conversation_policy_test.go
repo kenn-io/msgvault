@@ -586,7 +586,7 @@ func TestIdentityRefreshPolicyChangeForcesRebuild(t *testing.T) {
 	stale := NeedsBuild(c.DatabaseDSN(), c.AnalyticsDir())
 	assertions.True(stale.FullRebuild)
 	assertions.False(stale.HasUsablePublication)
-	_, err = RefreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
+	_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 	requirements.NoError(err)
@@ -675,7 +675,7 @@ func TestIdentityRefreshPolicyRaceRejectsPublication(t *testing.T) {
 				buildCacheBeforePublicationMovesHook = func() error { change(); return nil }
 			}
 			t.Cleanup(func() { derivedRefreshBeforeSnapshotHook = nil; buildCacheBeforePublicationMovesHook = nil })
-			_, err = RefreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
+			_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), false)
 			if phase == "snapshot" {
 				requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 			} else {
@@ -740,7 +740,7 @@ func TestIdentityRefreshPolicyKeepsColdChildStatisticsExcluded(t *testing.T) {
 	requirements.NoError(err)
 	_, err = s.DB().ExecContext(t.Context(), "UPDATE attachments SET size=70 WHERE id=2")
 	requirements.NoError(err)
-	_, err = RefreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	_, err = refreshDerivedDatasetsOnly(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
 	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)

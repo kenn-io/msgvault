@@ -1,4 +1,4 @@
-package cmd
+package cachebuild
 
 import (
 	"database/sql"
@@ -13,7 +13,6 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,10 +20,7 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const (
-	cacheCalendarBoundaryAccount = "alice@example.com"
-	cacheCalendarBoundaryEventID = "utf8-boundary-event"
-)
+const cacheCalendarBoundaryAccount = "alice@example.com"
 
 func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 	boundarySummary := strings.Repeat("a", 198) + "\u2014after-boundary"
@@ -43,7 +39,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		_, stored := syncCalendarBoundaryEvent(t, dbPath, boundarySummary, "TOKEN1")
 		require.Equal(boundarySnippet, stored, "exact SQLite snippet")
 
-		_, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, false)
+		_, err := Build(t.Context(), dbPath, analyticsDir, false)
 		require.NoError(err, "initial cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, boundarySnippet)
 	}
@@ -69,7 +65,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		oldID, stored := syncCalendarBoundaryEvent(t, dbPath, oldSummary, "TOKEN1")
 		require.Equal(oldSnippet, stored, "initial SQLite snippet")
 
-		_, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, false)
+		_, err := Build(t.Context(), dbPath, analyticsDir, false)
 		require.NoError(err, "initial cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, oldSnippet)
 
@@ -77,7 +73,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		require.Equal(oldID, updatedID, "full sync must update the existing event row")
 		require.Equal(boundarySnippet, stored, "updated SQLite snippet")
 
-		_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
+		_, err = Build(t.Context(), dbPath, analyticsDir, true)
 		require.NoError(err, "explicit full cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, boundarySnippet)
 	})
@@ -102,7 +98,7 @@ func syncCalendarBoundaryEvent(
 	eventsJSON, err := json.Marshal(map[string]any{
 		"items": []map[string]any{
 			{
-				"id":      cacheCalendarBoundaryEventID,
+				"id":      cachetest.CalendarBoundaryEventID,
 				"status":  gcal.StatusConfirmed,
 				"summary": summary,
 				"organizer": map[string]any{
@@ -168,7 +164,7 @@ func syncCalendarBoundaryEvent(
 		  AND m.message_type = ?`,
 		gcal.SourceType,
 		cacheCalendarBoundaryAccount+"/primary",
-		cacheCalendarBoundaryEventID,
+		cachetest.CalendarBoundaryEventID,
 		gcal.MessageTypeCalendarEvent,
 	).Scan(&messageID, &stored)
 	require.NoError(t, err, "read stored calendar snippet")
@@ -182,44 +178,9 @@ func assertCalendarBoundarySnippetPublished(
 ) {
 	t.Helper()
 	assert := assert.New(t)
-	got := readCalendarBoundarySnippet(t, analyticsDir)
+	got := cachetest.ReadCalendarBoundarySnippet(t, analyticsDir)
 
 	assert.Equal(want, got)
 	assert.LessOrEqual(len(got), 200)
 	assert.True(utf8.ValidString(got))
-}
-
-func readCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
-	t.Helper()
-	require := require.New(t)
-
-	duckDB, err := sql.Open("duckdb", "")
-	require.NoError(err, "open DuckDB")
-	defer func() {
-		assert.NoError(t, duckDB.Close(), "close DuckDB")
-	}()
-
-	pattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
-	var count int
-	require.NoError(duckDB.QueryRowContext(t.Context(), `
-		SELECT COUNT(*)
-		FROM read_parquet(?, hive_partitioning=true)
-		WHERE source_message_id = ? AND message_type = ?`,
-		pattern,
-		cacheCalendarBoundaryEventID,
-		gcal.MessageTypeCalendarEvent,
-	).Scan(&count), "count boundary event in Parquet")
-	require.Equal(1, count, "boundary event must have exactly one Parquet row")
-
-	var got sql.NullString
-	require.NoError(duckDB.QueryRowContext(t.Context(), `
-		SELECT snippet
-		FROM read_parquet(?, hive_partitioning=true)
-		WHERE source_message_id = ? AND message_type = ?`,
-		pattern,
-		cacheCalendarBoundaryEventID,
-		gcal.MessageTypeCalendarEvent,
-	).Scan(&got), "read boundary snippet from Parquet")
-	require.True(got.Valid, "Parquet snippet must be non-NULL")
-	return got.String
 }

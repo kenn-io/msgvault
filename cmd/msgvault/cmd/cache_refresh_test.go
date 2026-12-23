@@ -575,108 +575,28 @@ func TestFailedAutomaticCacheBuildSchedulesRetry(t *testing.T) {
 	assert.Len(retries, 1, "a build canceled by shutdown schedules no retry")
 }
 
-func TestScheduledCacheBuildDelay(t *testing.T) {
-	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
-	tests := []struct {
-		name         string
-		staleness    cachebuild.Staleness
-		interval     time.Duration
-		wantDelay    time.Duration
-		wantThrottle bool
-	}{
-		{
-			name: "disabled interval",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(-time.Minute),
-			},
-		},
-		{
-			name: "unusable publication",
-			staleness: cachebuild.Staleness{
-				PublishedAt: now.Add(-time.Minute),
-			},
-			interval: 6 * time.Hour,
-		},
-		{
-			name: "recent publication",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(-time.Hour),
-			},
-			interval:     6 * time.Hour,
-			wantDelay:    5 * time.Hour,
-			wantThrottle: true,
-		},
-		{
-			name: "elapsed interval",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(-6 * time.Hour),
-			},
-			interval: 6 * time.Hour,
-		},
-		{
-			name: "small future skew",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(time.Hour),
-			},
-			interval:     6 * time.Hour,
-			wantDelay:    7 * time.Hour,
-			wantThrottle: true,
-		},
-		{
-			name: "maximum future skew",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(6 * time.Hour),
-			},
-			interval:     6 * time.Hour,
-			wantDelay:    12 * time.Hour,
-			wantThrottle: true,
-		},
-		{
-			name: "large future skew",
-			staleness: cachebuild.Staleness{
-				HasUsablePublication: true,
-				PublishedAt:          now.Add(6*time.Hour + time.Nanosecond),
-			},
-			interval: 6 * time.Hour,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			delay, throttle := cachebuild.ScheduledCacheBuildDelay(tt.staleness, tt.interval, now)
-			assert.Equal(t, tt.wantThrottle, throttle)
-			assert.Equal(t, tt.wantDelay, delay)
-		})
-	}
-}
-
 func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 	t.Run("clean indexed state", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newUnsentSourceFixture(t)
-		require.NoError(f.store.ReplaceMessageLabels(f.draftID, nil))
-		_, err := cachebuild.BuildAuto(t.Context(), f.dbPath, f.analytics)
+		f := cachetest.NewUnsentSource(t)
+		require.NoError(f.Store.ReplaceMessageLabels(f.DraftID, nil))
+		_, err := cachebuild.BuildAuto(t.Context(), f.DBPath, f.Analytics)
 		require.NoError(err)
 
-		_, err = f.store.DB().ExecContext(t.Context(), `INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id, flags) VALUES (?, 'Drafts', 1, 1, ?, '["\\draft"]')`, f.sourceID, f.draftID)
+		_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id, flags) VALUES (?, 'Drafts', 1, 1, ?, '["\\draft"]')`, f.SourceID, f.DraftID)
 		require.NoError(err)
-		indexed, err := cachebuild.NeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
+		indexed, err := cachebuild.NeedsBuildForServing(t.Context(), f.DBPath, f.Analytics)
 		require.NoError(err)
 		require.True(indexed.NeedsBuild, "%+v", indexed)
 		require.True(indexed.HasRelatedRowDrift, "%+v", indexed)
 		var indexedReads atomic.Int64
-		observeCacheSQLiteReads(t, f.store, f.dbPath, func(table, column string) {
+		observeCacheSQLiteReads(t, f.Store, f.DBPath, func(table, column string) {
 			if table == "sync_runs" && column == "messages_added" {
 				indexedReads.Add(1)
 			}
 		})
-		drift := cachebuild.NeedsBuildForScheduledRefresh(t.Context(), f.dbPath, f.analytics)
+		drift := cachebuild.NeedsBuildForScheduledRefresh(t.Context(), f.DBPath, f.Analytics)
 		assert.Positive(indexedReads.Load(), "indexed state is checked before full hashes")
 		assert.True(drift.NeedsBuild)
 		assert.True(drift.HasUnsentDrift)
@@ -685,17 +605,21 @@ func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 		t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newUnsentCacheFixture(t)
-		_, err := f.store.UpsertMessage(&store.Message{
-			SourceID: f.sourceID, ConversationID: f.conversationID, SourceMessageID: "new-mail", MessageType: "email",
-			SenderID: sql.NullInt64{Int64: f.aliceID, Valid: true}, SentAt: sql.NullTime{Time: f.sentAt.Add(time.Hour), Valid: true},
+		f := cachetest.NewUnsentSource(t)
+		_, err := cachebuild.BuildAuto(t.Context(), f.DBPath, f.Analytics)
+		require.NoError(err)
+		clean := cachebuild.NeedsBuild(f.DBPath, f.Analytics)
+		require.False(clean.NeedsBuild, "%+v", clean)
+		_, err = f.Store.UpsertMessage(&store.Message{
+			SourceID: f.SourceID, ConversationID: f.ConversationID, SourceMessageID: "new-mail", MessageType: "email",
+			SenderID: sql.NullInt64{Int64: f.AliceID, Valid: true}, SentAt: sql.NullTime{Time: f.SentAt.Add(time.Hour), Valid: true},
 		})
 		require.NoError(err)
-		_, err = f.store.ReconcileMessageLabels(t.Context(), f.draftID, []int64{f.sentLabelID}, true)
+		_, err = f.Store.ReconcileMessageLabels(t.Context(), f.DraftID, []int64{f.SentLabelID}, true)
 		require.NoError(err)
 
 		var unsentReads atomic.Int64
-		observeCacheSQLiteReads(t, f.store, f.dbPath, func(table, column string) {
+		observeCacheSQLiteReads(t, f.Store, f.DBPath, func(table, column string) {
 			if table == "messages" && column == "is_sent" {
 				unsentReads.Add(1)
 			}
@@ -707,12 +631,12 @@ func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
 		runScheduledBuildCacheSubprocess = func(context.Context) error {
 			builds++
 			preflightReads = unsentReads.Load()
-			_, err := cachebuild.BuildScheduled(t.Context(), f.dbPath, f.analytics, 0, time.Now)
+			_, err := cachebuild.BuildScheduled(t.Context(), f.DBPath, f.Analytics, 0, time.Now)
 			return err
 		}
 		t.Cleanup(func() { runScheduledBuildCacheSubprocess = originalBuild })
 		cfg := &config.Config{
-			Data:      config.DataConfig{DataDir: filepath.Dir(f.analytics), DatabaseURL: f.dbPath},
+			Data:      config.DataConfig{DataDir: filepath.Dir(f.Analytics), DatabaseURL: f.DBPath},
 			Analytics: config.AnalyticsConfig{AutoBuildCache: true},
 		}
 		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
@@ -974,7 +898,7 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages
 		(id, conversation_id, source_id, source_message_id, message_type, snippet, sent_at, size_estimate)
 		VALUES (1, 1, 1, ?, ?, ?, datetime('now'), 1000)`,
-		cacheCalendarBoundaryEventID, gcal.MessageTypeCalendarEvent, brokenSnippet)
+		cachetest.CalendarBoundaryEventID, gcal.MessageTypeCalendarEvent, brokenSnippet)
 	require.NoError(err, "insert damaged calendar message")
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) VALUES (1, ?)`, canonicalBody)
 	require.NoError(err, "insert canonical calendar body")
@@ -993,7 +917,7 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 		"read repaired SQLite snippet")
 	want := strings.Repeat("a", 198)
 	assert.Equal(want, stored, "normal repair stores the canonical preview")
-	assert.Equal(want, readCalendarBoundarySnippet(t, cfg.AnalyticsDir()),
+	assert.Equal(want, cachetest.ReadCalendarBoundarySnippet(t, cfg.AnalyticsDir()),
 		"normal repair full rebuild republishes the canonical preview")
 }
 
