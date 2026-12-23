@@ -894,7 +894,7 @@ func PreserveTextLines(s string) string {
 	for {
 		kind := z.Next()
 		raw := string(z.Raw())
-		if kind == xhtml.TextToken {
+		if kind == xhtml.TextToken && strings.TrimSpace(raw) != "" {
 			raw = strings.ReplaceAll(raw, "\n", "<br>")
 		}
 		out.WriteString(raw)
@@ -904,38 +904,9 @@ func PreserveTextLines(s string) string {
 	}
 }
 
-// MatrixBodyText keeps the visible name of a person mention without appending its profile URL.
-func MatrixBodyText(s string) string {
-	if !strings.Contains(s, "matrix.to/#/@") {
-		return HTMLBodyText(s)
-	}
-	z := xhtml.NewTokenizer(strings.NewReader(s))
-	var out strings.Builder
-	for {
-		kind := z.Next()
-		raw := string(z.Raw())
-		if kind == xhtml.StartTagToken {
-			tag := z.Token()
-			if tag.Data == "a" {
-				for i, attr := range tag.Attr {
-					if attr.Key == "href" && strings.HasPrefix(attr.Val, "https://matrix.to/#/@") {
-						tag.Attr[i].Val = ""
-						raw = tag.String()
-						break
-					}
-				}
-			}
-		}
-		out.WriteString(raw)
-		if kind == xhtml.ErrorToken {
-			return HTMLBodyText(out.String())
-		}
-	}
-}
-
 // HTMLBodyText converts message HTML to searchable text, including link addresses.
 func HTMLBodyText(rawHTML string) string {
-	if text, err := htmltext.Convert(rawHTML, htmltext.Options{KeepLinks: true}); err == nil {
+	if text, err := htmltext.Convert(rawHTML, htmltext.Options{KeepLinks: true}); err == nil && text != "" {
 		return text
 	}
 	return StripHTML(rawHTML)

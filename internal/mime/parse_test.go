@@ -602,7 +602,7 @@ func TestParseHTMLBodyText(t *testing.T) {
 		{`<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`, "Sale today: CPU < 5%\n\nPlan\tFree\nShop (https://shop.example) now"},
 		{`<div>Yes</div><blockquote>Lunch at noon?</blockquote>`, "Yes\n> Lunch at noon?"},
 		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a>`, "@bob (https://matrix.to/#/@bob:example.org)"},
-		{"<template>draft</template>", ""},
+		{"<template>draft</template>", "draft"},
 		{strings.Repeat("<div>", 520) + "deep", "deep"},
 	} {
 		msg := mustParse(t, []byte("Content-Type: text/html; charset=utf-8\r\n\r\n"+tc.html))

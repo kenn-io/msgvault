@@ -1100,7 +1100,7 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(msgmime.MatrixBodyText(content.FormattedBody))
+			return textutil.SanitizeTerminalMultiline(msgmime.HTMLBodyText(content.FormattedBody))
 		}
 		return textutil.SanitizeTerminalMultiline(content.Body)
 	}

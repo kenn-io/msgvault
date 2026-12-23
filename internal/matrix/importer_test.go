@@ -535,7 +535,7 @@ func matrixTestEvent(t *testing.T, raw string) *event.Event {
 func TestMessageBodyLinks(t *testing.T) {
 	content := &event.MessageEventContent{MsgType: event.MsgText, Format: event.FormatHTML,
 		FormattedBody: `<a href="https://matrix.to/#/@bob:example.org">@bob</a> see <a href="https://example.org">this</a>`}
-	assert.Equal(t, "@bob see this (https://example.org)", messageBody(content))
+	assert.Equal(t, "@bob (https://matrix.to/#/@bob:example.org) see this (https://example.org)", messageBody(content))
 }
 
 func TestMessageBodyStripsMatrixReplyFallback(t *testing.T) {

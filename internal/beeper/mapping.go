@@ -67,7 +67,7 @@ func plainText(s string) string {
 	var text string
 	switch {
 	case htmlElementRe.MatchString(s):
-		text = mime.MatrixBodyText(mime.PreserveTextLines(s))
+		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
 	case htmlEntityRe.MatchString(s):
 		text = html.UnescapeString(s)
 	default:

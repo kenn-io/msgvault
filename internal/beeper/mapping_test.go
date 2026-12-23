@@ -93,9 +93,12 @@ func TestBodyTextHTML(t *testing.T) {
 two`, "one (https://example.org)\ntwo",
 		},
 		{
+			"indentation between inline tags", "<b>one</b>\n  <i>two</i>", "one two",
+		},
+		{
 			"matrix formatted message with mention link",
 			`<p><a href="https://matrix.to/#/@bob:beeper.com" rel="noopener noreferrer" target="_blank">@bob</a>, good to know.</p>`,
-			"@bob, good to know.",
+			"@bob (https://matrix.to/#/@bob:beeper.com), good to know.",
 		},
 		{
 			"matrix reply fallback is excluded",
