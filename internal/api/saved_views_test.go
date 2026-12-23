@@ -506,7 +506,7 @@ func TestSavedViewRemovedAccount(t *testing.T) {
 	_, err = st.GetOrCreateSource("mbox", "new@example.com")
 	require.NoError(t, err)
 
-	const reason = "an account this view uses was removed"
+	const reason = "every account this view shows was removed"
 	path := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)
 	for _, url := range []string{savedViewsPath, path} {
 		response := performSavedViewRequest(t, srv, http.MethodGet, url, nil, nil)

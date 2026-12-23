@@ -431,7 +431,7 @@ func (s *Server) writeSavedViewError(w http.ResponseWriter, err error) {
 	}
 }
 
-var errSavedViewAccountRemoved = errors.New("an account this view uses was removed")
+var errSavedViewAccountRemoved = errors.New("every account this view shows was removed")
 
 func isSavedViewIncompatibility(err error) bool {
 	return errors.Is(err, store.ErrSavedViewInvalidState) ||
