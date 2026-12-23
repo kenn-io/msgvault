@@ -248,13 +248,11 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if err != nil {
 				return false, err
 			}
-			if reactions != nil {
-				for _, r := range *reactions {
-					if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
-						return false, err
-					}
-					summary.ReactionsSupplied++
+			for _, r := range reactions {
+				if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+					return false, err
 				}
+				summary.ReactionsSupplied++
 			}
 			var mediaSummary ImportSummary
 			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
@@ -315,9 +313,13 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(writes) > 0 {
 			replacement = &writes
 		}
+		var snapshot *[]store.ReactionRef
+		if len(reactions) > 0 {
+			snapshot = &reactions
+		}
 		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
-			Reactions:    reactions,
+			Reactions:    snapshot,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
 			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text, FromAddr: email, ToAddrs: toAddr},
@@ -333,9 +335,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, Raw: record}
 		summary.MessagesAdded++
-		if reactions != nil {
-			summary.ReactionsSupplied += len(*reactions)
-		}
+		summary.ReactionsSupplied += len(reactions)
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -468,10 +468,10 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 	summary.AttachmentsOversized += media.AttachmentsOversized
 }
 
-func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.ReactionRef, error) {
+func (m *message) reactionRefs(resolve func(person) (int64, error)) ([]store.ReactionRef, error) {
 	var entries []jsontext.Value
 	if json.Unmarshal(m.Reactions, &entries) != nil {
-		return nil, nil
+		entries = nil
 	}
 	var refs []store.ReactionRef
 	for _, raw := range entries {
@@ -490,8 +490,5 @@ func (m *message) reactionRefs(resolve func(person) (int64, error)) (*[]store.Re
 			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
 		}
 	}
-	if len(refs) == 0 {
-		return nil, nil
-	}
-	return &refs, nil
+	return refs, nil
 }
