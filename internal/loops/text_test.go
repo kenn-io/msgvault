@@ -15,6 +15,7 @@ func TestAsks(t *testing.T) {
 	}{
 		{"question", "Can you send it?", true},
 		{"request word in a link", "Notes at https://example.test/lmk", false},
+		{"question forwarded below signature", "All set.\n-- \nAlex\n-------- Weitergeleitete Nachricht --------\nCan you send it?", false},
 		{"signature", "All set.\r\n-- \r\nQuestions?", false},
 		{"question mark in a link", "See https://example.test/?q=one and www.example.test/?two", false},
 		{"question after a link", "See https://example.test/proposal?", true},

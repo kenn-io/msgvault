@@ -7,7 +7,8 @@ package preprocess
 // internal/vector/config.go. That constant feeds the generation
 // fingerprint so flipping it forces operators to --full-rebuild rather
 // than silently embedding new messages under a different policy from
-// the already-active vectors.
+// the already-active vectors. The image index has its own
+// multimodalPreprocessVersion for changes affecting its context.
 
 import (
 	"html"
@@ -15,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"go.kenn.io/msgvault/internal/msgsegment"
 )
 
 // Config controls pre-embedding transformations.
@@ -31,6 +34,7 @@ import (
 type Config struct {
 	StripQuotes        bool
 	StripSignatures    bool
+	KeepForwarded      bool // Preserve forwards below signatures for search.
 	StripHTML          bool
 	StripBase64        bool
 	StripURLTracking   bool
@@ -206,7 +210,18 @@ func Preprocess(subject, body string, maxChars int, cfg Config) (string, bool) {
 		s = reQuoteLine.ReplaceAllString(s, "")
 	}
 	if cfg.StripSignatures {
-		s = reSigDelim.ReplaceAllString(s, "")
+		if loc := reSigDelim.FindStringIndex(s); loc != nil {
+			tail := s[loc[0]:]
+			s = s[:loc[0]]
+			if cfg.KeepForwarded {
+				for _, segment := range msgsegment.Split(tail).Segments {
+					if segment.Kind == msgsegment.Forwarded {
+						s += "\n" + tail[segment.Start:]
+						break
+					}
+				}
+			}
+		}
 	}
 	if cfg.CollapseWhitespace {
 		s = reTrailingHWS.ReplaceAllString(s, "")

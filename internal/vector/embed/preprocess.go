@@ -21,7 +21,8 @@ func Preprocess(subject, body string, maxChars int, cfg PreprocessConfig) (strin
 func PreprocessConfigFor(cfg vector.Config) PreprocessConfig {
 	chunkPolicy := EmbeddingChunkPolicy(cfg.Embeddings.MaxInputChars)
 	return PreprocessConfig{
-		StripQuotes: cfg.Preprocess.StripQuotesEnabled(), StripSignatures: cfg.Preprocess.StripSignaturesEnabled(),
+		KeepForwarded: true,
+		StripQuotes:   cfg.Preprocess.StripQuotesEnabled(), StripSignatures: cfg.Preprocess.StripSignaturesEnabled(),
 		StripHTML: cfg.Preprocess.StripHTMLEnabled(), StripBase64: cfg.Preprocess.StripBase64Enabled(),
 		StripURLTracking: cfg.Preprocess.StripURLTrackingEnabled(), CollapseWhitespace: cfg.Preprocess.CollapseWhitespaceEnabled(),
 		MaxBodyRunes: chunkPolicy.MaxBodyRunes,

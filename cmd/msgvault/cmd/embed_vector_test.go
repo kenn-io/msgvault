@@ -760,7 +760,7 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 
 func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 	backend := openTestBackend(t)
-	original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p999999-111111:c100:e1")
 	require.NoError(t, err)
 	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
 	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
@@ -777,7 +777,7 @@ func TestReviewSwitchRejectsNewerActiveGeneration(t *testing.T) {
 
 func testSwitchRejectsNewerActiveGeneration(t *testing.T, backend vector.Backend) {
 	t.Helper()
-	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p999999-111111:c100:e1")
 	require.NoError(t, err)
 	require.NoError(t, backend.ActivateGeneration(t.Context(), active, true))
 	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
@@ -1126,7 +1126,7 @@ func TestNewProgressPrinter_DoesNotBypassThrottleAfterInitialTotal(t *testing.T)
 func TestKitMigrationReusesExistingGenerationForIndexAndSearch(t *testing.T) {
 	ctx := t.Context()
 	backend := openTestBackend(t)
-	const fingerprint = "legacy-model:4:p1-111111:c32768:e1"
+	const fingerprint = "legacy-model:4:p2-111111:c32768:e1"
 	cfg := vector.Config{Embeddings: vector.EmbeddingsConfig{Model: "legacy-model", Dimension: 4}}
 	cfg.ApplyDefaults()
 	require.Equal(t, fingerprint, cfg.GenerationFingerprint())

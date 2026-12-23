@@ -290,7 +290,8 @@ func generateDistractors(count int) []SourceDocument {
 
 func productionPreprocessConfig() embed.PreprocessConfig {
 	return embed.PreprocessConfig{
-		StripQuotes: true, StripSignatures: true, StripHTML: true,
+		KeepForwarded: true,
+		StripQuotes:   true, StripSignatures: true, StripHTML: true,
 		StripBase64: true, StripURLTracking: true, CollapseWhitespace: true,
 	}
 }

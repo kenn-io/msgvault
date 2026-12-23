@@ -102,6 +102,7 @@ func Build(
 
 func preprocessConfig(cfg vector.Config) embed.PreprocessConfig {
 	return embed.PreprocessConfig{
+		KeepForwarded:      true,
 		StripQuotes:        cfg.Preprocess.StripQuotesEnabled(),
 		StripSignatures:    cfg.Preprocess.StripSignaturesEnabled(),
 		StripHTML:          cfg.Preprocess.StripHTMLEnabled(),

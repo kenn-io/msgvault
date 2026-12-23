@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 func TestPreprocess(t *testing.T) {
@@ -50,6 +51,38 @@ func TestPreprocess(t *testing.T) {
 			checkWant: true,
 			want:      "Actual content.",
 			wantTrunc: false,
+		},
+		{
+			name:      "SignatureBeforeThunderbird",
+			body:      "See below.\n-- \nAlex\n-------- Forwarded Message --------\nBudget update.",
+			maxChars:  1000,
+			cfg:       PreprocessConfigFor(vector.Config{}),
+			checkWant: true,
+			want:      "See below.\n-------- Forwarded Message --------\nBudget update.",
+		},
+		{
+			name:      "SignatureBeforeGerman",
+			body:      "See below.\r\n-- \r\nAlex\r\n-------- Weitergeleitete Nachricht --------\r\nBudget update.",
+			maxChars:  1000,
+			cfg:       PreprocessConfigFor(vector.Config{}),
+			checkWant: true,
+			want:      "See below.\n-------- Weitergeleitete Nachricht --------\nBudget update.",
+		},
+		{
+			name:      "SignatureBeforeGmail",
+			body:      "See below.\n--\nAlex\n---------- Forwarded message ----------\nBudget update.",
+			maxChars:  1000,
+			cfg:       PreprocessConfigFor(vector.Config{}),
+			checkWant: true,
+			want:      "See below.\n---------- Forwarded message ----------\nBudget update.",
+		},
+		{
+			name:      "SignatureBeforeOriginalMessage",
+			body:      "See below.\n-- \nAlex\n-----Original Message-----\nBudget update.",
+			maxChars:  1000,
+			cfg:       PreprocessConfigFor(vector.Config{}),
+			checkWant: true,
+			want:      "See below.",
 		},
 		{
 			name:      "StripsSignature",

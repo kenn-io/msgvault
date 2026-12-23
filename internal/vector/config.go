@@ -50,7 +50,7 @@ const (
 // invalidate any index built under a different preprocessing policy so
 // the operator must --full-rebuild rather than silently mixing
 // inconsistently-prepared vectors in one generation.
-const preprocessVersion = 1
+const preprocessVersion = 2
 
 // embedPolicyVersion identifies the embed-worker output layout for a
 // given Preprocess result. Bump whenever a change to internal/vector/
@@ -69,6 +69,7 @@ const embedPolicyVersion = 1
 
 const (
 	defaultMultimodalEndpoint           = "https://api.voyageai.com/v1"
+	multimodalPreprocessVersion         = 1
 	multimodalProviderAPIVersion        = 1
 	multimodalRoleMapVersion            = 1
 	multimodalSignatureAllowlistVersion = 1
@@ -637,7 +638,7 @@ func (c *Config) MultimodalGenerationFingerprint() string {
 	head := []string{
 		fmt.Sprintf("provider-api-v%d", multimodalProviderAPIVersion), strings.ToLower(strings.TrimSpace(c.Multimodal.Provider)), endpoint,
 		strings.TrimSpace(c.Multimodal.Model), strconv.Itoa(c.Multimodal.Dimension), fmt.Sprintf("role-map-v%d", multimodalRoleMapVersion),
-		fmt.Sprintf("signature-allowlist-v%d", multimodalSignatureAllowlistVersion), fmt.Sprintf("preprocess-v%d", preprocessVersion),
+		fmt.Sprintf("signature-allowlist-v%d", multimodalSignatureAllowlistVersion), fmt.Sprintf("preprocess-v%d", multimodalPreprocessVersion),
 	}
 	var context []string
 	if c.Multimodal.Provider == "voyage" {
