@@ -3476,14 +3476,16 @@ for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
 
 ## sync-telegram
 
-Download new text messages from every
-Telegram account added with `add-telegram`. To sync on a schedule, set
+Download new messages from every Telegram account added with
+`add-telegram`. Media download (`[telegram] media`) is not in the latest
+release yet. To sync on a schedule, set
 [`[telegram]`](configuration.md#telegram) `enabled` and `schedule`.
 
 ```bash
 msgvault sync-telegram
 msgvault sync-telegram --after 2026-11-01
 msgvault sync-telegram --account user123456 --limit 1000
+msgvault sync-telegram --no-media
 ```
 
 | Flag | Default | Description |
@@ -3491,10 +3493,13 @@ msgvault sync-telegram --account user123456 --limit 1000
 | `--account` | all accounts | Sync only this account (`user<id>`) |
 | `--after` | whole history | For chats with no stored messages, start after this time (`YYYY-MM-DD` or RFC3339) |
 | `--limit` | `0` | Store at most this many new messages per account, then pause; `0` means no limit |
+| `--no-media` | `false` | Do not download media of the new messages in this run |
 
 Later runs continue from the last stored message of each chat. Chat selection
-comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
-interrupted runs and skipped chats.
+comes from `[telegram]`. With `[telegram] media = true`, each run also
+downloads the media of new messages; `max_media_mb` caps the size. See
+[Telegram](usage/telegram.md#sync-messages) for interrupted runs and skipped
+chats.
 
 ---
 
