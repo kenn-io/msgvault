@@ -183,6 +183,29 @@ func TestTimelinePartialUnicodePersonName(t *testing.T) {
 	assert.Equal(t, elona, ambiguous.Candidates[1].ParticipantID)
 }
 
+func TestTimelineAnchorDailyNotes(t *testing.T) {
+	f, src, _, _, _, _ := seedTimelineArchive(t)
+	for _, date := range []string{"2026-10-20", "2026-10-21"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: "Note for " + date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: "2026-10-21",
+		Scope:  timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	var bodies []string
+	for _, entry := range tl.History {
+		if entry.Note != nil {
+			bodies = append(bodies, entry.Note.Body.Text)
+		}
+	}
+	assert.Equal(t, []string{"Note for 2026-10-21", "Met Alice about Q4 targets"}, bodies)
+}
+
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	f, src, alicePersonID, msg1, msg2, evtRef := seedTimelineArchive(t)
 
@@ -455,8 +478,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: trScope,
 		})
 		require.NoError(err)
+		assert.Contains(delAnchorTL.OmittedSections, "notes")
 		foundDelAnchor := false
 		for _, e := range delAnchorTL.History {
+			assert.Nil(e.Note)
 			if e.Kind == "meeting" && e.Ref == wantRef {
 				foundDelAnchor = true
 			}
