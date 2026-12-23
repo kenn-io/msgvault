@@ -10057,3 +10057,32 @@ func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
 		"Messages/c200000000000000001/messages.json · record 2: empty record",
 	}, got.Unresolved.Groups[0].Examples)
 }
+
+func TestHandleCLIExactSource(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
+	require.NoError(t, err)
+	_, err = st.GetOrCreateSource("maildir", src.Identifier)
+	require.NoError(t, err)
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	defer func() { _ = engine.Close() }()
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Engine: engine, Logger: testLogger()})
+	defer func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) }()
+	router := srv.Router()
+	for _, path := range []string{"/api/v1/cli/stats?", "/api/v1/cli/search?q=invoice&"} {
+		get := func(selector string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+selector, nil))
+			return w
+		}
+		w := get("account=" + src.Identifier)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "--source-id")
+		w = get(fmt.Sprintf("source_id=%d", src.ID))
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), `"scope_source_count":1`)
+		assert.Equal(t, http.StatusBadRequest, get("source_id=0").Code)
+		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
+	}
+}

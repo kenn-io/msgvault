@@ -11,4 +11,8 @@ export type GetCLIStatsParams = {
    * Restrict to one collection
    */
   collection?: string;
+  /**
+   * Restrict to one exact archive source
+   */
+  source_id?: number;
 };

@@ -229,12 +229,20 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	requested := []int64(nil)
 	var resolved cliScope
 	q := r.URL.Query()
-	if q.Get("account") != "" || q.Get("collection") != "" {
+	cliRead := operation == "getCLIStats" || operation == "searchCLI"
+	if q.Get("account") != "" || q.Get("collection") != "" || (cliRead && q.Has("source_id")) {
 		st, apiErr := s.cliStore()
 		if apiErr != nil {
 			return apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
+		st = bindCLIStoreContext(r.Context(), st)
+		var scope cliScope
+		var err error
+		if cliRead {
+			scope, err = resolveCLIReadScope(r, st, account, q.Get("collection"))
+		} else {
+			scope, err = resolveCLIStatsScope(r.Context(), st, account, q.Get("collection"))
+		}
 		if err != nil {
 			return agentReadDenied(permission)
 		}

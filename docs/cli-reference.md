@@ -3969,6 +3969,7 @@ msgvault search <query> [flags]
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
+| `--source-id N` | Search only source N from `msgvault account list`, even when several sources share an address (newer `main` builds) |
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
 | `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
@@ -4631,6 +4632,10 @@ Print archive totals for messages, threads, attachments, labels, accounts, and
 database size. The message total includes both active and source-deleted
 messages; when source-deleted messages exist, their count appears separately.
 The analytics cache also keeps source-deleted messages.
+
+On newer `main` builds, use `msgvault stats --source-id 3` to count only source 3.
+For both `stats` and `search`, choose one of `--account`, `--collection`, or `--source-id`.
+If a numeric `--account` matches no account or collection, these commands try it as a source ID.
 
 Text output is the default. Pass `--json` to print one JSON object:
 

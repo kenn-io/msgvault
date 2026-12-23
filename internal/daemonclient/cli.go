@@ -171,6 +171,7 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	SourceID       int64
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -889,10 +890,12 @@ func (c *Client) GetCLIStats(
 	ctx context.Context,
 	account string,
 	collection string,
+	sourceID int64,
 ) (*CLIStats, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetCLIStatsResp, error) {
 		return client.GetCLIStatsWithResponse(ctx, &generated.GetCLIStatsRequestOptions{
 			Query: &generated.GetCLIStatsQuery{
+				SourceID:   optionalPositiveInt64Value(sourceID),
 				Account:    optionalString(account),
 				Collection: optionalString(collection),
 			},
@@ -901,7 +904,11 @@ func (c *Client) GetCLIStats(
 	if err != nil {
 		return nil, err
 	}
-	return cliStatsFromGenerated(resp.JSON200), nil
+	result := cliStatsFromGenerated(resp.JSON200)
+	if sourceID != 0 && result.ScopeSourceCount != 1 {
+		return nil, errors.New("server did not restrict stats to one source; update the server")
+	}
+	return result, nil
 }
 
 func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISearch, error) {
@@ -911,6 +918,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
+				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
 				Account:        optionalString(req.Account),
@@ -926,6 +934,9 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 		return nil, err
 	}
 	result := cliSearchFromGenerated(resp.JSON200)
+	if req.SourceID != 0 && result.ScopeSourceCount != 1 {
+		return nil, errors.New("server did not restrict search to one source; update the server")
+	}
 	for i := range result.Results {
 		result.Results[i].WebURL = c.messageWebURL(ctx, result.Results[i].ID)
 	}
