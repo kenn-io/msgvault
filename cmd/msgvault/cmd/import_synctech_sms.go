@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -31,6 +32,13 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			}
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
+			}
+			files, err := synctechsms.DiscoverBackupFiles(args[0])
+			if err != nil {
+				return err
+			}
+			if len(files) == 0 {
+				return fmt.Errorf("no SMS Backup & Restore backup found in %s", args[0])
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
 			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)

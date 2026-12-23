@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -337,6 +337,14 @@ can cover several identity clusters; CardDAV does not create new links between
 them. Unchanged cards are checked on each sync, so participants arriving later
 are picked up too. Lookup-only books do not create bindings.
 
+When a card has no formatted name (`FN`), msgvault uses its structured name
+(`N`), or its organization (`ORG`) without the department. `N:Diaz;Ann` becomes
+"Ann Diaz", and `ORG:Acme;Sales` becomes "Acme".
+
+Contacts that earlier msgvault versions synced without a name stay unnamed
+until their card changes on the server. If you've edited the profile, or the
+card was matched to an existing person, name that person yourself.
+
 A new card is attached to an existing person when one of its addresses
 belongs to one of that person's participants, under the same matching rules,
 instead of becoming a second profile. People already attached to a different
@@ -440,6 +448,9 @@ choose **More actions → Publish to address book**, and turn on
 **Publish person to CardDAV**. A contact UID tracks that published person
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
+Deleting a published card in the address book does the same: the next sync
+unpublishes the person, keeps their profile, and does not recreate the card.
+To restore the card, publish the person again.
 
 The first time you publish a promoted person to a new card, msgvault sends
 eligible primary email addresses and international phone numbers from the
@@ -455,11 +466,10 @@ Removing that field later does not restore the entry. A remote edit, even a
 change to phone number formatting, can turn the entry into a saved contact
 field on sync.
 
-Sync does not add linked identities to existing cards or look them up again
-when recreating a remotely deleted card. Unlinking a participant or excluding
-a conversation does not retract an address already sent. Remove it from the
-remote card to retract it. Unpublishing deletes the remote card. Publishing
-again uses the identities linked at that time.
+Sync does not add linked identities to existing cards. Unlinking a participant
+or excluding a conversation does not retract an address already sent. Remove it
+from the remote card to retract it. Unpublishing deletes the remote card.
+Publishing again uses the identities linked at that time.
 
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
@@ -476,6 +486,11 @@ msgvault replaces that line when it is the card's first plain `FN` line, still
 matches the first upload, and was never imported from the address book. Names
 with parameters, grouped names, repeated names, and names changed since the
 first upload stay on the card.
+
+Publishing writes each phone number saved on the profile as it was entered or
+imported. `020 7946 0018` keeps its spaces and leading zero. An imported vCard
+3.0 number that contains `;` still loses its spaces when it can be read as a
+telephone link, such as `020 7946 0018;ext=5`.
 
 You can run the same publish and unpublish actions from the CLI:
 
@@ -621,7 +636,9 @@ imported from other books.
 If both msgvault and the address book changed the same card, or if a remote
 edit would overwrite another owner's value, msgvault records a conflict for
 review. It also records edit/delete conflicts instead of silently choosing a
-side.
+side. Deleting a card in the address book is a conflict only if msgvault also
+changed the person's profile since the last sync, or if the card already has an
+unresolved conflict.
 
 ```bash
 msgvault carddav conflicts list
@@ -670,7 +687,8 @@ follows:
   the next sync keeps it, and that imported name takes priority over later
   display-name changes.
 - If the remote card has no formatted name and no other profile name would take
-  its place, `keep_remote` clears the display name. This applies to any
+  its place, `keep_remote` sets the display name from the card's structured name
+  or organization, or clears it when the card has neither. This applies to any
   published card, whatever supplied its earlier name.
 
 Typed local profile names remain protected.

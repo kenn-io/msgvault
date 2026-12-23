@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -566,4 +567,35 @@ func TestPersonCardLastInteractionDirectionUsesSelectedRefOnTimestampTie(t *test
 	require.NoError(t, json.Unmarshal(mdRec.Body.Bytes(), &mdRes))
 	require.NotNil(t, mdRes.Content)
 	assert.Contains(t, *mdRes.Content, fmt.Sprintf("(outbound) [message:%d]", outboundID))
+}
+
+func TestPersonCardSameNameAssignees(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	srv := NewServer(&config.Config{}, st, nil, testLogger())
+	src, err := st.GetOrCreateSourceContext(ctx, "meeting_import", "owner@example.org")
+	require.NoError(t, err)
+	id, err := st.EnsureParticipantContext(ctx, "owner@example.org", "Owner", "example.org")
+	require.NoError(t, err)
+	for _, email := range []string{"east@example.org", "west@example.org"} {
+		_, err = st.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: src.ID, SourceMessageID: email, MessageType: "meeting_transcript", SenderID: sql.NullInt64{Int64: id, Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: email, ConversationType: "meeting"},
+			RawFormat:    "meeting_json",
+			RawMIME:      []byte(fmt.Sprintf(`{"attendees":[{"name":"Alex","email":"east@example.org"},{"name":"Alex","email":"west@example.org"}],"action_items":[{"title":"Send recap","status":"pending","assignee_name":"Alex","assignee_email":%q}]}`, email)),
+		})
+		require.NoError(t, err)
+	}
+	var in personcard.Inputs
+	srv.gatherPersonCardActions(ctx, &store.Person{ParticipantIDs: []int64{id}}, &in)
+	card := personcard.Assemble(in, personcard.Options{})
+	require.Len(t, card.Items, 2)
+	var owners []string
+	for _, item := range card.Items {
+		owners = append(owners, item.UntrustedText.Assignee)
+	}
+	assert.ElementsMatch(t, []string{"Alex <east@example.org>", "Alex <west@example.org>"}, owners)
+	md := personcard.RenderMarkdown(card)
+	assert.Contains(t, md, "east@example.org")
+	assert.Contains(t, md, "west@example.org")
 }

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -664,6 +665,7 @@ func (m Model) peopleActivityLines() []string {
 		location = time.Local
 	}
 	start, end := m.peopleActivityWindow(len(m.peopleState.activity))
+	memberIDs := contactMemberIDs(m.peopleState.contact)
 	lines := []string{" Activity", ""}
 	lastDay := ""
 	for i := start; i < end; i++ {
@@ -693,7 +695,7 @@ func (m Model) peopleActivityLines() []string {
 		} else {
 			lines = append(lines, fmt.Sprintf(
 				" %s● %s  %s  %s  %s  %s", marker, localTime.Format("15:04"),
-				peopleActivitySource(entry), peopleActivityDirection(entry),
+				peopleActivitySource(entry), peopleActivityDirection(entry, memberIDs),
 				peopleActivityKind(entry), textutil.SanitizeTerminal(title),
 			))
 		}
@@ -726,11 +728,11 @@ func peopleActivitySource(entry query.EntryRow) string {
 	return peopleContentSource(entry.SourceType, "")
 }
 
-func peopleActivityDirection(entry query.EntryRow) string {
+func peopleActivityDirection(entry query.EntryRow, memberIDs []int64) string {
 	if len(entry.MatchedSenderIdentities) > 0 {
 		return "received"
 	}
-	if len(entry.MatchedRecipientIdentities) > 0 {
+	if entry.SenderParticipantID != nil && slices.Contains(memberIDs, *entry.SenderParticipantID) {
 		return "sent"
 	}
 	return "—"

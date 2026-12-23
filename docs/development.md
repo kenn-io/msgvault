@@ -365,13 +365,13 @@ serial and explains why in a `// serial:` comment.
 
 ### Local test scheduling
 
-`make test` automatically overlaps the CLI, store, API, and query package shards
+`make test` automatically overlaps the CLI, cache builder, store, API, and query shards
 with the remaining SQLite packages when at least 32 CPUs and 64 GiB of available
 memory are detected. The planner reserves four test-process slots for the
 unsharded remainder, then divides the remaining slots across the sharded
 packages, up to 16 shards each. Each slot budgets two Go execution threads
-(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For four sharded packages, a
-32-CPU budget permits three shards per package; 128 CPUs permits fifteen,
+(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For five sharded packages, a
+32-CPU budget permits two shards per package and 128 CPUs permit twelve,
 provided memory also permits them. This changes scheduling, not test coverage.
 
 The planner emits the per-process and remainder settings with its shard count,
@@ -456,15 +456,16 @@ jobs still run on every push to `main`. Only `CI gate` is a required check, so
 this split needs no branch protection change.
 
 CI jobs for pull requests, pushes, schedules, and manual runs use GitHub-hosted
-runners. The `CI gate`, `changes`, and `Sibling pins on main` jobs take seconds
-and always run on the Namespace profile `namespace-profile-linux-1cpu`.
+runners. The `CI gate`, `changes`, `affected`, and `Sibling pins on main` jobs
+take seconds and always run on the Namespace profile `namespace-profile-linux-1cpu`.
 
 In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
-runners cannot hold up a merge. The build and test jobs use
-`namespace-profile-linux-4cpu`, and `checks` uses `namespace-profile-linux-8cpu`
-because golangci-lint needs more than 8 GB of memory. Both are Ubuntu 24.04,
-while most of these jobs use Ubuntu 26.04 on GitHub-hosted runners. If you add a
-job that runs on `merge_group`, give it the same `runs-on` expression as the
+runners cannot hold up a merge. Most build and test jobs use
+`namespace-profile-linux-4cpu`. `checks` and `release-linux-smoke` use
+`namespace-profile-linux-8cpu` because golangci-lint can exceed
+8 GB of memory and the release build can run out of memory on 8 GB. Both profiles run Ubuntu 24.04,
+while most of these jobs use `ubuntu-latest` on GitHub-hosted runners. If you add
+a job that runs on `merge_group`, give it the same `runs-on` expression as the
 others in `.github/workflows/ci.yml`. One queue job on a GitHub-hosted runner is
 enough to block every merge. Forks do not have these profiles, so the
 expressions select GitHub-hosted runners outside `kenn-io/msgvault`.
@@ -473,6 +474,20 @@ These profiles use Namespace's
 [Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
 which disables workload access to Namespace features and APIs. GitHub fork
 approvals, token permissions, and secrets are separate controls.
+
+### Affected tests
+
+The `affected` job works out which Go packages a pull request can affect. It
+only reports for now: every test still runs. The Linux and Windows SQLite test
+jobs warn when a test fails that selection would have skipped, and show how much
+test time selection would have saved. Each saves its comparison as an
+`affected-tests-*` artifact, which `affected-tests gather` adds up.
+
+[`.github/affected-tests.json`](https://github.com/kenn-io/msgvault/blob/main/.github/affected-tests.json) lists what
+imports cannot show. When a test reads another package's files, or builds a
+command, add it under `inputs`. The
+[`affected-tests` action](https://github.com/kenn-io/actions/tree/main/affected-tests)
+explains the format and how to audit it.
 
 ## Lint & Format
 
@@ -588,11 +603,11 @@ Use generated metadata to compare the Directory verifier and bounded filename
 suggestions without a private archive:
 
 ```bash
-go test -tags 'fts5 sqlite_vec' ./internal/store \
+go test -tags 'fts5 sqlite_vec' ./internal/api \
   -run '^TestFilenameDiscoverySyntheticRecall$' -count=1
 go test -tags 'fts5 sqlite_vec' ./internal/namematch -run '^$' \
   -bench '^BenchmarkDirectoryVerifier$' -benchmem -count=3
-go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/store -run '^$' \
+go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/api -run '^$' \
   -bench '^BenchmarkFilenameDiscovery$' -benchtime=3x -benchmem -count=3
 ```
 

@@ -33,7 +33,7 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	require.NoError(st.InitSchema())
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	other := b.AddSourceWithType("chat@example.test", "whatsapp")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")

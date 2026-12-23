@@ -3,6 +3,7 @@ package sync
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -2407,7 +2408,7 @@ func (s *Syncer) ingestMessage(
 	// snapshot completeness. Completeness controls only whether reconciled
 	// labels replace the stored memberships or merge with them.
 	if s.opts.SourceType == sourceTypeIMAP &&
-		data.message.RFC822MessageID.Valid {
+		data.message.RFC822MessageID.Valid && s.matchesByMessageID(data.message) {
 		existingID, err := s.store.GetMessageIDByRFC822ID(
 			ctx,
 			sourceID, data.message.RFC822MessageID.String)
@@ -2817,6 +2818,14 @@ func deriveThreadKey(parsed *mime.Message) string {
 		}
 	}
 	return ""
+}
+
+// matchesByMessageID reports whether an IMAP copy may join an archived row by
+// Message-ID. A value folder reads cannot parse proves nothing: the IMAP client
+// joins such copies to \All mail only when their raw bytes match unambiguously.
+func (s *Syncer) matchesByMessageID(msg *store.Message) bool {
+	id := msg.RFC822MessageID.String
+	return cmp.Or(mime.NormalizeMessageID(id), mime.NormalizeLegacyMessageID(id)) != ""
 }
 
 // parseMsgIDList extracts angle-bracketed message-IDs from a

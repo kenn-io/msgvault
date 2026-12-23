@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentverify"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -41,7 +42,7 @@ func newFixture(t *testing.T) *fixture {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), root)
+	blobs, err := attachmentstore.New(packcatalog.New(st), root)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(blobs.Close()) })
 	return &fixture{t: t, st: st, root: root, blobs: blobs}
@@ -400,7 +401,7 @@ func TestConcurrentPackingAndNewReference(t *testing.T) {
 	f.write(path, data)
 	layout, err := packstore.NewLayout(f.root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.New(f.st), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
 	physical := attachmentstore.Wrap(maintainer.Store())

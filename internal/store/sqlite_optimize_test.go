@@ -460,6 +460,18 @@ func TestOptimizeSQLiteReloadsEveryPooledConnection(t *testing.T) {
 	}
 }
 
+// Opening a connection preloads the search tables, so maintenance must not open
+// connections only to load statistics that a new connection reads anyway.
+func TestOptimizeSQLiteOpensNoExtraConnections(t *testing.T) {
+	s := openTestStore(t)
+	require.NoError(t, s.optimizeSQLite(t.Context()))
+	before := s.db.Stats().OpenConnections
+	require.Less(t, before, sqlitePoolSize, "the pool must have room for another connection")
+
+	require.NoError(t, s.optimizeSQLiteWithin(t.Context(), sqliteOptimizeTimeout, true))
+	assert.Equal(t, before, s.db.Stats().OpenConnections)
+}
+
 func TestOptimizeSQLiteSkipsConcurrentMaintenance(t *testing.T) {
 	require := require.New(t)
 

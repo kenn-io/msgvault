@@ -29,11 +29,12 @@ type Options struct {
 
 // Summary reports rows merged during one import, including repeat rows.
 type Summary struct {
-	SourceID             int64 `json:"source_id"`
-	MessagesAdded        int64 `json:"messages_added"`
-	MessagesUpdated      int64 `json:"messages_updated"`
-	DraftsSkipped        int64 `json:"drafts_skipped"`
-	ConnectionsProcessed int64 `json:"connections_processed"`
+	UnusedCSVs           []string `json:"unused_csvs,omitempty"`
+	SourceID             int64    `json:"source_id"`
+	MessagesAdded        int64    `json:"messages_added"`
+	MessagesUpdated      int64    `json:"messages_updated"`
+	DraftsSkipped        int64    `json:"drafts_skipped"`
+	ConnectionsProcessed int64    `json:"connections_processed"`
 }
 
 type actor struct{ URL, Name string }
@@ -84,7 +85,8 @@ func Import(ctx context.Context, st *store.Store, root string, opts Options) (su
 		return nil, fmt.Errorf("--me: %w", err)
 	}
 	opts.Me = me
-	files, closeArchive, err := discover(root)
+	sum := &Summary{}
+	files, closeArchive, err := discover(root, sum)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +144,8 @@ func Import(ctx context.Context, st *store.Store, root string, opts Options) (su
 	if err != nil {
 		return nil, err
 	}
-	imp := &importer{st: st, opts: opts, sum: &Summary{SourceID: source.ID}, serviceID: service.ID, actors: make(map[string]resolvedActor), roots: make(map[string]int64), labels: make(map[string]int64)}
+	sum.SourceID = source.ID
+	imp := &importer{st: st, opts: opts, sum: sum, serviceID: service.ID, actors: make(map[string]resolvedActor), roots: make(map[string]int64), labels: make(map[string]int64)}
 	if _, err := imp.participant(ctx, actor{URL: opts.Me, Name: opts.DisplayName}); err != nil {
 		return imp.sum, err
 	}
@@ -157,7 +160,7 @@ func Import(ctx context.Context, st *store.Store, root string, opts Options) (su
 			return imp.message(ctx, file.kind, r)
 		})
 		if err != nil {
-			return imp.sum, fmt.Errorf("%s: %w", file.kind, err)
+			return imp.sum, fmt.Errorf("%s: %w", strings.ToValidUTF8(file.name, "\uFFFD"), err)
 		}
 	}
 	return imp.sum, nil
@@ -371,11 +374,12 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		}
 
 	case "shares.csv":
-		body = r["sharecommentary"]
+		commentary := r["sharecommentary"]
+		body = postBody(commentary)
 		post = linkURL(r["sharelink"])
 		sourceID = "post:" + postKey(post)
 		if post == "" {
-			sourceID = "post:" + digest(sent.String(), body, strings.TrimSpace(r["sharedurl"]), strings.TrimSpace(r["mediaurl"]))
+			sourceID = "post:" + digest(sent.String(), commentary, strings.TrimSpace(r["sharedurl"]), strings.TrimSpace(r["mediaurl"]))
 		}
 		thread = sourceID
 		title = snippet(body)
@@ -508,6 +512,15 @@ func (imp *importer) message(ctx context.Context, kind string, r row) error {
 		imp.sum.MessagesAdded++
 	}
 	return nil
+}
+
+func postBody(commentary string) string {
+	// After CSV decoding, LinkedIn's per-line quotes surround each newline.
+	const separator = "\"\n\""
+	if n := strings.Count(commentary, "\n"); n > 0 && strings.Count(commentary, separator) == n {
+		return strings.ReplaceAll(commentary, separator, "\n")
+	}
+	return commentary
 }
 
 func snippet(s string) string {

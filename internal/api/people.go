@@ -70,37 +70,37 @@ type identitySearchPrepared struct {
 
 var domainFactPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 
-func (s *Server) registerParticipantRoutes(api huma.API) {
-	s.registerParticipantCompletionRoute(api)
+func registerParticipantRoutes(api huma.API) {
+	registerParticipantCompletionRoute(api)
 	registerExploreRoute[IdentitySearchHTTPRequest, ParticipantSearchHTTPResponse](
-		api, "searchParticipants", "/participants/search", "Search observed participant clusters", s.handleSearchParticipants,
+		api, "searchParticipants", "/participants/search", "Search observed participant clusters", withServer((*Server).handleSearchParticipants),
 	)
 	getParticipantOp := rawAPIV1Operation("getParticipant", http.MethodGet, "/participants/{id}", "Get one observed participant cluster")
 	getParticipantOp.Parameters = append(getParticipantOp.Parameters,
 		queryBooleanParam("include_sender_ceiling", "Include sender_class_ceiling and sender_class_ceiling_basis (defaults to true)"))
 	getParticipantOp.Responses = jsonResponsesFor[query.PersonSummary](api)
 	getParticipantOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, getParticipantOp, s.handleGetParticipant)
+	registerRawHumaRoute(api, getParticipantOp, withServer((*Server).handleGetParticipant))
 	registerAnalyticalDetailRoute[query.PersonInboxResponse](
-		api, "listParticipantInboxes", http.MethodGet, "/participants/{id}/inboxes", "List one participant cluster's messaging inboxes", s.handleParticipantInboxes,
+		api, "listParticipantInboxes", http.MethodGet, "/participants/{id}/inboxes", "List one participant cluster's messaging inboxes", withServer((*Server).handleParticipantInboxes),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ParticipantContextSummaryHTTPResponse](
-		api, "getParticipantContextSummary", "/participants/{id}/summary", "Get one participant cluster's contextual analytical summary", s.handleParticipantContextSummary,
+		api, "getParticipantContextSummary", "/participants/{id}/summary", "Get one participant cluster's contextual analytical summary", withServer((*Server).handleParticipantContextSummary),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](
-		api, "getParticipantTimeline", "/participants/{id}/timeline", "Get one participant cluster's canonical activity timeline", s.handleParticipantTimeline,
+		api, "getParticipantTimeline", "/participants/{id}/timeline", "Get one participant cluster's canonical activity timeline", withServer((*Server).handleParticipantTimeline),
 	)
 	registerExploreRoute[IdentitySearchHTTPRequest, DomainSearchHTTPResponse](
-		api, "searchDomains", "/domains/search", "Search analytical domains", s.handleSearchDomains,
+		api, "searchDomains", "/domains/search", "Search analytical domains", withServer((*Server).handleSearchDomains),
 	)
 	registerAnalyticalDetailRoute[query.DomainSummary](
-		api, "getDomain", http.MethodGet, "/domains/{domain}", "Get one analytical domain", s.handleGetDomain,
+		api, "getDomain", http.MethodGet, "/domains/{domain}", "Get one analytical domain", withServer((*Server).handleGetDomain),
 	)
 	registerExploreRoute[ExploreHTTPRequest, DomainContextSummaryHTTPResponse](
-		api, "getDomainContextSummary", "/domains/{domain}/summary", "Get one domain's contextual analytical summary", s.handleDomainContextSummary,
+		api, "getDomainContextSummary", "/domains/{domain}/summary", "Get one domain's contextual analytical summary", withServer((*Server).handleDomainContextSummary),
 	)
 	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](
-		api, "getDomainTimeline", "/domains/{domain}/timeline", "Get one domain's canonical activity timeline", s.handleDomainTimeline,
+		api, "getDomainTimeline", "/domains/{domain}/timeline", "Get one domain's canonical activity timeline", withServer((*Server).handleDomainTimeline),
 	)
 }
 
