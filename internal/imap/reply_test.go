@@ -156,6 +156,16 @@ func TestBuildReplyDoesNotOverrideBrokenReplyTo(t *testing.T) {
 	require.ErrorContains(t, err, "parent has invalid From or Reply-To")
 }
 
+func TestBuildReplyBlankReplyToFallsBackToFrom(t *testing.T) {
+	for _, replyTo := range []string{"", "   ", " \r\n\t "} {
+		parent := []byte("From: Ann <ann@x.example>\r\nReply-To:" + replyTo + "\r\n\r\nbody")
+		draft, err := BuildReply(parent, "user@example.com", "body", time.Time{}, "reply@example.com")
+		require.NoError(t, err, "Reply-To:%q", replyTo)
+		require.Len(t, draft.Parsed.To, 1)
+		assert.Equal(t, "ann@x.example", draft.Parsed.To[0].Email)
+	}
+}
+
 // The archive's parser reads only ann@x.example from these, so the address in
 // an unclosed comment or quote must not receive the reply.
 func TestBuildReplyTreatsBlankReplyToAsPresent(t *testing.T) {

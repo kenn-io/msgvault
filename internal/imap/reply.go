@@ -136,7 +136,7 @@ func messageIDList(id string) []string {
 
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
-	if absent {
+	if replyTo == "" {
 		replyTo = header.Get("From")
 	}
 	primary, parseErr := parentAddressParser.ParseList(replyTo)
