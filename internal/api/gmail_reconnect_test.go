@@ -133,6 +133,7 @@ func (f *gmailReconnect) begin(t *testing.T, origin string) (*json.Decoder, mail
 }
 
 func TestGmailReconnectFinishesFromAPastedAddress(t *testing.T) {
+	lockGoogleCallbackPort(t)
 	f := newGmailReconnect(t, "installed", "http://localhost")
 	stream, event, google := f.begin(t, "http://archive.example:8080")
 	assert.True(t, event.Loopback)
