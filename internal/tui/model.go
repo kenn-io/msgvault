@@ -1682,16 +1682,10 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		return m, nil
 	}
 	if msg.err != nil {
-		m.showLoadError(msg.err, msg.retry, func(m *Model) {
-			m.textState.conversationsLoadingMore = msg.append
-		})
+		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
 	m.textState.conversationsComplete = msg.complete
-	if msg.append {
-		m.textState.conversations = append(m.textState.conversations, msg.conversations...)
-		return m, nil
-	}
 	m.textState.conversations = msg.conversations
 	m.textState.stats = msg.stats
 	// Clamp cursor/scrollOffset to new data bounds to prevent

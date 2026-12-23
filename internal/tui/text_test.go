@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -384,29 +386,59 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 type pagedConversationTextEngine struct {
 	meetingModeTextEngine
 
-	total int
+	ids []int64 // Newest first
+	err error
 }
 
-func (e pagedConversationTextEngine) ListConversations(
+func newPagedConversationTextEngine(total int) *pagedConversationTextEngine {
+	e := &pagedConversationTextEngine{ids: make([]int64, total)}
+	for i := range e.ids {
+		e.ids[i] = int64(i + 1)
+	}
+	return e
+}
+
+func (e *pagedConversationTextEngine) ListConversations(
 	_ context.Context, filter query.TextFilter,
 ) ([]query.ConversationRow, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
+	ids := slices.Clone(e.ids)
+	if filter.SortDirection == query.SortAsc {
+		slices.Reverse(ids)
+	}
 	var rows []query.ConversationRow
-	end := min(e.total, filter.Pagination.Offset+filter.Pagination.Limit)
+	end := min(len(ids), filter.Pagination.Offset+filter.Pagination.Limit)
 	for i := filter.Pagination.Offset; i < end; i++ {
-		rows = append(rows, query.ConversationRow{ConversationID: int64(i + 1)})
+		rows = append(rows, query.ConversationRow{ConversationID: ids[i]})
 	}
 	return rows, nil
+}
+
+func newPagedConversationModel(t *testing.T, engine *pagedConversationTextEngine) Model {
+	t.Helper()
+	model := New(&querytest.MockEngine{}, Options{TextEngine: engine})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model = sendMsg(t, model, model.loadTextConversations()())
+	require.Len(t, model.textState.conversations, messageListPageSize)
+	return model
+}
+
+func conversationIDs(rows []query.ConversationRow) []int64 {
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ConversationID
+	}
+	return ids
 }
 
 func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	total := 2*messageListPageSize + 21
-	model := New(&querytest.MockEngine{}, Options{TextEngine: pagedConversationTextEngine{total: total}})
-	model.mode = modeTexts
-	model.width, model.height, model.pageSize = 100, 24, 10
-	model = sendMsg(t, model, model.loadTextConversations()())
-	require.Len(model.textState.conversations, messageListPageSize)
+	model := newPagedConversationModel(t, newPagedConversationTextEngine(total))
 
 	end := tea.KeyPressMsg{Code: tea.KeyEnd}
 	for _, want := range []int{2 * messageListPageSize, total} {
@@ -424,8 +456,47 @@ func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
 
 	model, _ = sendKey(t, model, keyEnter())
 	model, cmd = sendKey(t, model, keyEsc())
-	require.NotNil(cmd)
-	model = sendMsg(t, model, cmd())
+	assert.Nil(cmd, "back keeps the loaded list")
+	assert.False(model.loading)
 	assert.Len(model.textState.conversations, total)
 	assert.Equal(total-1, model.textState.cursor, "back returns to the opened row")
+}
+
+func TestTextConversationsLoadMoreAfterReorder(t *testing.T) {
+	require := require.New(t)
+	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	model := newPagedConversationModel(t, engine)
+
+	// A chat on the second page gets a new message and moves to the top.
+	last := len(engine.ids) - 1
+	engine.ids = append([]int64{engine.ids[last]}, engine.ids[:last]...)
+	model, cmd := sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+
+	assert.Equal(t, engine.ids, conversationIDs(model.textState.conversations))
+}
+
+func TestTextConversationsLoadMoreAfterFailedReload(t *testing.T) {
+	require := require.New(t)
+	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	model := newPagedConversationModel(t, engine)
+
+	engine.err = errors.New("synthetic list failure")
+	model, cmd := sendKey(t, model, key('r'))
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	require.Equal(modalError, model.modal)
+	model, _ = sendKey(t, model, keyEsc())
+	require.Equal(modalNone, model.modal)
+
+	engine.err = nil
+	model, cmd = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+
+	want := slices.Clone(engine.ids)
+	slices.Reverse(want)
+	assert.Equal(t, want, conversationIDs(model.textState.conversations),
+		"the list follows the new order with no rows from the old one")
 }

@@ -270,6 +270,7 @@ func (m Model) handleTextInlineSearchKeys(
 				filter:               m.textState.filter,
 				selectedConvID:       m.textState.selectedConvID,
 				globalSearchTimeline: m.textState.globalSearchTimeline,
+				sourceID:             m.textState.sourceID,
 			},
 		)
 		m.loading = true
@@ -458,6 +459,7 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 				filter:               m.textState.filter,
 				selectedConvID:       m.textState.selectedConvID,
 				globalSearchTimeline: m.textState.globalSearchTimeline,
+				sourceID:             m.textState.sourceID,
 			},
 		)
 		m.textState.selectedConvID = conv.ConversationID
@@ -586,6 +588,9 @@ func (m Model) textGoBack() (tea.Model, tea.Cmd) {
 	}
 	snap := m.textState.breadcrumbs[len(m.textState.breadcrumbs)-1]
 	m.textState.breadcrumbs = m.textState.breadcrumbs[:len(m.textState.breadcrumbs)-1]
+	keepList := m.textState.level == textLevelTimeline &&
+		(snap.level == textLevelConversations || snap.level == textLevelDrillConversations) &&
+		snap.sourceID == m.textState.sourceID
 	m.textState.level = snap.level
 	m.textState.viewType = snap.viewType
 	m.textState.cursor = snap.cursor
@@ -593,6 +598,12 @@ func (m Model) textGoBack() (tea.Model, tea.Cmd) {
 	m.textState.filter = snap.filter
 	m.textState.selectedConvID = snap.selectedConvID
 	m.textState.globalSearchTimeline = snap.globalSearchTimeline
+	if keepList {
+		// The conversation list is still loaded.
+		m.nextTextRequestID()
+		m.loading = false
+		return m, nil
+	}
 	m.loading = true
 	cmd := m.loadTextData()
 	return m, cmd
