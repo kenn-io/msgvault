@@ -1187,6 +1187,12 @@ func (m Model) handleThreadViewKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.threadScrollOffset > maxScroll {
 			m.threadScrollOffset = maxScroll
 		}
+	case keyNameHome:
+		m.threadCursor = 0
+		m.threadScrollOffset = 0
+	case keyNameEnd, "G":
+		m.threadCursor = max(len(m.threadMessages)-1, 0)
+		m.ensureThreadCursorVisible()
 
 	// View message detail
 	case keyNameEnter:
