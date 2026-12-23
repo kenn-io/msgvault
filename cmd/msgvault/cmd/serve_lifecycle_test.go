@@ -815,6 +815,30 @@ func TestRunServeRestartDoesNotLaunchOverInitializingIdentityMismatch(t *testing
 	assert.False(started, "restart must not launch a duplicate daemon")
 }
 
+// A daemon that msgvault starts by itself exits after its idle limit.
+func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
+	t.Setenv(serveBackgroundChildEnv, "1")
+	t.Setenv(servePersistentChildEnv, "false")
+	t.Setenv(daemonIdleTimeoutEnv, "1ms")
+	c := lifecycleTestConfig(t.TempDir())
+	c.Server.APIPort = freeTCPPort(t)
+	c.Vector.Enabled = false
+	c.Analytics.Engine = config.AnalyticsEngineSQL
+	ctx, cancel := context.WithCancel(t.Context())
+	cmd := &cobra.Command{Use: "serve"}
+	cmd.SetContext(testInvocationContext(ctx, c, invocationOptions{}))
+	done := make(chan error, 1)
+	go func() { done <- runServe(cmd, nil); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "an idle automatic daemon must exit")
+	}
+}
+
 func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
 	cmd, stdout, stderr := lifecycleTestCommand(t)
 
@@ -1453,7 +1477,8 @@ func TestReportBackgroundLaunchInProgressUsesCanonicalCommand(t *testing.T) {
 func TestRunServeRestartStartsWhenNoDaemonIsRunning(t *testing.T) {
 	dataDir := t.TempDir()
 	waitCh := make(chan error)
-	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+	stubStartServeBackgroundProcess(t, func(_ *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
+		assert.True(t, opts.Persistent, "a restarted daemon has no idle limit")
 		return &backgroundServeProcess{
 			PID:     778,
 			LogPath: "/tmp/msgvault-serve.log",
