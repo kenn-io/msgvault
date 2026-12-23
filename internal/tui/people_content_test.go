@@ -873,7 +873,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 							Key: "email:901", Kind: query.EntryEmail, AnchorMessageID: &emailMessageID,
 							OccurredAt: time.Date(2026, 8, 20, 16, 42, 0, 0, time.UTC),
 							SourceType: "gmail", MessageType: emailMessageType, Title: "Re: Plans",
-							SenderParticipantID:        new(int64(9)),
+							SenderParticipantID:        &contact.Cluster.MemberIDs[1],
 							MatchedRecipientIdentities: []string{"owner@example.test"},
 						},
 						{
@@ -930,7 +930,7 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 	assert.Contains(view, "│")
 	assert.Contains(view, "WhatsApp")
 	assert.Contains(view, "received")
-	assert.Contains(view, "sent")
+	assert.Contains(view, "Email  sent  email  Re: Plans")
 	assert.Contains(view, "Meeting")
 	assert.Less(stringsIndex(view, "Morning"), stringsIndex(view, "Re: Plans"))
 
