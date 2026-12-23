@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -119,6 +120,9 @@ var (
 		Background(lipgloss.Color("#e8d44d")).
 		Bold(true)
 )
+
+// currentMatchStyle tells the find match that n/N is on from the others.
+var currentMatchStyle = highlightStyle.Background(lipgloss.Color("#ff8c1a"))
 
 // viewTypeAbbrev returns view type name for column headers and top-level breadcrumb.
 func viewTypeAbbrev(vt query.ViewType) string {
@@ -721,7 +725,13 @@ func (m Model) buildDetailLines() []string {
 	if m.messageDetail == nil {
 		return nil
 	}
+	header, body := m.detailText()
+	return append(header, wrapText(body, m.width-2)...)
+}
 
+// detailText returns the message view's text before wrapping: the header, one
+// screen line per entry, and the body. It needs a loaded message.
+func (m Model) detailText() ([]string, string) {
 	msg := m.messageDetail
 	var lines []string
 
@@ -787,16 +797,80 @@ func (m Model) buildDetailLines() []string {
 	}
 	lines = append(lines, "", strings.Repeat("─", sepWidth), "")
 
-	// Body - wrap lines to fit width
 	body := embed.BodyTextForEmbedding(msg.BodyText, msg.BodyHTML)
 	if body == "" {
 		body = "(No text content)"
 	}
-	body = textutil.SanitizeTerminalMultiline(body)
-	bodyLines := wrapText(body, m.width-2)
-	lines = append(lines, bodyLines...)
+	return lines, textutil.SanitizeTerminalMultiline(body)
+}
 
-	return lines
+// detailSpan is the part of a find match shown on one screen line.
+type detailSpan struct {
+	highlightInterval
+
+	line int
+}
+
+// detailFindMatches returns each occurrence of query in the message view as the
+// spans it covers, one per screen line. It searches header lines and the email's
+// body lines one by one, before wrapping, so the window width does not split a
+// phrase.
+func (m Model) detailFindMatches(query string) [][]detailSpan {
+	header, body := m.detailText()
+	needle := []rune(strings.ToLower(query))
+	var matches [][]detailSpan
+	for line, source := range header {
+		for _, found := range termIntervals([]rune(strings.ToLower(ansi.Strip(source))), needle) {
+			matches = append(matches, []detailSpan{{found, line}})
+		}
+	}
+
+	line := len(header) // screen line where the body line starts
+	for source := range strings.SplitSeq(body, "\n") {
+		text := []rune(strings.ToLower(ansi.Strip(source)))
+		// Locate each screen line in the body line. wrapText drops only the
+		// spaces at a break; each segment keeps them so they stay countable.
+		var segments []highlightInterval
+		start := 0
+		parts := wrapText(source, m.width-2)
+		for j, part := range parts {
+			end := len(text)
+			if j < len(parts)-1 {
+				end = start + utf8.RuneCountInString(ansi.Strip(part))
+				for end < len(text) && text[end] == ' ' {
+					end++
+				}
+			}
+			segments = append(segments, highlightInterval{start, end})
+			start = end
+		}
+
+		first := 0
+		for _, found := range termIntervals(text, needle) {
+			for first < len(segments) && segments[first].end <= found.start {
+				first++
+			}
+			// A match belongs on the line of its first visible character, not on
+			// an earlier line that holds only its leading spaces.
+			visible := found.start // a match of only spaces keeps every line
+			if rest := strings.TrimLeft(string(text[found.start:found.end]), " "); rest != "" {
+				visible = found.end - utf8.RuneCountInString(rest)
+			}
+			var spans []detailSpan
+			for j := first; j < len(segments) && segments[j].start < found.end; j++ {
+				segment := segments[j]
+				start, end := max(found.start, segment.start), min(found.end, segment.end)
+				if start < end && segment.end > visible {
+					spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, line + j})
+				}
+			}
+			if len(spans) > 0 {
+				matches = append(matches, spans)
+			}
+		}
+		line += len(parts)
+	}
+	return matches
 }
 
 // fillScreenWithPageSize fills the remaining screen space with blank lines up to the given page size.
@@ -860,23 +934,34 @@ func (m Model) messageDetailView() string {
 
 	visibleLines := lines[startLine:endLine]
 
-	// Determine active highlight query: detail search overrides global search
-	detailHighlightQuery := m.detailSearchQuery
-	if detailHighlightQuery == "" {
-		detailHighlightQuery = m.searchQuery
+	// Detail search highlighting overrides global search highlighting.
+	found := make(map[int][]highlightInterval)
+	current := make(map[int]int) // screen line to its index in found
+	if m.detailSearchQuery != "" {
+		for index, spans := range m.detailFindMatches(m.detailSearchQuery) {
+			for _, span := range spans {
+				if index == m.detailSearchMatchIndex {
+					current[span.line] = len(found[span.line])
+				}
+				found[span.line] = append(found[span.line], span.highlightInterval)
+			}
+		}
 	}
 
 	var sb strings.Builder
 	for lineIdx, line := range visibleLines {
-		if detailHighlightQuery != "" {
-			line = highlightTerms(line, detailHighlightQuery)
-		}
-		// Highlight current detail search match line
 		absLine := startLine + lineIdx
-		if m.detailSearchQuery != "" && len(m.detailSearchMatches) > 0 &&
-			m.detailSearchMatchIndex < len(m.detailSearchMatches) &&
-			absLine == m.detailSearchMatches[m.detailSearchMatchIndex] {
-			// Current match line gets a subtle indicator
+		at, isCurrent := current[absLine]
+		if !isCurrent {
+			at = -1
+		}
+		if m.detailSearchQuery != "" {
+			line = applyIntervals(line, found[absLine], at)
+		} else if m.searchQuery != "" {
+			line = highlightTerms(line, m.searchQuery)
+		}
+		if isCurrent {
+			// Current match lines get a subtle indicator
 			line = "▶ " + line
 		}
 		sb.WriteString(m.styles.normalRow.Render(padRight(line, m.width)))
@@ -894,12 +979,12 @@ func (m Model) messageDetailView() string {
 		infoContent := "/" + m.detailSearchInput.View()
 		sb.WriteString(m.renderInfoLine(infoContent, false))
 	} else if m.detailSearchQuery != "" {
-		matchInfo := " /" + m.detailSearchQuery
+		status := " [no matches]"
 		if len(m.detailSearchMatches) > 0 {
-			matchInfo += fmt.Sprintf(" [%d/%d]", m.detailSearchMatchIndex+1, len(m.detailSearchMatches))
-		} else {
-			matchInfo += " [no matches]"
+			status = fmt.Sprintf(" [%d/%d]", m.detailSearchMatchIndex+1, len(m.detailSearchMatches))
 		}
+		// Shorten a long query so the match count stays on the line.
+		matchInfo := " /" + truncateRunes(m.detailSearchQuery, max(m.width-4-len(status), 1)) + status
 		sb.WriteString(m.renderInfoLine(matchInfo, false))
 	} else {
 		sb.WriteString(m.renderNotificationLine())
