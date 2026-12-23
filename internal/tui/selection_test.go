@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -41,7 +42,7 @@ func TestSelectAllVisible(t *testing.T) {
 			makeRow("row1", 10), makeRow("row2", 9), makeRow("row3", 8),
 			makeRow("row4", 7), makeRow("row5", 6), makeRow("row6", 5),
 		).
-		WithPageSize(3).
+		WithPageSize(4).
 		Build()
 
 	model = applyAggregateKey(t, model, key('S'))
@@ -61,7 +62,7 @@ func TestSelectAllVisibleWithScroll(t *testing.T) {
 			makeRow("row1", 10), makeRow("row2", 9), makeRow("row3", 8),
 			makeRow("row4", 7), makeRow("row5", 6), makeRow("row6", 5),
 		).
-		WithPageSize(3).
+		WithPageSize(4).
 		Build()
 	model.scrollOffset = 2 // Scrolled down, showing row3-row5
 
@@ -74,6 +75,114 @@ func TestSelectAllVisibleWithScroll(t *testing.T) {
 	assertSelected(t, model, "row4")
 	assertSelected(t, model, "row5")
 	assertNotSelected(t, model, "row6")
+}
+
+// TestSelectAllVisibleStopsAtTheLastDrawnRow checks "S" against the rendered
+// screen, so that "d" cannot stage a row drawn below it.
+func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
+	t.Run("message list", func(t *testing.T) {
+		assert := assert.New(t)
+		messages := deletionScopeMessages(30)
+		for i := range messages {
+			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
+		}
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		screen := stripANSI(model.renderView())
+		drawn := strings.Count(screen, "subject-")
+		require.Positive(t, drawn)
+
+		model = applyMessageListKey(t, model, key('S'))
+		model = applyMessageListKey(t, model, key('d'))
+
+		assertPendingManifestGmailIDs(t, model, drawn)
+		assert.NotContains(screen, fmt.Sprintf("subject-%03d", drawn+1))
+	})
+	t.Run("groups", func(t *testing.T) {
+		rows := make([]query.AggregateRow, 30)
+		for i := range rows {
+			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
+		}
+		model := NewBuilder().WithRows(rows...).Build()
+		drawn := strings.Count(stripANSI(model.renderView()), "group-")
+		require.Positive(t, drawn)
+
+		model = applyAggregateKey(t, model, key('S'))
+
+		assertSelectionCount(t, model, drawn)
+	})
+	t.Run("message list without room for rows", func(t *testing.T) {
+		model := deletionScopeModel(t, &querytest.MockEngine{}, makeMessages(3))
+		model = resizeModel(t, model, 100, 6)
+		require.NotContains(t, stripANSI(model.renderView()), "Subject 1")
+
+		model = applyMessageListKey(t, model, key('S'))
+		assert.Empty(t, model.selection.messageIDs)
+
+		model = applyMessageListKey(t, model, key('d'))
+
+		assert.Empty(t, model.selection.messageIDs)
+		assertPendingManifestCleared(t, model)
+	})
+	t.Run("groups without room for rows", func(t *testing.T) {
+		model := NewBuilder().WithRows(makeRow("group-001", 1)).WithGmailIDs("msg1").Build()
+		model = resizeModel(t, model, 100, 6)
+		require.NotContains(t, stripANSI(model.renderView()), "group-")
+
+		model = applyAggregateKey(t, model, key('S'))
+		assertSelectionCount(t, model, 0)
+
+		model = applyAggregateKey(t, model, key('d'))
+
+		assertSelectionCount(t, model, 0)
+		assertPendingManifestCleared(t, model)
+	})
+}
+
+// TestSpaceIgnoresACursorRowThatIsNotDrawn shrinks the terminal under the
+// cursor, so that "space" then "d" cannot stage a row drawn below the screen.
+func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
+	t.Run("message list", func(t *testing.T) {
+		messages := deletionScopeMessages(30)
+		for i := range messages {
+			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
+		}
+		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
+		for range 10 {
+			model = applyMessageListKey(t, model, key('j'))
+		}
+		model = resizeModel(t, model, 100, 12)
+		require.Equal(t, 10, model.cursor)
+		require.NotContains(t, stripANSI(model.renderView()), "subject-011")
+
+		model = applyMessageListKey(t, model, key(' '))
+		assert.Empty(t, model.selection.messageIDs)
+
+		model = applyMessageListKey(t, model, key('d'))
+
+		assert.Empty(t, model.selection.messageIDs)
+		assertPendingManifestCleared(t, model)
+	})
+	t.Run("groups", func(t *testing.T) {
+		rows := make([]query.AggregateRow, 30)
+		for i := range rows {
+			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
+		}
+		model := NewBuilder().WithRows(rows...).WithGmailIDs("msg1").Build()
+		for range 10 {
+			model = applyAggregateKey(t, model, key('j'))
+		}
+		model = resizeModel(t, model, 100, 12)
+		require.Equal(t, 10, model.cursor)
+		require.NotContains(t, stripANSI(model.renderView()), "group-011")
+
+		model = applyAggregateKey(t, model, key(' '))
+		assertSelectionCount(t, model, 0)
+
+		model = applyAggregateKey(t, model, key('d'))
+
+		assertSelectionCount(t, model, 0)
+		assertPendingManifestCleared(t, model)
+	})
 }
 
 func TestSelectionClearedOnViewSwitch(t *testing.T) {

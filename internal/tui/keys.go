@@ -568,7 +568,7 @@ func (m Model) handleAggregateSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea
 	case "S": // Select all visible
 		m.selectVisibleAggregates()
 	case "d": // Stage selected aggregates, or the current row.
-		if !m.hasSelection() && len(m.rows) > 0 && m.cursor < len(m.rows) {
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.rows)) {
 			// No selection - select current row first
 			m.selection.aggregateKeys[m.rows[m.cursor].Key] = true
 		}
@@ -588,7 +588,7 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 	}
 	switch msg.String() {
 	case "space": // Space to toggle selection
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if m.cursor < m.visibleEnd(len(m.messages)) {
 			id := m.messages[m.cursor].ID
 			if m.selection.messageIDs[id] {
 				delete(m.selection.messageIDs, id)
@@ -597,12 +597,12 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 			}
 		}
 	case "S": // Select all visible (only on-screen items)
-		endRow := min(m.scrollOffset+m.pageSize, len(m.messages))
+		endRow := m.visibleEnd(len(m.messages))
 		for i := m.scrollOffset; i < endRow; i++ {
 			m.selection.messageIDs[m.messages[i].ID] = true
 		}
 	case "d": // Stage selected messages, or the current row.
-		if !m.hasSelection() && len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.messages)) {
 			// No selection - select current row first
 			m.selection.messageIDs[m.messages[m.cursor].ID] = true
 		}
@@ -1990,7 +1990,7 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 }
 
 func (m *Model) toggleAggregateSelection() {
-	if len(m.rows) > 0 && m.cursor < len(m.rows) {
+	if m.cursor < m.visibleEnd(len(m.rows)) {
 		key := m.rows[m.cursor].Key
 		if m.selection.aggregateKeys[key] {
 			delete(m.selection.aggregateKeys, key)
@@ -2001,7 +2001,7 @@ func (m *Model) toggleAggregateSelection() {
 }
 
 func (m *Model) selectVisibleAggregates() {
-	endRow := min(m.scrollOffset+m.pageSize, len(m.rows))
+	endRow := m.visibleEnd(len(m.rows))
 	for i := m.scrollOffset; i < endRow; i++ {
 		m.selection.aggregateKeys[m.rows[i].Key] = true
 	}
