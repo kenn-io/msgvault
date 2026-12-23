@@ -336,9 +336,9 @@ describe('ExploreAPI routing', () => {
   });
 
   it.each([
-    { status: 'stale', flags: [] },
-    { status: 'unavailable', flags: ['--setup-if-needed', '--backstop'] },
-  ] as const)('requests a non-interactive rebuild for a $status index', async ({ status, flags }) => {
+    { status: 'stale', flags: ['--full-rebuild', '--yes'] },
+    { status: 'unavailable', flags: ['--yes', '--setup-if-needed', '--backstop'] },
+  ] as const)('requests a non-interactive build for a $status index', async ({ status, flags }) => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
@@ -354,7 +354,7 @@ describe('ExploreAPI routing', () => {
 
     expect(requests).toHaveLength(1);
     await expect(requests[0]!.json()).resolves.toEqual({
-      args: ['embeddings', 'build', '--full-rebuild', '--yes', ...flags]
+      args: ['embeddings', 'build', ...flags]
     });
   });
 

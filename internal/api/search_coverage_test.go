@@ -727,9 +727,26 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 		status                   VectorStatus
 		backend                  *filteredCoverageBackend
 		wantStatus               SearchCoverageStatus
+		wantDetail               string
 		manual, scheduled, local bool
 		wantAction               []SearchCoverageAction
 	}{
+		{
+			name: "starting first build", manual: true, status: VectorStatusReady,
+			backend:    &filteredCoverageBackend{activeErr: vector.ErrNoActiveGeneration},
+			wantStatus: SearchCoverageInitializing,
+			wantDetail: "The first semantic index build is starting",
+		},
+		{
+			name: "unfinished first build from a newer version", status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint + ":zfuture:dabc", State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageUnavailable,
+			wantDetail: "This version of msgvault can't finish the semantic index. Update msgvault, then try again.",
+			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
+		},
 		{
 			name: "local setup resuming first build", local: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
@@ -839,6 +856,9 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 
 			body := getSearchCoverage(t, srv, `{}`)
 			assert.Equal(tt.wantStatus, body.Status)
+			if tt.wantDetail != "" {
+				assert.Equal(tt.wantDetail, body.Detail)
+			}
 			assert.ElementsMatch(tt.wantAction, body.Actions)
 		})
 	}

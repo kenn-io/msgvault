@@ -54,7 +54,7 @@ describe('SearchCoverage', () => {
     });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
-    expect(screen.getByText("Build the semantic index? Finished work is kept if your embedding settings haven't changed.")).toBeDefined();
+    expect(screen.getByText("Build the semantic index? Finished work is kept if your settings and account scope still match.")).toBeDefined();
     expect(screen.queryByText(/full rebuild/i)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
     expect(onaction).toHaveBeenCalledExactlyOnceWith('build_index');

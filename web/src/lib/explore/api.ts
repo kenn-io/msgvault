@@ -281,9 +281,10 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
     },
     async runCoverageAction(action, status, signal) {
       if (action === 'retry') return;
-      const args = ['embeddings', 'build', '--full-rebuild', '--yes'];
-      // First builds can resume a matching index or replace an unfinished one after a settings change.
-      if (status === 'unavailable') args.push('--setup-if-needed', '--backstop');
+      // Another tab may have finished the first build since coverage was loaded.
+      const args = status === 'unavailable'
+        ? ['embeddings', 'build', '--yes', '--setup-if-needed', '--backstop']
+        : ['embeddings', 'build', '--full-rebuild', '--yes'];
       const { data, error, response } = await generatedRunCLI(
         { args },
         {

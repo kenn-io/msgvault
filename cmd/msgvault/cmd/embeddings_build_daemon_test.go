@@ -94,8 +94,9 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 	t.Cleanup(server.Close)
 	cmd := &cobra.Command{}
 	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
+	settingsRequest := api.CLIRunRequest{Args: []string{"embeddings", "build", "--yes", "--setup-if-needed", "--backstop"}}
 	if settings {
-		require.NoError(t, adapter.RunCLICommand(ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes", "--setup-if-needed", "--backstop"}}, nil))
+		require.NoError(t, adapter.RunCLICommand(ctx, settingsRequest, nil))
 	} else {
 		require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
 	}
@@ -107,6 +108,15 @@ func testBuildBelowWatermark(t *testing.T, settings bool) {
 	require.NoError(t, err)
 	assert.Zero(t, missing)
 	assert.Equal(t, int32(1), requests.Load())
+	if settings {
+		require.NoError(t, adapter.RunCLICommand(ctx, settingsRequest, nil))
+		again, err := backend.ActiveGeneration(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, again)
+		assert.Equal(t, gen, again.ID)
+		assert.Equal(t, int32(1), requests.Load())
+		return
+	}
 	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
 	rebuilt, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
