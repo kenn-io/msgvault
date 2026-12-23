@@ -632,7 +632,7 @@ func TestGetTotalStatsWithSourceID(t *testing.T) {
 
 	allStats := env.MustGetTotalStats(StatsOptions{})
 	assert.Equal(int64(6), allStats.MessageCount, "total messages")
-	assert.Equal(int64(5), allStats.LabelCount, "total labels")
+	assert.Equal(int64(4), allStats.LabelCount, "INBOX counts once across both sources")
 	assert.Equal(int64(2), allStats.AccountCount, "total accounts")
 
 	sourceID := int64(1)

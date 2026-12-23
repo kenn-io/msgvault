@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -2077,7 +2078,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 	{
 		require := require.New(t)
 		var err error
-		db, err = sql.Open("sqlite3", dbPath)
+		db, err = sql.Open(sqliteutil.DriverName(), dbPath)
 		require.NoError(err)
 		t.Cleanup(func() { _ = db.Close() })
 		schema, err := os.ReadFile("../store/schema.sql")
