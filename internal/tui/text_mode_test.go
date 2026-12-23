@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -37,6 +38,7 @@ func TestTextHelpListsTextKeys(t *testing.T) {
 		"Texts Shortcuts", "Show all conversations (keeps account)",
 		"Show texts by month", "Search texts", "Search this conversation",
 		"Find in this message", "Shift-Tab", "Open Settings",
+		"Ctrl+C      Quit without asking",
 	} {
 		assert.Contains(help, want)
 	}
@@ -47,7 +49,7 @@ func TestTextHelpListsTextKeys(t *testing.T) {
 
 // textDrillModel holds three conversations: two with Ann, one in January and
 // one in February, and one with Ben in February.
-func textDrillModel(t *testing.T) Model {
+func textDrillModel(t *testing.T, extraSQL ...string) Model {
 	t.Helper()
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	_, err := tdb.DB.ExecContext(t.Context(), `
@@ -65,6 +67,10 @@ func textDrillModel(t *testing.T) Model {
 			(804, 703, 7, 'm-804', 2, 'imessage', '2026-02-07 10:00:00', 10);
 	`)
 	require.NoError(t, err)
+	for _, stmt := range extraSQL {
+		_, err = tdb.DB.ExecContext(t.Context(), stmt)
+		require.NoError(t, err)
+	}
 	model := New(query.NewSQLiteEngine(tdb.DB), Options{DataDir: t.TempDir(), Version: "test"})
 	model.mode = modeTexts
 	model.width, model.height, model.pageSize = 100, 24, 10
@@ -144,4 +150,67 @@ func TestTextTabAfterDrillKeepsFilterOnCounts(t *testing.T) {
 	model = textPress(t, model, keyTab())
 	assert.Equal("Name: Ann (by Conversations)", model.textBreadcrumb())
 	assert.Len(model.textState.conversations, 2)
+}
+
+// A second label would replace the first, while the row's count had both.
+func TestTextTabSkipsLabelsWhileALabelIsOpen(t *testing.T) {
+	assert := assert.New(t)
+	model := textDrillModel(t, `
+		INSERT INTO labels (id, source_id, source_label_id, name) VALUES
+			(1, 7, 'work', 'Work'), (2, 7, 'trip', 'Trip');
+		INSERT INTO message_labels (message_id, label_id) VALUES (801, 1), (802, 1), (802, 2), (803, 2);
+	`)
+	for model.textState.viewType != query.TextViewLabels {
+		model = textPress(t, model, keyTab())
+	}
+	if model.textState.aggregateRows[model.textState.cursor].Key != "Work" {
+		model, _ = sendKey(t, model, keyDown())
+	}
+	model = textPress(t, model, keyEnter())
+
+	for _, k := range []tea.KeyPressMsg{keyTab(), keyShiftTab()} {
+		walk := model
+		for range query.TextViewTypeCount {
+			walk = textPress(t, walk, k)
+			assert.NotEqual(query.TextViewLabels, walk.textState.viewType, "%s", k)
+		}
+	}
+}
+
+func TestTextHeaderFitsTerminal(t *testing.T) {
+	model := textDrillModel(t)
+	model.width = 80
+	model.textState.level = textLevelAggregate
+	model.textState.viewType = query.TextViewSources
+	model.textState.filter.ContactPhone = "+15550000001"
+	model.textState.filter.ContactName = "Alexandra Featherstonehaug"
+	model.textState.stats = &query.TotalStats{MessageCount: 123456, TotalSize: 5 << 30}
+
+	lines := strings.Split(model.textHeaderView(), "\n")
+	require.Len(t, lines, 2)
+	assert.Equal(t, 80, lipgloss.Width(lines[1]))
+	assert.Contains(t, lines[1], "123456 msgs")
+}
+
+// The conversation list is narrowed to the month; the conversation is not.
+func TestTextConversationOpenedFromMonthShowsAllTexts(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	model := textDrillModel(t, `
+		INSERT INTO messages (id, conversation_id, source_id, source_message_id, sender_id, message_type, sent_at, size_estimate) VALUES
+			(805, 701, 7, 'm-805', 1, 'imessage', '2025-12-30 10:00:00', 10);
+	`)
+	model = textPress(t, model, key('t'))
+	require.Contains(textAggregateKeys(model), "2026-01")
+	for model.textState.aggregateRows[model.textState.cursor].Key != "2026-01" {
+		model, _ = sendKey(t, model, keyDown())
+	}
+	model = textPress(t, model, keyEnter())
+	require.Equal([]string{"January with Ann"}, textConversationTitles(model))
+
+	model = textPress(t, model, keyEnter())
+	assert.Len(model.textState.messages, 2)
+
+	model = textPress(t, model, keyEsc())
+	assert.Equal("Time: 2026-01", model.textBreadcrumb())
 }

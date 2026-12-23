@@ -1547,6 +1547,7 @@ var textHelpLines = []string{
 	"  ,           Open Settings",
 	"  ?           Show this help",
 	"  q           Quit",
+	"  Ctrl+C      Quit without asking",
 	"",
 	"You can't change or delete texts here.",
 	"",

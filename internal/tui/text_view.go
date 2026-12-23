@@ -36,11 +36,11 @@ func (m Model) renderTextView() string {
 func (m Model) textHeaderView() string {
 	line1 := m.textTitleBar()
 
-	breadcrumb := m.textBreadcrumb()
-	statsStr := m.textStatsString()
-
+	statsStyled := m.styles.stats.Render(m.textStatsString() + " ")
+	// The totals keep their place; a long breadcrumb gets what's left.
+	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.stats.Render("  "))
+	breadcrumb := truncateRunes(m.textBreadcrumb(), max(room, 0))
 	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
-	statsStyled := m.styles.stats.Render(statsStr + " ")
 	gap := max(m.width-
 		lipgloss.Width(breadcrumbStyled)-
 		lipgloss.Width(statsStyled), 0)

@@ -294,16 +294,22 @@ func (m Model) handleTextInlineSearchKeys(
 
 // cycleTextViewType cycles through text view types.
 func (m *Model) cycleTextViewType(forward bool) {
-	if forward {
-		m.textState.viewType++
-		if m.textState.viewType >= query.TextViewTypeCount {
-			m.textState.viewType = 0
-		}
-	} else {
-		if m.textState.viewType == 0 {
-			m.textState.viewType = query.TextViewTypeCount - 1
+	for {
+		if forward {
+			m.textState.viewType++
+			if m.textState.viewType >= query.TextViewTypeCount {
+				m.textState.viewType = 0
+			}
 		} else {
-			m.textState.viewType--
+			if m.textState.viewType == 0 {
+				m.textState.viewType = query.TextViewTypeCount - 1
+			} else {
+				m.textState.viewType--
+			}
+		}
+		// A second label would replace the open one, so skip Labels.
+		if m.textState.viewType != query.TextViewLabels || m.textState.filter.Label == "" {
+			break
 		}
 	}
 	if m.textState.viewType == query.TextViewConversations {
@@ -461,6 +467,8 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			},
 		)
 		m.textState.selectedConvID = conv.ConversationID
+		// The month narrows the list, not the conversation.
+		m.textState.filter.TimeRange = query.TimeRange{}
 		m.textState.level = textLevelTimeline
 		m.textState.globalSearchTimeline = false
 		m.textState.cursor = 0
