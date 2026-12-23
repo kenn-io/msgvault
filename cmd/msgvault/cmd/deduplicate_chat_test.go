@@ -220,16 +220,20 @@ func TestDeduplicateChatResolvesBeeperAccountOverlappingNonBeeper(t *testing.T) 
 func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
 	token := "1:2:" + strings.Repeat("a", 64)
 	cases := []struct {
-		name      string
-		args      []string
-		wantQueue int32
+		name         string
+		args         []string
+		disableAuto  bool
+		wantCache    int32
+		wantActivity int32
 	}{
-		{"dry run preview", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run"}, 0},
-		{"dry run overrides yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run", "--yes", "--pair=" + token}, 0},
-		{"yes false", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes=false", "--pair=" + token}, 0},
-		{"apply chat pairs", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes", "--pair=" + token}, 1},
-		{"dry run false with yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run=false", "--yes", "--pair=" + token}, 1},
-		{"undo batch", []string{"deduplicate", "--undo=dedup-20260101-000000-chat-abcd1234"}, 1},
+		{"dry run preview", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run"}, false, 0, 0},
+		{"dry run overrides yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run", "--yes", "--pair=" + token}, false, 0, 0},
+		{"yes false", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes=false", "--pair=" + token}, false, 0, 0},
+		{"apply chat pairs", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes", "--pair=" + token}, false, 1, 1},
+		{"dry run false with yes", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--dry-run=false", "--yes", "--pair=" + token}, false, 1, 1},
+		{"undo batch", []string{"deduplicate", "--undo=dedup-20260101-000000-chat-abcd1234"}, false, 1, 1},
+		{"apply respects auto build disabled", []string{"deduplicate", "--account=synthetic", "--across-conversations", "--yes", "--pair=" + token}, true, 0, 1},
+		{"undo respects auto build disabled", []string{"deduplicate", "--undo=dedup-20260101-000000-chat-abcd1234"}, true, 0, 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,11 +241,14 @@ func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
 			dir := t.TempDir()
 			cfg := config.NewDefaultConfig()
 			cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
-			cfg.Analytics.AutoBuildCache = true
+			cfg.Analytics.AutoBuildCache = !tc.disableAuto
+			cfg.Analytics.MinRebuildInterval = 6 * time.Hour
 
 			synctest.Test(t, func(t *testing.T) {
 				var cacheRuns, activityRuns atomic.Int32
-				jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error {
+				var gotMode buildCacheMode
+				jobs := newCacheBuildJobs(t.Context(), nil, func(_ context.Context, mode buildCacheMode) error {
+					gotMode = mode
 					cacheRuns.Add(1)
 					return nil
 				})
@@ -272,8 +279,11 @@ func TestDeduplicateDaemonQueuesCacheAndActivityOnlyOnWrites(t *testing.T) {
 					},
 				))
 				synctest.Wait()
-				assert.Equal(t, tc.wantQueue, cacheRuns.Load(), "analytics cache refresh count")
-				assert.Equal(t, tc.wantQueue, activityRuns.Load(), "activity projection count")
+				assert.Equal(t, tc.wantCache, cacheRuns.Load(), "analytics cache refresh count")
+				if tc.wantCache > 0 {
+					assert.Equal(t, buildCacheModeAuto, gotMode, "deduplicate refresh bypasses min_rebuild_interval")
+				}
+				assert.Equal(t, tc.wantActivity, activityRuns.Load(), "activity projection count")
 			})
 		})
 	}

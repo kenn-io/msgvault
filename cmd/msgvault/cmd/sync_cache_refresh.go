@@ -147,6 +147,10 @@ func manualSyncCacheFlagValues(args []string) (force, skip bool) {
 // returns. The background builder validates files before applying the rebuild
 // interval, so a recent marker cannot postpone repair of a damaged publication.
 func (a *storeAPIAdapter) queueCacheRefreshAfterManualSync(force, skip bool) error {
+	return a.queueCacheRefreshAfterWrite(force, skip, force)
+}
+
+func (a *storeAPIAdapter) queueCacheRefreshAfterWrite(force, skip, bypassInterval bool) error {
 	if a == nil || a.cacheJobs == nil || skip {
 		return nil
 	}
@@ -165,7 +169,7 @@ func (a *storeAPIAdapter) queueCacheRefreshAfterManualSync(force, skip bool) err
 		return nil
 	}
 	mode := buildCacheModeScheduledAuto
-	if force {
+	if force || bypassInterval {
 		mode = buildCacheModeAuto
 	}
 	job, err := a.cacheJobs.acceptAfterWrite(mode)
