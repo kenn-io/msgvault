@@ -17,6 +17,7 @@ import (
 // each is HTML or plain text. parseFeed records plain text in the item's
 // Custom map under these keys, so plain text isn't stripped as HTML.
 const (
+	customTitleIsHTML       = "msgvault.title_is_html"
 	customContentIsText     = "msgvault.content_is_text"
 	customDescriptionIsText = "msgvault.description_is_text"
 )
@@ -33,7 +34,7 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	switch original := feed.OriginalFeed().(type) {
 	case *atom.Feed:
 		markAtomTextContent(original, feed)
-		markAtomTextSummaries(body, feed)
+		markAtomTextTypes(body, feed)
 	case *gofeedjson.Feed:
 		normalizeJSONItems(original, feed)
 	}
@@ -121,25 +122,45 @@ func checkBaseExpansion(body []byte) error {
 	return nil
 }
 
-// atomSummaryTypes reads each Atom entry's summary type, which gofeed's
+// atomTextTypes reads Atom title and summary types, which gofeed's
 // atom.Entry doesn't keep.
-type atomSummaryTypes struct {
+type atomTextTypes struct {
+	Title   atomTitleType `xml:"http://www.w3.org/2005/Atom title"`
 	Entries []struct {
+		Title   atomTitleType `xml:"http://www.w3.org/2005/Atom title"`
 		Summary *struct {
 			Type string `xml:"type,attr"`
 		} `xml:"summary"`
 	} `xml:"entry"`
 }
 
-// markAtomTextSummaries marks summaries whose type is text (RFC 4287
+type atomTitleType struct {
+	Type string `xml:"type,attr"`
+}
+
+func (title atomTitleType) isHTML() bool {
+	switch strings.ToLower(strings.TrimSpace(title.Type)) {
+	case "html", "xhtml", "text/html", "application/xhtml+xml":
+		return true
+	}
+	return false
+}
+
+// markAtomTextTypes converts HTML feed titles and marks HTML entry titles and summaries whose type is text (RFC 4287
 // §3.1.1: the type defaults to text). A document gofeed's decoder can't read
 // leaves summaries as HTML.
-func markAtomTextSummaries(body []byte, feed *gofeed.Feed) {
-	var doc atomSummaryTypes
+func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
+	var doc atomTextTypes
 	if err := newFeedDecoder(body).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {
 		return
 	}
+	if doc.Title.isHTML() {
+		feed.Title = plainTitle(feed.Title)
+	}
 	for i, entry := range doc.Entries {
+		if entry.Title.isHTML() {
+			markText(feed.Items[i], customTitleIsHTML)
+		}
 		if entry.Summary != nil && atomTextType(entry.Summary.Type) {
 			markText(feed.Items[i], customDescriptionIsText)
 		}

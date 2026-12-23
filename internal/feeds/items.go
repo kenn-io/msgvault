@@ -10,6 +10,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/mime"
 )
 
 const (
@@ -63,6 +64,10 @@ func itemMessage(
 	case item.UpdatedParsed != nil:
 		sentAt = *item.UpdatedParsed
 	}
+	title := strings.TrimSpace(item.Title)
+	if item.Custom[customTitleIsHTML] != "" {
+		title = plainTitle(title)
+	}
 	message := messageimport.ImportedMessage{
 		ExternalID:  itemKey(feedURL, item, link),
 		MessageType: MessageType,
@@ -71,7 +76,7 @@ func itemMessage(
 			Title:      truncate(feedTitle(feedURL, feed), maxTitleChars),
 		},
 		Sender:   itemSender(feedURL, documentURL, feed, item),
-		Title:    truncate(strings.TrimSpace(item.Title), maxTitleChars),
+		Title:    truncate(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
 		Metadata: itemMetadata(item, documentURL),
@@ -87,6 +92,8 @@ func itemMessage(
 	}
 	return message
 }
+
+func plainTitle(title string) string { return strings.Join(strings.Fields(mime.StripHTML(title)), " ") }
 
 // itemBody is the item's content, else its summary, and whether it is plain
 // text rather than HTML. RSS bodies are HTML; parseFeed marks the Atom and
