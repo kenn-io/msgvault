@@ -192,7 +192,15 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 // writeSynthesizedHeaders writes RFC 5322 headers synthesized from MAPI
 // properties when TransportMessageHeaders is absent.
 func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
-	writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
+	if strings.Contains(msg.SenderEmail, "@") {
+		writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
+	} else {
+		name := msg.SenderName
+		if name == "" {
+			name = msg.SenderEmail
+		}
+		writeHeader(buf, "From", formatNamedParticipant(name))
+	}
 
 	if msg.DisplayTo != "" {
 		writeHeader(buf, "To", formatDisplayList(msg.DisplayTo))
@@ -316,16 +324,37 @@ func formatAddr(name, email string) string {
 	return phrase + "<" + email + ">"
 }
 
-// formatDisplayList converts a semicolon-separated PST display list to a
-// comma-separated header value. PST DisplayTo/Cc/Bcc fields contain display
-// names only (not email addresses), so we emit them without angle brackets.
+// Keep name-only participants searchable without inventing a deliverable address.
+func formatNamedParticipant(name string) string {
+	if name == "" {
+		return ""
+	}
+	return formatMailbox(name, name+"@pst.invalid")
+}
+
+func formatMailbox(name, address string) string {
+	quoted := (&mail.Address{Address: address}).String()
+	return formatAddr(name, quoted[1:len(quoted)-1])
+}
+
 func formatDisplayList(display string) string {
 	parts := strings.Split(display, ";")
 	cleaned := make([]string, 0, len(parts))
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
-		if p != "" {
-			cleaned = append(cleaned, mime.QEncoding.Encode("utf-8", p))
+		if p == "" {
+			continue
+		}
+		if len(p) >= 2 && (p[0] == '\'' || p[0] == '"') && p[0] == p[len(p)-1] {
+			inner := p[1 : len(p)-1]
+			if addr, err := mail.ParseAddress(inner); err == nil && addr.Address == inner {
+				p = inner
+			}
+		}
+		if addr, err := mail.ParseAddress(p); err == nil {
+			cleaned = append(cleaned, formatMailbox(addr.Name, addr.Address))
+		} else {
+			cleaned = append(cleaned, formatNamedParticipant(p))
 		}
 	}
 	return strings.Join(cleaned, ", ")

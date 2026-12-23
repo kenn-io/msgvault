@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/remoteimage"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1262,4 +1263,23 @@ func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
 	require.Len(unresolved.Groups, 1)
 	require.Equal(store.UnresolvedCauseTooLarge, unresolved.Groups[0].Cause)
 	require.Equal(int64(16), unresolved.Groups[0].Count)
+}
+
+func TestPstNamedParticipants(t *testing.T) {
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(t, err)
+	entry := &pstreader.MessageEntry{SenderName: "Casey Park", SenderEmail: "CPARK", DisplayTo: `Casey Park; Bob Lee; Team @ Home; EXAMPLE\Casey; EXAMPLECasey`, BodyText: "Hello"}
+	raw, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	ingest := pstMessageIngester(nil, nil)
+	require.NoError(t, ingest(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-synthetic", "hash", raw, time.Time{}, slog.Default()))
+	var people int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT participant_id) FROM message_recipients").Scan(&people))
+	assert.Equal(t, 5, people)
+	for _, query := range []string{"from:casey", "to:casey", `to:"bob lee"`} {
+		results, _, err := st.SearchMessagesQuery(search.Parse(query), 0, 10)
+		require.NoError(t, err)
+		assert.Len(t, results, 1, query)
+	}
 }

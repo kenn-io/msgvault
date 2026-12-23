@@ -422,3 +422,20 @@ func TestOutlookHeaderPreamble(t *testing.T) {
 	require.Len(t, parsed.Attachments, 1)
 	assert.Equal(t, []byte("report"), parsed.Attachments[0].Content)
 }
+
+func TestPstDisplayAddresses(t *testing.T) {
+	msg := &MessageEntry{SenderEmail: "CPARK", DisplayTo: `'bob@example.invalid'; "ann@example.invalid"; "casey park"@example.com; Park, Casey; Team @ Home; EXAMPLE\Casey`}
+	raw, err := BuildRFC5322(msg, nil)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"casey park"@example.com`)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.From, 1)
+	assert.Equal(t, "CPARK", parsed.From[0].Name)
+	require.Len(t, parsed.To, 6)
+	assert.Equal(t, "bob@example.invalid", parsed.To[0].Email)
+	assert.Equal(t, "ann@example.invalid", parsed.To[1].Email)
+	assert.Equal(t, "Park, Casey", parsed.To[3].Name)
+	assert.Equal(t, "Team @ Home", parsed.To[4].Name)
+	assert.Equal(t, `EXAMPLE\Casey`, parsed.To[5].Name)
+}
