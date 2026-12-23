@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-23"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -3050,6 +3050,10 @@ Read sync status for all sources, or filter to one source type with
 `source_type`. This endpoint is useful for dashboards and remote
 deployments because it exposes active, latest, and last-successful
 sync runs without triggering a sync.
+
+Starting with schema 5.129.0, a source merged into another source has
+`retired: true`. Other sources omit the field, including unmerged
+history-only sources.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|

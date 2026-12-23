@@ -664,6 +664,10 @@ sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
 
+The Sources table and Account picker hide sources retired by a merge.
+Unmerged history-only sources stay visible. To inspect merge history, run
+[`msgvault account list --include-retired`](cli-reference.md#list-accounts).
+
 Select any source to open its panel and inspect its Schedule, Next sync, and
 attachment rules. Once a source fails three or more syncs in a row, its panel
 shows how long it has been failing above the latest error; see

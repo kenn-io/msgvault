@@ -130,6 +130,7 @@ type SourceStatus struct {
 	SourceType            string         `json:"source_type"`
 	Identifier            string         `json:"identifier"`
 	DisplayName           *string        `json:"display_name"`
+	Retired               bool           `json:"retired,omitzero" doc:"This source was merged into another source."`
 	LastSyncAt            *string        `json:"last_sync_at"`
 	UpdatedAt             string         `json:"updated_at"`
 	ActiveSync            *SyncRunStatus `json:"active_sync"`
@@ -2324,6 +2325,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		ID:         source.ID,
 		SourceType: source.SourceType,
 		Identifier: source.Identifier,
+		Retired:    source.MergedIntoSourceID != 0,
 		UpdatedAt:  source.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if source.DisplayName.Valid {
@@ -2368,7 +2370,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:

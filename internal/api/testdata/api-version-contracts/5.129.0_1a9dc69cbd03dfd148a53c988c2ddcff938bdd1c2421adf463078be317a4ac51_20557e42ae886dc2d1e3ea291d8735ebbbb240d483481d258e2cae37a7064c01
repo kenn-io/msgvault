@@ -1,0 +1,1 @@
+GET /api/v1/sources/status marks sources retired by a merge with an optional retired flag.
