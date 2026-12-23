@@ -377,6 +377,14 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 		if text == "" {
 			continue
 		}
+		assignee := cleanText(action.Assignee, 80)
+		if email := cleanText(action.AssigneeEmail, 320); email != "" {
+			if assignee == "" || strings.EqualFold(assignee, email) {
+				assignee = email
+			} else {
+				assignee += " <" + email + ">"
+			}
+		}
 		when := action.OccurredAt
 		date := formatDate(when)
 		dateRole := "recorded"
@@ -404,7 +412,7 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 			ContentTrust: contentTrustSourceControlled,
 			UntrustedText: ItemText{
 				Text:        text,
-				Assignee:    cleanText(action.Assignee, 80),
+				Assignee:    assignee,
 				StatusLabel: status,
 			},
 			Cite:      Cite{Kind: "meeting", Ref: fmt.Sprintf("meeting:%d", action.MessageID), At: utcTimePtr(action.OccurredAt)},

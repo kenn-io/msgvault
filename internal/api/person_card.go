@@ -507,22 +507,19 @@ func (s *Server) gatherPersonCardActions(ctx context.Context, person *store.Pers
 		if text == "" {
 			text = strings.TrimSpace(row.Action.Description)
 		}
-		assignee := strings.TrimSpace(row.Action.AssigneeName)
-		if assignee == "" {
-			assignee = strings.TrimSpace(row.Action.AssigneeEmail)
-		}
 		var occurred time.Time
 		if row.Meeting.OccurredAt != nil {
 			occurred = *row.Meeting.OccurredAt
 		}
 		in.Actions = append(in.Actions, personcard.Action{
-			MessageID:  row.Meeting.MessageID,
-			Ordinal:    row.Action.Ordinal,
-			Status:     string(row.Action.Status),
-			Text:       text,
-			Assignee:   assignee,
-			DueDate:    row.Action.DueDate,
-			OccurredAt: occurred,
+			MessageID:     row.Meeting.MessageID,
+			Ordinal:       row.Action.Ordinal,
+			Status:        string(row.Action.Status),
+			Text:          text,
+			Assignee:      row.Action.AssigneeName,
+			AssigneeEmail: row.Action.AssigneeEmail,
+			DueDate:       row.Action.DueDate,
+			OccurredAt:    occurred,
 		})
 	}
 }
