@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/apiimport"
@@ -228,11 +229,38 @@ func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapsho
 		// Like the sender name, the number is this source's evidence.
 		id, err = st.EnsurePhoneParticipantFromSourceContext(ctx, sourceID, sender.Phone, sender.Name)
 	default:
-		id, err = st.EnsureParticipantByIdentifierContext(ctx,
-			SenderIdentifierType, senderIdentifier(snapshot.SourceIdentifier, sender), sender.Name)
+		identifier := senderIdentifier(snapshot.SourceIdentifier, sender)
+		if sender.ID == "" && sender.URL != "" {
+			identifier, err = existingSiteIdentifier(ctx, st, sender.URL, identifier)
+			if err != nil {
+				return 0, fmt.Errorf("look up site sender: %w", err)
+			}
+		}
+		id, err = st.EnsureParticipantByIdentifierContext(ctx, SenderIdentifierType, identifier, sender.Name)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("resolve message sender: %w", err)
 	}
 	return id, nil
+}
+
+// Prefer the canonical root if both spellings exist. Otherwise keep writing
+// to a slashless sender archived before root URLs were normalized.
+func existingSiteIdentifier(ctx context.Context, st *store.Store, raw, canonical string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || (u.EscapedPath() != "" && u.EscapedPath() != "/") {
+		return canonical, nil
+	}
+	id, _, err := st.ParticipantByIdentifierContext(ctx, SenderIdentifierType, canonical)
+	if err != nil || id != 0 {
+		return canonical, err
+	}
+	u.Host = strings.ToLower(u.Host)
+	u.Path = ""
+	legacy := boundedIdentifier("url", u.String())
+	id, _, err = st.ParticipantByIdentifierContext(ctx, SenderIdentifierType, legacy)
+	if id != 0 {
+		return legacy, nil
+	}
+	return canonical, err
 }

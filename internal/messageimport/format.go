@@ -161,5 +161,8 @@ func identityURL(value string) string {
 		return value
 	}
 	parsed.Host = strings.ToLower(parsed.Host)
+	if parsed.Path == "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
+		parsed.Path = "/"
+	}
 	return parsed.String()
 }

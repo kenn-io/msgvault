@@ -99,6 +99,8 @@ func TestSenderIdentifier(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 
+	assert.Equal(senderIdentifier("feeds", MessageImportSender{URL: "https://example.com/"}), senderIdentifier("feeds", MessageImportSender{URL: "https://example.com"}))
+	assert.NotEqual(senderIdentifier("feeds", MessageImportSender{URL: "https://example.com/blog/"}), senderIdentifier("feeds", MessageImportSender{URL: "https://example.com/blog"}))
 	assert.Equal("id:feeds:author-7",
 		senderIdentifier("feeds", MessageImportSender{ID: "author-7", URL: "https://example.com", Name: "A"}),
 		"an id wins and is scoped to its source")
