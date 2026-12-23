@@ -603,11 +603,11 @@ Use generated metadata to compare the Directory verifier and bounded filename
 suggestions without a private archive:
 
 ```bash
-go test -tags 'fts5 sqlite_vec' ./internal/store \
+go test -tags 'fts5 sqlite_vec' ./internal/api \
   -run '^TestFilenameDiscoverySyntheticRecall$' -count=1
 go test -tags 'fts5 sqlite_vec' ./internal/namematch -run '^$' \
   -bench '^BenchmarkDirectoryVerifier$' -benchmem -count=3
-go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/store -run '^$' \
+go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/api -run '^$' \
   -bench '^BenchmarkFilenameDiscovery$' -benchtime=3x -benchmem -count=3
 ```
 
