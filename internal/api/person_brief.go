@@ -128,14 +128,14 @@ type PutPersonBriefEnrollmentRequest struct {
 	Track    bool `json:"track" required:"false"`
 }
 
-func (s *Server) registerPersonBriefRoutes(api huma.API) {
+func registerPersonBriefRoutes(api huma.API) {
 	current := rawAPIV1Operation("getPersonBrief", http.MethodGet,
 		"/people/{id}/brief", "Get a person's current brief version")
 	addPersonIDParameter(&current)
 	current.Responses = jsonResponsesFor[PersonBrief](api)
 	addErrorResponses(api, current.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, current, s.handleGetPersonBrief)
+	registerRawHumaRoute(api, current, withServer((*Server).handleGetPersonBrief))
 
 	versions := rawAPIV1Operation("listPersonBriefVersions", http.MethodGet,
 		"/people/{id}/brief/versions", "List a person's brief version history")
@@ -148,7 +148,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	versions.Responses = jsonResponsesFor[PersonBriefVersionsResponse](api)
 	addErrorResponses(api, versions.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, versions, s.handleListPersonBriefVersions)
+	registerRawHumaRoute(api, versions, withServer((*Server).handleListPersonBriefVersions))
 
 	reject := rawAPIV1Operation("rejectPersonBrief", http.MethodPost,
 		"/people/{id}/brief/reject", "Reject a person's current brief version")
@@ -157,7 +157,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	reject.Responses = jsonResponsesFor[PersonBrief](api)
 	addErrorResponses(api, reject.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, reject, s.handleRejectPersonBrief)
+	registerRawHumaRoute(api, reject, withServer((*Server).handleRejectPersonBrief))
 
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
 		"/people/{id}/brief/generate", "Generate a person's brief now")
@@ -165,7 +165,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	generate.Responses = jsonResponsesFor[PersonBriefRun](api)
 	addErrorResponses(api, generate.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, generate, s.handleGeneratePersonBrief)
+	registerRawHumaRoute(api, generate, withServer((*Server).handleGeneratePersonBrief))
 
 	getEnrollment := rawAPIV1Operation("getPersonBriefEnrollment", http.MethodGet,
 		"/people/{id}/brief-enrollment", "Get a person's brief enrollment")
@@ -173,7 +173,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	getEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
 	addErrorResponses(api, getEnrollment.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getEnrollment, s.handleGetPersonBriefEnrollment)
+	registerRawHumaRoute(api, getEnrollment, withServer((*Server).handleGetPersonBriefEnrollment))
 
 	setEnrollment := rawAPIV1Operation("setPersonBriefEnrollment", http.MethodPut,
 		"/people/{id}/brief-enrollment", "Replace a person's brief enrollment")
@@ -182,7 +182,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	setEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
 	addErrorResponses(api, setEnrollment.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setEnrollment, s.handleSetPersonBriefEnrollment)
+	registerRawHumaRoute(api, setEnrollment, withServer((*Server).handleSetPersonBriefEnrollment))
 }
 
 func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {

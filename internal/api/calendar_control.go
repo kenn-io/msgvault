@@ -61,14 +61,14 @@ type CalendarController interface {
 	ControlCalendar(ctx context.Context, request calcontrol.Request, grant *agentgrant.Grant, acquireWrite func(context.Context) (func(), error)) (*calcontrol.Result, error)
 }
 
-func (s *Server) registerCalendarControlRoute(api huma.API) {
+func registerCalendarControlRoute(api huma.API) {
 	op := rawAPIV1Operation("controlCalendar", http.MethodPost, "/calendar/control", "Control a live calendar event or query availability")
 	op.Tags = []string{"Calendar"}
 	op.RequestBody = jsonRequestBodyFor[calcontrol.Request](api)
 	op.Responses = jsonResponsesFor[calcontrol.Result](api)
 	op.Errors = []int{400, 401, 403, 404, 409, 413, 415, 500, 502, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, s.handleCalendarControl)
+	registerRawHumaRoute(api, op, withServer((*Server).handleCalendarControl))
 }
 func (s *Server) handleCalendarControl(w http.ResponseWriter, r *http.Request) {
 	var request calcontrol.Request

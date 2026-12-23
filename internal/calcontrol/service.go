@@ -714,6 +714,11 @@ func (s *Service) availability(ctx context.Context, r Request, grant *agentgrant
 			items = append(items, gcal.FreeBusyItem{ID: target.ID})
 		}
 	}
+	// Google merges overlapping events in one calendar into one busy period,
+	// so a single calendar would always look free of conflicts.
+	if r.Action == "conflicts" && len(items) < 2 {
+		return nil, invalid("conflicts needs at least two different calendars; overlaps within one calendar are not detected")
+	}
 	busy, err := s.Client.FreeBusy(ctx, gcal.FreeBusyRequest{TimeMin: r.TimeMin, TimeMax: r.TimeMax, TimeZone: r.TimeZone, Items: items})
 	if err != nil {
 		return nil, err

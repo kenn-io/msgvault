@@ -47,7 +47,7 @@ type scheduleSourceResolver interface {
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 }
 
-func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
+func registerSourceSyncSettingsRoutes(api huma.API) {
 	for _, spec := range []struct{ id, method string }{{"getSourceSyncSettings", http.MethodGet}, {"putSourceSyncSettings", http.MethodPut}} {
 		op := rawAPIV1Operation(spec.id, spec.method, sourceSyncSettingsRoute, "Read or update mail account sync settings")
 		op.Parameters = append(op.Parameters, &huma.Param{Name: sourceSyncSettingsIDParam, In: pathKey, Required: true, Schema: &huma.Schema{Type: huma.TypeInteger}})
@@ -60,7 +60,7 @@ func (s *Server) registerSourceSyncSettingsRoutes(api huma.API) {
 			op.Responses[httpStatusKey(status)] = errorResponseFor(api)
 		}
 		addSettingsETagHeader(op.Responses[httpStatusKey(http.StatusOK)])
-		registerRawHumaRoute(api, op, s.handleSourceSyncSettings)
+		registerRawHumaRoute(api, op, withServer((*Server).handleSourceSyncSettings))
 	}
 }
 
