@@ -236,3 +236,19 @@ func TestImportEmlxSinglePartPlaceholder(t *testing.T) {
 		require.EqualValues(t, 1-run, result.AttachmentsUnresolved)
 	}
 }
+
+func TestImportEmlxCachedAttachedMessage(t *testing.T) {
+	r := require.New(t)
+	st, tmp := openTestStore(t)
+	root := filepath.Join(tmp, "Inbox.mbox")
+	raw := bytes.Replace(partialRaw(nil, "forward.eml"), []byte("application/octet-stream"), []byte("message/rfc822"), 1)
+	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
+	cacheAttachment(t, root, "1", "2", "forward.eml", []byte("From: bob@example.test\r\n\r\nHello"))
+	opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
+	first, err := ImportEmlxDir(t.Context(), st, root, opts)
+	r.NoError(err)
+	r.Equal(int64(1), first.AttachmentsRestored)
+	retry, err := ImportEmlxDir(t.Context(), st, root, opts)
+	r.NoError(err)
+	r.Equal(int64(1), retry.FilesUnchanged)
+}

@@ -232,14 +232,20 @@ func attachmentLayout(raw []byte) (chunks [][]byte, keys []string, err error) {
 }
 
 func isAttachedMessage(header []string) bool {
-	for line := range strings.SplitSeq(unfold(header), "\n") {
+	fields := unfold(header)
+	mediaType, _, _ := strings.Cut(headerValue(fields, "Content-Type"), ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "message/rfc822") &&
+		!strings.EqualFold(headerValue(fields, "Content-Transfer-Encoding"), "base64")
+}
+
+func headerValue(fields, field string) string {
+	for line := range strings.SplitSeq(fields, "\n") {
 		name, value, _ := strings.Cut(line, ":")
-		if strings.EqualFold(name, "Content-Type") {
-			mediaType, _, _ := strings.Cut(value, ";")
-			return strings.EqualFold(strings.TrimSpace(mediaType), "message/rfc822")
+		if strings.EqualFold(name, field) {
+			return strings.TrimSpace(value)
 		}
 	}
-	return false
+	return ""
 }
 
 // splitParts keeps every original byte, including mixed line endings and the
