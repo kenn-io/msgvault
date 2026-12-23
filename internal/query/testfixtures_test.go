@@ -1058,18 +1058,7 @@ func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
 		return unreadableIndex.files
 	}
 	b := NewTestDataBuilder(tb).WithRelationshipIndex()
-	source := b.AddSourceWithType("owner@example.test", "granola")
-	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
-	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
-	b.AddOwnerParticipant(source, owner)
-	at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-	first := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_transcript", SentAt: at})
-	second := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_transcript", SentAt: at})
-	for _, id := range []int64{first, second} {
-		b.AddFrom(id, owner, "Owner")
-		b.AddTo(id, person, "Alice")
-	}
-	b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+	b.AddMessage(MessageOpt{SourceID: b.AddSource("owner@example.test"), SentAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)})
 	dir, cleanup := b.Build()
 	defer cleanup()
 
@@ -1082,9 +1071,7 @@ func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
 			continue
 		}
 		path := filepath.Join(dir, dataset, "data.parquet")
-		var rows int64
-		require.NoError(tb, db.QueryRowContext(tb.Context(), "SELECT count(*) FROM read_parquet('"+escapePath(path)+"')").Scan(&rows))
-		require.Positive(tb, rows, "%s needs a row, or reading it would not fail", dataset)
+		writeWidestRows(tb, db, escapePath(path))
 		data, err := os.ReadFile(path)
 		require.NoError(tb, err)
 		// The file ends with the footer, its length, and four magic bytes.
@@ -1096,6 +1083,54 @@ func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
 	}
 	unreadableIndex.files = files
 	return files
+}
+
+// writeWidestRows replaces a Parquet file's rows with the lowest value, the
+// highest value, and NULL for each column. DuckDB answers a filter from the
+// column ranges in the footer when no row can match, so narrower ranges would
+// let a query skip the unreadable data.
+func writeWidestRows(tb testing.TB, db *sql.DB, path string) {
+	tb.Helper()
+	rows, err := db.QueryContext(tb.Context(), "SELECT * FROM read_parquet('"+path+"') LIMIT 0")
+	require.NoError(tb, err)
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.ColumnTypes()
+	require.NoError(tb, err)
+	require.NoError(tb, rows.Err())
+	var low, high, null []string
+	for _, column := range columns {
+		kind := column.DatabaseTypeName()
+		least, most := "NULL", "NULL"
+		switch kind {
+		case "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT":
+			low := map[string]string{"TINYINT": "-128", "SMALLINT": "-32768", "INTEGER": "-2147483648", "BIGINT": "-9223372036854775808", "HUGEINT": "-9223372036854775808"}
+			high := map[string]string{"TINYINT": "127", "SMALLINT": "32767", "INTEGER": "2147483647", "UTINYINT": "255", "USMALLINT": "65535", "UINTEGER": "4294967295", "UBIGINT": "18446744073709551615"}
+			least, most = "0", "9223372036854775807"
+			if value, ok := low[kind]; ok {
+				least = value
+			}
+			if value, ok := high[kind]; ok {
+				most = value
+			}
+		case "FLOAT", "DOUBLE":
+			least, most = "'-inf'", "'inf'"
+		case "BOOLEAN":
+			least, most = "false", "true"
+		case "VARCHAR":
+			least, most = "''", "chr(1114111)"
+		case "DATE", "TIMESTAMP", "TIMESTAMPTZ":
+			least, most = "'0001-01-01'", "'9999-12-31'"
+		default:
+			// DuckDB keeps no usable range for nested columns.
+			require.Regexp(tb, `\[\]$|^STRUCT|^MAP`, kind, "add the range of %s to writeWidestRows", kind)
+		}
+		cast := func(value string) string { return "(" + value + ")::" + kind + " AS " + column.Name() }
+		low, high, null = append(low, cast(least)), append(high, cast(most)), append(null, cast("NULL"))
+	}
+	require.NoError(tb, rows.Close())
+	_, err = db.ExecContext(tb.Context(), "COPY (SELECT "+strings.Join(low, ", ")+" UNION ALL SELECT "+
+		strings.Join(high, ", ")+" UNION ALL SELECT "+strings.Join(null, ", ")+") TO '"+path+"' (FORMAT PARQUET)")
+	require.NoError(tb, err)
 }
 
 func (b *parquetBuilder) ensureParticipantIdentifiersTable() {

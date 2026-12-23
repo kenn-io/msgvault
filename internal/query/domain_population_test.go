@@ -215,7 +215,7 @@ func TestExploreEmptyDomainGroupsKeepScalarRescans(t *testing.T) {
 // Matching different groups in separate fragments must not qualify the chat.
 func TestExploreDomainIntersectionIsPerMessage(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	alpha := b.AddParticipant("person@alpha.example", "alpha.example", "Alpha")
 	beta := b.AddParticipant("person@beta.example", "beta.example", "Beta")
