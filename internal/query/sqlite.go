@@ -168,10 +168,11 @@ func escapeSQLiteLike(s string) string {
 
 // aggDimension describes the variable parts of an aggregate query for a given ViewType.
 type aggDimension struct {
-	keyExpr   string // SQL expression returned as the grouping key
-	groupExpr string // SQL expression used to group key-equivalent rows
-	joins     string // JOIN clauses for the dimension table(s)
-	whereExpr string // additional WHERE condition (e.g., key IS NOT NULL)
+	groupByMessage bool
+	keyExpr        string // SQL expression returned as the grouping key
+	groupExpr      string // SQL expression used to group key-equivalent rows
+	joins          string // JOIN clauses for the dimension table(s)
+	whereExpr      string // additional WHERE condition (e.g., key IS NOT NULL)
 }
 
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
@@ -276,7 +277,8 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 			keyExpr: nameExpr,
 			joins: `JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type IN ('to', 'cc', 'bcc')
 				JOIN participants p ON p.id = mr.participant_id`,
-			whereExpr: nameExpr + " != ''",
+			whereExpr:      nameExpr + " != ''",
+			groupByMessage: true,
 		}, nil
 	case ViewDomains:
 		return aggDimension{
@@ -340,6 +342,17 @@ func buildAggregateSQL(dim aggDimension, filterJoins string, filterConditions []
 		allJoins += "\n" + filterJoins
 	}
 
+	from := "messages m"
+	allWhere := strings.Join(filterConditions, " AND ")
+	if dim.groupByMessage {
+		from = recipientNameMessages(from, "m", dim.keyExpr, allJoins, allWhere)
+		allJoins = ""
+		dim.keyExpr = "m.recipient_name"
+		allWhere = dim.keyExpr + " != ''"
+	} else if dim.whereExpr != "" {
+		allWhere += " AND " + dim.whereExpr
+	}
+
 	narrowed := false
 	for _, condition := range filterConditions {
 		if _, baseline := aggregateBaselineConditions[condition]; !baseline {
@@ -361,10 +374,6 @@ func buildAggregateSQL(dim aggDimension, filterJoins string, filterConditions []
 			) att ON att.message_id = m.id`
 	}
 
-	allWhere := strings.Join(filterConditions, " AND ")
-	if dim.whereExpr != "" {
-		allWhere += " AND " + dim.whereExpr
-	}
 	groupExpr := dim.keyExpr
 	if dim.groupExpr != "" {
 		groupExpr = dim.groupExpr
@@ -383,14 +392,14 @@ func buildAggregateSQL(dim aggDimension, filterJoins string, filterConditions []
 				%s as attachment_size,
 				%s as attachment_count,
 				COUNT(*) OVER() as total_unique
-			FROM messages m
+			FROM %s
 			%s
 			WHERE %s
 		GROUP BY %s
 	) AS agg
 		%s
 		LIMIT ?
-	`, dim.keyExpr, attachmentSize, attachmentCount, allJoins, allWhere, groupExpr, sort)
+	`, dim.keyExpr, attachmentSize, attachmentCount, from, allJoins, allWhere, groupExpr, sort)
 }
 
 // optsToFilterConditions converts AggregateOptions into WHERE conditions and args.

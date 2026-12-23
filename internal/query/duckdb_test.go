@@ -4976,3 +4976,37 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	assert.Equal(t, int64(len(listed)), rows[0].Count)
 	assert.Equal(t, int64(1000), rows[0].TotalSize)
 }
+
+func TestDuckDBEngine_AggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("owner@example.com")
+	reader := b.AddParticipant("reader@example.net", "example.net", "Reader")
+	other := b.AddParticipant("other@example.net", "example.net", "Reader")
+	first := b.AddMessage(MessageOpt{Subject: "To only", SentAt: makeDate(6, 1), SizeEstimate: 500})
+	second := b.AddMessage(MessageOpt{Subject: "To and Cc", SentAt: makeDate(6, 2), SizeEstimate: 500})
+	b.AddTo(first, reader, "Reader")
+	b.AddTo(second, reader, "Reader")
+	b.AddCc(second, reader, "Reader")
+	b.AddCc(second, other, "Reader")
+	b.AddAttachment(second, 75, "file.txt")
+	engine := b.BuildEngine()
+
+	opts := DefaultAggregateOptions()
+	rows, err := engine.Aggregate(t.Context(), ViewRecipientNames, opts)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(2), rows[0].Count)
+	assert.Equal(t, int64(1000), rows[0].TotalSize)
+	assert.Equal(t, int64(75), rows[0].AttachmentSize)
+	assert.Equal(t, int64(1), rows[0].AttachmentCount)
+
+	opts.SearchQuery = "other@example.net"
+	rows, err = engine.Aggregate(t.Context(), ViewRecipientNames, opts)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Reader", rows[0].Key)
+	assert.Equal(t, int64(1), rows[0].Count)
+	assert.Equal(t, int64(500), rows[0].TotalSize)
+}
