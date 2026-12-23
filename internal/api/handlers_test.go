@@ -8478,6 +8478,28 @@ func TestHandleSearch_UnknownMode(t *testing.T) {
 	assert.Equal(t, "invalid_mode", errResp.Error, "error")
 }
 
+func TestHandleQuery_PostgresEngine503(t *testing.T) {
+	t.Parallel()
+	srv := NewServerWithOptions(ServerOptions{
+		Config:        &config.Config{},
+		Engine:        query.NewPostgreSQLEngine(nil),
+		AnalyticsMode: AnalyticsModePostgres,
+		Logger:        testLogger(),
+	})
+
+	body := `{"sql":"select count(*) from messages"}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/query", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	var resp ErrorResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	assert.Equal(t, "engine_unavailable", resp.Error)
+	assert.Equal(t, "msgvault query is unavailable with PostgreSQL", resp.Message)
+}
+
 func TestHandleQuery_SQLiteEngine503(t *testing.T) {
 	t.Parallel()
 	engine := query.NewSQLiteEngine(nil)
@@ -8503,6 +8525,7 @@ func TestHandleQuery_SQLiteEngine503(t *testing.T) {
 	var errResp ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 	assert.Equal(t, "engine_unavailable", errResp.Error, "error")
+	assert.Equal(t, ErrSQLQueryEngineUnavailable.Error(), errResp.Message)
 }
 
 func TestHandleQuery_DuckDBInitializing503(t *testing.T) {

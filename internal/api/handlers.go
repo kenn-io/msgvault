@@ -2990,9 +2990,11 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "msgvault query is unavailable with PostgreSQL"
+			}
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
 		if s.writeIfContextError(w, err) {
