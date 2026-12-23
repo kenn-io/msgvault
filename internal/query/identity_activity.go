@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
@@ -921,7 +920,7 @@ func (e *DuckDBEngine) SharedProfileRows(ctx context.Context, peers map[int64][]
 	defer release()
 	candidates, args := e.identityPeopleCandidatesSQL("")
 	if ranked {
-		candidates, args = e.buildRelationshipRollupSQL(time.Now().UTC())
+		candidates = "SELECT p.canonical_id, p.member_ids " + e.relationshipPeopleFromSQL("SEMI JOIN", e.relationshipDailySQL())
 	}
 	data, err := json.Marshal(peers)
 	if err != nil {
