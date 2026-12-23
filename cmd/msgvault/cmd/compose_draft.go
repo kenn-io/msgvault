@@ -1,6 +1,10 @@
 package cmd
 
-import "github.com/spf13/cobra"
+import (
+	"errors"
+
+	"github.com/spf13/cobra"
+)
 
 func init() {
 	rootCmd.AddCommand(newDraftComposeCommand())
@@ -12,6 +16,10 @@ func newDraftComposeCommand() *cobra.Command {
 		Short: "Create an email, native Beeper, or local chat draft",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			flags := cmd.Flags()
+			if !flags.Changed("conversation") && !flags.Changed("reply-to") && !flags.Changed("account") && !flags.Changed("source-id") {
+				return usageErr(cmd, errors.New("--account or --source-id is required for drafts outside a conversation"))
+			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
 		},
 	}
