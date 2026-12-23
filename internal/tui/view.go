@@ -953,12 +953,12 @@ func (m Model) messageDetailView() string {
 		infoContent := "/" + m.detailSearchInput.View()
 		sb.WriteString(m.renderInfoLine(infoContent, false))
 	} else if m.detailSearchQuery != "" {
-		matchInfo := " /" + m.detailSearchQuery
+		status := " [no matches]"
 		if len(m.detailSearchMatches) > 0 {
-			matchInfo += fmt.Sprintf(" [%d/%d]", m.detailSearchMatchIndex+1, len(m.detailSearchMatches))
-		} else {
-			matchInfo += " [no matches]"
+			status = fmt.Sprintf(" [%d/%d]", m.detailSearchMatchIndex+1, len(m.detailSearchMatches))
 		}
+		// Shorten a long query so the match count stays on the line.
+		matchInfo := " /" + truncateRunes(m.detailSearchQuery, max(m.width-4-len(status), 1)) + status
 		sb.WriteString(m.renderInfoLine(matchInfo, false))
 	} else {
 		sb.WriteString(m.renderNotificationLine())

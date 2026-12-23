@@ -468,6 +468,8 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 					highlighted(model.messageDetailView()))
 				for index := range tt.count {
 					assert.Equal(index, model.detailSearchMatchIndex)
+					assert.Contains(stripANSI(model.messageDetailView()),
+						fmt.Sprintf("[%d/%d]", index+1, tt.count))
 					var marked strings.Builder
 					for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
 						if rest, found := strings.CutPrefix(line, "▶ "); found {
