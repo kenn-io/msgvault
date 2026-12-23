@@ -398,7 +398,9 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	// More missing-pack mappings than one window's lookahead must still be
 	// reached after the cursor advances.
 	tail := []string{fmt.Sprintf("%064x", 0x1005), fmt.Sprintf("%064x", 0x1006), fmt.Sprintf("%064x", 0x1007)}
-	for i := range 300 {
+	// Two whole batches have no index entries before the first mapping.
+	const lookupBatchSize = 2
+	for i := range 2 * lookupBatchSize {
 		hash := fmt.Sprintf("%064x", i+1)
 		path := filepath.Join(root, hash[:2], hash)
 		require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
@@ -425,6 +427,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	catalog := packcatalog.NewMaintenance(st, root)
 	ctx, pass, err := st.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
+	pass.LookupBatchSize = lookupBatchSize
 	first, err := catalog.ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(first, 2)
@@ -433,6 +436,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	cancel()
 	_, err = st.FinishPackVerification(canceled, pass)
 	require.Error(err)
+	// Replaying with the default batch size must yield the same window.
 	ctx, pass, err = st.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
 	replayed, err := catalog.ListIndexed(ctx)

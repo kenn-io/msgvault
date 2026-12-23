@@ -23,6 +23,9 @@ type packVerificationKey struct{}
 // lease, so a repack that finished earlier cannot leave a stale pack location
 // for repair to delete.
 type PackVerificationPass struct {
+	// LookupBatchSize limits candidate hashes per index query, independently
+	// of the verification window. Nonpositive values use 256.
+	LookupBatchSize      int
 	skipLooseEnumeration bool
 	start                string
 	maxEntries           int
@@ -87,8 +90,12 @@ func (s *Store) ListPackVerificationWindow(ctx context.Context, pass *PackVerifi
 	}
 	var entries []PackIndexEntry
 	var bytes int64
-	for start := 0; start < len(hashes) && !pass.more; start += 256 {
-		batch, err := s.listPackVerificationCandidates(ctx, hashes[start:min(start+256, len(hashes))])
+	batchSize := pass.LookupBatchSize
+	if batchSize <= 0 {
+		batchSize = 256
+	}
+	for start := 0; start < len(hashes) && !pass.more; start += batchSize {
+		batch, err := s.listPackVerificationCandidates(ctx, hashes[start:min(start+batchSize, len(hashes))])
 		if err != nil {
 			return nil, err
 		}
