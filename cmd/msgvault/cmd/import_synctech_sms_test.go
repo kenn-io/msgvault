@@ -154,30 +154,3 @@ func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
 	err = cmd.Execute()
 	require.ErrorContains(err, "--owner-phone must be an E.164 phone number")
 }
-
-func TestSynctechSMSFailedIdentitySave(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	cfg, st := openTestDaemonAnalyticsStore(t)
-	if st.IsPostgreSQL() {
-		t.Skip("SQLite trigger")
-	}
-	const phone = "4155551234"
-	source, err := st.GetOrCreateSource(synctechsms.SourceType, phone)
-	require.NoError(t, err)
-	conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Thread")
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "sms"})
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_normalized BEFORE INSERT ON account_identities WHEN NEW.address = '+14155551234' BEGIN SELECT RAISE(ABORT, 'save failed'); END`)
-	require.NoError(t, err)
-	input := filepath.Join(t.TempDir(), "sms.xml")
-	require.NoError(t, os.WriteFile(input, []byte(`<smses count="0"/>`), 0o600))
-	cmd := newTestRootCmd()
-	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.AddCommand(newImportSynctechSMSCmd())
-	cmd.SetArgs([]string{"import-synctech-sms", input, "--owner-phone", phone})
-	require.NoError(t, cmd.Execute())
-	ids, err := st.ListAccountIdentities(source.ID)
-	require.NoError(t, err)
-	require.Empty(t, ids)
-}

@@ -530,6 +530,54 @@ func TestImporterKeepsIdenticalMMSRepliesFromDifferentSenders(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, again.MessageIDs)
 	assertMessageCount(t, st, 2)
+
+	t.Run("address only", func(t *testing.T) {
+		st := storetest.New(t).Store
+		path := filepath.Join(t.TempDir(), "messages.xml")
+		const record = `<mms date="1717214460000" msg_box="1" address="+15550000002"><parts><part ct="text/plain" text="Yes"/></parts><addrs><addr address="+15550000001" type="151"/></addrs></mms>`
+		writeFile(t, path, "<smses>"+record+strings.Replace(record, "+15550000002", "+15550000003", 1)+"</smses>")
+		imp := NewImporter(st, opts)
+		for range 2 {
+			_, err := imp.ImportPath(t.Context(), path)
+			require.NoError(t, err)
+			assertMessageCount(t, st, 2)
+		}
+	})
+
+	t.Run("owner before senderless twin", func(t *testing.T) {
+		ctx := t.Context()
+		st := storetest.New(t).Store
+		path := filepath.Join(t.TempDir(), "messages.xml")
+		const owner, remote = "+15550000001", "+15550000002"
+		imp := NewImporter(st, opts)
+		const record = `<mms date="1717214460000" msg_box="1" address="+15550000002"><parts><part ct="text/plain" text="Yes"/></parts><addrs><addr address="+15550000002" type="137"/><addr address="+15550000001" type="151"/></addrs></mms>`
+		twin := strings.Replace(record, `type="137"`, `type="151"`, 1)
+		writeFile(t, path, "<smses>"+record+strings.Replace(twin, "<mms ", `<mms m_id="seed" `, 1)+"</smses>")
+		first, err := imp.ImportPath(ctx, path)
+		require.NoError(t, err)
+		require.Len(t, first.MessageIDs, 2)
+		me, err := imp.participantID(ctx, owner, "Me")
+		require.NoError(t, err)
+		other, err := imp.participantID(ctx, remote, "")
+		require.NoError(t, err)
+		oldKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey([]int64{me, other}))
+		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET source_message_id=? WHERE id=?"), oldKey, first.MessageIDs[0])
+		require.NoError(t, err)
+		ownerKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey([]int64{me, other}), strconv.FormatInt(me, 10))
+		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id=?, source_message_id=? WHERE id=?"), me, ownerKey, first.MessageIDs[1])
+		require.NoError(t, err)
+		writeFile(t, path, "<smses>"+record+twin+"</smses>")
+		for range 2 {
+			_, err = imp.ImportPath(ctx, path)
+			require.NoError(t, err)
+			assertMessageCount(t, st, 2)
+			for _, id := range first.MessageIDs {
+				detail, err := st.GetMessageContext(ctx, id)
+				require.NoError(t, err)
+				assert.Equal(t, remote, detail.FromPhone)
+			}
+		}
+	})
 }
 
 func TestImporterMMSRecipientFallback(t *testing.T) {
@@ -1142,22 +1190,9 @@ func TestImporterMMSChatTypes(t *testing.T) {
 		assert.Equal(t, 1, groups)
 		assertConversationCount(t, st, 2)
 		if pass == 0 {
-			_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET conversation_type='direct_chat', source_conversation_id='text:merged' WHERE conversation_type='group_chat'`)
+			_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET conversation_type='direct_chat' WHERE conversation_type='group_chat'`)
 			require.NoError(t, err)
 		}
-	}
-}
-
-func TestImporterMMSDifferentRecoveredSenders(t *testing.T) {
-	st := storetest.New(t).Store
-	path := filepath.Join(t.TempDir(), "messages.xml")
-	const record = `<mms date="1717214460000" msg_box="1" address="+15550000002"><parts><part ct="text/plain" text="Yes"/></parts><addrs><addr address="+15550000001" type="151"/></addrs></mms>`
-	writeFile(t, path, "<smses>"+record+strings.Replace(record, "+15550000002", "+15550000003", 1)+"</smses>")
-	imp := NewImporter(st, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
-	for range 2 {
-		_, err := imp.ImportPath(t.Context(), path)
-		require.NoError(t, err)
-		assertMessageCount(t, st, 2)
 	}
 }
 
@@ -1186,6 +1221,8 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 			require.NoError(t, err)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET sender_id=?"), me)
 			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind("DELETE FROM conversation_participants WHERE participant_id <> ?"), me)
+			require.NoError(t, err)
 			for _, id := range first.MessageIDs {
 				require.NoError(t, st.ReplaceMessageRecipientSetContext(t.Context(), id, store.RecipientSet{Type: "from", ParticipantIDs: []int64{me}}))
 			}
@@ -1212,40 +1249,5 @@ func TestImporterMMSMissingFrom(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestImporterMMSRepairsOwnerKeyBeforeSenderlessTwin(t *testing.T) {
-	ctx := t.Context()
-	st := storetest.New(t).Store
-	path := filepath.Join(t.TempDir(), "messages.xml")
-	const owner, remote = "+15550000001", "+15550000002"
-	imp := NewImporter(st, ImportOptions{OwnerPhone: owner, IncludeMMS: true})
-	const record = `<mms date="1717214460000" msg_box="1" address="+15550000002"><parts><part ct="text/plain" text="Yes"/></parts><addrs><addr address="+15550000002" type="137"/><addr address="+15550000001" type="151"/></addrs></mms>`
-	twin := strings.Replace(record, `type="137"`, `type="151"`, 1)
-	writeFile(t, path, "<smses>"+record+strings.Replace(twin, "<mms ", `<mms m_id="seed" `, 1)+"</smses>")
-	first, err := imp.ImportPath(ctx, path)
-	require.NoError(t, err)
-	require.Len(t, first.MessageIDs, 2)
-	me, err := imp.participantID(ctx, owner, "Me")
-	require.NoError(t, err)
-	other, err := imp.participantID(ctx, remote, "")
-	require.NoError(t, err)
-	oldKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey([]int64{me, other}))
-	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET source_message_id=? WHERE id=?"), oldKey, first.MessageIDs[0])
-	require.NoError(t, err)
-	ownerKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey([]int64{me, other}), strconv.FormatInt(me, 10))
-	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET sender_id=?, source_message_id=? WHERE id=?"), me, ownerKey, first.MessageIDs[1])
-	writeFile(t, path, "<smses>"+record+twin+"</smses>")
-	require.NoError(t, err)
-	for range 2 {
-		_, err = imp.ImportPath(ctx, path)
-		require.NoError(t, err)
-		assertMessageCount(t, st, 2)
-		for _, id := range first.MessageIDs {
-			detail, err := st.GetMessageContext(ctx, id)
-			require.NoError(t, err)
-			assert.Equal(t, remote, detail.FromPhone)
-		}
 	}
 }
