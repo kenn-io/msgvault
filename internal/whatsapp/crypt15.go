@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -17,10 +18,12 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"go.kenn.io/msgvault/internal/export"
 )
 
 // DecryptCrypt15 authenticates a WhatsApp backup before inflating it into a new file.
-func DecryptCrypt15(backupPath, keyText, dbPath string) error {
+func DecryptCrypt15(ctx context.Context, backupPath, keyText, dbPath string) error {
 	keyText = strings.TrimPrefix(keyText, "\uFEFF")
 	key, err := hex.DecodeString(strings.Join(strings.Fields(keyText), ""))
 	if err != nil || len(key) != 32 {
@@ -74,7 +77,7 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("cannot create the decrypted database: %w; check the free space and permissions of the temporary directory, then try again", err)
 	}
-	_, err = io.Copy(out, reader) // #nosec G110 -- Stream the authenticated local backup to disk without limiting database size.
+	_, err = io.Copy(out, &export.ContextReader{Context: ctx, Reader: reader}) // #nosec G110 -- Stream the authenticated local backup to disk without limiting database size.
 	if err := errors.Join(err, out.Close()); err != nil {
 		return fmt.Errorf("cannot finish decrypting the WhatsApp backup: %w; free enough disk space for the full database and try again, or make a new backup if space is not the problem", err)
 	}

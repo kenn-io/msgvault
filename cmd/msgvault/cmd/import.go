@@ -177,7 +177,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		}
 		defer func() { _ = os.RemoveAll(dir) }()
 		inputPath = filepath.Join(dir, "msgstore.db")
-		if err := whatsapp.DecryptCrypt15(sourcePath, key, inputPath); err != nil {
+		if err := whatsapp.DecryptCrypt15(cmd.Context(), sourcePath, key, inputPath); err != nil {
 			return err
 		}
 	}
