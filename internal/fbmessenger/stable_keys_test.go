@@ -312,3 +312,43 @@ func TestImportDYI_LimitedThreadLabels(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels JOIN message_labels ON labels.id = label_id WHERE name IN ('Messenger', 'Messenger / Inbox')").Scan(&n))
 	assert.Equal(t, 2, n)
 }
+
+func TestImportDYI_CutoverCollision(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	messages := filepath.Dir(filepath.Dir(dir))
+	old := filepath.Join(messages, "e2ee_cutover", filepath.Base(dir))
+	require.NoError(t, os.MkdirAll(old, 0755))
+	writeMessengerFile(t, old, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	require.NoError(t, os.Rename(filepath.Join(old, "message_1.json"), filepath.Join(dir, "message_1.json")))
+	require.NoError(t, os.Remove(old))
+	data, err := os.ReadFile("testdata/e2ee_simple/your_activity_across_facebook/messages/alice_1.json")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(messages, filepath.Base(dir)+".json"), data, 0600))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 2, snapshotRowCounts(t, st)["conversations"])
+}
+
+func TestThreadLabelRevision(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
+	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir()})
+	require.NoError(t, err)
+	var source, conv int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT source_id, conversation_id FROM messages").Scan(&source, &conv))
+	label, err := st.EnsureLabel(t.Context(), source, "saved", "Saved", "user")
+	require.NoError(t, err)
+	before, err := st.DerivedDataRevision()
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, setThreadLabels(t.Context(), st, source, conv, "inbox", map[string]int64{"Messenger": label}))
+		after, err := st.DerivedDataRevision()
+		require.NoError(t, err)
+		assert.Equal(t, before+1, after)
+	}
+}
