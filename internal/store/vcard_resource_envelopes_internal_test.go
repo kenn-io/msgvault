@@ -28,10 +28,7 @@ func TestVCardResourceNoOpWriteRejectsReplacementCommittedAfterRead(t *testing.T
 	require := require.New(t)
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "noop-cas.db")
-	first, err := OpenForTest(t.Context(), dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = first.Close() })
-	require.NoError(first.InitSchema())
+	first := sqliteTestStoreAt(t, dbPath)
 	participantID, err := first.EnsureParticipant(
 		"alice@example.com", "Test User", "example.com",
 	)
