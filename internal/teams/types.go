@@ -41,6 +41,7 @@ type ChatMessage struct {
 	MessageType          string       `json:"messageType"`
 	CreatedDateTime      time.Time    `json:"createdDateTime"`
 	LastModifiedDateTime time.Time    `json:"lastModifiedDateTime"`
+	LastEditedDateTime   *time.Time   `json:"lastEditedDateTime"`
 	DeletedDateTime      *time.Time   `json:"deletedDateTime"`
 	Subject              string       `json:"subject"`
 	Importance           string       `json:"importance"`

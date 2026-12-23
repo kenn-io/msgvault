@@ -100,8 +100,9 @@ type MessageDeliveryEvidence struct {
 // MessagePersistData bundles everything needed to atomically
 // persist a message and its related rows in a single transaction.
 type MessagePersistData struct {
-	// Edited records a source edit atomically with the message.
-	Edited bool
+	// Edited records a source edit atomically with the message. ClearEdited
+	// also lets a false Edited clear a stored edit flag.
+	Edited, ClearEdited bool
 	// Reactions replaces the provider reaction snapshot when non-nil.
 	Reactions *[]ReactionRef
 	// ReactionsAdded reports new reaction identities after a successful persist.
@@ -2725,8 +2726,8 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 		}
 		data.ReactionsAdded = added
 	}
-	if data.Edited {
-		return setMessageEditedStateWith(q, id, true)
+	if data.Edited || data.ClearEdited {
+		return setMessageEditedStateWith(q, id, data.Edited)
 	}
 	return nil
 }
