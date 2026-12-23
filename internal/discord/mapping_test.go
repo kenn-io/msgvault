@@ -437,9 +437,9 @@ func TestResolveDiscordMarkupLeavesCodeSpansLiteral(t *testing.T) {
 func TestSnapshotUsesItsOwnMentions(t *testing.T) {
 	var message Message
 	require.NoError(t, json.Unmarshal([]byte(`{"content":"See below","message_snapshots":[{"message":{"content":"Hello <@401>","mentions":[{"id":"401","username":"casey"}]}}]}`), &message))
-	assert.Equal(t, "See below\n---------- Forwarded message ----------\nHello @casey", renderMessageBody(&message))
+	assert.Equal(t, "See below\n---------- Forwarded message ----------\nHello @casey", renderMessageBody(&message, nil))
 	message.Content = ""
-	mapped, err := mapMessage(&message, 10, 20)
+	mapped, err := mapMessage(&message, 10, 20, nil)
 	require.NoError(t, err)
 	assert.Equal(t, mapped.BodyText, mapped.Message.Snippet.String)
 }
@@ -448,7 +448,7 @@ func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
 	const raw = `{"flags":16384,"message_snapshots":[{"message":{"flags":8192,"attachments":[{"id":"401","filename":"voice.ogg","content_type":"audio/ogg","duration_secs":2.5,"waveform":"AQID"}]}}]}`
 	var message Message
 	require.NoError(t, json.Unmarshal([]byte(raw), &message))
-	mapped, err := mapMessage(&message, 10, 20)
+	mapped, err := mapMessage(&message, 10, 20, nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"discord_message_type":0,"discord_message_flags":16384}`, string(mapped.Metadata))
 	assert.Equal(t, "---------- Forwarded message ----------", mapped.BodyText)

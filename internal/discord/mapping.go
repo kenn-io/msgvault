@@ -248,12 +248,12 @@ func renderMessageBody(message *Message, channelNames map[string]string) string 
 	if len(message.Components) > 0 {
 		var components []messageComponent
 		if json.Unmarshal(message.Components, &components) == nil {
-			parts = appendComponentText(parts, components, message)
+			parts = appendComponentText(parts, components, message, channelNames)
 		}
 	}
 	for i := range message.MessageSnapshots {
 		parts = append(parts, msgsegment.ForwardedSeparator)
-		if body := renderMessageBody(&message.MessageSnapshots[i].Message); body != "" {
+		if body := renderMessageBody(&message.MessageSnapshots[i].Message, channelNames); body != "" {
 			parts = append(parts, body)
 		}
 	}
@@ -266,12 +266,12 @@ type messageComponent struct {
 	Components []messageComponent `json:"components"`
 }
 
-func appendComponentText(parts []string, components []messageComponent, message *Message) []string {
+func appendComponentText(parts []string, components []messageComponent, message *Message, channelNames map[string]string) []string {
 	for _, c := range components {
 		if c.Type == 10 && c.Content != "" {
-			parts = append(parts, resolveDiscordMarkup(c.Content, message))
+			parts = append(parts, resolveDiscordMarkup(c.Content, message, channelNames))
 		}
-		parts = appendComponentText(parts, c.Components, message)
+		parts = appendComponentText(parts, c.Components, message, channelNames)
 	}
 	return parts
 }
