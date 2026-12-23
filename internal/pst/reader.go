@@ -334,12 +334,8 @@ func (lw *limitWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// noAttachments reports whether err from GetAttachmentIterator means the
-// message has no attachments to read: either its has-attachments flag is
-// unset, or the flag is set but its attachment table has no rows.
 func noAttachments(err error) bool {
-	return eris.Is(err, pstlib.ErrAttachmentsNotFound) ||
-		eris.Is(err, pstlib.ErrTableContextNoRows)
+	return eris.Is(err, pstlib.ErrTableContextNoRows)
 }
 
 // ErrAttachmentsOverLimit reports attachments left out because they would exceed the size limit.

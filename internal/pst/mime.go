@@ -195,7 +195,7 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 	if strings.Contains(msg.SenderEmail, "@") {
 		writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
 	} else {
-		name := msg.SenderName
+		name := strings.TrimSpace(msg.SenderName)
 		if name == "" {
 			name = msg.SenderEmail
 		}
@@ -324,10 +324,32 @@ func formatAddr(name, email string) string {
 	return phrase + "<" + email + ">"
 }
 
-// Keep name-only participants searchable without inventing a deliverable address.
+func unquoteBareAddress(p string) string {
+	if len(p) >= 2 && (p[0] == '\'' || p[0] == '"') && p[0] == p[len(p)-1] {
+		inner := p[1 : len(p)-1]
+		if addr, err := mail.ParseAddress(inner); err == nil && addr.Address == inner {
+			return inner
+		}
+	}
+	return p
+}
+
 func formatNamedParticipant(name string) string {
+	if addr, err := mail.ParseAddress(unquoteBareAddress(name)); err == nil {
+		return formatMailbox(addr.Name, addr.Address)
+	}
+	return formatUnparsedParticipant(name)
+}
+
+func formatUnparsedParticipant(name string) string {
 	if name == "" {
 		return ""
+	}
+	// Leave recoverable addresses for the MIME parser.
+	for word := range strings.FieldsSeq(name) {
+		if local, domain, ok := strings.Cut(word, "@"); ok && local != "" && domain != "" {
+			return mime.QEncoding.Encode("utf-8", name)
+		}
 	}
 	return formatMailbox(name, name+"@pst.invalid")
 }
@@ -345,17 +367,7 @@ func formatDisplayList(display string) string {
 		if p == "" {
 			continue
 		}
-		if len(p) >= 2 && (p[0] == '\'' || p[0] == '"') && p[0] == p[len(p)-1] {
-			inner := p[1 : len(p)-1]
-			if addr, err := mail.ParseAddress(inner); err == nil && addr.Address == inner {
-				p = inner
-			}
-		}
-		if addr, err := mail.ParseAddress(p); err == nil {
-			cleaned = append(cleaned, formatMailbox(addr.Name, addr.Address))
-		} else {
-			cleaned = append(cleaned, formatNamedParticipant(p))
-		}
+		cleaned = append(cleaned, formatNamedParticipant(p))
 	}
 	return strings.Join(cleaned, ", ")
 }

@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func goPSTIteratorErr(cause error) error {
+func goPSTCountErr(cause error) error {
 	err := eris.Wrap(cause, "failed to get attachment table context")
 	err = eris.Wrap(err, "failed to get attachment table context")
 	return eris.Wrap(err, "failed to get attachment count")
@@ -32,37 +32,32 @@ func TestNoAttachments(t *testing.T) {
 	}{
 		{
 			name: "empty attachment table",
-			err:  goPSTIteratorErr(pstlib.ErrTableContextNoRows),
+			err:  goPSTCountErr(pstlib.ErrTableContextNoRows),
 			want: true,
 		},
 		{
 			name: "empty attachment table rewrapped",
-			err:  fmt.Errorf("get attachment iterator: %w", goPSTIteratorErr(pstlib.ErrTableContextNoRows)),
-			want: true,
-		},
-		{
-			name: "attachment flag unset",
-			err:  pstlib.ErrAttachmentsNotFound,
+			err:  fmt.Errorf("get attachment count: %w", goPSTCountErr(pstlib.ErrTableContextNoRows)),
 			want: true,
 		},
 		{
 			name: "same text without sentinel",
-			err:  goPSTIteratorErr(errors.New("go-pst: there are no rows in this table context")),
+			err:  goPSTCountErr(errors.New("go-pst: there are no rows in this table context")),
 			want: false,
 		},
 		{
 			name: "table without columns",
-			err:  goPSTIteratorErr(pstlib.ErrTableContextNoColumns),
+			err:  goPSTCountErr(pstlib.ErrTableContextNoColumns),
 			want: false,
 		},
 		{
 			name: "missing local descriptor",
-			err:  goPSTIteratorErr(eris.Wrap(pstlib.ErrLocalDescriptorNotFound, "failed to find attachment local descriptor")),
+			err:  goPSTCountErr(eris.Wrap(pstlib.ErrLocalDescriptorNotFound, "failed to find attachment local descriptor")),
 			want: false,
 		},
 		{
 			name: "invalid attachment index",
-			err:  goPSTIteratorErr(pstlib.ErrAttachmentIndexInvalid),
+			err:  goPSTCountErr(pstlib.ErrAttachmentIndexInvalid),
 			want: false,
 		},
 		{
@@ -438,4 +433,32 @@ func TestPstDisplayAddresses(t *testing.T) {
 	assert.Equal(t, "Park, Casey", parsed.To[3].Name)
 	assert.Equal(t, "Team @ Home", parsed.To[4].Name)
 	assert.Equal(t, `EXAMPLE\Casey`, parsed.To[5].Name)
+}
+
+func TestPstSenderDisplayName(t *testing.T) {
+	for _, tc := range []struct{ name, address string }{
+		{"sender@example.test", "sender@example.test"},
+		{`"sender@example.test"`, "sender@example.test"},
+		{" Casey ", "casey@pst.invalid"},
+		{"Casey; Park", "casey; park@pst.invalid"},
+	} {
+		raw, err := BuildRFC5322(&MessageEntry{SenderName: tc.name}, nil)
+		require.NoError(t, err)
+		parsed, err := msgmime.Parse(raw)
+		require.NoError(t, err)
+		require.Len(t, parsed.From, 1)
+		assert.Equal(t, tc.address, parsed.From[0].Email)
+	}
+}
+
+func TestPstRecoverableRecipients(t *testing.T) {
+	for _, display := range []string{"Park, Casey <casey@example.test>; bob@example.test", "casey@example.test, bob@example.test"} {
+		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: display}, nil)
+		require.NoError(t, err)
+		parsed, err := msgmime.Parse(raw)
+		require.NoError(t, err)
+		require.Len(t, parsed.To, 2)
+		assert.Equal(t, "casey@example.test", parsed.To[0].Email)
+		assert.Equal(t, "bob@example.test", parsed.To[1].Email)
+	}
 }
