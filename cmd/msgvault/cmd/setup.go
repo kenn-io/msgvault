@@ -390,7 +390,9 @@ func setupRemoteServer(reader *bufio.Reader, oauthSecretsPath string, cfg *confi
 		fmt.Println("To deploy on your NAS:")
 		fmt.Println("  1. Copy the nas-bundle folder to your NAS")
 		fmt.Printf("  2. scp -r %s nas:/volume1/docker/msgvault\n", bundleDir)
-		fmt.Println("  3. SSH to NAS and run: docker-compose up -d")
+		fmt.Println("  3. SSH to NAS and, in that folder, save the account that owns your data:")
+		fmt.Println("     (echo MSGVAULT_UID=$(id -u); echo MSGVAULT_GID=$(id -g)) > .env")
+		fmt.Println("  4. Run: docker-compose up -d")
 	}
 
 	return url, apiKey, nil
@@ -456,7 +458,7 @@ rate_limit_qps = 5
     image: ghcr.io/kenn-io/msgvault:latest
     pull_policy: always
     container_name: msgvault
-    user: root  # Required for Synology NAS ACLs
+    user: "${MSGVAULT_UID:?set it in .env}:${MSGVAULT_GID:?set it in .env}"
     restart: unless-stopped
     ports:
       - "%d:8080"
