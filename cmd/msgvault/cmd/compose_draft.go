@@ -27,7 +27,5 @@ func newDraftComposeCommand() *cobra.Command {
 	command.Flags().Int64("reply-to", 0, "archived chat message the local draft replies to")
 	addDraftLintFlags(command)
 	command.Flags().Bool("json", false, "emit one JSON result")
-	command.MarkFlagsOneRequired("account", "source-id", "conversation")
-	command.MarkFlagsOneRequired("to", "cc", "bcc", "conversation")
 	return command
 }

@@ -85,13 +85,8 @@ func TestDraftRequiredFlagGroups(t *testing.T) {
 	}{
 		{newDraftForwardCommand(), []string{"1", "--to", "a@example.com"}, "account source-id"},
 		{newDraftForwardCommand(), []string{"1", "--source-id", "7"}, "to cc bcc"},
-		{newDraftComposeCommand(), []string{"--to", "a@example.com"}, "account source-id conversation"},
-		{newDraftComposeCommand(), []string{"--account", "me@example.com"}, "to cc bcc conversation"},
 	} {
 		tc.cmd.SetArgs(tc.args)
 		require.ErrorContains(t, tc.cmd.Execute(), tc.want)
 	}
-	cmd := newDraftComposeCommand()
-	require.NoError(t, cmd.ParseFlags([]string{"--conversation", "7"}))
-	require.NoError(t, cmd.ValidateFlagGroups())
 }
