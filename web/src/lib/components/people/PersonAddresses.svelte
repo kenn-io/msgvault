@@ -9,7 +9,7 @@
   import DetailRow from './DetailRow.svelte';
   import DetailSection from './DetailSection.svelte';
 
-  let { detail, onUnlinkParticipants, onAnnounce, profileParticipants = [], listedInDetails = [] }:
+  let { detail, onUnlinkParticipants, onAnnounce, profileParticipants, listedInDetails = [] }:
     {
       profileParticipants?: number[];
       detail: PersonSummary | DomainSummary | null;
@@ -63,6 +63,8 @@
   /** Unlinking keeps a saved profile's bindings, so say so before the user confirms. */
   const sharedAfterUnlink = $derived.by(() => {
     if (!detail || !isPersonDetail(detail) || !detail.profile || confirmingParticipantID === null) return '';
+    // The saved profile didn't load, so sharing can't be ruled out.
+    if (!profileParticipants) return ' Both contacts may still share one saved profile.';
     if (!profileParticipants.includes(confirmingParticipantID)) return '';
     return detail.cluster?.member_ids.some(id => id !== confirmingParticipantID && profileParticipants.includes(id))
       ? ' Both contacts will still share one saved profile.' : '';
