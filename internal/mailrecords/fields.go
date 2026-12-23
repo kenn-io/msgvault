@@ -3,6 +3,7 @@ package mailrecords
 import (
 	"encoding/json/jsontext"
 	"html"
+	"iter"
 	"regexp"
 	"strings"
 	"time"
@@ -74,11 +75,7 @@ var fields = map[string][]fieldSpec{
 
 func extractRecord(name string, object map[string]any, context jsonldContext, source, visible guardSource, origin string) Record {
 	record := Record{Type: name, Source: "json_ld", Fields: map[string]Field{}}
-	for _, spec := range fields[name] {
-		raw, exists := atPath(object, spec, context)
-		if !exists {
-			continue
-		}
+	for spec, raw := range fieldValues(object, name, context) {
 		value, trust, valid := typedValue(raw, spec.kind)
 		field := Field{Trust: trust, Origin: origin}
 		backed := source.verify(value)
@@ -89,9 +86,7 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 		}
 		if valid && backed {
 			field.Value = value
-			if !visible.verify(value) {
-				record.MarkupOnly = true
-			}
+			record.MarkupOnly = record.MarkupOnly || !visible.verify(value)
 		} else {
 			record.Dropped++
 		}
@@ -100,9 +95,29 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 	return record
 }
 
-func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (any, bool) {
-	var rejected any
-	var present bool
+// fieldValues yields each field the object supplies, with its raw value.
+func fieldValues(object map[string]any, name string, context jsonldContext) iter.Seq2[fieldSpec, any] {
+	return func(yield func(fieldSpec, any) bool) {
+		var amountPath string
+		for _, spec := range fields[name] {
+			// A top-level amount takes the top-level currency before a nested one.
+			if spec.name == "currency" && amountPath == "price" {
+				spec.paths = "priceCurrency|" + spec.paths
+			}
+			raw, path := atPath(object, spec, context)
+			if spec.name == "amount" {
+				amountPath = path
+			}
+			if path != "" && !yield(spec, raw) {
+				return
+			}
+		}
+	}
+}
+
+// atPath returns the first valid value and its path, else the last invalid one.
+// The path is empty when the object has none of them.
+func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (raw any, from string) {
 	for path := range strings.SplitSeq(spec.paths, "|") {
 		value, found := lookupPath(object, path, context)
 		if !found {
@@ -112,11 +127,11 @@ func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (any, 
 			value = strings.TrimPrefix(text, "$")
 		}
 		if _, _, valid := typedValue(value, spec.kind); valid {
-			return value, true
+			return value, path
 		}
-		rejected, present = value, true
+		raw, from = value, path
 	}
-	return rejected, present
+	return raw, from
 }
 
 func lookupPath(object map[string]any, path string, context jsonldContext) (any, bool) {
