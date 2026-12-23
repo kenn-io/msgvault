@@ -387,8 +387,9 @@ type dailyLogFile struct {
 	keepRotated int
 
 	mu     sync.Mutex
+	closed bool
 	path   string
-	file   *os.File
+	file   *os.File // nil after a failed reopen, until a later record can open it
 	opened os.FileInfo
 	limit  int64 // size at which to try the next rotation
 }
@@ -428,10 +429,14 @@ func (l *dailyLogFile) stale() bool {
 func (l *dailyLogFile) Write(record []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.file == nil {
+	if l.closed {
 		return 0, os.ErrClosed
 	}
-	if l.stale() {
+	if l.file == nil {
+		if err := l.open(); err != nil {
+			return 0, err
+		}
+	} else if l.stale() {
 		if err := l.reopen(); err != nil {
 			return 0, err
 		}
@@ -464,6 +469,7 @@ func (l *dailyLogFile) reopen() error {
 func (l *dailyLogFile) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.file == nil {
 		return nil
 	}

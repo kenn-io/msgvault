@@ -50,7 +50,8 @@ func TestDailyLogFileStartsNewFileWhileOpen(t *testing.T) {
 	assert.Equal([]string{"msgvault-2026-05-01.log", "msgvault-2026-05-01.log.1", "msgvault-2026-05-02.log"}, names())
 
 	result.Close()
-	file := &dailyLogFile{}
+	file := &dailyLogFile{dir: dir, now: time.Now, maxBytes: 1000}
+	require.NoError(file.Close())
 	_, err = file.Write([]byte("late"))
 	require.ErrorIs(err, os.ErrClosed)
 }
@@ -108,4 +109,29 @@ func TestRotateKeepsCopiesWhenTheLogCannotBeMoved(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(t, want, string(content))
 	}
+}
+
+func TestDailyLogFileResumesAfterItCouldNotBeOpened(t *testing.T) {
+	require := require.New(t)
+	dir := filepath.Join(t.TempDir(), "logs")
+	file := &dailyLogFile{dir: dir, now: time.Now, maxBytes: 1000, keepRotated: 1}
+	require.NoError(file.open())
+	t.Cleanup(func() { _ = file.Close() })
+
+	// A plain file where the folder was makes every open fail.
+	require.NoError(file.file.Close())
+	require.NoError(os.RemoveAll(dir))
+	require.NoError(os.WriteFile(dir, nil, 0o600))
+	file.path = "" // the day changed
+	for range 2 {
+		_, err := file.Write([]byte("lost\n"))
+		require.Error(err)
+	}
+
+	require.NoError(os.Remove(dir))
+	_, err := file.Write([]byte("resumed\n"))
+	require.NoError(err)
+	content, err := os.ReadFile(file.path)
+	require.NoError(err)
+	assert.Equal(t, "resumed\n", string(content))
 }
