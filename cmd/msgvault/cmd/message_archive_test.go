@@ -39,13 +39,23 @@ func TestArchiveMessageCommands(t *testing.T) {
 		assertionsForTest.True(backend.change.WholeChat)
 		assertionsForTest.Contains(output.String(), `"dry_run":true`)
 	}
-	for _, args := range [][]string{{"--message", "0"}} {
+	for _, tc := range []struct {
+		archived bool
+		args     []string
+		exit     int
+	}{
+		{true, []string{"--message", "0"}, 3},
+		{false, []string{"--message", "-1"}, 3},
+		{true, []string{}, 2},
+	} {
 		backend := &cliArchiveBackend{}
-		command := newMessageArchiveCommand(true, backend)
-		command.SetArgs(args)
+		command := newMessageArchiveCommand(tc.archived, backend)
+		command.SetArgs(tc.args)
 		command.SetOut(&bytes.Buffer{})
 		command.SetErr(&bytes.Buffer{})
-		requirementsForTest.Error(command.ExecuteContext(t.Context()))
+		err := command.ExecuteContext(t.Context())
+		requirementsForTest.EqualError(err, "--message must be a positive archived message ID")
+		assertionsForTest.Equal(tc.exit, ExitCode(err), "%s %v", command.Name(), tc.args)
 		assertionsForTest.Zero(backend.id)
 	}
 

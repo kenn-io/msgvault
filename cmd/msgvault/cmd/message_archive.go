@@ -24,7 +24,11 @@ func newMessageArchiveCommand(archived bool, backend messageArchiveBackend) *cob
 		Use: name + " --message <id>", Short: short, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if id <= 0 {
-				return errors.New("--message must be a positive archived message ID")
+				err := errors.New("--message must be a positive archived message ID")
+				if !cmd.Flags().Changed("message") {
+					return usageErr(cmd, err)
+				}
+				return validationErr(cmd, err)
 			}
 			client := backend
 			if client == nil {
