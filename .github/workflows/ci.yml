@@ -65,7 +65,9 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      # A pull request stacked on an older branch does not have this file yet.
       - uses: kenn-io/actions/affected-tests@c239e3d074628aec8bf7396f82ca4e09c175270e
+        if: hashFiles('.github/affected-tests.json') != ''
         id: affected
 
   release-linux-smoke:
