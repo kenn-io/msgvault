@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -762,10 +762,11 @@ preferred values first, while email-shaped service handles stay in
 contact time and channel; its `brief` is `null` until a current brief exists.
 
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return paginated JSON. `search_metadata` reports an exact
-`total`, whereas `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return `total = -1` because they do not run a separate count
-query:
+`list_messages` return paginated JSON. `search_metadata` and
+`search_message_bodies` include `attachment_count` on each matching message.
+`search_metadata` reports an exact `total`, whereas `search_message_bodies`,
+`semantic_search_messages`, and `list_messages` return `total = -1` because
+they do not run a separate count query:
 
 ```json
 {
@@ -899,11 +900,17 @@ routes for a person:
 
 `archive_verified` means the route matches stored direct-chat evidence. Groups
 stay `group_context`, and Beeper merged containers stay `merged_container` with
-member IDs that need independent evidence. `unresolved` and `reasons` explain
-missing metadata, incomplete membership, stale sources, and failures. Curated
-phone numbers, names, provider IDs, and unreviewed suggestions do not prove
-WhatsApp, and archive evidence neither authorizes sending nor confirms live
-reachability.
+member IDs that need independent evidence. After Beeper merges chats again,
+an incoming message from a participant bound to the person can identify the
+new container even when its roster omits that participant. Look for
+`sender_only` in the route's `reasons`.
+
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
+
+Other reasons explain missing metadata, incomplete membership, stale sources,
+and failures. Curated phone numbers, names, provider IDs, and unreviewed
+suggestions do not prove WhatsApp, and archive evidence neither authorizes
+sending nor confirms live reachability.
 
 Follow each section's `has_more` and `next_after_id`, including on empty
 filtered route pages. Discovery never creates drafts, sends messages, accepts

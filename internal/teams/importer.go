@@ -273,6 +273,10 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
+		wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		if err != nil {
+			return err
+		}
 		chatComplete := true
 		var toRecips []recipientRef
 		if merr == nil {
@@ -370,6 +374,13 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
+		}
+		full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		if err != nil {
+			return err
+		}
+		if !wasFull && full && merr == nil {
+			imp.resolveRosterMembers(ctx, convID, members)
 		}
 		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
 		if chatComplete && !truncated && !maxTime.IsZero() {
@@ -560,6 +571,10 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
+			wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			if err != nil {
+				return err
+			}
 			for _, pid := range imp.resolveRosterMembers(ctx, convID, roster.members) {
 				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
 					sum.Errors++
@@ -738,6 +753,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
+			}
+			full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			if err != nil {
+				return err
+			}
+			if !wasFull && full && roster.err == nil {
+				imp.resolveRosterMembers(ctx, convID, roster.members)
 			}
 
 			// A canceled reply link or auxiliary write only counts as an

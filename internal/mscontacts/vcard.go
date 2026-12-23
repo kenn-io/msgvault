@@ -47,7 +47,13 @@ type contact struct {
 
 	// untypedPhones are vCard TEL values without a home, work or cell TYPE.
 	// placePhones assigns them to Graph fields.
-	untypedPhones []string `json:"-"`
+	untypedPhones  []string         `json:"-"`
+	emailRanks     []int            `json:"-"`
+	emailProps     []vcard.Property `json:"-"`
+	emailSlots     []int            `json:"-"`
+	pinnedEmails   []string         `json:"-"`
+	keepEmailOrder bool             `json:"-"`
+	clearedEmails  int              `json:"-"`
 	// sources records the saved line of each value, for overflowLines only.
 	sources *lineSources `json:"-"`
 }
@@ -98,6 +104,7 @@ func (c contact) uid() string { return c.property(uidProperty) }
 func (c contact) fields() contact {
 	c.ID, c.ETag, c.ParentFolderID, c.CreatedDateTime, c.Properties = "", "", "", "", nil
 	c = c.vcardText()
+	c.emailRanks, c.emailProps, c.emailSlots, c.pinnedEmails, c.keepEmailOrder, c.clearedEmails = nil, nil, nil, nil, false, 0
 	emails := make([]emailAddress, 0, len(c.EmailAddresses))
 	for _, email := range c.EmailAddresses {
 		emails = append(emails, emailAddress{Address: email.Address})
@@ -248,17 +255,47 @@ func (c contact) body(uid string) ([]byte, error) {
 // as sent and the Graph fields as sent.
 func (c contact) saved(body []byte) []singleValueExtendedProperty {
 	properties := []singleValueExtendedProperty{{ID: vcardProperty, Value: string(body)}}
-	if sent, err := json.Marshal(c.fields()); err == nil {
-		properties = append(properties, singleValueExtendedProperty{ID: sentProperty, Value: string(sent)})
+	extended := len(c.pinnedEmails) > 0 || c.keepEmailOrder || c.clearedEmails > 0
+	for i, slot := range c.emailSlots {
+		extended = extended || slot != i
+	}
+	var record any = c.fields()
+	if extended {
+		record = sentRecord{contact: c.fields(), PinnedEmails: c.pinnedEmails, EmailSlots: c.emailSlots, KeepEmailOrder: c.keepEmailOrder, ClearedEmails: c.clearedEmails}
+	}
+	if sent, err := json.Marshal(record); err == nil {
+		value := string(sent)
+		if extended {
+			value = "v2\n" + value
+		}
+		properties = append(properties, singleValueExtendedProperty{ID: sentProperty, Value: value})
 	}
 	return properties
 }
 
+type sentRecord struct {
+	contact
+
+	Version        int      `json:"version,omitzero"`
+	PinnedEmails   []string `json:"pinnedEmails,omitzero"`
+	EmailSlots     []int    `json:"emailSlots,omitzero"`
+	KeepEmailOrder bool     `json:"keepEmailOrder,omitzero"`
+	ClearedEmails  int      `json:"clearedEmails,omitzero"`
+}
+
 // sent returns the Graph fields of the last write, which every write saves.
 func (c contact) sent() (contact, error) {
-	var sent contact
-	err := json.Unmarshal([]byte(c.property(sentProperty)), &sent)
-	return sent, err
+	var record sentRecord
+	raw, extended := strings.CutPrefix(c.property(sentProperty), "v2\n")
+	err := json.Unmarshal([]byte(raw), &record)
+	if err == nil && record.Version != 0 && (!extended || record.Version != 2) {
+		err = fmt.Errorf("unsupported sent record version %d", record.Version)
+	}
+	record.pinnedEmails = record.PinnedEmails
+	record.emailSlots = record.EmailSlots
+	record.keepEmailOrder = record.KeepEmailOrder
+	record.clearedEmails = record.ClearedEmails
+	return record.contact, err
 }
 
 // overflowLines maps the saved lines as the write did and reports the EMAIL,
@@ -275,6 +312,7 @@ func overflowLines(lines []vcard.Property, sent contact) []bool {
 		c, _ := mapCard(vcard.Card{Properties: lines}, &s)
 		placePhones(&c, current)
 		c.sources = nil
+		c.EmailAddresses = sent.EmailAddresses
 		if reflect.DeepEqual(c.fields(), sent.fields()) {
 			for _, i := range slices.Concat(s.business, s.home, s.held) {
 				kept[i] = true
@@ -282,8 +320,16 @@ func overflowLines(lines []vcard.Property, sent contact) []bool {
 			break
 		}
 	}
-	for _, i := range s.emails {
-		kept[i] = true
+	if sent.emailSlots != nil {
+		for _, idx := range sent.emailSlots {
+			if idx >= 0 && idx < len(s.emails) {
+				kept[s.emails[idx]] = true
+			}
+		}
+	} else {
+		for _, idx := range s.emails[:min(len(s.emails), 3)] {
+			kept[idx] = true
+		}
 	}
 	for _, i := range s.held {
 		kept[i] = kept[i] || strings.EqualFold(lines[i].Name, "ADR")
@@ -347,11 +393,13 @@ func (c contact) mapsTo(properties []vcard.Property) bool {
 	if err != nil {
 		return false
 	}
-	mapped, _, err := mapVCard(body)
+	mapped, _, err := decodeVCard(body)
 	if err != nil {
 		return false
 	}
 	placePhones(&mapped, &c)
+	// body calls mapsTo while reconstructing, so avoid recursing into body.
+	placeEmailsForCard(&mapped, &c, false)
 	return reflect.DeepEqual(mapped.fields(), c.fields())
 }
 
@@ -676,18 +724,225 @@ func placePhones(c, current *contact) {
 		}
 	}
 	c.untypedPhones, s.untyped = nil, nil
-	c.EmailAddresses = c.EmailAddresses[:min(len(c.EmailAddresses), 3)]
 	c.BusinessPhones = c.BusinessPhones[:min(len(c.BusinessPhones), 2)]
 	c.HomePhones = c.HomePhones[:min(len(c.HomePhones), 2)]
-	s.emails = s.emails[:min(len(s.emails), 3)]
 	s.business = s.business[:min(len(s.business), 2)]
 	s.home = s.home[:min(len(s.home), 2)]
+}
+
+func emailRank(rank int) int {
+	if rank == 0 {
+		return 101
+	}
+	return rank
+}
+
+func emailCounts(emails []emailAddress) map[string]int {
+	counts := make(map[string]int)
+	for _, email := range emails {
+		counts[strings.ToLower(email.Address)]++
+	}
+	return counts
+}
+
+func placeEmails(c, current *contact) {
+	placeEmailsForCard(c, current, true)
+}
+
+func placeEmailsForCard(c, current *contact, reconstruct bool) {
+	var sent contact
+	var reordered, readable bool
+	limit := 3
+	if current != nil {
+		var err error
+		sent, err = current.sent()
+		if err == nil {
+			readable = true
+			c.clearedEmails = min(max(sent.clearedEmails+len(sent.EmailAddresses)-len(current.EmailAddresses), 0), 3)
+			limit = 3 - c.clearedEmails
+			reordered = sent.keepEmailOrder || !slices.EqualFunc(current.EmailAddresses, sent.EmailAddresses, func(a, b emailAddress) bool { return strings.EqualFold(a.Address, b.Address) })
+			c.keepEmailOrder = reordered
+		}
+		sentCounts := emailCounts(sent.EmailAddresses)
+		currentCounts := emailCounts(current.EmailAddresses)
+		cardCounts := emailCounts(c.EmailAddresses)
+		pinnedCounts := make(map[string]int)
+		for _, pin := range sent.pinnedEmails {
+			pinnedCounts[strings.ToLower(pin)]++
+		}
+		emitted := make(map[string]int)
+		for _, email := range current.EmailAddresses {
+			key := strings.ToLower(email.Address)
+			wanted := 0
+			if err != nil || currentCounts[key] > sentCounts[key] {
+				wanted = min(currentCounts[key], cardCounts[key])
+			} else if pinnedCounts[key] > 0 {
+				wanted = min(pinnedCounts[key], currentCounts[key], cardCounts[key])
+			}
+			for emitted[key] < wanted {
+				c.pinnedEmails = append(c.pinnedEmails, email.Address)
+				emitted[key]++
+			}
+		}
+	}
+	order := make([]int, len(c.EmailAddresses))
+	for i := range order {
+		order[i] = i
+	}
+	if len(order) > 3 {
+		slices.SortStableFunc(order, func(a, b int) int {
+			return emailRank(c.emailRanks[a]) - emailRank(c.emailRanks[b])
+		})
+	}
+	added := make([]bool, len(order))
+	if reconstruct && readable && c.clearedEmails > 0 {
+		if body, err := current.body(current.uid()); err == nil {
+			if prev, _, err := decodeVCard(body); err == nil {
+				matched := make([]bool, len(c.emailProps))
+				used := make([]bool, len(prev.emailProps))
+				for i, prop := range c.emailProps {
+					for j, old := range prev.emailProps {
+						if !used[j] && reflect.DeepEqual(prop, old) {
+							matched[i], used[j] = true, true
+							break
+						}
+					}
+				}
+				counts := make(map[string]int)
+				for j, email := range prev.EmailAddresses {
+					if !used[j] {
+						counts[strings.ToLower(email.Address)]++
+					}
+				}
+				for _, i := range order {
+					if matched[i] {
+						continue
+					}
+					key := strings.ToLower(c.EmailAddresses[i].Address)
+					if counts[key] > 0 {
+						counts[key]--
+					} else {
+						added[i] = true
+					}
+				}
+			}
+		}
+	}
+	var prevSelected []vcard.Property
+	if readable {
+		if write, ok := current.lastWrite(); ok {
+			previous, _ := mapCard(write.document.Cards[0], nil)
+			var usedSlots []int
+			for _, slot := range sent.emailSlots {
+				if slot >= 0 && slot < len(previous.emailProps) && !slices.Contains(usedSlots, slot) {
+					prevSelected = append(prevSelected, previous.emailProps[slot])
+					usedSlots = append(usedSlots, slot)
+				}
+			}
+		}
+	}
+	selected := make([]int, 0, min(limit, len(order)))
+	usedPrevious := make([]bool, len(prevSelected))
+	selectAddress := func(address string) {
+		if len(selected) >= limit {
+			return
+		}
+		for j, prop := range prevSelected {
+			for _, i := range order {
+				if !usedPrevious[j] && i < len(c.emailProps) && !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, address) && reflect.DeepEqual(c.emailProps[i], prop) {
+					selected = append(selected, i)
+					usedPrevious[j] = true
+					return
+				}
+			}
+		}
+		for _, i := range order {
+			if !added[i] && !slices.Contains(selected, i) && strings.EqualFold(c.EmailAddresses[i].Address, address) {
+				selected = append(selected, i)
+				return
+			}
+		}
+	}
+	for _, pin := range c.pinnedEmails {
+		selectAddress(pin)
+	}
+	var filledAdded []int
+	for _, i := range order {
+		if c.clearedEmails == 0 || len(selected) == 3 {
+			break
+		}
+		if added[i] && !slices.Contains(selected, i) {
+			selected = append(selected, i)
+			filledAdded = append(filledAdded, i)
+			c.clearedEmails--
+			limit = 3 - c.clearedEmails
+		}
+	}
+	if c.clearedEmails > 0 {
+		for _, email := range current.EmailAddresses {
+			selectAddress(email.Address)
+		}
+	}
+	for _, i := range order {
+		if len(selected) == limit {
+			break
+		}
+		if !slices.Contains(selected, i) {
+			selected = append(selected, i)
+		}
+	}
+	for _, i := range filledAdded {
+		address := c.EmailAddresses[i].Address
+		selectedCount, pinCount := 0, 0
+		for _, index := range selected {
+			if strings.EqualFold(c.EmailAddresses[index].Address, address) {
+				selectedCount++
+			}
+		}
+		for _, pin := range c.pinnedEmails {
+			if strings.EqualFold(pin, address) {
+				pinCount++
+			}
+		}
+		for pinCount < selectedCount {
+			c.pinnedEmails = append(c.pinnedEmails, address)
+			pinCount++
+		}
+	}
+	if reordered {
+		ordered := make([]int, 0, len(selected))
+		for _, email := range current.EmailAddresses {
+			for _, i := range selected {
+				if !slices.Contains(ordered, i) && strings.EqualFold(email.Address, c.EmailAddresses[i].Address) {
+					ordered = append(ordered, i)
+					break
+				}
+			}
+		}
+		for _, i := range selected {
+			if !slices.Contains(ordered, i) {
+				ordered = append(ordered, i)
+			}
+		}
+		selected = ordered
+	}
+	emails := make([]emailAddress, 0, len(selected))
+	for _, i := range selected {
+		emails = append(emails, c.EmailAddresses[i])
+	}
+	c.EmailAddresses, c.emailSlots = emails, selected
 }
 
 // mapVCard maps a vCard to the Graph contact fields and also returns the
 // names of the lines Graph has no room for, which an Outlook edit loses: a
 // second FN, N, NICKNAME, TITLE, ORG, NOTE or BDAY.
 func mapVCard(body []byte) (contact, []string, error) {
+	c, dropped, err := decodeVCard(body)
+	c.emailRanks, c.emailProps, c.emailSlots = nil, nil, nil
+	return c, dropped, err
+}
+
+func decodeVCard(body []byte) (contact, []string, error) {
 	document, err := vcard.Decode(strings.NewReader(string(body)))
 	if err != nil {
 		return contact{}, nil, fmt.Errorf("parse vCard for Graph: %w", err)
@@ -765,6 +1020,12 @@ func mapCard(card vcard.Card, sources *lineSources) (contact, []string) {
 		case "EMAIL":
 			if address := withoutScheme(text(property), "mailto:"); address != "" {
 				c.EmailAddresses = append(c.EmailAddresses, emailAddress{Address: address})
+				rank := 0
+				if version, _ := card.Version(); version == vcard.Version40 {
+					rank = vcard.Preference(property)
+				}
+				c.emailRanks = append(c.emailRanks, rank)
+				c.emailProps = append(c.emailProps, property)
 				s.emails = append(s.emails, i)
 			}
 		case "TEL":

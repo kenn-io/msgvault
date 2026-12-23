@@ -239,10 +239,26 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 		srcIDPart = mmsPartsText(mms, true)
 	}
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
+	var preloaded *store.StoredMessage
+	if mms.MessageID.String == "" {
+		// The sender keeps identical replies from different people apart.
+		// Earlier imports left it out of the key, so a row archived under
+		// that key keeps it for its own sender.
+		senderMsgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs), strconv.FormatInt(senderID, 10))
+		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, []string{msgID, senderMsgID})
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if rows[msgID].SenderID.Int64 != senderID {
+			msgID = senderMsgID
+		}
+		row := rows[msgID]
+		preloaded = &row
+	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, nil)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, preloaded)
 	if err != nil || unchanged {
 		return 0, 0, isNew, err
 	}

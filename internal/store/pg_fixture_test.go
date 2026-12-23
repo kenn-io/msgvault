@@ -7,4 +7,5 @@ import (
 
 func init() {
 	store.SetPGTestStoreForTest(testutil.NewTestStore)
+	store.SetSQLiteTestStoreForTest(testutil.NewSQLiteTestStoreAt)
 }

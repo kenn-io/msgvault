@@ -158,9 +158,11 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		}
 		switch {
 		case paused(summary, err):
-			return summary, nil
-		case err != nil && (ctx.Err() != nil || IsSessionRevoked(err)):
+			return summary, writer.Finish(ctx)
+		case err != nil && ctx.Err() != nil:
 			return summary, err
+		case IsSessionRevoked(err):
+			return summary, errors.Join(err, writer.Finish(ctx))
 		case isNoAccess(err):
 			summary.NoAccess = append(summary.NoAccess, dialog.Key)
 			progress("no access, skipped")

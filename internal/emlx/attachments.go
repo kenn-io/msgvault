@@ -115,11 +115,11 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		line := lines[i]
 		// The epilogue after the closing delimiter holds no parts, even when it
 		// contains text shaped like one. Copy it unchanged, as splitParts does.
-		if strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t") == closeB {
+		if delimiterLine(line) == closeB {
 			out = append(out, lines[i:]...)
 			break
 		}
-		if strings.TrimSuffix(line, "\r") != open {
+		if delimiterLine(line) != open {
 			out = append(out, line)
 			i++
 			continue
@@ -156,8 +156,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		bodyEnd := phEnd + 1
 		bodyBytes := int64(0)
 		for bodyEnd < len(lines) {
-			l := strings.TrimSuffix(lines[bodyEnd], "\r")
-			if l == open || strings.TrimRight(l, " \t") == closeB {
+			if l := delimiterLine(lines[bodyEnd]); l == open || l == closeB {
 				break
 			}
 			bodyBytes += int64(len(lines[bodyEnd]) + 1)
@@ -251,6 +250,12 @@ func readAttachment(path string, maxBytes int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxBytes+1))
 }
 
+// delimiterLine returns line as compared against a MIME delimiter: without its
+// CR or the transport padding (RFC 2046) a relay may have appended.
+func delimiterLine(line string) string {
+	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t")
+}
+
 // indexBlank returns the index of the first empty line at or after from.
 // A line holding only the CR of a CRLF ending counts as empty.
 func indexBlank(lines []string, from int) int {
@@ -316,9 +321,9 @@ func findFilename(header []string) string {
 
 // resolveAttachment returns the path and size of attDir/<partID>/<name>
 // without reading it. When the exact name cannot be resolved but the part directory
-// holds exactly one file, that file is used, since Apple Mail stores one file
-// per part and may have decoded the name differently than the raw header
-// spells it. name must already have passed findFilename's validation.
+// holds exactly one file besides Finder metadata, that file is used, since
+// Apple Mail stores one file per part and may have decoded the name differently
+// than the raw header spells it. name must already have passed findFilename's validation.
 func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	dir := filepath.Join(attDir, partID)
 	var nameErr error
@@ -341,7 +346,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	}
 	var files []os.DirEntry
 	for _, e := range entries {
-		if !e.IsDir() {
+		if !e.IsDir() && !isFinderMetadata(e.Name()) {
 			files = append(files, e)
 		}
 	}
@@ -354,6 +359,12 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 		return "", 0, err
 	}
 	return full, fi.Size(), nil
+}
+
+// isFinderMetadata reports whether name is a file macOS writes beside documents:
+// a .DS_Store or an AppleDouble "._" companion.
+func isFinderMetadata(name string) bool {
+	return name == ".DS_Store" || strings.HasPrefix(name, "._")
 }
 
 // encodedSize is the number of bytes size raw bytes occupy once base64-encoded

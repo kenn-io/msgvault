@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-21"
+last_edited: "2026-12-22"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -1905,7 +1905,7 @@ the source's `[[muesli]]` configuration (recordings are off by default).
 `recording_max_bytes` caps each file at 4 GiB by default, and the remote daemon
 also enforces `[server].muesli_recording_max_bytes` (also 4 GiB by default).
 Oversized recordings report a retryable error; raise both applicable caps and
-sync again. Missing, incomplete, or recently written files wait for a later sync
+sync again. Missing, empty, incomplete, or recently written files wait for a later sync
 without failing the meeting import, and the summary reports stored and deferred
 recordings. You do not need recording flags for manual sync, watch, scheduled
 sync, or the completion hook. See
@@ -2046,7 +2046,8 @@ msgvault backfill-discord-media 123456789012345678 --only-incomplete
 By default, the command scans every archived Discord message with attachments
 and skips downloads for messages that are already complete. If you omit the
 selector, guilds run sequentially with the same aggregate-failure behavior as
-`sync-discord`.
+`sync-discord`. Channels left out by the guild's `include` and `exclude`
+settings are not scanned.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -2509,6 +2510,29 @@ msgvault sync-beeper --full
 | `--limit` | `0` | Max messages per chat this run (0 = no limit; limited backfills resume next run) |
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
+
+### `source beeper sync repair-merged`
+
+Preview older cross-account merged-chat copies without changing the archive.
+The report counts copies eligible for hiding per account and lists retained
+candidates with their reasons. A copy is eligible only when the owning account
+has a matching live row and the archived payload, message content, sender,
+conversation policy tier, attachment, and transcript evidence agree. Missing or
+conflicting evidence leaves rows visible, for example a copy of a message that
+was later edited, a sender bound to a different person profile, or reactions
+and mentions stored under a different account's participants.
+
+```bash
+msgvault source beeper sync repair-merged
+msgvault source beeper sync repair-merged --yes
+msgvault source beeper sync repair-merged --undo <batch>
+```
+
+`--yes` rechecks the evidence and hides eligible copies atomically, returning a
+batch ID. Use `--undo` with that ID to restore the batch. The separate
+`msgvault deletion purge-deduped --all-hidden` operation permanently deletes
+all hidden duplicates, including these copies, and ends undo availability. It
+requires a separate interactive confirmation even when `--yes` is supplied.
 
 ### `sync-beeper reanchor`
 
@@ -3108,6 +3132,9 @@ An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
 skips ingestion when the archived message already holds every cached attachment.
+If a cached file holds only the start of the attachment you already archived, the
+archived copy stays. An empty cached file also leaves it in place, unless the
+email records the attachment's size as 0.
 If both `N.emlx` and `N.partial.emlx` exist, the complete `N.emlx` copy wins.
 The summary prints how many partial files were read and how many attachments the
 run added.
@@ -6088,9 +6115,13 @@ backend must support orphan pruning.
 
 ## multimodal
 
-Build, inspect, and search the optional visual attachment index. The workflow
-requires `[vector.multimodal]` configuration and explicit consent for hosted
-processing. Voyage also requires a probed capability manifest. See
+Build, inspect, and search the optional visual attachment index. When search by
+meaning is enabled and [`[vector.multimodal]`](configuration.md#vectormultimodal)
+is otherwise unconfigured (and does not set `enabled = false`), built-in local
+photo search runs automatically on schedule without a separate consent command.
+Hosted providers (`voyage`, `kit`, `vertex`) require `[vector.multimodal]`
+configuration and explicit consent via `multimodal build --yes`; Voyage also
+requires a probed capability manifest. See
 [Visual attachment search](usage/vector-search.md#visual-attachment-search).
 
 | Subcommand | Purpose |
@@ -6111,7 +6142,7 @@ msgvault multimodal search --image ./reference.png
 
 | Search flag | Default | Description |
 |---|---|---|
-| `--image <path>` | — | Use a local query image of at most 20 MiB instead of text |
+| `--image <path>` | — | Use a local query image of at most 20 MiB instead of text (hosted providers only) |
 | `--limit <count>` | `20` | Results to return; must be 1–100 |
 | `--cursor <value>` | — | Continue from an opaque result cursor |
 | `--sender-person <id>` | — | Attachments sent by one durable person |
@@ -6606,10 +6637,12 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
+The [Nemotron message preset](usage/vector-search.md#use-nemotron-for-message-search) needs `--embedding-server` in this command and defaults to 4,096 dimensions on SQLite. It changes only message search. Switching with this command keeps the old index available during backfill.
+
+For other models, pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
 
 1. Setup prints the plan. Each moved lane names the server, what it sends, any stored key it will remove, and that its index rebuilds. One `server` consent covers the switch.
-2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the Gemini task prefixes for `gemini-embedding-2` and the Nomic prefixes for `nomic-embed-text`, and no prefix for other models.
+2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the expected document and query prefixes for `gemini-embedding-2`, `nomic-embed-text`, and known shared-server models (such as Nemotron and Nomic GGUF models), and no prefix for unrecognized models.
 3. Visual search moves only with `gemini-embedding-2` at 1024 dimensions. It stays on Voyage when Voyage's probe manifest authorizes still GIFs or cannot be read. The server skips videos over 120 seconds.
 4. Setup saves the config, clears an `api_key_env` setting for a different origin, and removes a stored credential bound to a different origin. If the server needs a key, add one with `msgvault credentials set vector.embeddings --stdin` or `msgvault credentials set vector.multimodal --stdin`.
 5. Setup restarts the daemon, records people search consent when people search is on, then builds the moved indexes. Semantic search is unavailable until the new text index finishes.
@@ -6634,7 +6667,7 @@ msgvault setup providers --yes
 
 | Flag                   | Default             | Description                                                                                                                                                                                                       |
 | ---------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions`; cannot be combined with `--local-embeddings` |
+| `--embedding-server` | absent | Embedding server API base URL. Requires `--embedding-model` and, except for Nemotron, `--embedding-dimensions`. Incompatible with `--local-embeddings` |
 | `--embedding-model` | absent | Server embedding model |
 | `--embedding-dimensions` | absent | Positive vector width |
 | `--provider` | absent | Explicit people inference preset: `openai`, `openrouter`, or `venice`; requires model and privacy decisions |

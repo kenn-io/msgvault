@@ -313,9 +313,7 @@ endif
 # Install to ~/.local/bin, $GOBIN, or $GOPATH/bin
 install: build
 	@set -e; if [ -d "$(HOME)/.local/bin" ]; then \
-		echo "Installing to ~/.local/bin/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$(HOME)/.local/bin/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$(HOME)/.local/bin/msgvault-codex-bridge"; fi; \
+		INSTALL_DIR="$(HOME)/.local/bin"; \
 	else \
 		INSTALL_DIR="$${GOBIN:-$$(go env GOBIN)}"; \
 		if [ -z "$$INSTALL_DIR" ]; then \
@@ -323,15 +321,18 @@ install: build
 			INSTALL_DIR="$$GOPATH_FIRST/bin"; \
 		fi; \
 		mkdir -p "$$INSTALL_DIR"; \
-		echo "Installing to $$INSTALL_DIR/msgvault$(GOEXE)"; \
-		install -m 755 msgvault$(GOEXE) "$$INSTALL_DIR/msgvault$(GOEXE)"; \
-		if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi; \
-	fi
+	fi; \
+	dest="$$INSTALL_DIR/msgvault$(GOEXE)"; \
+	if [ -d "$$dest" ]; then echo "Cannot install: $$dest is a directory" >&2; exit 1; fi; \
+	echo "Installing to $$dest"; \
+	install -m 755 msgvault$(GOEXE) "$$dest"; \
+	if [ "$$(go env GOOS)" = linux ]; then install -m 755 msgvault-codex-bridge "$$INSTALL_DIR/msgvault-codex-bridge"; fi
 
 # Clean build artifacts
 clean:
 	rm -f msgvault msgvault.exe msgvault-codex-bridge mimeshootout
-	rm -rf bin/
+	rm -rf bin web/dist web/node_modules docs/.venv
+	if [ -d internal/web/dist ]; then find internal/web/dist -mindepth 1 -maxdepth 1 ! -name stub.html -exec rm -rf {} +; fi
 
 # Scale the SQLite suite when both CPU and memory budgets allow it. An explicit
 # TEST_SHARDS, a database URL, or TEST_PROFILE=standard keeps the existing layout.
@@ -529,7 +530,7 @@ openapi: api-generate
 # API client checks remain runnable on systems without Bun.
 web-install: $(WEB_INSTALL_STAMP)
 
-$(WEB_INSTALL_STAMP): web/package.json web/bun.lock
+$(WEB_INSTALL_STAMP): web/package.json web/bun.lock $(wildcard web/patches/*.patch)
 	cd web && $(DOWNLOAD_RETRY) bun install --frozen-lockfile
 	@touch $(WEB_INSTALL_STAMP)
 
@@ -775,7 +776,7 @@ help:
 	@echo "  smoke-web-release - Build and exercise an isolated release-style daemon"
 	@echo "  smoke-standalone - Check a built/downloaded executable (BINARY=./msgvault)"
 	@echo "  install-hooks  - Install pre-commit and pre-push hooks via prek"
-	@echo "  clean          - Remove build artifacts"
+	@echo "  clean          - Remove build artifacts and worktree-local dependencies"
 	@echo ""
 	@echo "  docs-install   - Install docs dependencies"
 	@echo "  docs-build     - Build docs site"

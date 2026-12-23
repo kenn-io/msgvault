@@ -973,7 +973,10 @@ func (e *Engine) Search(ctx context.Context, q *search.Query, limit, offset int)
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
-	q, scoped := hoistQueryScopes(q, query.MessageFilter{})
+	q, scoped, err := hoistQueryScopes(q, query.MessageFilter{})
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -990,6 +993,7 @@ func (e *Engine) Search(ctx context.Context, q *search.Query, limit, offset int)
 		return nil, err
 	}
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
+	queryParams.Label = optionalString(scoped.Label)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
 		return client.DeepSearchWithResponse(ctx, &generated.DeepSearchRequestOptions{
@@ -1023,6 +1027,10 @@ func (e *Engine) SearchDeepWithStats(
 		return nil, err
 	}
 	if err := validateParsedSearchQuery(q); err != nil {
+		return nil, err
+	}
+	q, filter, err := hoistQueryScopes(q, filter)
+	if err != nil {
 		return nil, err
 	}
 	if filter.SourceIDs != nil {
@@ -1088,7 +1096,10 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
-	q, scoped := hoistQueryScopes(q, query.MessageFilter{})
+	q, scoped, err := hoistQueryScopes(q, query.MessageFilter{})
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -1105,6 +1116,7 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	}
 	queryParams.Scope = optionalString("body")
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
+	queryParams.Label = optionalString(scoped.Label)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
 		return client.DeepSearchWithResponse(ctx, &generated.DeepSearchRequestOptions{Query: queryParams})
@@ -1159,7 +1171,10 @@ func emptyMetadataSearchResult(statsGroupBy query.ViewType) *query.SearchFastRes
 // total count, and aggregate stats in a single operation.
 func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, queryStr string,
 	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int) (*query.SearchFastResult, error) {
-	q, filter = hoistQueryScopes(q, filter)
+	q, filter, err := hoistQueryScopes(q, filter)
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -1224,12 +1239,16 @@ func (e *Engine) GetDeletionTargetsBySearch(
 	if err := validateParsedSearchQuery(searchQuery); err != nil {
 		return nil, err
 	}
+	if err := rejectQueryAccountScopes(searchQuery); err != nil {
+		return nil, err
+	}
+	searchQuery, filter, err := hoistQueryScopes(searchQuery, filter)
+	if err != nil {
+		return nil, err
+	}
 	queryString := search.Format(searchQuery)
 	if queryString == "" {
 		return e.GetDeletionTargetsByFilter(ctx, filter)
-	}
-	if err := rejectQueryAccountScopes(searchQuery); err != nil {
-		return nil, err
 	}
 	modeString := string(mode)
 	params := gmailIDsFilterQuery(filter)
@@ -1266,7 +1285,10 @@ func (e *Engine) GetDeletionTargetsBySearchBounded(
 	if err := validateParsedSearchQuery(searchQuery); err != nil {
 		return nil, 0, err
 	}
-	searchQuery, filter = hoistQueryScopes(searchQuery, filter)
+	searchQuery, filter, err := hoistQueryScopes(searchQuery, filter)
+	if err != nil {
+		return nil, 0, err
+	}
 	queryString := search.Format(searchQuery)
 	if queryString == "" {
 		return nil, 0, errors.New("bounded deletion search requires a nonempty query")
@@ -1624,16 +1646,28 @@ func requireAppliedSourceIDs(requested, applied []int64, surface string) error {
 	return nil
 }
 
-// hoistQueryScopes moves a query's account scopes into the filter, which
-// the daemon transport carries as account_scopes; query text can't.
-func hoistQueryScopes(q *search.Query, filter query.MessageFilter) (*search.Query, query.MessageFilter) {
-	if q == nil || len(q.AccountScopes) == 0 {
-		return q, filter
+// hoistQueryScopes moves a query's account scopes and exact label into the
+// filter, which the daemon transport carries as account_scopes and label;
+// query text can't. The transport holds one exact label, so more are an error
+// rather than a silently wider match.
+func hoistQueryScopes(q *search.Query, filter query.MessageFilter) (*search.Query, query.MessageFilter, error) {
+	if q == nil || len(q.AccountScopes) == 0 && len(q.ExactLabels) == 0 {
+		return q, filter, nil
 	}
 	stripped := *q
 	stripped.AccountScopes = nil
 	filter.AccountScopes = append(search.CloneAccountScopes(filter.AccountScopes), search.CloneAccountScopes(q.AccountScopes)...)
-	return &stripped, filter
+	stripped.ExactLabels = nil
+	for _, label := range q.ExactLabels {
+		if filter.Label != "" && !strings.EqualFold(filter.Label, label) {
+			return nil, filter, fmt.Errorf("daemon search supports one exact label; got %q and %q", filter.Label, label)
+		}
+		filter.Label = label
+		// The daemon needs query text. An exact label also matches as typed
+		// text, so repeating it there narrows nothing.
+		stripped.Labels = append(slices.Clone(stripped.Labels), label)
+	}
+	return &stripped, filter, nil
 }
 
 func hasExplicitEmptyAccountScope(q *search.Query) bool {

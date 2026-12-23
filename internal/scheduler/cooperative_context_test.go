@@ -2,9 +2,12 @@ package scheduler
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,4 +35,56 @@ func TestCooperativeJobContextStopsWithCallerOrScheduler(t *testing.T) {
 			}
 		})
 	}
+}
+
+type blockingYieldChecker struct {
+	entered chan struct{}
+	release chan struct{}
+	exited  atomic.Bool
+}
+
+func (c *blockingYieldChecker) BeginWork() (func(), bool) { return func() {}, true }
+func (c *blockingYieldChecker) BeginWorkContext(context.Context) (func(), bool) {
+	return func() {}, true
+}
+
+func (c *blockingYieldChecker) ShouldYield() bool {
+	close(c.entered)
+	<-c.release
+	c.exited.Store(true)
+	return false
+}
+
+func TestCooperativeJobContextStopWaitsForPollerExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		checker := &blockingYieldChecker{
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		s := New(nil).WithWorkTracker(checker)
+		s.yieldPollInterval = time.Second
+		defer func() { <-s.Stop().Done() }()
+
+		ctx, stop := s.CooperativeJobContext(t.Context(), "test poller exit")
+		time.Sleep(s.yieldPollInterval)
+		<-checker.entered
+
+		stopDone := make(chan struct{})
+		go func() {
+			stop()
+			close(stopDone)
+		}()
+		synctest.Wait()
+		select {
+		case <-stopDone:
+			require.FailNow(t, "stop returned while yield poller was still running")
+		default:
+		}
+
+		close(checker.release)
+		<-stopDone
+		assert.True(t, checker.exited.Load())
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		stop()
+	})
 }

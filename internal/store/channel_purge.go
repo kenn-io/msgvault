@@ -39,6 +39,13 @@ func (p channelPurge) targetMessages() string {
 // Like source removal, it runs under the exclusive write lock so packed blob
 // mappings that lose their last reference are removed atomically.
 func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channelID string) (retErr error) {
+	var evidence []int64
+	committed := false
+	defer func() {
+		if committed {
+			s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
+		}
+	}()
 	if channelID == "" {
 		return errors.New("channel ID is required")
 	}
@@ -93,7 +100,6 @@ func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channel
 	if beginErr != nil {
 		return fmt.Errorf("begin channel purge: %w", beginErr)
 	}
-	committed := false
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
@@ -116,7 +122,7 @@ func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channel
 			return fmt.Errorf("capture channel policy state: %w", err)
 		}
 	}
-	if err := s.purgeChannelExec(ctx, tx.callerTransaction(), purge); err != nil {
+	if err := s.purgeChannelExec(ctx, tx.callerTransaction(), purge, &evidence); err != nil {
 		return err
 	}
 	if len(roomIDs) > 0 {
@@ -139,7 +145,7 @@ func (s *Store) PurgeChannelContext(ctx context.Context, sourceID int64, channel
 	return nil
 }
 
-func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge channelPurge) error {
+func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge channelPurge, evidence *[]int64) error {
 	ids, err := s.purgedConversationIDs(ctx, q, purge)
 	if err != nil {
 		return err
@@ -177,7 +183,8 @@ func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge chan
 		"DELETE FROM conversations WHERE id IN ("+purge.targets()+")"), purge.args...); err != nil {
 		return fmt.Errorf("purge channel conversations: %w", err)
 	}
-	if err := s.eraseDeletedMessageEvidence(ctx, q); err != nil {
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, q, 0)
+	if err != nil {
 		return err
 	}
 	if err := s.deleteUnreferencedPackMappings(ctx, q, packedHashes); err != nil {

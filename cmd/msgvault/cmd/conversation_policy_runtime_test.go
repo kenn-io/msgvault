@@ -99,6 +99,57 @@ func TestServeConversationPolicyBeforeConsumers(t *testing.T) {
 	}
 }
 
+func TestConversationPolicyStartupRepairsOldSlackOwnerReassignment(t *testing.T) {
+	for _, runtime := range []bool{false, true} {
+		t.Run(map[bool]string{false: "startup", true: "runtime"}[runtime], func(t *testing.T) {
+			st, _, ctx, _ := policyRuntimeFixture(t)
+			now := time.Now().UTC()
+			source, err := st.GetOrCreateSource("slack", "team:owner")
+			require.NoError(t, err)
+			room, err := st.EnsureConversation(ctx, source.ID, "room", "Room")
+			require.NoError(t, err)
+			owner, err := st.EnsureParticipant("owner@example.test", "Owner", "example.test")
+			require.NoError(t, err)
+			other, err := st.EnsureParticipant("other@example.test", "Other", "example.test")
+			require.NoError(t, err)
+			require.NoError(t, st.SetParticipantIdentifierContext(ctx, owner, "slack", "team:owner"))
+			message, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: room, SourceMessageID: "mention", MessageType: "slack", SentAt: sql.NullTime{Time: now.Add(-time.Hour), Valid: true}})
+			require.NoError(t, err)
+			require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, message, "mention", []int64{owner}, nil))
+			settings := conversationpolicy.RecommendedSettings()
+			_, err = st.ConfigureConversationPolicy(ctx, settings, now)
+			require.NoError(t, err)
+			_, err = st.ExpireConversationPolicy(ctx, now)
+			require.NoError(t, err)
+			rows, err := st.ListConversationPolicies(ctx)
+			require.NoError(t, err)
+			for _, row := range rows {
+				if row.ConversationID == room {
+					require.Equal(t, conversationpolicy.Full, row.EffectiveTier)
+				}
+			}
+			_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE participant_identifiers SET participant_id=? WHERE identifier_type='slack' AND identifier_value='team:owner'`), other)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(ctx, `DELETE FROM archive_metadata WHERE key='conversation_policy_slack_owner_backfilled'`)
+			require.NoError(t, err)
+			if runtime {
+				require.NoError(t, refreshConversationPolicyRuntime(ctx, st, settings, now))
+			} else {
+				require.NoError(t, initializeConversationPolicySettings(ctx, st, settings, now))
+			}
+			rows, err = st.ListConversationPolicies(ctx)
+			require.NoError(t, err)
+			for _, row := range rows {
+				if row.ConversationID == room {
+					assert.Equal(t, conversationpolicy.Cold, row.EffectiveTier)
+					return
+				}
+			}
+			require.FailNow(t, "missing Slack room policy")
+		})
+	}
+}
+
 func TestConversationPolicyRuntimeMalformedReloadStillExpires(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

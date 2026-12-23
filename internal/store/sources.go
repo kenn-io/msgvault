@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 )
@@ -245,7 +247,8 @@ func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID in
 // disables the pool-wide 30s statement_timeout for this tx (finding S1).
 // No-op timeout reset on SQLite.
 func (s *Store) RemoveSource(sourceID int64) error {
-	return s.runConversationPolicyMaintenance(context.Background(), func(ctx context.Context, tx *loggedTx) error {
+	var evidence []int64
+	err := s.runConversationPolicyMaintenance(context.Background(), func(ctx context.Context, tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -257,11 +260,49 @@ func (s *Store) RemoveSource(sourceID int64) error {
 		if err != nil {
 			return err
 		}
-		if err = s.removeSourceExec(ctx, tx, sourceID); err != nil {
+		if err = s.removeSourceExec(ctx, tx, sourceID, &evidence); err != nil {
 			return err
 		}
 		return s.finishConversationPolicyLifecycleTx(ctx, tx, state)
 	})
+	if err == nil {
+		s.refreshRemovedSourceEvidence(context.Background(), evidence)
+	}
+	return err
+}
+
+// refreshRemovedSourceEvidence runs after the removal commits. Refresh is best
+// effort: failures are logged, and a later resolution or people sweep can
+// repair stale projections.
+func (s *Store) refreshRemovedSourceEvidence(ctx context.Context, evidence []int64) {
+	people := make(map[int64][]int64)
+	for chunk := range slices.Chunk(evidence, personFactEvidenceEraseChunk) {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, person_id FROM person_fact_evidence WHERE id IN (`+placeholders(len(chunk))+`)`, int64sToAny(chunk)...)
+		if err != nil {
+			slog.Error("list deleted source evidence", "error", err)
+			return
+		}
+		for rows.Next() {
+			var id, person int64
+			if err := rows.Scan(&id, &person); err != nil {
+				_ = rows.Close()
+				slog.Error("read deleted source evidence", "error", err)
+				return
+			}
+			people[person] = append(people[person], id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			slog.Error("read deleted source evidence", "error", err)
+			return
+		}
+	}
+	for person, ids := range people {
+		slices.Sort(ids)
+		cursor := fmt.Sprintf("source-removal@%x", sha256.Sum256([]byte(fmt.Sprint(ids))))
+		if err := s.refreshPersonFactsForEvidenceContext(ctx, person, ids, cursor); err != nil {
+			slog.Error("refresh deleted source evidence", "person_id", person, "error", err)
+		}
+	}
 }
 
 // RemoveSourceSerialized deletes a source while holding an exclusive write
@@ -280,6 +321,18 @@ func (s *Store) RemoveSource(sourceID int64) error {
 // remains available to the worker and API client.
 func (s *Store) RemoveSourceSerialized(
 	ctx context.Context, sourceID int64,
+) (hadActiveSync bool, packedMappingsRemoved int64, err error) {
+	var evidence []int64
+	hadActiveSync, packedMappingsRemoved, err = s.removeSourceSerialized(ctx, sourceID, &evidence)
+	if err == nil {
+		// The committed deletion needs its refresh even if the request ends.
+		s.refreshRemovedSourceEvidence(context.WithoutCancel(ctx), evidence)
+	}
+	return
+}
+
+func (s *Store) removeSourceSerialized(
+	ctx context.Context, sourceID int64, evidence *[]int64,
 ) (hadActiveSync bool, packedMappingsRemoved int64, err error) {
 	if !s.IsPostgreSQL() {
 		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyExclusive)
@@ -397,7 +450,8 @@ func (s *Store) RemoveSourceSerialized(
 	if err := s.invalidateEmailPushBinding(ctx, conn, sourceID); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.eraseDeletedMessageEvidence(ctx, conn); err != nil {
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, conn, sourceID)
+	if err != nil {
 		return hadActiveSync, 0, err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
@@ -470,7 +524,7 @@ const packedBlobHashesUniqueToSourceSQL = `
 // removeSourceExec performs the identity cleanup, FTS cleanup, and source
 // deletion in one maintenance transaction.
 func (s *Store) removeSourceExec(
-	ctx context.Context, tx *loggedTx, sourceID int64,
+	ctx context.Context, tx *loggedTx, sourceID int64, evidence *[]int64,
 ) error {
 	// Identity candidate writes take this lock before validating and writing
 	// their polymorphic endpoints. Taking the same lock before source cleanup
@@ -519,7 +573,8 @@ func (s *Store) removeSourceExec(
 	if err := s.invalidateEmailPushBinding(ctx, tx, sourceID); err != nil {
 		return err
 	}
-	if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+	*evidence, err = s.eraseAndFindDeletedMessageEvidence(ctx, tx.callerTransaction(), sourceID)
+	if err != nil {
 		return err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, tx); err != nil {

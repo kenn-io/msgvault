@@ -4,7 +4,7 @@
   import { Button, showFlash } from '@kenn-io/kit-ui';
   import { startTelemetryReporting, stopTelemetryReporting } from './lib/telemetry/actions';
   import { onMount } from 'svelte';
-  import { receiveGoogleContactsCallback } from './lib/settings/google-authorization';
+  import { receiveGoogleCallback } from './lib/settings/google-return';
   import { createSessionController, type SessionController } from './lib/api/session.svelte';
   import { provideKataReadiness } from './lib/kata/kata-ready.svelte';
   import { provideVisualReadiness } from './lib/search/visual-ready.svelte';
@@ -46,7 +46,7 @@
   let savedSinceDefaultsLoad: SavedAppearance = {};
   let sessions: ReturnType<typeof startSessionReporting> | undefined;
   onMount(() => {
-    oauthCallback = receiveGoogleContactsCallback();
+    oauthCallback = receiveGoogleCallback();
     if (!oauthCallback) void session.bootstrap();
     return () => sessions?.stop();
   });
@@ -140,7 +140,7 @@
 </svelte:head>
 
 {#if oauthCallback}
-  <main class="boot-screen"><p class="boot-screen__brand">msgvault</p><p>Return to CardDAV settings to finish connecting. You can close this window.</p></main>
+  <main class="boot-screen"><p class="boot-screen__brand">msgvault</p><p>Return to msgvault to finish. You can close this window.</p></main>
 {:else if session.authMode === 'required'}
   <Login {session} />
 {:else if shellMounted}

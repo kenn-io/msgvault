@@ -53,6 +53,7 @@ const STATE_CHIPS: Readonly<Record<string, { label: string; tone: ChipTone }>> =
   succeeded: { label: 'Succeeded', tone: 'success' },
   partial: { label: 'Partial', tone: 'warning' },
   failed: { label: 'Failed', tone: 'danger' },
+  needs_sign_in: { label: 'Needs sign-in', tone: 'danger' },
   cancelled: { label: 'Cancelled', tone: 'muted' }
 };
 

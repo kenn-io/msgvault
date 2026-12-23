@@ -2969,6 +2969,28 @@ func TestDaemonGmailClientUsesSourceCredentialsWithoutScopeUpgrade(t *testing.T)
 	})
 }
 
+// sourceNeedsSignInAfter records a sync that failed with syncErr and reports
+// whether the API then says the Gmail source needs a sign-in.
+func sourceNeedsSignInAfter(t *testing.T, cfg *config.Config, tokenPath string, syncErr error) bool {
+	t.Helper()
+	hourAgo := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(tokenPath, hourAgo, hourAgo); err != nil {
+		require.ErrorIs(t, err, os.ErrNotExist)
+	}
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", scopeEscalationAccount)
+	require.NoError(t, err)
+	require.NoError(t, st.RecordNotStartedSync(t.Context(), source.ID, syncErr.Error()))
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler)})
+	resp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	var status api.SourceStatusResponse
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &status))
+	require.Len(t, status.Sources, 1)
+	return status.Sources[0].NeedsSignIn
+}
+
 func TestDaemonGmailClientCredentialFailures(t *testing.T) {
 	// Token fixtures set process environment; keep these cases sequential.
 	for _, tc := range []struct {
@@ -3012,6 +3034,7 @@ func TestDaemonGmailClientCredentialFailures(t *testing.T) {
 			client, _, err := newDaemonGmailClient(ctx, source.Identifier, source, oauthManagerCache(invocationFromContext(ctx)), invocationFromContext(ctx), oauth.Scopes)
 			require.Error(err)
 			assert.Nil(client)
+			assert.Equal(tc.remediation != "", sourceNeedsSignInAfter(t, cfg, tokenPath, err))
 			credentialErr, ok := errors.AsType[*provideridentity.GmailCredentialError](err)
 			if tc.remediation == "" {
 				assert.False(ok, "unexpected provider errors must remain internal")
@@ -3144,9 +3167,12 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(cfg.Data.DataDir, "msgvault.db"))
 
-	// Use a closed port on loopback so buildAPIClient succeeds (the
-	// client doesn't dial in its constructor) and ConfirmDefaultIdentity
-	// fires before syncer.Full hits ECONNREFUSED.
+	// The server rejects the saved password, so buildAPIClient succeeds (the
+	// client doesn't dial in its constructor) and ConfirmDefaultIdentity fires
+	// before syncer.Full fails. An unreachable server would be retried for a minute.
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 0})
+	host, port, err := net.SplitHostPort(addr)
+	require.NoError(err, "split IMAP server address")
 	const (
 		imapID    = "imaps://user@example.com@127.0.0.1:1"
 		imapEmail = "user@example.com"
@@ -3155,9 +3181,9 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 	require.NoError(err, "create imap source")
 	require.NoError(s.UpdateSourceDisplayName(src.ID, imapEmail), "set display_name")
 	require.NoError(s.UpdateSourceSyncConfig(t.Context(), src.ID,
-		`{"host":"127.0.0.1","port":1,"username":"user@example.com","tls":true}`,
+		fmt.Sprintf(`{"host":%q,"port":%s,"username":"user@example.com"}`, host, port),
 	), "set sync_config")
-	require.NoError(imaplib.SaveCredentials(cfg.TokensDir(), imapID, "unused"), "save credentials")
+	require.NoError(imaplib.SaveCredentials(cfg.TokensDir(), imapID, "wrong-password"), "save credentials")
 
 	getOAuthMgr := func(ctx context.Context, app string) (*oauth.Manager, error) {
 		assert.Fail("Gmail OAuth manager unexpectedly requested", "app=%q", app)
@@ -3166,9 +3192,10 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 		return nil, nil //nolint:nilnil // unreachable guard, see comment above
 	}
 
-	// Expected to fail at the IMAP connection; what matters is that
-	// ConfirmDefaultIdentity ran first with the display_name.
-	_ = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
+	// What matters is that ConfirmDefaultIdentity ran with the display_name
+	// before the login failed.
+	err = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
+	require.ErrorContains(err, "IMAP login")
 
 	identities, err := s.ListAccountIdentities(src.ID)
 	require.NoError(err, "ListAccountIdentities")

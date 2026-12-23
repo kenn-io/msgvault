@@ -5,6 +5,12 @@ runs:
   steps:
     - shell: bash
       run: |
+        # Namespace runners come with a Docker Hub mirror and have no systemd to
+        # restart Docker with.
+        if [ "$(docker info --format '{{len .RegistryConfig.Mirrors}}')" != 0 ]; then
+          echo 'Docker already has a registry mirror.'
+          exit 0
+        fi
         config=$(mktemp)
         if sudo test -f /etc/docker/daemon.json; then
           sudo cat /etc/docker/daemon.json | jq '."registry-mirrors" = ["https://mirror.gcr.io"]' > "$config"

@@ -1,8 +1,11 @@
 package meetingcontent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	stdhtml "html"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/yuin/goldmark"
 )
 
 func TestRenderSummaryOnly(t *testing.T) {
@@ -348,4 +352,43 @@ func TestRenderMergesParticipantsByPhone(t *testing.T) {
 	markdown, err := Render("archive", []Entry{entry}, PacketOptions{Format: FormatMarkdown, MaxBytes: 8192})
 	requirements.NoError(err)
 	assertions.Contains(markdown.Content, "- to: Pat Example <+16045550100> (participant 5)")
+}
+
+func TestRenderMarkdownPreservesSourceMessageIDInCodeSpan(t *testing.T) {
+	cases := []struct {
+		name       string
+		id         string
+		wantSource string
+	}{
+		{name: "plain", id: "plan-2", wantSource: "`plan-2`"},
+		{name: "inner backtick", id: "plan`2", wantSource: "``plan`2``"},
+		{name: "outer backticks", id: "`plan`", wantSource: "`` `plan` ``"},
+		{name: "double backtick run", id: "a``b", wantSource: "```a``b```"},
+		{name: "leading and trailing spaces", id: " plan ", wantSource: "`  plan  `"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := renderEntry(61, "Weekly", Content{})
+			entry.Meeting.SourceMessageID = tc.id
+			rendered, err := Render("archive", []Entry{entry}, PacketOptions{Format: FormatMarkdown, MaxBytes: 8192})
+			require.NoError(t, err)
+
+			const label = "Source message ID: "
+			var line string
+			for candidate := range strings.Lines(rendered.Content) {
+				if strings.HasPrefix(candidate, label) {
+					line = strings.TrimSuffix(candidate, "\n")
+					break
+				}
+			}
+			require.NotEmpty(t, line)
+			assert.Equal(t, label+tc.wantSource, line)
+
+			var html bytes.Buffer
+			require.NoError(t, goldmark.Convert([]byte(line), &html))
+			match := regexp.MustCompile(`(?s)<code>(.*?)</code>`).FindAllStringSubmatch(html.String(), -1)
+			require.Len(t, match, 1)
+			assert.Equal(t, tc.id, stdhtml.UnescapeString(match[0][1]))
+		})
+	}
 }

@@ -2588,6 +2588,14 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 		}
 		conditions = append(conditions, fmt.Sprintf("l.name IN (%s)", strings.Join(placeholders, ",")))
 	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM sqlite_db.message_labels ml_exact
+			JOIN sqlite_db.labels l_exact ON l_exact.id = ml_exact.label_id
+			WHERE ml_exact.message_id = m.id AND LOWER(l_exact.name) = LOWER(?)
+		)`)
+		args = append(args, label)
+	}
 
 	// Subject filter (case-insensitive with ILIKE)
 	if len(q.SubjectTerms) > 0 {
@@ -3101,6 +3109,31 @@ func duckDBSenderCTEs(scope string) string {
 		)`
 }
 
+// fastSearchPublication checks whether message visibility changed after publication.
+func (e *DuckDBEngine) fastSearchPublication(ctx context.Context) (CacheSyncState, bool, error) {
+	if e.analyticsDir == "" {
+		return CacheSyncState{}, false, nil
+	}
+	state, err := ReadCacheSyncState(e.analyticsDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
+		return state, false, &CacheUnavailableError{Readiness: CacheInterrupted}
+	}
+	if err != nil {
+		return state, false, fmt.Errorf("read search cache revision: %w", err)
+	}
+	if e.policyStore == nil {
+		return state, false, nil
+	}
+	invalid, err := e.policyStore.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
+	if err != nil {
+		return state, false, err
+	}
+	if invalid && e.sqliteEngine == nil {
+		return state, false, &CacheUnavailableError{Readiness: CacheDrifted}
+	}
+	return state, invalid, nil
+}
+
 // SearchFast searches message metadata in Parquet files (no body text).
 // This is much faster than FTS search for large archives.
 // Searches subject, snippet, and sender/recipient metadata (case-insensitive).
@@ -3113,6 +3146,15 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 	release, err := e.acquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
+	}
+	_, invalid, err := e.fastSearchPublication(ctx)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if invalid {
+		release()
+		return e.sqliteEngine.SearchFast(ctx, q, filter, limit, offset)
 	}
 	defer release()
 
@@ -3247,6 +3289,15 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 	release, err := e.acquireQuerySlot(ctx)
 	if err != nil {
 		return 0, err
+	}
+	_, invalid, err := e.fastSearchPublication(ctx)
+	if err != nil {
+		release()
+		return 0, err
+	}
+	if invalid {
+		release()
+		return e.sqliteEngine.SearchFastCount(ctx, q, filter)
 	}
 	defer release()
 
@@ -3519,6 +3570,15 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		}
 		return nil, err
 	}
+	state, invalid, err := e.fastSearchPublication(ctx)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if invalid {
+		release()
+		return e.sqliteEngine.SearchFastWithStats(ctx, q, queryStr, filter, statsGroupBy, limit, offset)
+	}
 	defer release()
 
 	conditions, args := e.buildSearchConditions(q, filter)
@@ -3536,12 +3596,8 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	// slot acquired the cache read lock, and the lock is held until release,
 	// so it decides whether the already materialized temp table still
 	// represents the current Parquet data.
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
+	if e.analyticsDir == "" {
 		return nil, &CacheUnavailableError{Readiness: CacheInterrupted}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read search cache revision: %w", err)
 	}
 	cacheKey := searchCacheKeyFor(conditions, args, e.currentCacheFingerprint()+"|"+state.Revision())
 	if cacheKey == e.searchCacheKey && e.searchCacheTable != "" {
@@ -3744,6 +3800,14 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
+	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM ml
+			JOIN lbl ON lbl.id = ml.label_id
+			WHERE ml.message_id = msg.id AND lbl.name ILIKE ? ESCAPE '\'
+		)`)
+		args = append(args, escapeILIKE(label))
 	}
 
 	// Has attachment filter

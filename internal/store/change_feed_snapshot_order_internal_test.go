@@ -35,11 +35,8 @@ func (d *changeFeedOrderingDialect) ReadWatermarkBounds(ctx context.Context, db 
 
 func TestChangedMessagesSnapshotDoesNotSkipLaterCommit(t *testing.T) {
 	assertions := assert.New(t)
-	requirements := require.New(t)
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "feed.db"))
-	requirements.NoError(err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "feed.db"))
 	t.Cleanup(func() { assertions.NoError(st.Close()) })
-	requirements.NoError(st.InitSchema())
 	testChangedMessagesSnapshotOrdering(t, st)
 }
 

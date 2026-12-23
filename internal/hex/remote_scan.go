@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"go.kenn.io/msgvault/internal/meetingarchive"
@@ -112,7 +113,7 @@ func pushMeeting(ctx context.Context, opts ImportOptions, m Meeting, send Remote
 		if !opts.Recordings {
 			continue
 		}
-		r, err := prepareTrack(ctx, opts, m, track)
+		r, err := meetingarchive.PrepareRecording(ctx, opts.MeetingsDir, filepath.Join(m.Manifest.ID, track+".wav"), opts.RecordingMaxBytes)
 		if err != nil {
 			failures = append(failures, err)
 		}

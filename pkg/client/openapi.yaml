@@ -7011,6 +7011,16 @@ components:
       required:
         - gmail_ids
       type: object
+    GmailReconnectRequest:
+      additionalProperties: false
+      properties:
+        source_id:
+          format: int64
+          minimum: 1
+          type: integer
+      required:
+        - source_id
+      type: object
     HealthResponse:
       properties:
         analytics_engine:
@@ -8421,10 +8431,25 @@ components:
       required:
         - files
       type: object
+    MailSignInCallbackRequest:
+      additionalProperties: false
+      properties:
+        code:
+          description: Google's one-time code; empty when the user declined
+          type: string
+          writeOnly: true
+        state:
+          type: string
+      required:
+        - state
+        - code
+      type: object
     MailSignInEvent:
       properties:
         error:
           type: string
+        loopback:
+          type: boolean
         readonly:
           type: boolean
         type:
@@ -17649,6 +17674,8 @@ components:
           $ref: "#/components/schemas/SyncRunStatus"
           nullable: true
           type: ""
+        needs_sign_in:
+          type: boolean
         next_sync_at:
           nullable: true
           type: string
@@ -27729,6 +27756,60 @@ paths:
       security:
         - apiKey: []
       summary: Sign in to mail
+      tags:
+        - API
+  /api/v1/mail-sign-in/callback:
+    post:
+      operationId: completeMailSignIn
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MailSignInCallbackRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusMessageResponse"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Return Google's code to a waiting sign-in
+      tags:
+        - API
+  /api/v1/mail-sign-in/reconnect:
+    post:
+      operationId: reconnectGmailSource
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GmailReconnectRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/x-ndjson:
+              schema:
+                $ref: "#/components/schemas/MailSignInEvent"
+          description: OK
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Sign in again to a Gmail source
       tags:
         - API
   /api/v1/mcp-events/subscribe:

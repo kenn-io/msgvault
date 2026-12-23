@@ -3,6 +3,7 @@ package query
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -192,6 +193,14 @@ type TestDataBuilder struct {
 	// legacyRecipientSchema writes message_recipients without the
 	// email_address and envelope_address columns, modeling a pre-v17 cache.
 	legacyRecipientSchema bool
+	relationshipIndex     bool
+}
+
+// WithRelationshipIndex builds every derived relationship dataset. Without it a
+// fixture has only the activity dataset, and reading any other one fails.
+func (b *TestDataBuilder) WithRelationshipIndex() *TestDataBuilder {
+	b.relationshipIndex = true
+	return b
 }
 
 // NewTestDataBuilder creates a new typed test data builder.
@@ -731,6 +740,7 @@ func (b *TestDataBuilder) Build() (string, func()) {
 	pb.unsentMessages = b.unsentMessages
 	pb.meetingGroups = b.meetingGroups
 	pb.legacyRecipientSchema = b.legacyRecipientSchema
+	pb.relationshipIndex = b.relationshipIndex
 	b.addMessageTables(pb)
 	b.addAuxiliaryTables(pb)
 	b.addAttachmentsTable(pb)
@@ -864,6 +874,7 @@ type parquetBuilder struct {
 	unsentMessages        string
 	meetingGroups         string
 	legacyRecipientSchema bool
+	relationshipIndex     bool
 }
 
 // Like dbtest.schemaTemplates and testutil.sqliteTemplate, retain templates in
@@ -888,7 +899,7 @@ func (b *parquetBuilder) contentKey() [sha256.Size]byte {
 			_, _ = fmt.Fprintf(h, "%d:%s", len(field), field)
 		}
 	}
-	_, _ = fmt.Fprintf(h, "%d:%s:%t", len(b.unsentMessages), b.unsentMessages, b.legacyRecipientSchema)
+	_, _ = fmt.Fprintf(h, "%d:%s:%t:%t", len(b.unsentMessages), b.unsentMessages, b.legacyRecipientSchema, b.relationshipIndex)
 	_, _ = fmt.Fprintf(h, "%d:%s", len(b.meetingGroups), b.meetingGroups)
 	return [sha256.Size]byte(h.Sum(nil))
 }
@@ -989,13 +1000,20 @@ func (b *parquetBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResul
 		require.NoError(b.t, err)
 		require.NoError(b.t, os.Rename(currentPath, recipientPath))
 	}
-	derived, err := identityindex.Build(b.t.Context(), db, identityindex.BuildOptions{
+	var derived identityindex.BuildResult
+	options := identityindex.BuildOptions{
 		Mode:           identityindex.ModeFull,
 		StagedBaseRoot: tmpDir,
 		OutputRoot:     tmpDir,
 		UnsentMessages: b.unsentMessages,
 		MeetingGroups:  b.meetingGroups,
-	})
+	}
+	if b.relationshipIndex {
+		derived, err = identityindex.Build(b.t.Context(), db, options)
+	} else {
+		err = identityindex.BuildActivity(b.t.Context(), db, options)
+		require.NoError(b.t, os.CopyFS(tmpDir, unreadableRelationshipIndex(b.t)), "add unreadable relationship index")
+	}
 	require.NoError(b.t, err, "derive identity fixture datasets")
 	if b.legacyRecipientSchema {
 		require.NoError(b.t, os.WriteFile(recipientPath, legacyRecipients, 0o600))
@@ -1021,6 +1039,98 @@ func (b *parquetBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResul
 	})
 	require.NoError(b.t, err, "read parquet template")
 	return files, derived
+}
+
+var unreadableIndex struct {
+	mu    sync.Mutex
+	files fstest.MapFS
+}
+
+// unreadableRelationshipIndex returns the datasets that BuildActivity leaves
+// out. The engine needs the files and their schemas, so each keeps its Parquet
+// footer, but its data is overwritten. A query that reads a row fails, which
+// tells the test to call WithRelationshipIndex.
+func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
+	tb.Helper()
+	unreadableIndex.mu.Lock()
+	defer unreadableIndex.mu.Unlock()
+	if unreadableIndex.files != nil {
+		return unreadableIndex.files
+	}
+	b := NewTestDataBuilder(tb).WithRelationshipIndex()
+	b.AddMessage(MessageOpt{SourceID: b.AddSource("owner@example.test"), SentAt: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)})
+	dir, cleanup := b.Build()
+	defer cleanup()
+
+	db, err := sql.Open("duckdb", "")
+	require.NoError(tb, err)
+	defer func() { _ = db.Close() }()
+	files := fstest.MapFS{}
+	for _, dataset := range identityindex.RequiredDatasets {
+		if dataset == identityindex.DatasetActivity {
+			continue
+		}
+		path := filepath.Join(dir, dataset, "data.parquet")
+		writeWidestRows(tb, db, escapePath(path))
+		data, err := os.ReadFile(path)
+		require.NoError(tb, err)
+		// The file ends with the footer, its length, and four magic bytes.
+		footer := len(data) - 8 - int(binary.LittleEndian.Uint32(data[len(data)-8:]))
+		for i := 4; i < footer; i++ {
+			data[i] = 0xff
+		}
+		files[dataset+"/data.parquet"] = &fstest.MapFile{Data: data, Mode: 0o600}
+	}
+	unreadableIndex.files = files
+	return files
+}
+
+// writeWidestRows replaces a Parquet file's rows with the lowest value, the
+// highest value, and NULL for each column. DuckDB answers a filter from the
+// column ranges in the footer when no row can match, so narrower ranges would
+// let a query skip the unreadable data.
+func writeWidestRows(tb testing.TB, db *sql.DB, path string) {
+	tb.Helper()
+	rows, err := db.QueryContext(tb.Context(), "SELECT * FROM read_parquet('"+path+"') LIMIT 0")
+	require.NoError(tb, err)
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.ColumnTypes()
+	require.NoError(tb, err)
+	require.NoError(tb, rows.Err())
+	var low, high, null []string
+	for _, column := range columns {
+		kind := column.DatabaseTypeName()
+		least, most := "NULL", "NULL"
+		switch kind {
+		case "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT":
+			low := map[string]string{"TINYINT": "-128", "SMALLINT": "-32768", "INTEGER": "-2147483648", "BIGINT": "-9223372036854775808", "HUGEINT": "-9223372036854775808"}
+			high := map[string]string{"TINYINT": "127", "SMALLINT": "32767", "INTEGER": "2147483647", "UTINYINT": "255", "USMALLINT": "65535", "UINTEGER": "4294967295", "UBIGINT": "18446744073709551615"}
+			least, most = "0", "9223372036854775807"
+			if value, ok := low[kind]; ok {
+				least = value
+			}
+			if value, ok := high[kind]; ok {
+				most = value
+			}
+		case "FLOAT", "DOUBLE":
+			least, most = "'-inf'", "'inf'"
+		case "BOOLEAN":
+			least, most = "false", "true"
+		case "VARCHAR":
+			least, most = "''", "chr(1114111)"
+		case "DATE", "TIMESTAMP", "TIMESTAMPTZ":
+			least, most = "'0001-01-01'", "'9999-12-31'"
+		default:
+			// DuckDB keeps no usable range for nested columns.
+			require.Regexp(tb, `\[\]$|^STRUCT|^MAP`, kind, "add the range of %s to writeWidestRows", kind)
+		}
+		cast := func(value string) string { return "(" + value + ")::" + kind + " AS " + column.Name() }
+		low, high, null = append(low, cast(least)), append(high, cast(most)), append(null, cast("NULL"))
+	}
+	require.NoError(tb, rows.Close())
+	_, err = db.ExecContext(tb.Context(), "COPY (SELECT "+strings.Join(low, ", ")+" UNION ALL SELECT "+
+		strings.Join(high, ", ")+" UNION ALL SELECT "+strings.Join(null, ", ")+") TO '"+path+"' (FORMAT PARQUET)")
+	require.NoError(tb, err)
 }
 
 func (b *parquetBuilder) ensureParticipantIdentifiersTable() {

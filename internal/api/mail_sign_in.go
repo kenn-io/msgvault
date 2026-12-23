@@ -38,18 +38,21 @@ type mailSignInEvent struct {
 	URL      string `json:"url,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Readonly bool   `json:"readonly,omitzero"`
+	// Loopback marks a sign-in URL that returns to this computer's loopback
+	// callback, which a browser on another computer can't load.
+	Loopback bool `json:"loopback,omitzero"`
 }
 
 var errMailAlreadyAdded = errors.New("mail account already added")
 
 var mailClientIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-func (s *Server) registerMailSignInRoutes(api huma.API) {
+func registerMailSignInRoutes(api huma.API) {
 	get := rawAPIV1Operation("getMailSignIn", http.MethodGet, "/mail-sign-in", "Get mail sign-in settings")
 	get.Responses = jsonResponsesFor[mailSignInStatus](api)
 	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError)
-	registerRawHumaRoute(api, get, s.handleGetMailSignIn)
-	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", s.handleStartMailSignIn)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetMailSignIn))
+	registerAPIV1RawHumaNDJSONRouteWithRequest[mailSignInRequest, mailSignInEvent](api, "startMailSignIn", http.MethodPost, "/mail-sign-in", "Sign in to mail", withServer((*Server).handleStartMailSignIn))
 }
 func (s *Server) handleGetMailSignIn(w http.ResponseWriter, r *http.Request) {
 	_, cfg, err := s.readPersistedSettings()

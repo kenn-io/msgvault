@@ -14,7 +14,7 @@ import (
 // still come from those rooms, so they need the same room support.
 // The alias is a trusted SQL identifier, never caller-provided data.
 func FullObservationWhere(alias string) string {
-	return `(` + alias + `.source IN ('user','carddav_import','vcard_import') OR NOT EXISTS (SELECT 1 FROM sources observation_source WHERE observation_source.id=` + alias + `.source_id AND observation_source.source_type IN ('beeper','slack','slackdump','discord','discord_package','teams')) OR EXISTS (SELECT 1 FROM participant_contact_observation_conversations observation_room JOIN conversations observation_conversation ON observation_conversation.id=observation_room.conversation_id WHERE observation_room.observation_id=` + alias + `.id AND observation_conversation.source_id=` + alias + `.source_id AND ` + FullConversationWhere("observation_conversation") + `))`
+	return `(` + alias + `.source IN ('user','carddav_import','vcard_import') OR NOT EXISTS (SELECT 1 FROM sources observation_source WHERE observation_source.id=` + alias + `.source_id AND observation_source.source_type IN ('beeper','slack','slackdump','discord','discord_package','teams')) OR EXISTS (SELECT 1 FROM participant_contact_observation_conversations observation_room CROSS JOIN conversations observation_conversation WHERE observation_room.observation_id=` + alias + `.id AND observation_conversation.id=observation_room.conversation_id AND observation_conversation.source_id=` + alias + `.source_id AND ` + FullConversationWhere("observation_conversation") + `))`
 }
 
 func fullObservationTx(ctx context.Context, tx *loggedTx, id int64) (bool, error) {
@@ -303,25 +303,66 @@ func (s *Store) reconcilePromotedConversationConflictsTx(ctx context.Context, tx
 	return nil
 }
 
+const (
+	chatProvenanceSources         = `'beeper','slack','slackdump','discord','teams'`
+	chatProvenanceIdentifierTypes = `'beeper','slack','slackdump','discord_user_id','discord_webhook_id','discord_application_id','discord_automated_id','teams'`
+)
+
 // A raw participant row can combine several providers after archival merges.
 // Eligibility therefore belongs to the observed value, not to that whole row.
 func participantChatProvenanceWhere(id string) string {
-	// Start the source checks from the chat sources. A participant's messages
-	// and recipient rows can number in the hundreds of thousands, and this
-	// predicate runs for each listed message, so an archive without chat
-	// sources must not read them. Keep sender and recipient checks separate so
-	// SQLite can use each index.
-	const chatSources = `'beeper','slack','slackdump','discord','teams'`
-	// A deleted source leaves its participants' identifiers. Discord names its
-	// identifier types for the kind of account; the others use the source name.
-	const chatIdentifierTypes = `'beeper','slack','slackdump','discord_user_id','discord_webhook_id','discord_application_id','discord_automated_id','teams'`
-	// Rooms and observations are checked per chat source through their
-	// (participant, source) lookups. A participant's messages are read once
-	// against all chat sources: per source, the sender and recipient indexes
-	// return every message the participant has, once for each source.
-	chatSourceIDs := `(SELECT policy_source.id FROM sources policy_source WHERE policy_source.source_type IN (` + chatSources + `))`
-	return `(EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.source_type IN (` + chatSources + `) AND (EXISTS(SELECT 1 FROM conversation_participants policy_member JOIN conversations policy_room ON policy_room.id=policy_member.conversation_id WHERE policy_member.participant_id=` + id + ` AND policy_room.source_id=policy_source.id) OR EXISTS(SELECT 1 FROM participant_contact_observations policy_observation WHERE policy_observation.participant_id=` + id + ` AND policy_observation.source_id=policy_source.id))) OR (EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.source_type IN (` + chatSources + `)) AND (EXISTS(SELECT 1 FROM messages policy_message WHERE policy_message.sender_id=` + id + ` AND policy_message.source_id IN ` + chatSourceIDs + `) OR EXISTS(SELECT 1 FROM message_recipients policy_recipient JOIN messages policy_message ON policy_message.id=policy_recipient.message_id WHERE policy_recipient.participant_id=` + id + ` AND policy_message.source_id IN ` + chatSourceIDs + `))) OR EXISTS(SELECT 1 FROM participant_identifiers policy_identifier WHERE policy_identifier.participant_id=` + id + ` AND policy_identifier.identifier_type IN (` + chatIdentifierTypes + `)))`
+	// Check chat identifiers first: they stay keyed by participant_id and
+	// short-circuit chat participants before touching rooms or messages. Guard
+	// the source-backed checks behind one chat-source existence check so an
+	// archive without chat sources reads no rooms, observations, or messages.
+	// Checking each source through a correlated PK lookup keeps SQLite on the
+	// participant indexes even without ANALYZE statistics.
+	sourceIsChat := func(sourceIDExpr string) string {
+		return `EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.id=` + sourceIDExpr + ` AND policy_source.source_type IN (` + chatProvenanceSources + `))`
+	}
+	return `(EXISTS(SELECT 1 FROM participant_identifiers policy_identifier WHERE policy_identifier.participant_id=` + id + ` AND policy_identifier.identifier_type IN (` + chatProvenanceIdentifierTypes + `)) OR (EXISTS(SELECT 1 FROM sources policy_source WHERE policy_source.source_type IN (` + chatProvenanceSources + `)) AND (EXISTS(SELECT 1 FROM conversation_participants policy_member JOIN conversations policy_room ON policy_room.id=policy_member.conversation_id WHERE policy_member.participant_id=` + id + ` AND ` + sourceIsChat("policy_room.source_id") + `) OR EXISTS(SELECT 1 FROM participant_contact_observations policy_observation WHERE policy_observation.participant_id=` + id + ` AND ` + sourceIsChat("policy_observation.source_id") + `) OR EXISTS(SELECT 1 FROM messages policy_message WHERE policy_message.sender_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `) OR EXISTS(SELECT 1 FROM message_recipients policy_recipient JOIN messages policy_message ON policy_message.id=policy_recipient.message_id WHERE policy_recipient.participant_id=` + id + ` AND ` + sourceIsChat("policy_message.source_id") + `))))`
 }
+
+// sqliteChatProvenanceParticipantsCTE precomputes the exact set of participant
+// IDs matched by participantChatProvenanceWhere once per bulk cache export.
+// Starting from chat sources avoids scanning every non-chat message and
+// recipient row of non-chat participants when an archive mixes large WhatsApp
+// or email history with chat sources.
+const sqliteChatProvenanceParticipantsCTE = `WITH chat_sources(id) AS MATERIALIZED (
+	SELECT policy_source.id FROM sources policy_source
+	WHERE policy_source.source_type IN (` + chatProvenanceSources + `)
+),
+chat_participants(participant_id) AS MATERIALIZED (
+	SELECT policy_member.participant_id
+	FROM chat_sources policy_source
+	CROSS JOIN conversations policy_room
+	CROSS JOIN conversation_participants policy_member
+	WHERE policy_room.source_id=policy_source.id
+	  AND policy_member.conversation_id=policy_room.id
+	UNION
+	SELECT policy_observation.participant_id
+	FROM chat_sources policy_source
+	CROSS JOIN participant_contact_observations policy_observation
+	WHERE policy_observation.source_id=policy_source.id
+	  AND policy_observation.source_id IS NOT NULL
+	UNION
+	SELECT policy_message.sender_id
+	FROM chat_sources policy_source
+	CROSS JOIN messages policy_message
+	WHERE policy_message.source_id=policy_source.id
+	  AND policy_message.sender_id IS NOT NULL
+	UNION
+	SELECT policy_recipient.participant_id
+	FROM chat_sources policy_source
+	CROSS JOIN messages policy_message
+	CROSS JOIN message_recipients policy_recipient
+	WHERE policy_message.source_id=policy_source.id
+	  AND policy_recipient.message_id=policy_message.id
+	UNION
+	SELECT policy_identifier.participant_id
+	FROM participant_identifiers policy_identifier
+	WHERE policy_identifier.identifier_type IN (` + chatProvenanceIdentifierTypes + `)
+)`
 
 // FullParticipantValueWhere returns the SQL predicate for using one exact
 // participant email or phone value. Chat-derived values need support in a
@@ -335,7 +376,39 @@ func FullParticipantValueWhere(id, kind, value string) string {
 // formatted, while observations store E.164. Phone support therefore compares
 // the stored number with its formatting characters removed.
 func fullParticipantChatValueSupportWhere(id, kind, value string) string {
-	return `(EXISTS(SELECT 1 FROM participant_contact_observations value_observation WHERE value_observation.participant_id=` + id + ` AND value_observation.address_kind=` + kind + ` AND (value_observation.normalized_value=LOWER(` + value + `) OR (` + kind + `='phone' AND value_observation.normalized_value=` + strippedPhoneSQL(value) + `)) AND value_observation.active_until IS NULL AND value_observation.superseded_at IS NULL AND ` + FullObservationWhere("value_observation") + `) OR EXISTS(SELECT 1 FROM person_participants value_person JOIN person_contact_points value_contact ON value_contact.person_id=value_person.person_id WHERE value_person.participant_id=` + id + ` AND value_contact.address_kind=` + kind + ` AND value_contact.normalized_value=LOWER(` + value + `) AND value_contact.source IN ('user','carddav_import','vcard_import') AND value_contact.active_until IS NULL AND value_contact.superseded_at IS NULL) OR (` + kind + `='email' AND EXISTS(SELECT 1 FROM message_recipients value_recipient JOIN messages value_message ON value_message.id=value_recipient.message_id WHERE value_recipient.participant_id=` + id + ` AND LOWER(value_recipient.email_address)=LOWER(` + value + `) AND ` + LiveMessagesWhere("value_message", true) + ` AND ` + FullMessageWhere("value_message") + `)) OR (` + kind + `='phone' AND EXISTS(SELECT 1 FROM participant_identifiers native_phone WHERE native_phone.participant_id=` + id + ` AND native_phone.identifier_value=` + value + ` AND native_phone.identifier_type IN ('imessage','whatsapp','sms','synctech_sms','imazing_csv','google_voice','google-voice','google_messages','google-messages','signal') AND ` + nativeParticipantIdentifierHistoryWhere("native_phone") + `)))`
+	normalizedMatch := `value_observation.normalized_value=LOWER(` + value + `)`
+	if kind != `'email'` {
+		phoneMatch := `value_observation.normalized_value=` + strippedPhoneSQL(value)
+		if kind == `'phone'` {
+			normalizedMatch = `(` + normalizedMatch + ` OR ` + phoneMatch + `)`
+		} else {
+			normalizedMatch = `(` + normalizedMatch + ` OR (` + kind + `='phone' AND ` + phoneMatch + `))`
+		}
+	}
+	// Start from person_participants (UNIQUE(participant_id)) before joining
+	// person_contact_points so SQLite never scans person_contact_points when
+	// sqlite_stat1 is stale.
+	clauses := []string{
+		`EXISTS(SELECT 1 FROM participant_contact_observations value_observation WHERE value_observation.participant_id=` + id + ` AND value_observation.address_kind=` + kind + ` AND ` + normalizedMatch + ` AND value_observation.active_until IS NULL AND value_observation.superseded_at IS NULL AND ` + FullObservationWhere("value_observation") + `)`,
+		`EXISTS(SELECT 1 FROM person_participants value_person CROSS JOIN person_contact_points value_contact WHERE value_person.participant_id=` + id + ` AND value_contact.person_id=value_person.person_id AND value_contact.address_kind=` + kind + ` AND value_contact.normalized_value=LOWER(` + value + `) AND value_contact.source IN ('user','carddav_import','vcard_import') AND value_contact.active_until IS NULL AND value_contact.superseded_at IS NULL)`,
+	}
+	if kind != `'phone'` {
+		emailClause := `EXISTS(SELECT 1 FROM message_recipients value_recipient JOIN messages value_message ON value_message.id=value_recipient.message_id WHERE value_recipient.participant_id=` + id + ` AND LOWER(value_recipient.email_address)=LOWER(` + value + `) AND ` + LiveMessagesWhere("value_message", true) + ` AND ` + FullMessageWhere("value_message") + `)`
+		if kind == `'email'` {
+			clauses = append(clauses, emailClause)
+		} else {
+			clauses = append(clauses, `(`+kind+`='email' AND `+emailClause+`)`)
+		}
+	}
+	if kind != `'email'` {
+		phoneClause := `EXISTS(SELECT 1 FROM participant_identifiers native_phone WHERE native_phone.participant_id=` + id + ` AND native_phone.identifier_value=` + value + ` AND native_phone.identifier_type IN ('imessage','whatsapp','sms','synctech_sms','imazing_csv','google_voice','google-voice','google_messages','google-messages','signal') AND ` + nativeParticipantIdentifierHistoryWhere("native_phone") + `)`
+		if kind == `'phone'` {
+			clauses = append(clauses, phoneClause)
+		} else {
+			clauses = append(clauses, `(`+kind+`='phone' AND `+phoneClause+`)`)
+		}
+	}
+	return `(` + strings.Join(clauses, ` OR `) + `)`
 }
 
 // SenderEligibility permits a sender value with Full-room or independent
@@ -408,7 +481,7 @@ func beeperIdentifierOriginSQL(alias, observation, source, originSource string, 
 	return user, match
 }
 
-func fullParticipantIdentifierWhere(alias string, postgres bool) string {
+func fullParticipantIdentifierChatSupportWhere(alias string, postgres bool) string {
 	const observation = "identifier_observation"
 	const source = "identifier_source"
 	const originSource = "identifier_origin_source"
@@ -421,16 +494,26 @@ func fullParticipantIdentifierWhere(alias string, postgres bool) string {
  OR (` + source + `.source_type='slackdump' AND ` + alias + `.identifier_type='slack')
  OR EXISTS(SELECT 1 FROM communication_services identifier_service WHERE identifier_service.id=` + alias + `.service_id
  AND (identifier_service.slug=` + source + `.source_type OR (identifier_service.slug='discord' AND ` + source + `.source_type='discord_package'))))`
-	return `(NOT ` + participantChatProvenanceWhere(alias+".participant_id") + ` OR (` + alias + `.identifier_type IN ('email','phone') AND ` + fullParticipantChatValueSupportWhere(alias+".participant_id", alias+".identifier_type", alias+".identifier_value") + `) OR (` + alias + `.identifier_type NOT IN ('email','phone') AND (` + nativeParticipantIdentifierHistoryWhere(alias) + ` OR EXISTS(
+	return `((` + alias + `.identifier_type IN ('email','phone') AND ` + fullParticipantChatValueSupportWhere(alias+".participant_id", alias+".identifier_type", alias+".identifier_value") + `) OR (` + alias + `.identifier_type NOT IN ('email','phone') AND (` + nativeParticipantIdentifierHistoryWhere(alias) + ` OR EXISTS(
  SELECT 1 FROM participant_contact_observations ` + observation + `
  LEFT JOIN sources ` + source + ` ON ` + source + `.id=` + observation + `.source_id
  WHERE ` + fullIdentifierObservationWhere(alias, observation, postgres) + ` AND ((` + beeper + `) OR (` + provider + `))))))`
+}
+
+func fullParticipantIdentifierWhere(alias string, postgres bool) string {
+	return `(NOT ` + participantChatProvenanceWhere(alias+".participant_id") + ` OR ` + fullParticipantIdentifierChatSupportWhere(alias, postgres) + `)`
 }
 
 // Native import evidence is tied to one exact stored identifier and a message
 // from the corresponding non-chat provider. This uses existing archive rows so
 // older imports retain their independent phone/service support after a chat
 // room becomes Cold.
+//
+// Keep the sender and recipient checks in separate EXISTS arms and verify the
+// source by primary key inside each arm so SQLite uses idx_messages_sender and
+// idx_message_recipients_participant instead of scanning every message in the
+// native source. Guard both arms with a source-table check so non-native
+// identifier types (such as Slack or Beeper) skip message lookups altogether.
 func nativeParticipantIdentifierHistoryWhere(identifier string) string {
 	typeValue := identifier + `.identifier_type`
 	providerMatch := `(native_source.source_type=` + typeValue + `
@@ -439,10 +522,21 @@ func nativeParticipantIdentifierHistoryWhere(identifier string) string {
  OR (native_source.source_type IN ('google_messages','google-messages') AND ` + typeValue + ` IN ('google_messages','google-messages'))
  OR (native_source.source_type IN ('signal','signal_export') AND ` + typeValue + ` IN ('signal','signal_aci','signal_pni'))
  OR EXISTS(SELECT 1 FROM communication_services native_service WHERE native_service.slug=native_source.source_type AND native_service.slug=` + typeValue + `))`
-	return `EXISTS(SELECT 1 FROM messages native_message JOIN sources native_source ON native_source.id=native_message.source_id
-	 WHERE native_source.source_type IN ('apple_messages','imessage','whatsapp','sms','synctech-sms','synctech_sms','google_messages','google-messages','imazing_csv','google_voice','google-voice','signal','signal_export','line')
- AND ` + providerMatch + `
- AND (native_message.sender_id=` + identifier + `.participant_id OR EXISTS(SELECT 1 FROM message_recipients native_recipient WHERE native_recipient.message_id=native_message.id AND native_recipient.participant_id=` + identifier + `.participant_id)))`
+	nativeSourceWhere := `native_source.source_type IN ('apple_messages','imessage','whatsapp','sms','synctech-sms','synctech_sms','google_messages','google-messages','imazing_csv','google_voice','google-voice','signal','signal_export','line') AND ` + providerMatch
+	sourceMatches := `EXISTS(SELECT 1 FROM sources native_source WHERE native_source.id=native_message.source_id AND ` + nativeSourceWhere + `)`
+	return `(EXISTS(SELECT 1 FROM sources native_source WHERE ` + nativeSourceWhere + `) AND (EXISTS(SELECT 1 FROM messages native_message WHERE native_message.sender_id=` + identifier + `.participant_id AND ` + sourceMatches + `) OR EXISTS(SELECT 1 FROM message_recipients native_recipient JOIN messages native_message ON native_message.id=native_recipient.message_id WHERE native_recipient.participant_id=` + identifier + `.participant_id AND ` + sourceMatches + `)))`
+}
+
+func fullParticipantChatNameSupportWhere(id, value string) string {
+	return `(EXISTS(
+ SELECT 1 FROM participant_contact_observations name_observation
+ WHERE name_observation.participant_id=` + id + ` AND name_observation.address_kind='display_name'
+ AND TRIM(` + value + `) IN (name_observation.normalized_value, TRIM(name_observation.original_value))
+ AND name_observation.active_until IS NULL AND name_observation.superseded_at IS NULL
+ AND ` + FullObservationWhere("name_observation") + `) OR EXISTS(
+ SELECT 1 FROM message_recipients name_recipient JOIN messages name_message ON name_message.id=name_recipient.message_id
+ WHERE name_recipient.participant_id=` + id + ` AND name_recipient.display_name=` + value + `
+ AND ` + FullMessageWhere("name_message") + ` AND ` + LiveMessagesWhere("name_message", true) + `))`
 }
 
 // FullParticipantNameWhere returns the SQL predicate for using one exact raw
@@ -456,15 +550,67 @@ func nativeParticipantIdentifierHistoryWhere(identifier string) string {
 // same way for names padded with tabs or Unicode whitespace. Callers bind
 // value once per occurrence; keep its occurrence count unchanged.
 func FullParticipantNameWhere(id, value string) string {
-	return `(NOT ` + participantChatProvenanceWhere(id) + ` OR EXISTS(
- SELECT 1 FROM participant_contact_observations name_observation
- WHERE name_observation.participant_id=` + id + ` AND name_observation.address_kind='display_name'
- AND TRIM(` + value + `) IN (name_observation.normalized_value, TRIM(name_observation.original_value))
- AND name_observation.active_until IS NULL AND name_observation.superseded_at IS NULL
- AND ` + FullObservationWhere("name_observation") + `) OR EXISTS(
- SELECT 1 FROM message_recipients name_recipient JOIN messages name_message ON name_message.id=name_recipient.message_id
- WHERE name_recipient.participant_id=` + id + ` AND name_recipient.display_name=` + value + `
- AND ` + FullMessageWhere("name_message") + ` AND ` + LiveMessagesWhere("name_message", true) + `))`
+	return `(NOT ` + participantChatProvenanceWhere(id) + ` OR ` + fullParticipantChatNameSupportWhere(id, value) + `)`
+}
+
+// ParticipantExportQuerySQLite returns the SQLite SELECT used by analytics
+// cache exports for participants. It computes chat provenance once for the
+// export instead of four times per participant, skips NULL values, and
+// evaluates email eligibility once for both email_address and domain.
+func ParticipantExportQuerySQLite(hexEncodeText bool) string {
+	wrap := func(expression string) string {
+		if hexEncodeText {
+			return "HEX(CAST(" + expression + " AS BLOB))"
+		}
+		return expression
+	}
+	return sqliteChatProvenanceParticipantsCTE + `,
+evaluated AS MATERIALIZED (
+	SELECT
+		p.id,
+		p.email_address,
+		p.domain,
+		p.display_name,
+		p.phone_number,
+		(cp.participant_id IS NOT NULL) AS has_chat,
+		CASE
+			WHEN p.email_address IS NULL AND p.domain IS NULL THEN 0
+			WHEN cp.participant_id IS NULL THEN 1
+			WHEN p.email_address IS NULL THEN 0
+			WHEN ` + fullParticipantChatValueSupportWhere("p.id", "'email'", "p.email_address") + ` THEN 1
+			ELSE 0
+		END AS email_ok
+	FROM participants p
+	LEFT JOIN chat_participants cp ON cp.participant_id=p.id
+)
+SELECT
+	e.id,
+	` + wrap("CASE WHEN e.email_ok THEN e.email_address END") + ` AS email_address,
+	` + wrap("CASE WHEN e.email_ok THEN e.domain END") + ` AS domain,
+	` + wrap("CASE WHEN e.display_name IS NOT NULL AND (NOT e.has_chat OR "+fullParticipantChatNameSupportWhere("e.id", "e.display_name")+") THEN e.display_name END") + ` AS display_name,
+	` + wrap("CASE WHEN e.phone_number IS NOT NULL AND (NOT e.has_chat OR "+fullParticipantChatValueSupportWhere("e.id", "'phone'", "e.phone_number")+") THEN e.phone_number END") + ` AS phone_number
+FROM evaluated e`
+}
+
+// ParticipantIdentifierExportQuerySQLite returns the SQLite SELECT used by
+// analytics cache exports for participant_identifiers.
+func ParticipantIdentifierExportQuerySQLite(hexEncodeText bool) string {
+	identifierType, identifierValue, displayValue := "pi.identifier_type", "pi.identifier_value", "pi.display_value"
+	if hexEncodeText {
+		identifierType = "HEX(CAST(" + identifierType + " AS BLOB))"
+		identifierValue = "HEX(CAST(" + identifierValue + " AS BLOB))"
+		displayValue = "HEX(CAST(" + displayValue + " AS BLOB))"
+	}
+	return sqliteChatProvenanceParticipantsCTE + `
+SELECT
+	pi.participant_id,
+	` + identifierType + ` AS identifier_type,
+	` + identifierValue + ` AS identifier_value,
+	` + displayValue + ` AS display_value,
+	pi.is_primary
+FROM participant_identifiers pi
+LEFT JOIN chat_participants cp ON cp.participant_id=pi.participant_id
+WHERE cp.participant_id IS NULL OR ` + fullParticipantIdentifierChatSupportWhere("pi", false)
 }
 
 // FullParticipantDisplaySQL renders the eligible display fallback for a

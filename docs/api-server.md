@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-14"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -234,6 +234,8 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.88.0**.
+
+Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
@@ -901,6 +903,8 @@ See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clie
 ## Mail sign-in
 
 `GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports success and whether the Gmail grant is read-only, and `error` reports a failure. Closing the request cancels sign-in.
+
+`GET /api/v1/sources/status` sets `needs_sign_in` on a Gmail source whose latest sync failed because its Google sign-in expired, was revoked, or is missing. `POST /api/v1/mail-sign-in/reconnect` accepts that source's `source_id` and streams the same events, keeping the account's OAuth app and granted scopes, or asking for read-only access when no saved token records them. Google returns to the request's `Origin` when the OAuth client accepts it. Otherwise the `url` event has `loopback: true`, and Google returns to `http://localhost:8089/callback` on the server. Pass the `state` and `code` from the address Google returned to `POST /api/v1/mail-sign-in/callback`; an empty `code` reports that the user declined. Each `state` works once.
 
 ## Historical import jobs {#historical-import-jobs}
 
@@ -2974,6 +2978,12 @@ the available proof:
 | `unresolved` | Missing, invalid, incomplete, changed, stale, deleted, or failed evidence. Read `reasons` before using the identifiers. |
 | `group_context` | A group or channel containing the person. Membership does not prove a direct endpoint. |
 | `merged_container` | A Beeper container. Its member chat IDs require independent route evidence; `missing_member_chat_ids` identifies missing or ambiguous archived members. |
+
+A merged Beeper chat can appear with `sender_only` when an undeleted incoming
+message comes from a participant bound to the person but the roster omits them.
+An explicit departure prevents this fallback until a later inbound message. A sender match does not verify
+the chat as a direct endpoint. Messages from the account owner do not qualify.
+Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
 
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that

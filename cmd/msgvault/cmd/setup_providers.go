@@ -371,6 +371,7 @@ type setupInferencePlan struct {
 
 type setupProvidersPlan struct {
 	server            string
+	migrateText       bool
 	serverCredentials map[string]string
 	restarted         bool
 	Lanes             []setupLanePlan
@@ -467,6 +468,15 @@ func (p *setupProvidersPlan) mergedEdits() []config.TableEdit {
 }
 
 func validateSetupProvidersOptions(options setupProvidersOptions) error {
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		if options.embeddingServer == "" {
+			return errors.New("the Nemotron preset requires --embedding-server")
+		}
+		if options.embeddingDimensions != info.Dimensions {
+			return fmt.Errorf("the Nemotron preset requires --embedding-dimensions %d", info.Dimensions)
+		}
+	}
 	if options.embeddingServer != "" || options.embeddingModel != "" || options.embeddingDimensions != 0 {
 		if options.embeddingServer == "" || options.embeddingModel == "" || options.embeddingDimensions <= 0 {
 			return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
@@ -502,6 +512,12 @@ func validateSetupProvidersOptions(options setupProvidersOptions) error {
 
 // planSetupProviders chooses unset lanes and applies an explicit server switch.
 func planSetupProviders(loaded *config.Config, detection setupDetection, options setupProvidersOptions, now time.Time) setupProvidersPlan {
+	// This preset authorizes message text alone. Leave other providers and
+	// their consent, including attachment processing, entirely alone.
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		return setupProvidersPlan{server: options.embeddingServer, migrateText: true,
+			Lanes: []setupLanePlan{planServerText(loaded, options)}}
+	}
 	// People search depends on the text lane, so plan it next.
 	text := planTextSearch(loaded, detection)
 	if options.embeddingServer != "" {
@@ -632,13 +648,21 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
 		lane.Reason = "the embedding server named in the shared choice"
 		doc, query := serverTextPrefixes(detection.server.Model)
+		values := map[string]any{
+			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
+			"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
+			"document_prefix": doc, "query_prefix": query,
+		}
+		if lane.Model == embedlocal.Nemotron35Embed8BModel {
+			recipe := nemotronRecipe(embeddings, detection.server.URL)
+			values["max_input_chars"] = recipe.MaxInputChars
+			if !detection.configKeys.IsDefined("vector", "embeddings", "batch_size") {
+				values["batch_size"] = recipe.BatchSize
+			}
+		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, tomlTableEmbeddings},
-			Values: map[string]any{
-				"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
-				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
-				"document_prefix": doc, "query_prefix": query,
-			},
+			Path:   []string{tomlTableVector, tomlTableEmbeddings},
+			Values: values,
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
 		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {
@@ -880,8 +904,12 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 	lines := localSwitchDisclosure(gate)
 	switch gate {
 	case gateServer:
-		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.",
-			"Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
+		lines = append(lines, "The embedding server at "+plan.server+" receives what the plan lists for each lane it moves.")
+		if plan.Lanes[0].Model == embedlocal.Nemotron35Embed8BModel {
+			lines = append(lines, "Setup restarts the daemon and builds the message index. Existing search stays available until activation. Stored keys are preserved.")
+		} else {
+			lines = append(lines, "Setup then saves the config, removes the stored keys the plan names, restarts the daemon, and rebuilds the moved lanes. Semantic search is unavailable until the new index finishes.")
+		}
 		if textLaneGate(plan) == gateServer {
 			lines = append(lines, "An unfinished build with a different recipe or scope may be retired, discarding its progress.")
 		}
@@ -1036,6 +1064,11 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if (command.Flags().Changed("embedding-server") || command.Flags().Changed("embedding-model") || command.Flags().Changed("embedding-dimensions")) && options.embeddingServer == "" && options.embeddingModel == "" && options.embeddingDimensions == 0 {
 		return errors.New("--embedding-server, --embedding-model, and a positive --embedding-dimensions are required together")
 	}
+	nemotron := options.embeddingModel == embedlocal.Nemotron35Embed8BModel
+	if nemotron && !command.Flags().Changed("embedding-dimensions") {
+		info, _ := embedlocal.TextInfoFor(options.embeddingModel)
+		options.embeddingDimensions = info.Dimensions
+	}
 	if err := validateSetupProvidersOptions(options); err != nil {
 		return err
 	}
@@ -1064,7 +1097,16 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if err != nil {
 		return err
 	}
-	options.missingPeoplePostures = options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
+	if nemotron {
+		if err := checkNemotronBackend(loaded); err != nil {
+			return err
+		}
+		options.embeddingServer = kitServerBase(options.embeddingServer)
+		if options.providerID != "" {
+			return errors.New("configure the people provider separately from the Nemotron message preset")
+		}
+	}
+	options.missingPeoplePostures = !nemotron && options.embeddingServer != "" && loaded.Vector.Enabled && loaded.Vector.People.Enabled && (!loaded.Vector.Embeddings.LocalOnly || embeddingProviderName(options.embeddingServer) != "local") && loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatVoyageContextual && (loaded.Vector.Embeddings.EffectiveAPIFormat() != vector.APIFormatKit || strings.TrimRight(loaded.Vector.Embeddings.Endpoint, "/") != strings.TrimRight(options.embeddingServer, "/")) && (!command.Flags().Changed("retention-posture") || !command.Flags().Changed("training-posture"))
 	if options.missingPeoplePostures && !options.dryRun {
 		return errors.New("switching people search requires explicit --retention-posture and --training-posture for the embedding server")
 	}
@@ -1085,10 +1127,17 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	if deps.now != nil {
 		now = deps.now()
 	}
-	detection := detectSetupProviders(ctx, loaded, deps, options)
+	var detection setupDetection
+	if !nemotron {
+		detection = detectSetupProviders(ctx, loaded, deps, options)
+	}
 	detection.configKeys = keys
 	plan := planSetupProviders(loaded, detection, options, now)
-	if options.embeddingServer != "" {
+	if nemotron {
+		if err := prepareNemotron(ctx, deps, before, loaded, &plan, keys); err != nil {
+			return err
+		}
+	} else if options.embeddingServer != "" {
 		if err := planServerCredentialRemoval(loaded, &plan); err != nil {
 			return err
 		}
@@ -1291,6 +1340,17 @@ func writeSetupProvidersResult(
 		env.consent = deps.consentState(ctx, loaded)
 	}
 	report := buildLaneReport(loaded, env)
+	if applied && plan.migrateText {
+		for i := range report.Lanes {
+			if report.Lanes[i].Lane == laneTextSearch {
+				report.Lanes[i].Next = []string{"msgvault embeddings status"}
+			}
+			if report.Lanes[i].Lane == lanePersonSearch && loaded.Vector.People.Enabled {
+				report.Lanes[i].Next = nil
+				report.Lanes[i].Reason = "Review people search consent after the new message index is active."
+			}
+		}
+	}
 	for _, lane := range plan.Lanes {
 		if lane.local && lane.Action == planActionPending && !loaded.Vector.Enabled {
 			for i := range report.Lanes {
@@ -1489,6 +1549,12 @@ func consentSetupInferenceProfile(
 func planServerText(loaded *config.Config, options setupProvidersOptions) setupLanePlan {
 	e := loaded.Vector.Embeddings
 	lane := setupLanePlan{Lane: laneTextSearch, Label: "Search by meaning", Provider: "custom", Model: options.embeddingModel}
+	if options.embeddingModel == embedlocal.Nemotron35Embed8BModel {
+		target := nemotronRecipe(e, options.embeddingServer)
+		lane.Action, lane.Gate = planActionEnable, gateServer
+		lane.Reason = "sends message text to " + serverEmbedURL(target.Endpoint)
+		return lane
+	}
 	if !loaded.Vector.Enabled {
 		lane.Action, lane.Reason = planActionSkip, "search by meaning is disabled"
 		return lane
@@ -1614,7 +1680,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 			continue
 		}
 		moved = append(moved, lane)
-		textMoved = textMoved || lane.Lane == laneTextSearch
+		textMoved = textMoved || lane.Lane == laneTextSearch && !plan.migrateText
 		visualMoved = visualMoved || lane.Lane == laneVisualSearch
 	}
 	// Progress goes to stderr so --json stdout stays one document.
@@ -1642,7 +1708,7 @@ func runSetupServerSteps(command *cobra.Command, deps setupProvidersDeps, plan *
 		plan.restarted = true
 		return nil
 	}}}
-	if textMoved && loaded.Vector.People.Enabled {
+	if textMoved && loaded.Vector.People.Enabled && plan.Lanes[0].Model != embedlocal.Nemotron35Embed8BModel {
 		steps = append(steps, step{"msgvault person provider consent --semantic-embeddings --yes", func() error { return deps.personConsent(progress) }})
 	}
 	if textMoved {

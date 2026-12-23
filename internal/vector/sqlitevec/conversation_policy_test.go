@@ -36,7 +36,7 @@ func newPolicyBackend(t *testing.T) (*Backend, *store.Store, int64, int64, vecto
 	id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: room, SourceMessageID: "message", MessageType: "beeper", Subject: sql.NullString{String: "policyneedle", Valid: true}})
 	require.NoError(t, err)
 	require.NoError(t, st.UpsertFTS(id, "policyneedle", "", "", "", ""))
-	b, err := Open(t.Context(), Options{PolicyStore: st, Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 4})
+	b, err := openFixtureBackend(t.Context(), Options{PolicyStore: st, Path: filepath.Join(dir, "vectors.db"), MainPath: mainPath, MainDB: st.DB(), Dimension: 4})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	gen, err := b.CreateGeneration(t.Context(), "policy-test", 4, "")

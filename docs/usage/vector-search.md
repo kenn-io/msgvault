@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-22"
 title: Vector Search
 description: Find messages by meaning and set up separate people and visual search indexes.
 ---
@@ -79,6 +79,82 @@ If Ollama already serves `granite-embedding:30m`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from
 a remote address, the download line names the daemon host. You can also click
 the **Turn on** hint below full-text search results to open **Settings**.
+
+## Use Nemotron for message search
+
+On SQLite, you can choose Nemotron 3.5 Embed 8B Q4_K_M on a running local or
+shared Kennembed server. Granite remains the built-in default. This preset
+never installs a server or downloads the model. Use the exact model name
+below. The Kit version pinned by msgvault names this artifact under
+`maternion/`, while Kit documentation also refers to `W4D/`.
+
+```bash
+msgvault setup providers --embedding-server http://127.0.0.1:4600 \
+  --embedding-model 'maternion/Nemotron-3.5-Embed-8B-GGUF:Q4_K_M' --dry-run
+```
+
+Review the destination and backfill estimate, then remove `--dry-run` and
+accept the server prompt. A root URL uses `/v1/embed`. Local and shared
+servers can run without authentication. The preset reuses a stored key or
+`api_key_env` at the same origin (scheme, host and port). Setup stops before
+writing if a stored key belongs to another origin or an environment key
+would move to another origin, including a different loopback port. The
+preset never changes credentials. Keep the server's weights fixed for the
+selected model reference. Replacing them under the same name and URL
+requires an explicit full rebuild.
+
+If another app recorded a Nemotron server for msgvault to use, you don't need
+to run setup. When no text embedding provider is configured in msgvault, it
+uses that server at its next start and rebuilds the message index with this
+preset's chunk and batch sizes and the vector width recorded for the server.
+A `batch_size` saved under `[vector.embeddings]` in `config.toml` is kept.
+Search by meaning is unavailable until the rebuild finishes. Keyword search
+keeps working, and `config.toml` doesn't change.
+
+To keep the current index searchable during the rebuild, switch with the setup
+command before msgvault restarts and follows the shared choice. If search
+currently inherits a shared provider, first save that provider in
+`[vector.embeddings]` and enable `[vector]`. The daemon needs those settings
+to keep serving the current index.
+
+Setup stops if it cannot resolve a required key. When vector search is
+enabled, setup also stops if people search has active consent for the
+current provider. Revoke that consent with
+`msgvault person provider revoke --semantic-embeddings` and review people
+search separately after the switch.
+
+- On first use, setup saves the recipe, restarts the daemon and builds the
+  index. With search enabled, setup stages a replacement for the current
+  archive and scope. The daemon saves the new recipe at activation.
+  Repeating setup with a matching active index leaves it alone.
+  Changing the server URL, including a loopback port, selects a different
+  generation and requires a rebuild.
+- During backfill, the previous index stays searchable but stops adding
+  messages. Use keyword search for new mail until the new index catches up
+  and activates. A failed build leaves that gap in place while the unfinished
+  generation exists. Check progress with `msgvault embeddings status`.
+  Fix the failure, then choose **Retry** in **Settings** or repeat setup to
+  resume the same generation. If the archive or account scope changed,
+  review the new scope and run setup again.
+- The client sends up to eight chunks per batch, unless it follows a recorded
+  server and `config.toml` has a saved `batch_size`. Slow requests can time out
+  and retry in smaller batches. It adds `passage: ` to each chunk and
+  `query: ` to each search once. Chunks cover up to 2,048 source runes
+  with 68 runes of overlap. The 64-chunk cap reaches at most 126,788 runes.
+  Earlier breaks can shorten that reach. The window is untuned, and
+  real-model quality is unmeasured.
+- Each 4,096-dimensional float32 vector uses 16 KiB, compared with 1.5 KiB
+  for Granite. One million new chunks use about 15.3 GiB. Setup counts
+  in-scope messages and shows raw storage at one chunk per message and at
+  the 64-chunk ceiling. The current index's chunk count and average chunks
+  per indexed message are for comparison. Allow
+  additional space for the old generation, SQLite and index overhead.
+  Setup requires HNSW on PostgreSQL for this preset, so it refuses the
+  full 4,096 dimensions above the 2,000-dimension HNSW limit. Custom
+  PostgreSQL models can still use exact search at full width.
+- Attachment processing and search stay in [Docbank](../configuration.md#search-document-text-through-docbank).
+  `document_profile` controls extraction and indexing. `attachment_search_profile`
+  selects the retrieval profile. Existing consent and scope still apply.
 
 ## Prerequisites
 
@@ -915,7 +991,7 @@ same generation; see
 
 ## Visual attachment search
 
-Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled without an explicit visual provider, photo search runs on this computer and downloads about 650 MB of models on first use. It indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
+Visual search finds archived images and videos from a text description, returning the attachment and its containing message. Searching by a similar image requires a hosted provider. When search by meaning is enabled and `[vector.multimodal]` leaves `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, and `capabilities_file` unset (with images enabled and video and GIFs off), local photo search runs automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use, indexes JPEG, PNG, and WebP photos up to 20 MiB and 64 megapixels on schedule on this computer, and needs no separate `multimodal build --yes` step. Set `enabled = false` under `[vector.multimodal]` to keep local photo search off. Attachments in conversations classified as `cold` under [conversation archive tiers](../configuration.md#conversation-archive-tiers) are excluded from visual embedding and cleaned up if a room later becomes `cold`.
 
 To switch to a hosted provider, set `provider = "voyage"` or choose Vertex or a service that implements Kit's embedding API in `[vector.multimodal]`. Kit and Vertex accept JPEG, PNG, WebP, and MP4 up to 120 seconds, with a 20 MiB file limit. Vertex does not extract audio. Voyage uses a capability manifest to determine which formats it can send, and supports animated GIFs as a separate opt-in. Voyage sends bounded containing-message text with eligible attachments; Kit and Vertex send the media alone. Providers receive the text used as a query; hosted providers also receive images used as queries.
 
@@ -935,7 +1011,7 @@ For Voyage, first set `vector.multimodal.provider = "voyage"` in your configurat
 ```bash
 msgvault multimodal probe \
   --seeds /private/msgvault/visual-seeds \
-  --out ~/.msgvault/voyage-capabilities.json --yes
+  --output ~/.msgvault/voyage-capabilities.json --yes
 msgvault setup providers
 msgvault daemon restart
 msgvault multimodal build --yes
@@ -955,8 +1031,10 @@ msgvault multimodal search "a receipt" --person 123 --direction from_person
 msgvault multimodal search "a diagram" --source 4 --after 2026-01-01 --json
 ```
 
-Pass either a single text query or `--image`, not both. Query images must be
-JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
+Pass either a single text query or `--image`, not both. Query images require a
+hosted visual provider (built-in local photo search accepts text descriptions
+only) and must be JPEG, PNG, or WebP, at most 20 MiB, and, for Voyage, allowed
+by your capability manifest. For paging, use `--limit` (1–100, default 20) together with the
 returned `--cursor`. You can also filter with `--message`, `--filename`,
 `--mime-prefix`, and `--before`.
 

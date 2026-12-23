@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -407,8 +407,10 @@ conversations**. Those directions reflect the containing messages and do not
 identify people pictured in an image.
 
 To describe image or video content, or to search with a JPEG, PNG, or WebP
-query image, turn on **Visual search**. The UI tells you that the query goes to
-the configured provider. Visual search requires the separate
+query image, turn on **Visual search**. With built-in local photo search, text
+descriptions search archived photos on your computer without a hosted account,
+while searching by a query image requires a hosted visual provider. Visual
+search requires the separate
 [visual index](/docs/usage/vector-search/#visual-attachment-search); ordinary
 filename browsing does not use that provider.
 
@@ -657,8 +659,8 @@ All three read the same records and see the same revisions.
 ## Sources and sync status
 
 Sources displays a table with **Source**, **Status**, **Last good sync**, and
-**Sync now**. **Status** shows Running, Succeeded, Partial, Failed, Paused,
-Queued, Cancelled, or Never synced. Contacts accounts appear in their own
+**Sync now**. **Status** shows Running, Succeeded, Partial, Failed, Needs
+sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
 
@@ -675,6 +677,24 @@ Mail account panels (Gmail, IMAP, and Microsoft) let you change each account's
 schedule and import rules (**Skip Spam and Trash** for Gmail, **Skip folders**
 for IMAP). Save the changes and select **Restart now** to apply them.
 **Settings › Sources** controls **Download remote images in email**.
+
+### Reconnect a Gmail account {#reconnect-gmail}
+
+A Gmail account shows **Needs sign-in** when its Google sign-in expired, was
+revoked, or is missing. Select **Reconnect**, then **Open sign-in page**, and
+approve access for the same account. The account keeps its OAuth app and its
+existing permissions, including read-only access, and a sync starts when
+sign-in finishes. If the account's saved token is missing or unreadable, msgvault
+can't tell what access it had and asks for read-only access; run
+`msgvault add-account you@gmail.com --force` on the server to allow changes in
+Gmail again. Nothing changes if you cancel, decline, or choose a different
+account. A sign-in expires after ten minutes.
+
+If your browser runs on another computer, Google's last page is a
+`http://localhost:8089/callback?...` address that doesn't load. Copy that whole
+address, paste it into the Reconnect window, and select **Finish**. The code in
+it works once, only for the sign-in you started. To skip this step, see
+[Return to a remote Web UI](guides/oauth-setup.md#return-to-a-remote-web-ui).
 
 A contacts panel shows its repair reason and **Open Settings › Contacts** for
 sign-in recovery. That editor keeps the selected OAuth app and gives you
