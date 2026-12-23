@@ -3,6 +3,7 @@
     {"name": "linux", "goos": "linux", "tags": ["fts5", "sqlite_vec"], "cgo": true},
     {"name": "windows", "goos": "windows", "tags": ["fts5", "sqlite_vec"], "cgo": true}
   ],
+  "full": ["scripts/stable-mtimes/**", "scripts/test-resources/**"],
   "ignore": ["docs/**", "web/**", "website/**", "*.md"],
   "inputs": {
     "cmd/msgvault/cmd": {
@@ -10,7 +11,7 @@
       "packages": ["cmd/msgvault", "internal/testutil/secretcommand/**"]
     },
     "internal/api": {
-      "files": ["api/openapi.yaml", "internal/codegenfix/**", "web/tests/e2e/fixtures/**"],
+      "files": ["api/openapi.yaml", "internal/codegenfix/**", "pkg/client/generated/**", "web/tests/e2e/fixtures/**"],
       "packages": ["internal/codegenfix/**", "internal/testutil/secretcommand/**"]
     },
     "internal/attachmentverify": {"files": ["internal/slack/testdata/**"]},
@@ -25,7 +26,9 @@
     "internal/testutil/dbtest": {"files": ["internal/store/schema.sql"]},
     "scripts": {"files": ["docs/assets/**", "docs/screenshots/**"]},
     "scripts/contextual-retrieval-eval": {"files": ["testdata/contextual-eval/**"]},
-    "{internal/carddav,internal/oauth}": {"packages": ["internal/testutil/secretcommand/**"]},
-    "{internal/rederive,internal/sync}": {"files": ["internal/mime/testdata/**"]}
+    "internal/carddav": {"packages": ["internal/testutil/secretcommand/**"]},
+    "internal/oauth": {"packages": ["internal/testutil/secretcommand/**"]},
+    "internal/rederive": {"files": ["internal/mime/testdata/**"]},
+    "internal/sync": {"files": ["internal/mime/testdata/**"]}
   }
 }

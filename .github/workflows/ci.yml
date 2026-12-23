@@ -44,6 +44,7 @@ jobs:
               - 'web/src/lib/settings/cron-corpus.json'
               - 'web/tests/e2e/fixtures/operations-public.json'
               - 'web/tests/e2e/fixtures/operations-private-sentinels.json'
+              - 'web/src/lib/directory/*.test-fixture.json'
             frontend:
               - '!{docs/**,*.md}'
 
@@ -58,16 +59,14 @@ jobs:
     permissions:
       contents: read
     outputs:
-      skipped: ${{ steps.affected.outputs.skipped }}
+      packages: ${{ steps.affected.outputs.packages }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: kenn-io/actions/affected-tests@feat/affected-tests
+      - uses: kenn-io/actions/affected-tests@c239e3d074628aec8bf7396f82ca4e09c175270e
         id: affected
-        with:
-          mode: report
 
   release-linux-smoke:
     needs: changes
@@ -389,12 +388,12 @@ jobs:
         run: go test -tags "fts5 sqlite_vec" -exec "env TMPDIR=/dev/shm" -run WithoutBirthTime -v ./internal/config
 
       - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
         continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
         with:
           variant: linux
-          skipped: ${{ needs.affected.outputs.skipped }}
+          packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
           suite: linux
 
@@ -546,12 +545,12 @@ jobs:
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
 
       - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
         continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
         with:
           variant: linux
-          skipped: ${{ needs.affected.outputs.skipped }}
+          packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
           suite: linux-${{ matrix.name }}
 
@@ -964,12 +963,12 @@ jobs:
           if-no-files-found: ignore
 
       - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
         continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
         with:
           variant: windows
-          skipped: ${{ needs.affected.outputs.skipped }}
+          packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
           suite: windows
 
@@ -1093,12 +1092,12 @@ jobs:
           done
 
       - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
         continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
         with:
           variant: windows
-          skipped: ${{ needs.affected.outputs.skipped }}
+          packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
           suite: windows-slow
 
@@ -1190,12 +1189,12 @@ jobs:
             --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
       - name: Compare with affected tests
-        if: ${{ !cancelled() && needs.affected.outputs.skipped != '' }}
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
         continue-on-error: true
-        uses: kenn-io/actions/affected-tests/check@feat/affected-tests
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
         with:
           variant: windows
-          skipped: ${{ needs.affected.outputs.skipped }}
+          packages: ${{ needs.affected.outputs.packages }}
           reports: gotestsum/*.json
           suite: windows-${{ matrix.name }}
 
