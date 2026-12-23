@@ -568,13 +568,14 @@ func writeThreadToStore(
 		return err
 	}
 
-	// Iterate messages.
+	var stopErr error
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
-			return errLimitReached
+			stopErr = errLimitReached
+			break
 		}
 		summary.MessagesProcessed++
 		if preserve[mi] {
@@ -846,12 +847,11 @@ func writeThreadToStore(
 			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, threadIdx, m.Index, cp, summary)
 		}
 	}
-	// The writes above log and skip failures, so a cancellation may have
-	// skipped one; report it so ImportDYI does not checkpoint past this thread.
-	if err := ctx.Err(); err != nil {
+	// Finish labeling stored messages even if the import stopped mid-thread.
+	if err := setThreadLabels(context.WithoutCancel(ctx), st, convID, td.Section, labelIDs); err != nil {
 		return err
 	}
-	return setThreadLabels(ctx, st, convID, td.Section, labelIDs)
+	return errors.Join(ctx.Err(), stopErr)
 }
 
 // A newer export can omit older messages or leave their contents unchanged.

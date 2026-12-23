@@ -305,3 +305,15 @@ func TestImportDYI_SameNameSeparateThreads(t *testing.T) {
 		})
 	}
 }
+
+func TestImportDYI_LimitedThreadLabels(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"},{"sender_name":"Bob","timestamp_ms":1600000001000,"content":"bye"}`))
+	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), Limit: 1})
+	require.NoError(t, err)
+	require.Equal(t, 1, countMessages(t, st, ""))
+	var n int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM labels JOIN message_labels ON labels.id = label_id WHERE name IN ('Messenger', 'Messenger / Inbox')").Scan(&n))
+	assert.Equal(t, 2, n)
+}
