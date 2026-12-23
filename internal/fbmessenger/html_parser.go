@@ -268,8 +268,8 @@ func textContent(n *html.Node) string {
 
 var wsRun = regexp.MustCompile(`[ \t\f\v]+`)
 
-// Only quote a complete date and time in diagnostics, never trailing body text.
-var htmlDateLine = regexp.MustCompile(`(?i)^(?:\pL+\.? +\d{1,2},? +\d{4}|\d{1,2} +\pL+\.? +\d{4}|\d{1,4}[-./]\d{1,2}[-./]\d{1,4}),? +(?:at +)?\d{1,2}:\d{2}(?::\d{2})? *(?:am|pm)?$`)
+// Short lines with a year and time may be unread dates or message text.
+var htmlDateLine = regexp.MustCompile(`\p{Nd}{4}.*\p{Nd}{1,2}:\p{Nd}{2}|\p{Nd}{1,2}:\p{Nd}{2}.*\p{Nd}{4}`)
 
 func collapseWhitespace(s string) string {
 	s = html.UnescapeString(s)
@@ -361,7 +361,7 @@ func parseHTMLLines(lines []string, images []htmlImageRef, absRoot, htmlDir stri
 			if nextSender != -1 {
 				stop = nextSender
 			}
-			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp && htmlDateLine.MatchString(remaining[stop-1]) {
+			if stop > i+1 && stop <= i+1+maxBodyLinesBeforeTimestamp && len([]rune(remaining[stop-1])) <= 64 && htmlDateLine.MatchString(remaining[stop-1]) {
 				if thread.UnreadDates == 0 {
 					thread.UnreadDateExample = remaining[stop-1]
 				}

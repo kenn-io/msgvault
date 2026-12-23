@@ -133,11 +133,24 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 			}
 		})
 	}
-	t.Run("photo after unread date", func(t *testing.T) {
+	t.Run("date formats", checkUnreadDateFormats)
+	t.Run("photo after unread date", checkPhotoAfterUnreadDate)
+}
+
+func checkUnreadDateFormats(t *testing.T) {
+	for _, date := range []string{"6. Januar 2025 um 10:00", "6 janv. 2025 à 10:00", "Jan 6, 2025, 10:00 AM UTC", "2025年1月6日 10:00", "Jan 06, 2025 10:00:15\u202fam"} {
 		var thread Thread
-		_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlImageRef{{LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
-		assert.Equal(t, 1, thread.UnreadDates)
-		require.Len(t, messages, 1)
-		assert.Equal(t, "[photo]", messages[0].Body)
-	})
+		parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", date}, nil, "", "", &thread)
+		assert.Equal(t, 1, thread.UnreadDates, date)
+	}
+}
+
+func checkPhotoAfterUnreadDate(t *testing.T) {
+	const bad, good = "Jan 06, 2025 10:00:15 am", "Sep 13, 2020, 12:26:40 PM"
+
+	var thread Thread
+	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlImageRef{{LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+	assert.Equal(t, 1, thread.UnreadDates)
+	require.Len(t, messages, 1)
+	assert.Equal(t, "[photo]", messages[0].Body)
 }
