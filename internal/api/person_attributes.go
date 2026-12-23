@@ -75,7 +75,7 @@ type AppendPersonNoteRequest struct {
 	Actor      *string  `json:"actor,omitzero" nullable:"false"`
 }
 
-func (s *Server) registerPersonAttributeRoutes(api huma.API) {
+func registerPersonAttributeRoutes(api huma.API) {
 	list := rawAPIV1Operation("listPersonAttributes", http.MethodGet,
 		"/people/{id}/attributes", "List a person's typed attributes")
 	addPersonIDParameter(&list)
@@ -88,7 +88,7 @@ func (s *Server) registerPersonAttributeRoutes(api huma.API) {
 		queryStringParam("universal_id", "Restrict the response to one portable definition identifier", false))
 	list.Responses = jsonResponsesFor[PersonAttributesResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListPersonAttributes)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListPersonAttributes))
 
 	set := rawAPIV1Operation("setPersonAttribute", http.MethodPut,
 		"/people/{id}/attributes/{slug}", "Set a person's attribute value")
@@ -101,7 +101,7 @@ func (s *Server) registerPersonAttributeRoutes(api huma.API) {
 	addErrorResponses(api, set.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	set.Responses[httpStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	registerRawHumaRoute(api, set, s.handleSetPersonAttribute)
+	registerRawHumaRoute(api, set, withServer((*Server).handleSetPersonAttribute))
 
 	appendNote := rawAPIV1Operation("appendPersonNote", http.MethodPost,
 		"/people/{id}/notes/append", "Append to a person's notes")
@@ -112,7 +112,7 @@ func (s *Server) registerPersonAttributeRoutes(api huma.API) {
 	appendNote.Responses = jsonResponsesFor[store.PersonAttributeWrite](api)
 	addErrorResponses(api, appendNote.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, appendNote, s.handleAppendPersonNote)
+	registerRawHumaRoute(api, appendNote, withServer((*Server).handleAppendPersonNote))
 
 	clearOperation := rawAPIV1Operation("clearPersonAttribute", http.MethodDelete,
 		"/people/{id}/attributes/{slug}", "Supersede a person's attribute value")
@@ -127,7 +127,7 @@ func (s *Server) registerPersonAttributeRoutes(api huma.API) {
 	addErrorResponses(api, clearOperation.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	clearOperation.Responses[httpStatusKey(http.StatusConflict)] = personAttributeConflictResponse(api)
-	registerRawHumaRoute(api, clearOperation, s.handleClearPersonAttribute)
+	registerRawHumaRoute(api, clearOperation, withServer((*Server).handleClearPersonAttribute))
 }
 
 func personAttributeConflictResponse(api huma.API) *huma.Response {

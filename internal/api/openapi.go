@@ -9,7 +9,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/kit/humaschema"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -557,8 +556,7 @@ func hardenOperationSchemas(doc *huma.OpenAPI) {
 
 func baseOpenAPIDocument(includeHidden bool) *huma.OpenAPI {
 	mux := http.NewServeMux()
-	s := &Server{cfg: config.NewDefaultConfig()}
-	api := s.setupHumaAPI(mux)
+	api := setupHumaAPI(mux, "")
 	if includeHidden {
 		group := huma.NewGroup(api)
 		group.UseSimpleModifier(func(operation *huma.Operation) {
@@ -566,8 +564,8 @@ func baseOpenAPIDocument(includeHidden bool) *huma.OpenAPI {
 		})
 		api = group
 	}
-	apiV1 := s.setupAPIV1Group(api)
-	s.registerHumaRoutes(api, apiV1)
+	apiV1 := setupAPIV1Group(api)
+	registerHumaRoutes(api, apiV1)
 	doc := api.OpenAPI()
 	hardenSettingsSchemas(doc)
 	hardenSavedViewSchemas(doc)

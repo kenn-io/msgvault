@@ -201,12 +201,12 @@ type SetOrganizationAttributeBody struct {
 	DryRun          bool                 `json:"dry_run,omitzero"`
 }
 
-func (s *Server) registerOrganizationRoutes(api huma.API) {
+func registerOrganizationRoutes(api huma.API) {
 	list := rawAPIV1Operation("listOrganizations", http.MethodGet, "/organizations", "List organizations")
 	list.Parameters = append(list.Parameters, queryIntegerParam("limit", "Maximum results"), queryIntegerParam("offset", "Results to skip"), queryBooleanParam("include_retired", "Include retired organizations"), queryStringParam("q", "Canonical name or current saved name (alias, former, legal, or abbreviation) prefix; wildcard characters are literal", false))
 	list.Responses = jsonResponsesFor[OrganizationsResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListOrganizations)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListOrganizations))
 
 	create := rawAPIV1Operation("createOrganization", http.MethodPost, "/organizations", "Create an organization")
 	create.RequestBody = jsonRequestBodyFor[OrganizationCreateBody](api)
@@ -214,14 +214,14 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 	addOrganizationETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addOrganizationLocationHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreateOrganization)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateOrganization))
 
 	get := rawAPIV1Operation("getOrganization", http.MethodGet, "/organizations/{id}", "Get an organization")
 	addOrganizationIDParameter(&get)
 	get.Responses = jsonResponsesFor[store.OrganizationProfile](api)
 	addOrganizationETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetOrganization)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetOrganization))
 
 	patch := rawAPIV1Operation("patchOrganization", http.MethodPatch, "/organizations/{id}", "Replace an organization's mutable fields")
 	addOrganizationIDParameter(&patch)
@@ -230,7 +230,7 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 	patch.Responses = jsonResponsesFor[store.Organization](api)
 	addOrganizationETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchOrganization)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchOrganization))
 
 	remove := rawAPIV1Operation("deleteOrganization", http.MethodDelete, "/organizations/{id}", "Delete an organization without employment records")
 	addOrganizationIDParameter(&remove)
@@ -238,7 +238,7 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 	remove.Responses = rawHumaResponses(http.StatusNoContent)
 	remove.Responses["default"] = errorResponseFor(api)
 	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, s.handleDeleteOrganization)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteOrganization))
 
 	merge := rawAPIV1Operation("mergeOrganization", http.MethodPost, "/organizations/{id}/merge", "Merge another organization into this organization")
 	addOrganizationIDParameter(&merge)
@@ -247,14 +247,14 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 	merge.Responses = jsonResponsesFor[store.Organization](api)
 	addOrganizationETagHeader(merge.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, merge.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, merge, s.handleMergeOrganization)
+	registerRawHumaRoute(api, merge, withServer((*Server).handleMergeOrganization))
 
 	history := rawAPIV1Operation("getOrganizationHistory", http.MethodGet, "/organizations/{id}/history", "Get organization profile history")
 	addOrganizationIDParameter(&history)
 	history.Responses = jsonResponsesFor[store.OrganizationProfile](api)
 	addOrganizationETagHeader(history.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, history.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, history, s.handleGetOrganizationHistory)
+	registerRawHumaRoute(api, history, withServer((*Server).handleGetOrganizationHistory))
 
 	profile := rawAPIV1Operation(
 		"putOrganizationProfile", http.MethodPut, "/organizations/{id}/profile",
@@ -274,21 +274,21 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 		http.StatusPreconditionRequired, http.StatusRequestEntityTooLarge,
 		http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, profile, s.handlePutOrganizationProfile)
+	registerRawHumaRoute(api, profile, withServer((*Server).handlePutOrganizationProfile))
 
 	attributes := rawAPIV1Operation("listOrganizationAttributes", http.MethodGet, "/organizations/{id}/attributes", "List organization typed attributes")
 	addOrganizationIDParameter(&attributes)
 	attributes.Parameters = append(attributes.Parameters, queryBooleanParam("include_superseded", "Include superseded values"), queryStringParam("definition_slug", "Restrict to one definition", false))
 	attributes.Responses = jsonResponsesFor[OrganizationAttributesResponse](api)
 	addErrorResponses(api, attributes.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, attributes, s.handleListOrganizationAttributes)
+	registerRawHumaRoute(api, attributes, withServer((*Server).handleListOrganizationAttributes))
 
 	setAttribute := rawAPIV1Operation("setOrganizationAttribute", http.MethodPost, "/organizations/{id}/attributes", "Set an organization typed attribute")
 	addOrganizationIDParameter(&setAttribute)
 	setAttribute.RequestBody = jsonRequestBodyFor[SetOrganizationAttributeBody](api)
 	setAttribute.Responses = jsonResponsesFor[store.OrganizationAttributeWrite](api, http.StatusOK, http.StatusCreated)
 	addErrorResponses(api, setAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setAttribute, s.handleSetOrganizationAttribute)
+	registerRawHumaRoute(api, setAttribute, withServer((*Server).handleSetOrganizationAttribute))
 
 	clearAttribute := rawAPIV1Operation("clearOrganizationAttribute", http.MethodDelete, "/organizations/{id}/attributes/{slug}", "Supersede an organization typed attribute")
 	addOrganizationIDParameter(&clearAttribute)
@@ -299,7 +299,7 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 		queryBooleanParam("dry_run", "Validate and preview without writing"))
 	clearAttribute.Responses = jsonResponsesFor[store.OrganizationAttributeWrite](api)
 	addErrorResponses(api, clearAttribute.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, clearAttribute, s.handleClearOrganizationAttribute)
+	registerRawHumaRoute(api, clearAttribute, withServer((*Server).handleClearOrganizationAttribute))
 
 	mediaContent := rawAPIV1Operation(
 		"getOrganizationProfileMediaContent", http.MethodGet,
@@ -316,7 +316,7 @@ func (s *Server) registerOrganizationRoutes(api huma.API) {
 		http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, mediaContent, s.handleGetOrganizationProfileMediaContent)
+	registerRawHumaRoute(api, mediaContent, withServer((*Server).handleGetOrganizationProfileMediaContent))
 }
 
 func (s *Server) handleGetOrganizationProfileMediaContent(w http.ResponseWriter, r *http.Request) {

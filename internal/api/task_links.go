@@ -69,15 +69,15 @@ type TaskSearchResponse struct {
 	Tasks     []tasklinks.TaskSummary `json:"tasks"`
 }
 
-func (s *Server) registerTaskLinkRoutes(api huma.API) {
+func registerTaskLinkRoutes(api huma.API) {
 	registerAPIV1RawHumaJSONRouteWithRequest[TaskLinkMutationRequest, TaskLinkMutationResponse](api,
-		"createOrLinkMessageTask", http.MethodPost, "/messages/{id}/tasks", "Create or link a task for an archived email", s.handleCreateOrLinkMessageTask, http.StatusCreated)
+		"createOrLinkMessageTask", http.MethodPost, "/messages/{id}/tasks", "Create or link a task for an archived email", withServer((*Server).handleCreateOrLinkMessageTask), http.StatusCreated)
 	registerAPIV1RawHumaJSONRoute[TaskLinkLookupResponse](api,
-		"listMessageTasks", http.MethodGet, "/messages/{id}/tasks", "List tasks linked to an archived email", s.handleListMessageTasks)
+		"listMessageTasks", http.MethodGet, "/messages/{id}/tasks", "List tasks linked to an archived email", withServer((*Server).handleListMessageTasks))
 	registerAPIV1RawHumaJSONRoute[TaskLinkMutationResponse](api,
-		"unlinkMessageTask", http.MethodDelete, "/messages/{id}/tasks/{task_id}", "Unlink a task from an archived email", s.handleUnlinkMessageTask)
+		"unlinkMessageTask", http.MethodDelete, "/messages/{id}/tasks/{task_id}", "Unlink a task from an archived email", withServer((*Server).handleUnlinkMessageTask))
 	registerAPIV1RawHumaJSONRoute[TaskSearchResponse](api,
-		"searchIntegrationTasks", http.MethodGet, "/integrations/tasks/search", "Search tasks in the configured project", s.handleSearchIntegrationTasks)
+		"searchIntegrationTasks", http.MethodGet, "/integrations/tasks/search", "Search tasks in the configured project", withServer((*Server).handleSearchIntegrationTasks))
 }
 
 func (s *Server) taskMessage(r *http.Request) (tasklinks.MessageIdentity, *apiHTTPError) {

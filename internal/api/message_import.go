@@ -22,8 +22,8 @@ type MessageImportResponse struct {
 	SourceMessageID string               `json:"source_message_id"`
 }
 
-func (s *Server) registerMessageImportRoute(api huma.API) {
-	registerImportRoute(s, api, importEndpoint[messageimport.Request, MessageImportResponse]{
+func registerMessageImportRoute(api huma.API) {
+	registerImportRoute(api, importEndpoint[messageimport.Request, MessageImportResponse]{
 		operationID:   "importMessage",
 		path:          messageImportEndpointPath,
 		summary:       "Import one message",
