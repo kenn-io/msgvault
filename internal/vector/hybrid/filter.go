@@ -372,6 +372,7 @@ func resolveExactLabelIDs(ctx context.Context, db store.SQLReader, label string)
 		return nil, fmt.Errorf("query exact labels: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	key := strings.ToLower(label)
 	var ids []int64
 	for rows.Next() {
 		var id int64
@@ -379,11 +380,14 @@ func resolveExactLabelIDs(ctx context.Context, db store.SQLReader, label string)
 		if err := rows.Scan(&id, &name); err != nil {
 			return nil, fmt.Errorf("scan exact label: %w", err)
 		}
-		if strings.ToLower(name) == strings.ToLower(label) {
+		if strings.ToLower(name) == key {
 			ids = append(ids, id)
 		}
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate exact labels: %w", err)
+	}
+	return ids, nil
 }
 
 func noMatchGroup(ids []int64) []int64 {
