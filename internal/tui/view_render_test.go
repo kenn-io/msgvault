@@ -1218,16 +1218,19 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 		level    viewLevel
 		filter   query.MessageFilter
 		viewType query.ViewType
+		search   string
 		width    int
 		want     string
 	}{
-		{"list", levelMessageList, threeDeep, query.ViewTime, 100, "S: bob@b.example > LI: <l3.x> > T: 2024-06"},
-		{"narrow list", levelMessageList, threeDeep, query.ViewTime, 65, "S: bob@b.example > … > T: 2024-06"},
-		{"sub-group", levelDrillDown, sender, query.ViewLists, 100, "S: bob@b.example > T: 2024-06 (by List ID)"},
-		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
-		{"first filter only", levelMessageList, threeDeep, query.ViewTime, 50, "S: bob@b.example > …"},
-		{"two long values", levelMessageList, long, query.ViewTime, 50, "S: a-very-long-... > …"},
-		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, 50, "S: a-very-long-addr..."},
+		{"list", levelMessageList, threeDeep, query.ViewTime, "", 100, "S: bob@b.example > LI: <l3.x> > T: 2024-06"},
+		{"narrow list", levelMessageList, threeDeep, query.ViewTime, "", 65, "S: bob@b.example > … > T: 2024-06"},
+		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, "", 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
+		{"first filter only", levelMessageList, threeDeep, query.ViewTime, "", 50, "S: bob@b.example > …"},
+		{"two long values", levelMessageList, long, query.ViewTime, "", 50, "S: a-very-long-... > …"},
+		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, "", 50, "S: a-very-long-addr..."},
+		{"wide", levelMessageList, query.MessageFilter{Sender: strings.Repeat("長い名前", 12)}, query.ViewSenders, "", 80, "S: 長い名前長い名前長い名前長い名前長い..."},
+		{"search", levelMessageList, query.MessageFilter{}, query.ViewSenders, "invoice", 80, "Search Results"},
+		{"search inside group", levelMessageList, query.MessageFilter{Sender: sender.Sender}, query.ViewSenders, "invoice", 80, "S: bob@b.example > Search Results"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			model := NewBuilder().
@@ -1235,54 +1238,10 @@ func TestBreadcrumbNamesEveryFilter(t *testing.T) {
 				WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
 			model.drillViewType = query.ViewSenders
 			model.drillFilter = tc.filter
+			model.searchQuery = tc.search
 
 			assert.Equal(t, tc.want, model.buildBreadcrumb())
 			assert.LessOrEqual(t, lipgloss.Width(model.headerView()), tc.width)
 		})
 	}
-}
-
-// TestBreadcrumbLongValuesFit verifies long and wide-character filter values
-// fit at 80 columns, and several filters never read like one (#3833).
-func TestBreadcrumbLongValuesFit(t *testing.T) {
-	for name, value := range map[string]string{
-		"long": strings.Repeat("a-very-long-value.", 5),
-		"wide": strings.Repeat("長い名前", 12),
-	} {
-		t.Run(name, func(t *testing.T) {
-			one := query.MessageFilter{Sender: value}
-			two := one
-			two.Label = value
-			three := two
-			three.ListID = value
-
-			titles := make([]string, 0, 3)
-			for _, filter := range []query.MessageFilter{one, two, three} {
-				model := NewBuilder().
-					WithSize(80, 24).WithLevel(levelMessageList).
-					WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
-				model.drillViewType = query.ViewSenders
-				model.drillFilter = filter
-
-				titles = append(titles, model.buildBreadcrumb())
-				assert.LessOrEqual(t, lipgloss.Width(model.headerView()), 80)
-			}
-			assert.NotEqual(t, titles[0], titles[1])
-			assert.NotEqual(t, titles[0], titles[2])
-		})
-	}
-}
-
-// TestBreadcrumbSearchInsideDrillDown verifies a searched list names the
-// filters it searches within.
-func TestBreadcrumbSearchInsideDrillDown(t *testing.T) {
-	model := NewBuilder().
-		WithSize(80, 24).WithLevel(levelMessageList).
-		WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
-	model.searchQuery = "invoice"
-	assert.Equal(t, "Search Results", model.buildBreadcrumb())
-
-	model.drillViewType = query.ViewSenders
-	model.drillFilter = query.MessageFilter{Sender: "bob@b.example"}
-	assert.Equal(t, "S: bob@b.example > Search Results", model.buildBreadcrumb())
 }

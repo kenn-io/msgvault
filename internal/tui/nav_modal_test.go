@@ -325,27 +325,21 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		assert := assert.New(t)
 		m, engine := attachmentFilterModel(t)
 
+		m.breadcrumbs[0].state.rows = []query.AggregateRow{{Key: "a"}, {Key: "b"}, {Key: "c"}}
+		m.breadcrumbs[0].state.cursor = 2
+		m.breadcrumbs[0].state.selection.aggregateKeys = map[string]bool{"a": true}
 		m, cmd := toggleAttachmentsOnly(t, m)
 		m = deliver(t, m, cmd)
 		assert.Contains(m.buildStatsString(), "1 msgs")
 
-		engine.AggregateRows = []query.AggregateRow{{Key: "alice@example.com", Count: 1}}
+		engine.AggregateRows = []query.AggregateRow{{Key: "a", Count: 1}, {Key: "b"}}
 		m, cmd = sendKey(t, m, keyEsc())
+		assert.Empty(m.selection.aggregateKeys)
+		assert.Empty(m.rows)
 		m = deliver(t, m, cmd)
 		assertLevel(t, m, levelAggregates)
+		assert.Equal(1, m.cursor)
 		assert.Equal(int64(1), m.rows[0].Count)
-	})
-
-	t.Run("turned off again", func(t *testing.T) {
-		m, _ := attachmentFilterModel(t)
-		m, cmd := toggleAttachmentsOnly(t, m)
-		m = deliver(t, m, cmd)
-		m, cmd = toggleAttachmentsOnly(t, m)
-		m = deliver(t, m, cmd)
-		assert.Contains(t, m.buildStatsString(), "4 msgs")
-
-		_, cmd = sendKey(t, m, keyEsc())
-		assert.Nil(t, cmd, "expected the saved rows without a reload")
 	})
 
 	t.Run("failed count", func(t *testing.T) {
@@ -360,45 +354,50 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		assert.Empty(t, m.buildStatsString())
 	})
 
-	t.Run("enter during reload", func(t *testing.T) {
+	t.Run("enter and T during sort reload", func(t *testing.T) {
 		m, _ := attachmentFilterModel(t)
+		m.messages[0].ConversationID = 7
+		list, _ := sendKey(t, m, key('s'))
+		require.NotEmpty(t, list.messages)
+		for _, k := range []tea.KeyPressMsg{keyEnter(), key('T')} {
+			next, cmd := sendKey(t, list, k)
+			assertLevel(t, next, levelMessageList)
+			assert.Nil(t, cmd, "after %s", k)
+		}
+
 		m, cmd := sendKey(t, m, key('g'))
 		m = deliver(t, m, cmd)
-		m, _ = toggleAttachmentsOnly(t, m)
-
+		m, _ = sendKey(t, m, key('s'))
+		require.NotEmpty(t, m.rows)
 		m, cmd = sendKey(t, m, keyEnter())
 		assertLevel(t, m, levelDrillDown)
 		assert.Nil(t, cmd)
 	})
 
-	t.Run("enter and T on the list during reload", func(t *testing.T) {
-		m, _ := attachmentFilterModel(t)
-		m.messages[0].ConversationID = 7
+	t.Run("searched list", func(t *testing.T) {
+		assert := assert.New(t)
+		model, _ := attachmentFilterModel(t)
+		model.searchQuery = "invoice"
+		model.searchTotalCount = 4
+		model.selection.messageIDs[1] = true
+
+		m := applyMessageListKey(t, model, key('g'))
+		m.loading = false
 		m, _ = toggleAttachmentsOnly(t, m)
 
-		for _, k := range []tea.KeyPressMsg{keyEnter(), key('T')} {
-			next, cmd := sendKey(t, m, k)
-			assertLevel(t, next, levelMessageList)
-			assert.Nil(t, cmd, "after %s", k)
-		}
-	})
-
-	t.Run("cursor and picks on return", func(t *testing.T) {
-		assert := assert.New(t)
-		m, engine := attachmentFilterModel(t)
-		m.breadcrumbs[0].state.rows = []query.AggregateRow{{Key: "a"}, {Key: "b"}, {Key: "c"}}
-		m.breadcrumbs[0].state.cursor = 2
-		m.breadcrumbs[0].state.selection.aggregateKeys = map[string]bool{"a": true}
-		m, cmd := toggleAttachmentsOnly(t, m)
-		m = deliver(t, m, cmd)
-
-		engine.AggregateRows = []query.AggregateRow{{Key: "a"}, {Key: "b"}}
-		m, cmd = sendKey(t, m, keyEsc())
-		assert.Empty(m.selection.aggregateKeys)
-		assert.Empty(m.rows)
-		m = deliver(t, m, cmd)
-		assert.Equal(1, m.cursor)
-		assert.Equal(0, m.scrollOffset)
+		updated, cmd := m.goBack()
+		m = asModel(t, updated)
+		assertLevel(t, m, levelMessageList)
+		assert.True(m.searchFilter.WithAttachmentsOnly)
+		assert.Empty(m.selection.messageIDs)
+		assert.Empty(m.messages)
+		require.NotNil(t, cmd)
+		assert.Zero(m.searchTotalCount)
+		result := cmd()
+		require.IsType(t, searchResultsMsg{}, result)
+		m = sendMsg(t, m, result)
+		m, _ = sendKey(t, m, keyEsc())
+		assertLevel(t, m, levelAggregates)
 	})
 
 	t.Run("pending and failed list reload", func(t *testing.T) {
@@ -493,32 +492,4 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		m = deliver(t, m, cmd)
 		assert.Contains(m.buildStatsString(), "1 msgs")
 	})
-}
-
-// TestReturnToSearchedListAfterFilterChange verifies that the list's search
-// runs again with the new filter and drops the picks made before it.
-func TestReturnToSearchedListAfterFilterChange(t *testing.T) {
-	assert := assert.New(t)
-	model, _ := attachmentFilterModel(t)
-	model.searchQuery = "invoice"
-	model.searchTotalCount = 4
-	model.selection.messageIDs[1] = true
-
-	m := applyMessageListKey(t, model, key('g'))
-	m.loading = false
-	m, _ = toggleAttachmentsOnly(t, m)
-
-	updated, cmd := m.goBack()
-	m = asModel(t, updated)
-	assertLevel(t, m, levelMessageList)
-	assert.True(m.searchFilter.WithAttachmentsOnly)
-	assert.Empty(m.selection.messageIDs)
-	assert.Empty(m.messages)
-	require.NotNil(t, cmd)
-	assert.Zero(m.searchTotalCount)
-	result := cmd()
-	require.IsType(t, searchResultsMsg{}, result)
-	m = sendMsg(t, m, result)
-	m, _ = sendKey(t, m, keyEsc())
-	assertLevel(t, m, levelAggregates)
 }

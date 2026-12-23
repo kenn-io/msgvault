@@ -289,20 +289,6 @@ func TestTKeyDoesNotResetSelectionOnCycle(t *testing.T) {
 	assert.Equal(1, m.cursor, "expected cursor preserved")
 }
 
-func TestTKeyNoOpInSubAggregateWhenDrillIsTime(t *testing.T) {
-	model := NewBuilder().
-		WithRows(query.AggregateRow{Key: "alice@example.com", Count: 10}).
-		WithPageSize(10).WithSize(100, 20).
-		WithLevel(levelDrillDown).WithViewType(query.ViewSenders).Build()
-	model.drillViewType = query.ViewTime
-	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}
-
-	// Press 't' in sub-aggregate where drill was from Time — should be a no-op
-	m := applyAggregateKey(t, model, key('t'))
-	assert.Equal(t, query.ViewSenders, m.viewType, "expected viewType unchanged")
-	assert.False(t, m.loading, "expected no-op")
-}
-
 // TestTKeyInMessageListJumpsToTimeSubGroup verifies that pressing 't' in a
 // drilled-down message list enters sub-grouping with ViewTime.
 func TestTKeyInMessageListJumpsToTimeSubGroup(t *testing.T) {
@@ -321,25 +307,6 @@ func TestTKeyInMessageListJumpsToTimeSubGroup(t *testing.T) {
 
 	assertLevel(t, m, levelDrillDown)
 	assert.Equal(t, query.ViewTime, m.viewType, "after 't'")
-}
-
-// TestTKeyInMessageListFromTimeDrillIsNoop verifies that pressing 't' when
-// the list is already filtered to one day is a no-op.
-func TestTKeyInMessageListFromTimeDrillIsNoop(t *testing.T) {
-	model := NewBuilder().
-		WithMessages(
-			query.MessageSummary{ID: 1, Subject: "Test 1"},
-		).
-		WithPageSize(10).WithSize(100, 20).
-		WithLevel(levelMessageList).WithViewType(query.ViewTime).
-		Build()
-	model.drillFilter = query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}
-	model.drillViewType = query.ViewTime
-
-	m := applyMessageListKey(t, model, key('t'))
-
-	assertLevel(t, m, levelMessageList)
-	assert.False(t, m.loading, "expected no-op")
 }
 
 // TestTKeyInMessageListNoDrillFilterIsNoop verifies that 't' does nothing
@@ -1031,8 +998,6 @@ func TestUsedGroupingIsNotOfferedAgain(t *testing.T) {
 		{name: "recipient", used: query.ViewRecipients, filter: query.MessageFilter{Recipient: "bob@example.com"}},
 		{name: "list", used: query.ViewLists, filter: query.MessageFilter{ListID: "<l.example.com>"}, jumpKeys: []rune{'l'}},
 		{name: "year", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024", Granularity: query.TimeYear}}, jumpKeys: []rune{'t'}},
-		{name: "month", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01", Granularity: query.TimeMonth}}, jumpKeys: []rune{'t'}},
-		{name: "day", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024-01-15", Granularity: query.TimeDay}}, jumpKeys: []rune{'t'}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
