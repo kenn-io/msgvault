@@ -4358,46 +4358,6 @@ func replaceMessageLabelsTx(tx querier, messageID int64, labelIDs []int64) error
 	})
 }
 
-// SetConversationLabels adds and removes labels across all messages in a conversation.
-func (s *Store) SetConversationLabels(ctx context.Context, sourceID, convID int64, add, remove []int64) error {
-	if err := s.requireSyncSource(sourceID); err != nil {
-		return err
-	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if s.syncGeneration != nil {
-			if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
-				return err
-			}
-		}
-		var changed int64
-		for _, op := range []struct {
-			query string
-			ids   []int64
-		}{
-			{`INSERT INTO message_labels (message_id, label_id)
-				SELECT id, ? FROM messages WHERE source_id = ? AND conversation_id = ? ON CONFLICT DO NOTHING`, add},
-			{`DELETE FROM message_labels WHERE label_id = ?
-				AND message_id IN (SELECT id FROM messages WHERE source_id = ? AND conversation_id = ?)`, remove},
-		} {
-			for _, id := range op.ids {
-				result, err := tx.ExecContext(ctx, op.query, id, sourceID, convID)
-				if err != nil {
-					return fmt.Errorf("update conversation labels: %w", err)
-				}
-				n, err := result.RowsAffected()
-				if err != nil {
-					return err
-				}
-				changed += n
-			}
-		}
-		if changed == 0 {
-			return nil
-		}
-		return s.bumpDerivedDataRevisionContext(ctx, tx)
-	})
-}
-
 // AddMessageLabels adds labels to a message without removing existing ones.
 // Uses INSERT OR IGNORE to skip labels that already exist.
 func (s *Store) AddMessageLabels(ctx context.Context, messageID int64, labelIDs []int64) error {

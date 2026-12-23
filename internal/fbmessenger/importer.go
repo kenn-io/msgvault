@@ -268,17 +268,6 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 	}()
 
-	ids, err := st.ListSourceConversationIDsContext(ctx, source.ID)
-	if err != nil {
-		syncErr = err
-		return nil, err
-	}
-	stored := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		stored[id] = true
-	}
-	folders := countThreadNames(threads)
-
 	for threadIdx, td := range threads {
 		if threadIdx < startThreadIdx {
 			continue
@@ -302,12 +291,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 
 		summary.ThreadsProcessed++
-		threadKey, err := resolveThreadKey(ctx, st, source.ID, td, folders, stored)
-		if err != nil {
-			syncErr = err
-			return nil, err
-		}
-		err = importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
+		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				syncErr = err
@@ -342,65 +326,6 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	return summary, nil
 }
 
-func resolveThreadKey(ctx context.Context, st *store.Store, sourceID int64, td ThreadDir, folders map[string]int, stored map[string]bool) (string, error) {
-	current := td.Section + "/" + td.Name
-	if td.FilePath == "" {
-		if folders[td.Name] == 1 && !stored[current] {
-			return storedFolderKey(ctx, st, sourceID, td.Name, current, stored)
-		}
-		return current, nil
-	}
-	// A moved chat still owns its original cutover key.
-	if stored[current] {
-		folder, err := st.ConversationHasRawFormatContext(ctx, sourceID, current, "fbmessenger_json", "fbmessenger_html")
-		if err != nil {
-			return "", err
-		}
-		if folder {
-			return "e2ee_flat/" + td.Name, nil
-		}
-	}
-	return current, nil
-}
-
-// storedFolderKey returns the key of the only stored chat folder called name, so
-// a moved folder keeps its conversation. With none or several, it returns current.
-func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name, current string, stored map[string]bool) (string, error) {
-	var matches []string
-	for _, section := range knownSections {
-		key := section + "/" + name
-		if !stored[key] {
-			continue
-		}
-		// Flat encrypted files share this section with ordinary folders.
-		if section == "e2ee_cutover" {
-			folder, err := st.ConversationHasRawFormatContext(ctx, sourceID, key, "fbmessenger_json", "fbmessenger_html")
-			if err != nil {
-				return "", err
-			}
-			if !folder {
-				continue
-			}
-		}
-		matches = append(matches, key)
-	}
-	if len(matches) != 1 {
-		return current, nil
-	}
-	return matches[0], nil
-}
-
-// countThreadNames counts only chat folders by name.
-func countThreadNames(threads []ThreadDir) map[string]int {
-	counts := make(map[string]int)
-	for _, td := range threads {
-		if td.FilePath == "" {
-			counts[td.Name]++
-		}
-	}
-	return counts
-}
-
 // sectionLabelNames returns the section label name mapping.
 type sectionLabel struct {
 	section, id, name string
@@ -431,7 +356,7 @@ func importThread(
 	st *store.Store,
 	sourceID int64,
 	td ThreadDir,
-	threadKey, effective, requested string,
+	effective, requested string,
 	opts ImportOptions,
 	labelIDs map[string]int64,
 	meLocal string,
@@ -528,7 +453,7 @@ func importThread(
 			}
 			summary.UnreadDates += pair.thread.UnreadDates
 		}()
-		if err := writeThreadToStore(ctx, st, sourceID, td, threadKey, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
+		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
 			return err
 		}
 	}
@@ -540,7 +465,6 @@ func writeThreadToStore(
 	st *store.Store,
 	sourceID int64,
 	td ThreadDir,
-	threadKey string,
 	thread *Thread,
 	prefix string,
 	opts ImportOptions,
@@ -553,6 +477,10 @@ func writeThreadToStore(
 	threadIdx int,
 	cp *store.Checkpoint,
 ) error {
+	// Ensure conversation. Use section-qualified name so threads with
+	// the same basename in different sections (e.g. inbox vs archived)
+	// don't collide.
+	threadKey := td.Section + "/" + td.Name
 	convID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, threadKey, thread.ConvType, thread.Title)
 	if err != nil {
 		return fmt.Errorf("ensure conversation: %w", err)
@@ -585,16 +513,9 @@ func writeThreadToStore(
 		_ = st.EnsureConversationParticipantContext(ctx, convID, pid, "member")
 	}
 
-	// Keep attachment identities stable across moves. AbsPath still
-	// points to the file in the current export.
-	if current := td.Section + "/" + td.Name; current != threadKey {
-		for _, message := range thread.Messages {
-			for i := range message.Attachments {
-				att := &message.Attachments[i]
-				att.URI = strings.Replace(att.URI, "/"+current+"/", "/"+threadKey+"/", 1)
-			}
-		}
-	}
+	// Determine label IDs for this thread.
+	parentLabelID := labelIDs["Messenger"]
+	sectionLabelID := labelIDs[sectionLabelName(td.Section)]
 
 	// Raw bytes format tag.
 	rawFormat := "fbmessenger_" + thread.Format
@@ -605,14 +526,13 @@ func writeThreadToStore(
 		return err
 	}
 
-	var stopErr error
+	// Iterate messages.
 	for mi, m := range thread.Messages {
 		if ctx.Err() != nil {
-			break
+			return ctx.Err()
 		}
 		if opts.Limit > 0 && summary.MessagesAdded >= int64(opts.Limit) {
-			stopErr = errLimitReached
-			break
+			return errLimitReached
 		}
 		summary.MessagesProcessed++
 		if preserve[mi] {
@@ -781,6 +701,14 @@ func writeThreadToStore(
 		}
 		_ = st.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames)
 
+		// Labels.
+		if parentLabelID != 0 {
+			_ = st.LinkMessageLabel(ctx, messageID, parentLabelID)
+		}
+		if sectionLabelID != 0 {
+			_ = st.LinkMessageLabel(ctx, messageID, sectionLabelID)
+		}
+
 		// Attachments.
 		for ai := range m.Attachments {
 			att := m.Attachments[ai]
@@ -884,29 +812,9 @@ func writeThreadToStore(
 			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, threadIdx, m.Index, cp, summary)
 		}
 	}
-	// Finish labeling stored messages even if the import stopped mid-thread.
-	if err := setThreadLabels(context.WithoutCancel(ctx), st, sourceID, convID, td.Section, labelIDs); err != nil {
-		return err
-	}
-	return errors.Join(ctx.Err(), stopErr)
-}
-
-// A newer export can omit older messages or leave their contents unchanged.
-// Apply the folder to the whole conversation, including those messages.
-func setThreadLabels(ctx context.Context, st *store.Store, sourceID, convID int64, section string, labelIDs map[string]int64) error {
-	current := labelIDs[sectionLabelName(section)]
-	var add, remove []int64
-	for _, id := range []int64{labelIDs["Messenger"], current} {
-		if id != 0 {
-			add = append(add, id)
-		}
-	}
-	for _, folder := range sectionLabelNames() {
-		if current != 0 && folder.section != section && labelIDs[folder.name] != 0 {
-			remove = append(remove, labelIDs[folder.name])
-		}
-	}
-	return st.SetConversationLabels(ctx, sourceID, convID, add, remove)
+	// The writes above log and skip failures, so a cancellation may have
+	// skipped one; report it so ImportDYI does not checkpoint past this thread.
+	return ctx.Err()
 }
 
 // saveFbmessengerCheckpoint marshals a fbmessengerCheckpoint JSON blob
