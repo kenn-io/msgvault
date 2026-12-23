@@ -399,14 +399,8 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		for _, a := range survivor.ParticipantIDs {
-			for _, b := range absorbed.ParticipantIDs {
-				lo, hi := normalizeEdge(a, b)
-				if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)
-					ON CONFLICT (participant_a, participant_b) DO NOTHING`, lo, hi); err != nil {
-					return fmt.Errorf("link merged participants: %w", err)
-				}
-			}
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
+			return err
 		}
 		projectionIDs := []int64{}
 		if err := s.reconcilePersonRelationshipsTx(
@@ -543,6 +537,25 @@ func (s *Store) mergePersonsOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+	for _, a := range survivor {
+		for _, b := range absorbed {
+			edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+			if err != nil {
+				return err
+			}
+			if _, connected := componentOf(a, edges)[b]; connected {
+				continue
+			}
+			lo, hi := normalizeEdge(a, b)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi); err != nil {
+				return fmt.Errorf("link merged participants: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(

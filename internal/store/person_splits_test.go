@@ -294,7 +294,6 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert.ElementsMatch([]store.LinkEdge{
 		{A: first, B: second},
 		{A: f.survivorParticipant, B: first},
-		{A: f.survivorParticipant, B: second},
 	}, edges)
 
 	result, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
@@ -1138,8 +1137,8 @@ func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t 
 	assert := assert.New(t)
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
-	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
 	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
 	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
 	secondName, err := st.AddPersonNameContext(ctx, second.ID, store.PersonNameInput{
 		NameKind: store.PersonNameFormatted, Formatted: new("Nested Second"),

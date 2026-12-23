@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 )
@@ -632,13 +633,16 @@ func extendActivePersonMergeLineageTx(
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close active person merge lineage for link: %w", err)
 	}
-	mergeIDs := make([]int64, 0, len(lineage))
-	for mergeID := range lineage {
-		mergeIDs = append(mergeIDs, mergeID)
-	}
-	slices.Sort(mergeIDs)
-	for _, mergeID := range mergeIDs {
+	for _, mergeID := range slices.Sorted(maps.Keys(lineage)) {
 		mergeLineage := lineage[mergeID]
+		// Ignore bridges between the original profiles when inheriting lineage.
+		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
+			a, hasA := mergeLineage[e.a]
+			b, hasB := mergeLineage[e.b]
+			return hasA && hasB && a.origin != b.origin
+		})
+		left := sortedComponentMembers(lo, localEdges)
+		right := sortedComponentMembers(hi, localEdges)
 		leftState, leftPresent, leftUnambiguous := activePersonMergeComponentState(
 			left, mergeLineage,
 		)
@@ -670,12 +674,7 @@ func extendActivePersonMergeLineageTx(
 				assignPersonMergeComponentLineage(assignments, right, state)
 			}
 		}
-		participantIDs := make([]int64, 0, len(assignments))
-		for participantID := range assignments {
-			participantIDs = append(participantIDs, participantID)
-		}
-		slices.Sort(participantIDs)
-		for _, participantID := range participantIDs {
+		for _, participantID := range slices.Sorted(maps.Keys(assignments)) {
 			state := assignments[participantID]
 			if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_participants
 				(merge_id, participant_id, origin_side, split_id)
