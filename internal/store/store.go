@@ -698,10 +698,12 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 		}
 		defer s.sqliteOptimizeMu.Unlock()
 	}
-	// Hold every pool slot to reload each connection's in-memory statistics.
-	// Connections opened later load the persistent statistics with the schema.
-	poolSize := max(1, s.db.Stats().MaxOpenConnections)
-	connections := make([]*sql.Conn, 0, poolSize)
+	// Reload the in-memory statistics of every open connection. A connection
+	// opened later loads the persistent statistics with the schema, so do not
+	// open any for this. The pool hands out idle connections first. It opens
+	// more only while a caller holds one, and at its limit waits for that caller.
+	var connections []*sql.Conn
+	unreserved := func() bool { return len(connections) < max(1, s.db.Stats().OpenConnections) }
 	defer func() {
 		for _, conn := range connections {
 			_ = conn.Close()
@@ -721,7 +723,7 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for len(connections) < poolSize {
+	for unreserved() {
 		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			if reloadOnly {
@@ -747,6 +749,15 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
 		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
+	}
+	// A connection opened since the first reservation may hold the old statistics.
+	for unreserved() {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
+			break
+		}
+		connections = append(connections, conn)
 	}
 	for _, conn := range connections {
 		if err := reloadSQLiteConnection(ctx, conn); err != nil {
