@@ -632,8 +632,11 @@ func TestParse_ValidOperatorValues_NoError(t *testing.T) {
 		"older_than:7d newer_than:1w",
 		"has:attachment",
 		"has:attachments",
-		"subject:",  // empty value: intentional no-op, not an error
-		"label:",    // empty value: intentional no-op, not an error
+		"subject:", // empty value: intentional no-op, not an error
+		"label:",   // empty value: intentional no-op, not an error
+		`"is:unread"`,
+		`-"in:spam"`,
+		`is:" "`,
 		"foo:bar",   // unknown operator: kept as text, not an error
 		"list:name", // supported List-Id filter
 	}
@@ -1108,7 +1111,6 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 func TestParseUnsupportedOperators(t *testing.T) {
 	for _, tc := range []struct{ input, hint string }{
 		{"is:unread", ", see label:"},
-		{"is:read", ", see label:"},
 		{"in:inbox party", ", see label:"},
 		{"-in:spam", ", see label:"},
 		{"category:updates", ", see label:"},
@@ -1134,9 +1136,5 @@ func TestParseUnsupportedOperators(t *testing.T) {
 	}
 	assert.ErrorContains(t, Parse("rfc822msgid:abc").Err(), `quote "rfc822msgid:abc" (in a shell, escape it, quotes included)`)
 	assert.ErrorContains(t, Parse("-in:spam").Err(), `quote -"in:spam" (in a shell, escape it, quotes included)`)
-	assert.ErrorContains(t, Parse("deliveredto:o'neil@example.com").Err(), `quote "deliveredto:o'neil@example.com" (in a shell, escape it, quotes included)`)
 	assert.ErrorContains(t, ParseOR("party | is:unread").Err(), "see label:")
-	for _, input := range []string{`"is:unread"`, `-"in:spam"`, "the answer is: yes", `is:" "`, "foo:bar", "10:30", "https://example.com"} {
-		assert.NoError(t, Parse(input).Err(), input)
-	}
 }

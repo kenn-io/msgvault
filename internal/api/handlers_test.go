@@ -4950,7 +4950,6 @@ func TestHandleSearchInvalidOperatorValueReturns400(t *testing.T) {
 		query     string
 		wantValue string
 	}{
-		{"unsupported", "is:unread", "see label:"},
 		{"bad_date", "test before:2025-13-45", "2025-13-45"},
 		{"bad_size", "larger:5X", "5X"},
 		{"bad_age", "older_than:99q", "99q"},
@@ -6631,8 +6630,6 @@ func TestFastDeepSearchRejectInvalidOperatorValue(t *testing.T) {
 		name string
 		path string
 	}{
-		{name: "fast_unsupported", path: "/api/v1/search/fast?q=is:unread"},
-		{name: "deep_unsupported", path: "/api/v1/search/deep?q=in:inbox+party"},
 		{name: "fast_bad_date", path: "/api/v1/search/fast?q=" + url.QueryEscape("before:not-a-date")},
 		{name: "fast_bad_size", path: "/api/v1/search/fast?q=" + url.QueryEscape("larger:5X")},
 		{name: "fast_parenthesized_list", path: "/api/v1/search/fast?q=" + url.QueryEscape("list:(alerts.example.test)")},

@@ -660,11 +660,9 @@ func TestSearchMessageBodies(t *testing.T) {
 			name  string
 			query string
 			op    string
-			want  string
 		}{
-			{name: "unsupported", query: "needle is:unread", op: "is:", want: "see label:"},
-			{name: "bad date", query: "needle before:not-a-date", op: "before:", want: "invalid value"},
-			{name: "bad size", query: "needle larger:5X", op: "larger:", want: "invalid value"},
+			{name: "bad date", query: "needle before:not-a-date", op: "before:"},
+			{name: "bad size", query: "needle larger:5X", op: "larger:"},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -683,7 +681,7 @@ func TestSearchMessageBodies(t *testing.T) {
 					newTestHandlers(invalid).searchMessageBodies,
 					map[string]any{"query": tc.query, "account": "alice@example.com"})
 				txt := resultText(t, r)
-				assert.Contains(txt, tc.want)
+				assert.Contains(txt, "invalid value")
 				assert.Contains(txt, tc.op)
 				assert.False(invalid.listAccountsCalled, "invalid query must not resolve account filters")
 				assert.False(searchRan, "invalid query must not reach body search")

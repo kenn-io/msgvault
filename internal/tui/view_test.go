@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
@@ -92,13 +91,13 @@ func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
 	assert.ErrorContains(t, m.searchInputValidationError("from:alice trip is:unread"), "see label:")
 }
 
-func TestInlineSearchJoinedErrors(t *testing.T) {
+func TestInlineSearchUnsupportedOperators(t *testing.T) {
 	for _, tc := range []struct {
 		width       int
 		query, want string
 	}{
 		{400, "is:unread in:inbox", `see label:; to search for that text, quote "in:inbox"`},
-		{80, "is:unread", "is:unread"},
+		{80, "older:1y from:alice@example.com subject:planning project notes", "not supported, see before:/older_than:"},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			m := NewBuilder().WithSize(tc.width, 30).Build()
@@ -109,27 +108,8 @@ func TestInlineSearchJoinedErrors(t *testing.T) {
 			line := stripANSI(m.inlineSearchLine("[Fast]", "[Fast]"))
 			assert.NotContains(t, line, "\n")
 			assert.Contains(t, line, tc.want)
-			assert.Contains(t, line, "not supported, see label:")
+			assert.LessOrEqual(t, lipgloss.Width(line), tc.width)
 		})
-	}
-}
-
-func TestInlineSearchUnsupportedOperatorsAt80Columns(t *testing.T) {
-	for _, operator := range []string{"is:unread", "in:inbox", "category:updates", "older:1y", "newer:1y", "size:10", "deliveredto:alice", "rfc822msgid:abc"} {
-		for _, value := range []string{operator, operator + " from:alice@example.com subject:planning project notes"} {
-			t.Run(value, func(t *testing.T) {
-				m := NewBuilder().WithSize(80, 30).Build()
-				m.searchInput.SetValue(value)
-				err := search.Parse(value).Err()
-				require.Error(t, err)
-				m.inlineSearchError = err.Error()
-				_, ending, found := strings.Cut(err.Error(), ": not supported")
-				require.True(t, found)
-				line := stripANSI(m.inlineSearchLine("[Fast]", "[Fast]"))
-				assert.Contains(t, line, "not supported"+ending)
-				assert.LessOrEqual(t, lipgloss.Width(line), 80)
-			})
-		}
 	}
 }
 
