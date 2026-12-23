@@ -213,6 +213,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/telemetry \
 	./internal/testutil \
 	./internal/testutil/storetest \
+	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
 	./internal/tiktokexport \
