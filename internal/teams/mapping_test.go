@@ -176,6 +176,7 @@ func TestTeamsEmoji(t *testing.T) {
 	for _, tc := range []struct{ input, plain, markup string }{
 		{`<p>Release <emoji alt="🎉"></emoji></p>`, "Release 🎉", "<p>Release 🎉</p>"},
 		{`<emoji alt="👍"/>`, "👍", "👍"},
+		{`<EMOJI ALT="👍"></EMOJI>`, "👍", "👍"},
 		{`<emoji alt="&lt;b&gt;"></emoji>`, "<b>", "&lt;b&gt;"},
 	} {
 		gm := &ChatMessage{Body: MessageBody{ContentType: "html", Content: tc.input}}

@@ -19,9 +19,6 @@ import (
 // Teams stores the displayed character in the emoji tag's alt attribute.
 // Preserve the rest of the markup, including hosted image references.
 func expandEmoji(content string) string {
-	if !strings.Contains(content, "<emoji") {
-		return content
-	}
 	z := xhtml.NewTokenizer(strings.NewReader(content))
 	var b strings.Builder
 	start, end := 0, 0
