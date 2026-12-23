@@ -1151,6 +1151,50 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
 }
 
+func TestSplitPersonMerge_PartialSplitThenLaterReversal(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	// The split-out address and the later one have the lowest IDs, so merges link through them.
+	first := mustPromotedPerson(ctx, t, st, "split-order-b@example.com", "B")
+	later := mustPromotedPerson(ctx, t, st, "split-order-d@example.com", "D")
+	survivor := mustPromotedPerson(ctx, t, st, "split-order-a@example.com", "A")
+	c, err := st.EnsureParticipant("split-order-c@example.com", "C", "example.com")
+	require.NoError(err)
+	_, err = st.LinkParticipants(first.ParticipantIDs[0], c)
+	require.NoError(err)
+	merge := func(absorbedID int64) int64 {
+		current, err := st.GetPersonContext(ctx, survivor.ID)
+		require.NoError(err)
+		absorbed, err := st.GetPersonContext(ctx, absorbedID)
+		require.NoError(err)
+		result, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: survivor.ID, AbsorbedID: absorbedID,
+			ExpectedSurvivorRevision: current.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+			IdempotencyKey: fmt.Sprintf("order-%d", absorbedID), Actor: "test",
+		})
+		require.NoError(err)
+		return result.Merge.ID
+	}
+	firstMerge, laterMerge := merge(first.ID), merge(later.ID)
+	for _, step := range []struct{ mergeID, participantID int64 }{
+		{firstMerge, first.ParticipantIDs[0]},
+		{laterMerge, later.ParticipantIDs[0]},
+	} {
+		current, err := st.GetPersonContext(ctx, survivor.ID)
+		require.NoError(err)
+		split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+			SourcePersonID: survivor.ID, MergeID: step.mergeID, ParticipantIDs: []int64{step.participantID},
+			ExpectedSourceRevision: current.Revision, IdempotencyKey: fmt.Sprintf("order-split-%d", step.mergeID), Actor: "test",
+		})
+		require.NoError(err)
+		members, err := st.ClusterMembers(survivor.ParticipantIDs[0])
+		require.NoError(err)
+		assert.ElementsMatch(split.SourcePerson.ParticipantIDs, members)
+	}
+}
+
 func TestSplitPersonMerge_ReverseMiddleMergeAfterManualLink(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

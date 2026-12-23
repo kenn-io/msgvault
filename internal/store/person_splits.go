@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -783,24 +784,73 @@ func (s *Store) cutPersonSplitLinksTx(
 		append(args, args...)...); err != nil {
 		return fmt.Errorf("cut split identity links: %w", err)
 	}
+	joinedAt, err := loadPersonMergeJoinsTx(ctx, tx, sourceID)
+	if err != nil {
+		return err
+	}
 	survivors := make(map[int64]bool)
 	for _, item := range lineage {
 		survivors[item.participantID] = item.originSide == personMergeOriginSurvivor
 	}
 	for _, group := range groups {
+		var pairs []linkEdge
 		for i, a := range group {
 			for _, b := range group[i+1:] {
 				// Only this merge joined these two, so reversing it separates them.
-				if survivors[a] && survivors[b] {
+				if survivors[a] && survivors[b] && joinedAt(a, b) == 0 {
 					continue
 				}
-				if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
-					return fmt.Errorf("reconnect split source participants: %w", err)
-				}
+				pairs = append(pairs, linkEdge{a: a, b: b})
+			}
+		}
+		// Link the earliest joined first, so reversing a later merge leaves them connected.
+		slices.SortStableFunc(pairs, func(x, y linkEdge) int {
+			return cmp.Compare(joinedAt(x.a, x.b), joinedAt(y.a, y.b))
+		})
+		for _, pair := range pairs {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, pair.a, pair.b); err != nil {
+				return fmt.Errorf("reconnect split source participants: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+// loadPersonMergeJoinsTx returns a function that gives the merge that brought
+// two addresses together, or 0 when no active merge did.
+func loadPersonMergeJoinsTx(
+	ctx context.Context, tx *loggedTx, personID int64,
+) (func(a, b int64) int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT p.merge_id, p.participant_id, p.origin_side
+		FROM person_merge_participants p JOIN person_merges m ON m.id = p.merge_id
+		WHERE m.current_person_id = ? AND p.split_id IS NULL`, personID)
+	if err != nil {
+		return nil, fmt.Errorf("load person merge joins: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	sides := make(map[int64]map[int64]string)
+	for rows.Next() {
+		var mergeID, participantID int64
+		var side string
+		if err := rows.Scan(&mergeID, &participantID, &side); err != nil {
+			return nil, fmt.Errorf("scan person merge joins: %w", err)
+		}
+		if sides[mergeID] == nil {
+			sides[mergeID] = make(map[int64]string)
+		}
+		sides[mergeID][participantID] = side
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate person merge joins: %w", err)
+	}
+	return func(a, b int64) int64 {
+		for mergeID, side := range sides {
+			if side[a] != "" && side[b] != "" && side[a] != side[b] {
+				return mergeID
+			}
+		}
+		return 0
+	}, nil
 }
 
 // personSplitNeighborsTx groups the source person's remaining addresses that
