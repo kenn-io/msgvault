@@ -14,7 +14,6 @@ const defaultBatchSize = 50
 // pendingMessage is one message ready to write. Its participants are resolved
 // and its attachment files are stored, so writing it touches only the database.
 type pendingMessage struct {
-	index       int
 	data        *store.MessagePersistData
 	attachments []pendingAttachment
 	reactions   []store.ReactionRef

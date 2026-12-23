@@ -1135,10 +1135,9 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	absRoot, err := filepath.Abs(root)
 	require.NoError(err)
 	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:          absRoot,
-		ThreadIndex:      2,
-		LastMessageIndex: 0,
-		UnreadDates:      3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
+		RootDir:     absRoot,
+		ThreadIndex: 2,
+		UnreadDates: 3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
 	})
 	require.NoError(err)
 	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
@@ -1293,6 +1292,35 @@ func TestImportDYI_InvalidFormatRejected(t *testing.T) {
 	})
 	require.Error(t, err, "expected error for invalid format")
 	assert.Contains(t, err.Error(), "unknown --format")
+}
+
+// An export that lost threads since the interrupted run is read from the start,
+// so the saved totals must not use up its limit.
+func TestImportDYI_ShrunkExportRestartsTotals(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	root := writeMultiThreadFixture(t, 1)
+	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
+	require.NoError(err)
+	syncID, err := st.StartSync(src.ID, "import-messenger")
+	require.NoError(err)
+	absRoot, err := filepath.Abs(root)
+	require.NoError(err)
+	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
+		RootDir: absRoot, ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2,
+	})
+	require.NoError(err)
+	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(cpJSON)}))
+	require.NoError(st.FailSync(syncID, "context canceled"))
+
+	summary, err := ImportDYI(t.Context(), st, ImportOptions{
+		Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), Limit: 2,
+	})
+	require.NoError(err)
+	assert.False(summary.WasResumed)
+	assert.Equal(int64(1), summary.MessagesProcessed)
+	assert.Equal(int64(1), summary.MessagesAdded)
+	assert.Equal([]string{"hello from 0"}, storedBodies(t, st))
 }
 
 // TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion verifies that a
