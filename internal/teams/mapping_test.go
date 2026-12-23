@@ -192,6 +192,7 @@ func TestTeamsCardText(t *testing.T) {
 		{"card.adaptive", `{"body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","title":{},"text":"Keep"}]}]}`, "Keep"},
 		{"card.thumbnail", `{"title":"<b>Build</b>","text":"<b>A &amp; B</b>"}`, "<b>Build</b>\nA & B"},
 		{"card.hero", `{"text":"<i>Done</i>"}`, "Done"},
+		{"card.hero", `{"text":"CPU < 5% and memory > 90%"}`, "CPU < 5% and memory > 90%"},
 		{"teams.card.o365connector", `{"text":"<b>Update</b>","sections":[{"activityText":"<i>Ready</i>","text":"A &amp; B"}]}`, "Update\nReady\nA & B"},
 		{"card.thumbnail", `{"title":"Build failed","text":"Nightly broke"}`, "Build failed\nNightly broke"},
 		{"card.hero", `{"title":"Deploy","subtitle":"Release","text":"Done"}`, "Deploy\nRelease\nDone"},
