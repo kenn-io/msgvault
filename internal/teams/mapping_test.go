@@ -2,6 +2,8 @@ package teams
 
 import (
 	"encoding/json"
+	"html"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +182,19 @@ func TestTeamsEmoji(t *testing.T) {
 		_, text := mapMessage(gm, 1, 2, "id")
 		assert.Equal(t, tc.plain, text)
 		assert.Equal(t, tc.markup, bodyHTML(gm).String)
+	}
+}
+
+func TestTeamsCardText(t *testing.T) {
+	for _, tc := range []struct{ kind, payload, want string }{
+		{"card.adaptive", `{"body":[{"type":"FactSet","facts":[{"title":"Status","value":"Blocked"}]},{"type":"RichTextBlock","inlines":["Ask ",{"type":"TextRun","text":"Priya & Jo"}]},{"type":"Table","rows":[{"cells":[{"items":[{"type":"TextBlock","text":"Friday"}]}]}]}]}`, "Status: Blocked\nAsk Priya & Jo\nFriday"},
+		{"card.thumbnail", `{"title":"Build failed","text":"Nightly broke"}`, "Build failed\nNightly broke"},
+		{"card.hero", `{"title":"Deploy","subtitle":"Release","text":"Done"}`, "Deploy\nRelease\nDone"},
+		{"teams.card.o365connector", `{"title":"Issue","text":"Updated","sections":[{"activityTitle":"Review","text":"Ready","facts":[{"name":"Owner","value":"Sam"}]}]}`, "Issue\nUpdated\nReview\nReady\nOwner: Sam"},
+	} {
+		gm := &ChatMessage{Body: MessageBody{ContentType: "html", Content: "<p>Update</p>"}, Attachments: []Attachment{{ContentType: "application/vnd.microsoft." + tc.kind, Content: []byte(tc.payload)}}}
+		_, text := mapMessage(gm, 1, 2, "id")
+		assert.Equal(t, "Update\n"+tc.want, text)
+		assert.Equal(t, "<p>Update</p><p>"+strings.ReplaceAll(html.EscapeString(tc.want), "\n", "<br>")+"</p>", bodyHTML(gm).String)
 	}
 }

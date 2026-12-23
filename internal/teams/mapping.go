@@ -2,11 +2,13 @@ package teams
 
 import (
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
-	xhtml "golang.org/x/net/html"
 	"html"
 	"net/url"
 	"strings"
+
+	xhtml "golang.org/x/net/html"
 
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -71,21 +73,37 @@ const adaptiveCardContentType = "application/vnd.microsoft.card.adaptive"
 // maxCardDepth bounds how deeply nested card containers are walked.
 const maxCardDepth = 16
 
-// cardElement is the subset of an Adaptive Card element needed to read its
-// visible text: TextBlocks and the containers that hold them.
-type cardElement struct {
-	Type      string        `json:"type"`
-	Text      string        `json:"text"`
-	IsVisible *bool         `json:"isVisible"`
-	Body      []cardElement `json:"body"`
-	Items     []cardElement `json:"items"`
-	Columns   []cardElement `json:"columns"`
+type cardFact struct {
+	Title string `json:"title"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
-// adaptiveCardText returns the visible TextBlock text of an embedded Adaptive
-// Card attachment, one block per line, or "" for any other attachment.
-func adaptiveCardText(att Attachment) string {
-	if att.ContentType != adaptiveCardContentType || len(att.Content) == 0 {
+type cardElement struct {
+	Title            string           `json:"title"`
+	Subtitle         string           `json:"subtitle"`
+	ActivityTitle    string           `json:"activityTitle"`
+	ActivitySubtitle string           `json:"activitySubtitle"`
+	ActivityText     string           `json:"activityText"`
+	Sections         []cardElement    `json:"sections"`
+	Facts            []cardFact       `json:"facts"`
+	Inlines          []jsontext.Value `json:"inlines"`
+	Rows             []cardElement    `json:"rows"`
+	Cells            []cardElement    `json:"cells"`
+	Type             string           `json:"type"`
+	Text             string           `json:"text"`
+	IsVisible        *bool            `json:"isVisible"`
+	Body             []cardElement    `json:"body"`
+	Items            []cardElement    `json:"items"`
+	Columns          []cardElement    `json:"columns"`
+}
+
+// cardText extracts visible text from embedded Teams cards.
+func cardText(att Attachment) string {
+	const connector = "application/vnd.microsoft.teams.card.o365connector"
+	switch att.ContentType {
+	case adaptiveCardContentType, "application/vnd.microsoft.card.hero", "application/vnd.microsoft.card.thumbnail", connector:
+	default:
 		return ""
 	}
 	payload := []byte(att.Content)
@@ -101,6 +119,36 @@ func adaptiveCardText(att Attachment) string {
 		return ""
 	}
 	var lines []string
+	add := func(values ...string) {
+		for _, value := range values {
+			if t := strings.TrimSpace(value); t != "" {
+				lines = append(lines, t)
+			}
+		}
+	}
+	addFacts := func(facts []cardFact) {
+		for _, fact := range facts {
+			label := fact.Title
+			if label == "" {
+				label = fact.Name
+			}
+			if label != "" && fact.Value != "" {
+				add(strings.TrimSuffix(label, ":") + ": " + fact.Value)
+			} else {
+				add(label, fact.Value)
+			}
+		}
+	}
+	if att.ContentType != adaptiveCardContentType {
+		add(card.Title, card.Subtitle, card.Text)
+		if att.ContentType == connector {
+			for _, section := range card.Sections {
+				add(section.Title, section.ActivityTitle, section.ActivitySubtitle, section.ActivityText, section.Text)
+				addFacts(section.Facts)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
 	var walk func(els []cardElement, depth int)
 	walk = func(els []cardElement, depth int) {
 		if depth > maxCardDepth {
@@ -110,11 +158,30 @@ func adaptiveCardText(att Attachment) string {
 			if el.IsVisible != nil && !*el.IsVisible {
 				continue
 			}
-			if el.Type == "TextBlock" {
-				if t := strings.TrimSpace(el.Text); t != "" {
-					lines = append(lines, t)
+			switch el.Type {
+			case "TextBlock":
+				add(el.Text)
+			case "FactSet":
+				addFacts(el.Facts)
+			case "RichTextBlock":
+				var line strings.Builder
+				for _, inline := range el.Inlines {
+					if inline.Kind() == '"' {
+						var text string
+						if json.Unmarshal(inline, &text) == nil {
+							line.WriteString(text)
+						}
+					} else {
+						var run cardElement
+						if json.Unmarshal(inline, &run) == nil && run.Type == "TextRun" && (run.IsVisible == nil || *run.IsVisible) {
+							line.WriteString(run.Text)
+						}
+					}
 				}
+				add(line.String())
 			}
+			walk(el.Rows, depth+1)
+			walk(el.Cells, depth+1)
 			walk(el.Items, depth+1)
 			walk(el.Columns, depth+1)
 		}
@@ -123,7 +190,7 @@ func adaptiveCardText(att Attachment) string {
 	return strings.Join(lines, "\n")
 }
 
-// bodyHTML returns the HTML body to store for gm. Adaptive Card text lives in
+// bodyHTML returns the HTML body to store for gm. Card text lives in
 // attachments, not in the HTML, which holds only an <attachment> placeholder:
 // when the HTML has no other content it is dropped so viewers show the text
 // body, and otherwise the escaped card text is appended to it.
@@ -134,7 +201,7 @@ func bodyHTML(gm *ChatMessage) sql.NullString {
 	content := expandEmoji(gm.Body.Content)
 	var cards []string
 	for _, att := range gm.Attachments {
-		if t := adaptiveCardText(att); t != "" {
+		if t := cardText(att); t != "" {
 			cards = append(cards, t)
 		}
 	}
@@ -166,7 +233,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		if att.ContentURL != "" {
 			attCount++
 		}
-		if line := adaptiveCardText(att); line != "" {
+		if line := cardText(att); line != "" {
 			if text != "" {
 				text += "\n" + line
 			} else {
