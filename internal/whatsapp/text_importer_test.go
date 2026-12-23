@@ -386,3 +386,49 @@ func TestTextImportStoresBoundedSnippet(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, found, 1, "full-text search must still cover the full body")
 }
+
+func TestTextImportSavedContact(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	load := func(body string) TextSummary {
+		t.Helper()
+		s, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(t, err)
+		return s
+	}
+	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
+	load(old)
+	next := "13/6/26, 10:02 - Priya: later\n"
+	renamed := strings.ReplaceAll(old, "+44 7700 900123", "Priya") + next
+	s := load(renamed)
+	assert.Equal(t, 1, s.Added)
+	assert.Equal(t, 2, s.Unchanged)
+	assert.Equal(t, 1, load(next+next).Added)
+	assert.Equal(t, 0, load(renamed).Added)
+	assert.Equal(t, 1, textCount(t, st, "participants"))
+	assert.Equal(t, 4, textCount(t, st, "messages"))
+}
+
+func TestTextImportAmbiguousContact(t *testing.T) {
+	a := "13/6/26, 10:00 - A: yes\n"
+	b := "13/6/26, 10:01 - A: later\n"
+	rename := func(s, name string) string { return strings.ReplaceAll(s, "A:", name+":") }
+	for _, tc := range []struct {
+		name, old, next string
+		added           int
+	}{
+		{"same line twice", a + a, rename(a+a, "B"), 2},
+		{"two old senders", a + b + rename(a+b, "C"), rename(a+b, "B"), 2},
+		{"two new senders", a + b, rename(a+b, "B") + rename(a+b, "C"), 4},
+		{"original still present", a + b, rename(a+b, "B") + "13/6/26, 10:02 - A: ok\n", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imp := NewImporter(testutil.NewTestStore(t), nil)
+			_, err := importTextForTest(t.Context(), imp, textFile(t, tc.old), textOptions())
+			require.NoError(t, err)
+			s, err := importTextForTest(t.Context(), imp, textFile(t, tc.next), textOptions())
+			require.NoError(t, err)
+			assert.Equal(t, tc.added, s.Added)
+		})
+	}
+}

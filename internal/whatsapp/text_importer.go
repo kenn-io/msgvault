@@ -140,7 +140,8 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}))
 		}
 	}()
-	convID, err = prepareTextChat(ctx, st, source.ID, opts)
+	senders := make(map[string]string)
+	convID, err = prepareTextChat(ctx, st, source.ID, opts, rows, senders)
 	if err != nil {
 		return summary, err
 	}
@@ -148,6 +149,9 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	ids := make([]string, len(rows))
 	occurrences := make([]int, len(rows))
 	for i, row := range rows {
+		if row.Sender != "" && row.Sender != opts.Me {
+			row.Sender = senders[row.Sender]
+		}
 		base := textMessageKey(opts.ChatID, row, 0)
 		occurrences[i] = counts[base]
 		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
@@ -183,13 +187,14 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 						sender = sql.NullInt64{Int64: selfID, Valid: true}
 					} else {
 						direction = "incoming"
-						pid, ok := participants[row.Sender]
+						label := senders[row.Sender]
+						pid, ok := participants[label]
 						if !ok {
-							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, row.Sender), row.Sender)
+							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, label), row.Sender)
 							if err != nil {
 								return summary, err
 							}
-							participants[row.Sender] = pid
+							participants[label] = pid
 						}
 						sender = sql.NullInt64{Int64: pid, Valid: true}
 					}
@@ -237,7 +242,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	return summary, nil
 }
 
-func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions) (int64, error) {
+func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) (int64, error) {
 	key := textChatKey(opts.ChatID)
 	existing, err := st.ConversationMetadataBatchContext(ctx, sourceID, []string{key})
 	if err != nil {
@@ -261,6 +266,9 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 	}
 	raw, err := json.Marshal(want)
 	if err != nil {
+		return 0, err
+	}
+	if err := matchTextSenders(ctx, st, sourceID, opts, rows, metadata, senders); err != nil {
 		return 0, err
 	}
 	metadata["whatsapp_txt"] = raw
