@@ -1156,9 +1156,9 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
@@ -1281,9 +1281,9 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 
 	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
+	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
+	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
+	conditions, args = e.appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
 
 	for _, subj := range excl.SubjectTerms {
 		conditions = append(conditions, `NOT (COALESCE(msg.subject, '') ILIKE ? ESCAPE '\')`)
@@ -3758,9 +3758,9 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
+	conditions, args = e.appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
 
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
@@ -3858,7 +3858,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	return conditions, args
 }
 
-func appendDuckDBRecipientSearchCondition(
+func (e *DuckDBEngine) appendDuckDBRecipientSearchCondition(
 	conditions []string,
 	args []any,
 	addresses []string,
@@ -3872,7 +3872,9 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
+		if recipientType == "to" && address == search.Me {
+			addressParts = append(addressParts, fmt.Sprintf("p_recipient.id IN (SELECT participant_id FROM read_parquet('%s'))", e.parquetPath(datasetOwnerParticipants)))
+		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
 		} else {
@@ -3918,7 +3920,7 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	return e.sqliteEngine.ListThread(ctx, q)
 }
 
-func appendDuckDBExcludeRecipientSearchCondition(
+func (e *DuckDBEngine) appendDuckDBExcludeRecipientSearchCondition(
 	conditions []string,
 	args []any,
 	addresses []string,
@@ -3932,7 +3934,9 @@ func appendDuckDBExcludeRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
+		if recipientType == "to" && address == search.Me {
+			addressParts = append(addressParts, fmt.Sprintf("p_recipient.id IN (SELECT participant_id FROM read_parquet('%s'))", e.parquetPath(datasetOwnerParticipants)))
+		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
 		} else {

@@ -39,16 +39,17 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 	groupFilters := []struct {
 		addrs []string
 		dst   *[][]int64
+		to    bool
 	}{
-		{q.ToAddrs, &f.ToGroups},
-		{q.CcAddrs, &f.CcGroups},
-		{q.BccAddrs, &f.BccGroups},
+		{q.ToAddrs, &f.ToGroups, true},
+		{q.CcAddrs, &f.CcGroups, false},
+		{q.BccAddrs, &f.BccGroups, false},
 	}
 	for _, gf := range groupFilters {
 		if len(gf.addrs) == 0 {
 			continue
 		}
-		groups, err := resolveAddressGroups(ctx, db, rebind, gf.addrs)
+		groups, err := resolveAddressGroups(ctx, db, rebind, gf.addrs, gf.to)
 		if err != nil {
 			return f, err
 		}
@@ -160,13 +161,14 @@ func buildFilterExclusions(
 	for _, gf := range []struct {
 		addrs []string
 		dst   *[][]int64
+		to    bool
 	}{
-		{excl.ToAddrs, &dst.ToGroups},
-		{excl.CcAddrs, &dst.CcGroups},
-		{excl.BccAddrs, &dst.BccGroups},
+		{excl.ToAddrs, &dst.ToGroups, true},
+		{excl.CcAddrs, &dst.CcGroups, false},
+		{excl.BccAddrs, &dst.BccGroups, false},
 	} {
 		for _, a := range gf.addrs {
-			ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
+			ids, err := resolveRecipientIDs(ctx, db, rebind, a, gf.to)
 			if err != nil {
 				return err
 			}
@@ -393,6 +395,13 @@ func noMatchGroup(ids []int64) []int64 {
 	return ids
 }
 
+func resolveRecipientIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addr string, to bool) ([]int64, error) {
+	if to && addr == search.Me {
+		return resolveExactParticipantIDs(ctx, db, rebind, "p.id IN ("+store.OwnerParticipantIDsSQL()+")")
+	}
+	return resolveParticipantIDs(ctx, db, rebind, []string{addr})
+}
+
 // resolveAddressGroups produces one IDs slice per supplied token. The
 // backend AND-combines groups: a message must have at least one
 // recipient matching every group. An individual token that resolves
@@ -400,10 +409,10 @@ func noMatchGroup(ids []int64) []int64 {
 // group, which makes the per-group EXISTS check fail and returns zero
 // hits overall — preserving the SQLite path's "any unknown token
 // poisons the whole field" semantic.
-func resolveAddressGroups(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([][]int64, error) {
+func resolveAddressGroups(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string, to bool) ([][]int64, error) {
 	groups := make([][]int64, 0, len(addrs))
 	for _, a := range addrs {
-		ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
+		ids, err := resolveRecipientIDs(ctx, db, rebind, a, to)
 		if err != nil {
 			return nil, err
 		}

@@ -6,6 +6,9 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 )
 
+// Me denotes the archive owner in from: and to: filters.
+const Me = "me"
+
 // SenderDomainCondition matches the recorded domain on an explicit From row.
 // A relayed author's envelope domain needs no participant eligibility.
 func SenderDomainCondition(placeholder string, eligible SenderEligibility) string {
@@ -76,6 +79,10 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // Both forms bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
 func SenderLookup(value string, lower func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
+	if value == Me {
+		matching, args = SenderMatching(value, lower, messages, recipients, participants, nil, eligible)
+		return "COALESCE(" + alias + ".is_from_me, FALSE)", matching, args
+	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, eligible)
 	envelope := senderEnvelope(operator, lower)
@@ -95,6 +102,9 @@ func SenderLookup(value string, lower func(string) string, messages, recipients,
 // header name and every participant; an index that serves the fragment
 // restricts those comparisons to its candidates.
 func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
+	if value == Me {
+		return "SELECT ms.id AS message_id FROM " + messages + " ms WHERE COALESCE(ms.is_from_me, FALSE)", nil
+	}
 	operator, pattern, metadata := senderMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, eligible)
 	envelope := senderEnvelope(operator, lower)

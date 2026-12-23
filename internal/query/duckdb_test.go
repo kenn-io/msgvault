@@ -1529,6 +1529,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	tdb.SeedStandardDataSet()
 	_, err := tdb.DB.ExecContext(t.Context(), `
+		INSERT INTO account_identities (source_id, address) VALUES (1, 'recipient@example.net');
 		INSERT INTO participants (id, email_address, display_name, domain)
 		VALUES (4, 'recipient@example.net', 'Test Recipient', 'example.net');
 		INSERT INTO participants (id, phone_number, display_name)
@@ -1547,6 +1548,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	builder := buildStandardTestData(t)
 	recipientID := builder.AddParticipant("recipient@example.net", "example.net", "Test Recipient")
 	phoneRecipientID := builder.AddPhoneParticipant("+15551234567", "Phone Recipient")
+	builder.AddOwnerParticipant(1, recipientID)
 	builder.AddTo(1, recipientID, "Test Recipient")
 	builder.AddCc(2, recipientID, "Test Recipient")
 	builder.AddRecipient(3, recipientID, "bcc", "Test Recipient")
@@ -1559,6 +1561,8 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		query string
 		want  []int64
 	}{
+		{query: "to:me", want: []int64{1}},
+		{query: "-to:me", want: []int64{2, 3, 4, 5}},
 		{query: "to:recipient@example.net", want: []int64{1}},
 		{query: "cc:recipient@example.net", want: []int64{2}},
 		{query: "bcc:recipient@example.net", want: []int64{3}},

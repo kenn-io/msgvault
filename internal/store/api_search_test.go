@@ -372,3 +372,46 @@ func TestSearchMessagesQueryPagesKeepRankAndDetails(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(pastEnd)
 }
+
+func TestSearchMessagesQueryMe(t *testing.T) {
+	f := storetest.New(t)
+	st := f.Store
+	ctx := t.Context()
+	owner := f.EnsureParticipant("alex@example.com", "Alex", "example.com")
+	james := f.EnsureParticipant("james.hall@example.com", "James Hall", "example.com")
+	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, "alex@example.com", "manual"))
+	sent := f.NewMessage().WithSourceMessageID("sent").WithIsFromMe(true).Create(t, st)
+	received := f.CreateMessage("received")
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "from", []int64{owner}, []string{"Alex"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, sent, "to", []int64{james}, []string{"James Hall"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "from", []int64{james}, []string{"James Hall"}))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{owner}, []string{"Alex"}))
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), received)
+	require.NoError(t, err)
+
+	check := func(query string, want ...int64) {
+		t.Helper()
+		rows, total, err := st.SearchMessagesQuery(search.ParseOR(query), 0, 50)
+		require.NoError(t, err, query)
+		var got []int64
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.EqualValues(t, len(want), total, query)
+		assert.ElementsMatch(t, want, got, query)
+	}
+	check("from:me", sent)
+	check("to:me", received)
+	check("FROM:ME", sent)
+	check("-from:me", received)
+	check("-to:me", sent)
+	check("from:me to:james.hall@example.com", sent)
+	check("from:me | to:me", sent, received)
+
+	const phone = "+12025550100"
+	id, err := st.EnsurePhoneParticipantContext(ctx, phone, "Alex")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, phone, "manual"))
+	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{id}, []string{"Alex"}))
+	check("to:me", received)
+}

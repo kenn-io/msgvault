@@ -104,3 +104,7 @@ func TestMeetingSearchPipeOR(t *testing.T) {
 	require.NotNil(captured)
 	assert.True(t, captured.HasOR())
 }
+
+func TestExtractSearchTermsMe(t *testing.T) {
+	assert.Equal(t, []string{"budget"}, extractSearchTerms("from:me budget | to:me"))
+}

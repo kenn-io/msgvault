@@ -31,7 +31,7 @@ func TestSenderSearch(t *testing.T) {
 	env.AddMessage(dbtest.MessageOpts{FromID: phone})
 	chat := env.AddParticipant(dbtest.ParticipantOpts{Phone: new("+12025550999"), DisplayName: new("Alex Chat")})
 	chatID := env.AddMessage(dbtest.MessageOpts{})
-	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, chat, chatID)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ?, is_from_me = TRUE WHERE id = ?`, chat, chatID)
 	requirements.NoError(err)
 	for _, address := range []string{"root@localhost", "root@localhost.example"} {
 		sender := env.AddParticipant(dbtest.ParticipantOpts{Email: &address})
@@ -43,6 +43,7 @@ func TestSenderSearch(t *testing.T) {
 		input string
 		want  []int64
 	}{
+		{"from:me", []int64{chatID}},
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
 		{"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
@@ -121,7 +122,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		b.AddFrom(id, sender, name)
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
-	b.AddMessage(MessageOpt{SenderID: &chat, Subject: "senderfixture"})
+	b.AddMessage(MessageOpt{SenderID: &chat, IsFromMe: true, Subject: "senderfixture"})
 	engine := b.BuildEngine()
 	for _, tc := range []struct {
 		input string
@@ -130,6 +131,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		{"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
+		{"from:me", []int64{6}},
 		{"from:bob@example.com", nil},
 		{"from:example.com", []int64{1, 2}},
 	} {

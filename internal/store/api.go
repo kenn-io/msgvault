@@ -935,12 +935,11 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
+			match, matchArgs := recipientAddressMatch(group.role, addr)
 			if !rowIDs {
 				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
 					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE %s
-					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")), args: []any{arg}})
+					(SELECT p2.id FROM participants p2 WHERE %s)`, group.role, match), args: matchArgs})
 			}
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (
 			SELECT 1 FROM message_recipients mr2
@@ -948,9 +947,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
 			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+		)`, group.role, match))
+			args = append(args, matchArgs...)
 		}
 	}
 	for _, lbl := range q.Labels {
@@ -1086,16 +1084,15 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		addrs []string
 	}{{"to", q.Exclude.ToAddrs}, {"cc", q.Exclude.CcAddrs}, {"bcc", q.Exclude.BccAddrs}} {
 		for _, addr := range group.addrs {
-			match, arg := recipientAddressMatch(addr)
+			match, matchArgs := recipientAddressMatch(group.role, addr)
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
 			SELECT 1 FROM message_recipients mr2
 			JOIN participants p2 ON p2.id = mr2.participant_id
 			WHERE mr2.message_id = m.id
 			AND mr2.recipient_type = '%s'
 			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")))
-			args = append(args, arg)
+		)`, group.role, match))
+			args = append(args, matchArgs...)
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
@@ -1350,14 +1347,16 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
-// recipientAddressMatch compares participant p2's email address with one
-// to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case; any other value matches as a substring.
-func recipientAddressMatch(addr string) (string, any) {
-	if address, err := search.ParseAccountAddress(addr); err == nil {
-		return "LOWER(p2.email_address) = ?", address
+// recipientAddressMatch matches one to:, cc:, or bcc: value against p2.
+func recipientAddressMatch(role, addr string) (string, []any) {
+	if role == "to" && addr == search.Me {
+		return "p2.id IN (" + OwnerParticipantIDsSQL() + ")", nil
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(strings.ToLower(addr)) + "%"
+	eligible := FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
+	if address, err := search.ParseAccountAddress(addr); err == nil {
+		return "LOWER(p2.email_address) = ? AND " + eligible, []any{address}
+	}
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '' AND ` + eligible, []any{"%" + escapeLike(strings.ToLower(addr)) + "%"}
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

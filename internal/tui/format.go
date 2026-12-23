@@ -32,8 +32,13 @@ func extractSearchTerms(queryStr string) []string {
 	var terms []string
 	for _, parsed := range append([]*search.Query{q}, q.Alternatives...) {
 		terms = append(terms, parsed.TextTerms...)
-		terms = append(terms, parsed.FromAddrs...)
-		terms = append(terms, parsed.ToAddrs...)
+		for _, addrs := range [][]string{parsed.FromAddrs, parsed.ToAddrs} {
+			for _, addr := range addrs {
+				if addr != search.Me {
+					terms = append(terms, addr)
+				}
+			}
+		}
 		terms = append(terms, parsed.SubjectTerms...)
 	}
 	// Deduplicate and filter empty
