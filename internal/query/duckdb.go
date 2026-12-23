@@ -1603,11 +1603,12 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 		}, nil
 	case ViewLabels:
 		return aggViewDef{
-			keyExpr: lblAlias + ".name",
+			keyExpr:   "MIN(" + lblAlias + ".name)",
+			groupExpr: "LOWER(" + lblAlias + ".name)",
 			joinClause: fmt.Sprintf(`JOIN (
-				SELECT ml.message_id, lbl.name
+				SELECT ml.message_id, MIN(lbl.name) AS name
 				FROM ml JOIN lbl ON lbl.id = ml.label_id
-				GROUP BY ml.message_id, lbl.name
+				GROUP BY ml.message_id, LOWER(lbl.name)
 			) %s ON %s.message_id = msg.id`, lblAlias, lblAlias),
 			nullGuard:  lblAlias + ".name IS NOT NULL",
 			keyColumns: []string{lblAlias + ".name"},

@@ -4979,7 +4979,7 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 
 func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 	t.Parallel()
-	for _, spelling := range []string{"Work"} {
+	for _, spelling := range []string{"Work", "work"} {
 		t.Run(spelling, func(t *testing.T) {
 			b := NewTestDataBuilder(t)
 			src := b.AddSource("owner@example.com")

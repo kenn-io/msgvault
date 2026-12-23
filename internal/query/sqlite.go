@@ -287,7 +287,8 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 		}, nil
 	case ViewLabels:
 		return aggDimension{
-			keyExpr: "l.name",
+			keyExpr:   "MIN(l.name)",
+			groupExpr: "LOWER(l.name)",
 			joins: `JOIN message_labels ml ON ml.message_id = m.id
 				JOIN labels l ON l.id = ml.label_id`,
 			whereExpr: `NOT EXISTS (
@@ -295,7 +296,7 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 				JOIN labels other ON other.id = earlier.label_id
 				WHERE earlier.message_id = ml.message_id
 				  AND earlier.label_id < ml.label_id
-				  AND other.name = l.name
+				  AND LOWER(other.name) = LOWER(l.name)
 			)`,
 		}, nil
 	case ViewLists:
@@ -2008,9 +2009,13 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	if dim.whereExpr != "" {
 		conditions = append(conditions, dim.whereExpr)
 	}
-	if groupBy == ViewLists {
+	switch groupBy {
+	case ViewLabels:
+		conditions = append(conditions, "LOWER(l.name) = LOWER(?)")
+		args = append(args, key)
+	case ViewLists:
 		conditions, args = appendExactListIDCondition(e.dialect, conditions, args, "m.list_id", key)
-	} else {
+	default:
 		conditions = append(conditions, fmt.Sprintf("COALESCE(%s, '') = ?", dim.keyExpr))
 		args = append(args, key)
 	}
