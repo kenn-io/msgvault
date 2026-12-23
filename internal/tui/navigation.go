@@ -81,7 +81,8 @@ type messageReaderState struct {
 
 // navigationSnapshot stores state for navigation history.
 type navigationSnapshot struct {
-	state viewState
+	state   viewState
+	pending bool // True when a load was still due to replace the view's data
 }
 
 // calculateScrollOffset computes the new scroll offset to keep cursor visible within pageSize.
@@ -200,7 +201,23 @@ func (m Model) goBack() (tea.Model, tea.Cmd) {
 	// flag to allow fresh pagination.
 	m.msgListLoadingMore = false
 
-	return m, nil
+	return m.reloadIfPending(bc.pending)
+}
+
+// reloadIfPending loads a restored list again when it was saved while its rows
+// were about to be replaced. Leaving it dropped that load, and the rows may not
+// match the search and filters that staging would use.
+func (m Model) reloadIfPending(pending bool) (tea.Model, tea.Cmd) {
+	if !pending || m.level == levelMessageDetail || m.level == levelThreadView {
+		return m, nil
+	}
+	if m.level == levelMessageList && m.searchQuery != "" {
+		m.loading = true
+		m.searchLoadingMore = false
+		m.searchRequestID++
+		return m, m.loadSearch(m.searchQuery)
+	}
+	return m.reloadCurrentView()
 }
 
 func (m *Model) ensureCursorVisible() {
@@ -212,7 +229,7 @@ func (m *Model) pushBreadcrumb() {
 	// Copy the maps so picks made in the next view leave this one's alone.
 	state.selection.aggregateKeys = maps.Clone(state.selection.aggregateKeys)
 	state.selection.messageIDs = maps.Clone(state.selection.messageIDs)
-	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state})
+	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending()})
 }
 
 func (m *Model) navigateList(key string, itemCount int) bool {
