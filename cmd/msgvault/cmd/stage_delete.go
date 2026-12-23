@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -77,30 +78,10 @@ func runStageDeleteFromQuery(cmd *cobra.Command, queryText string) error {
 	}
 	defer func() { _ = store.Close() }()
 
-	// Staging trusts the full-text index as the complete match set, so an
-	// index still being verified or backfilled must block staging instead of
-	// silently omitting messages. The probe also starts the daemon's
-	// background completeness check, so a retry succeeds once it finishes.
-	indexProbe, err := store.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
-		Query: queryText,
-		Limit: 1,
-	})
-	if err != nil {
-		return fmt.Errorf("check search index readiness: %w", err)
-	}
-	switch indexProbe.IndexState {
-	case "":
-	case "building":
-		return errors.New("the full-text search index is being rebuilt in the background, " +
-			"so staging from search criteria could miss matching messages; " +
-			"retry when the rebuild finishes")
-	case "checking":
-		return errors.New("full-text search index completeness is still being verified, " +
-			"so staging from search criteria could miss matching messages; retry shortly")
-	default:
-		return errors.New("the full-text search index is incomplete or could not be verified, " +
-			"so staging from search criteria could choose the wrong messages; " +
-			"run msgvault rebuild-fts, then retry")
+	if parsed.HasAnyTextTerms() {
+		if err := requireStageDeleteSearchIndex(cmd.Context(), store, queryText); err != nil {
+			return err
+		}
 	}
 
 	searchMode := generated.ExploreHTTPRequestSearchModeFullText
@@ -328,6 +309,32 @@ func writeStageDeleteSkipped(w io.Writer, result *generated.StageDeletionRespons
 
 // stageDeleteDaemonErr turns the daemon's structured rejections into
 // actionable messages instead of bare API errors.
+// requireStageDeleteSearchIndex blocks staging by text until the full-text index
+// is a complete match set, instead of silently omitting messages. The probe also
+// starts the daemon's background completeness check, so a retry succeeds once it
+// finishes.
+func requireStageDeleteSearchIndex(ctx context.Context, store *daemonclient.Client, queryText string) error {
+	indexProbe, err := store.GetCLISearch(ctx, daemonclient.CLISearchRequest{Query: queryText, Limit: 1})
+	if err != nil {
+		return fmt.Errorf("check search index readiness: %w", err)
+	}
+	switch indexProbe.IndexState {
+	case "":
+		return nil
+	case "building":
+		return errors.New("the full-text search index is being rebuilt in the background, " +
+			"so staging from search criteria could miss matching messages; " +
+			"retry when the rebuild finishes")
+	case "checking":
+		return errors.New("full-text search index completeness is still being verified, " +
+			"so staging from search criteria could miss matching messages; retry shortly")
+	default:
+		return errors.New("the full-text search index is incomplete or could not be verified, " +
+			"so staging from search criteria could choose the wrong messages; " +
+			"run msgvault rebuild-fts, then retry")
+	}
+}
+
 func stageDeleteDaemonErr(op string, err error) error {
 	var apiErr *daemonclient.APIError
 	if !errors.As(err, &apiErr) {

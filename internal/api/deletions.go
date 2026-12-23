@@ -332,10 +332,7 @@ func (c *deletionOperationClaim) rollback() { c.state.rollbackOperation(c.token)
 // requireCompleteSearchIndex refuses to choose deletion targets by text while
 // messages may be missing from the full-text index. A message that is not
 // indexed also escapes an excluded word, so it would be staged by mistake.
-func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Request, parsed *search.Query) bool {
-	if !parsed.HasAnyTextTerms() {
-		return true
-	}
+func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Request) bool {
 	cliStore, apiErr := s.cliStore()
 	if apiErr != nil {
 		writeAPIHTTPError(w, apiErr)
@@ -388,9 +385,14 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 		predicate.request.CandidateSnapshotID = selection.CandidateSnapshotID
 	}
 	// Rows picked one by one do not depend on what the index is missing.
-	usesIndex := selection.Mode == "all_matching" &&
-		(predicate.request.SearchMode == exploreSearchModeFullText || predicate.request.SearchMode == exploreSearchModeHybrid)
-	if usesIndex && !s.requireCompleteSearchIndex(w, r, search.Parse(predicate.request.Query)) {
+	parsed := search.Parse(predicate.request.Query)
+	usesIndex := selection.Mode == "all_matching" && parsed.HasAnyTextTerms()
+	if predicate.request.SearchMode == exploreSearchModeSemantic {
+		// Ranking by meaning uses the index only to leave out excluded words.
+		usesIndex = usesIndex && len(parsed.Exclude.TextTerms) > 0
+	}
+	usesIndex = usesIndex && predicate.request.SearchMode != ""
+	if usesIndex && !s.requireCompleteSearchIndex(w, r) {
 		return nil, nil, 0, false
 	}
 	searchSpec, _, resolved := s.resolveExploreSearchWith(r.Context(), w, predicate.request, usesIndex)

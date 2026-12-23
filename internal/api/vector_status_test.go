@@ -530,7 +530,7 @@ func TestVectorSearchEndpointsGateOnScopeDrift(t *testing.T) {
 		rec := httptest.NewRecorder()
 		_, _, ok := srv.resolveExploreVectorSearch(t.Context(), rec, ExploreHTTPRequest{
 			Query: "hello", SearchMode: exploreSearchModeSemantic, CandidateSnapshotID: "cached-snapshot",
-		})
+		}, false)
 		assert.False(t, ok, "a drifted scope must not resolve a semantic search spec")
 		assertIndexStale(t, rec)
 	})
@@ -1101,4 +1101,39 @@ func TestSetVectorInitializingAndDisabledTransitions(t *testing.T) {
 	status, detail = driftSrv.VectorStatus()
 	assert.Equal(VectorStatusStale, status, "latched scope drift must not be cleared by setters")
 	assert.Equal("scope drifted", detail)
+}
+
+func TestExploreSnapshotFromIncompleteIndexCannotSelectDeletions(t *testing.T) {
+	t.Parallel()
+	cfg := vector.Config{}
+	backend := &resolvingVectorBackend{fingerprint: cfg.GenerationFingerprint()}
+	opts := testServerOptions(t, backend)
+	opts.VectorStatus = VectorStatusInitializing
+	opts.Store = &mockStore{}
+	srv := NewServerWithOptions(opts)
+	srv.SetVectorFeatures(hybrid.NewEngine(backend, nil, nil, hybrid.Config{}), nil, backend, cfg)
+	request := ExploreHTTPRequest{Query: "receipt -invoice", SearchMode: exploreSearchModeSemantic}
+
+	for _, tc := range []struct {
+		name                        string
+		indexComplete, requireIndex bool
+		want                        bool
+	}{
+		{"browsing reuses any snapshot", false, false, true},
+		{"deleting needs a complete index", false, true, false},
+		{"deleting after a complete search", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolved := request
+			resolved.CandidateSnapshotID = srv.exploreState.issueSnapshot(exploreCandidateSnapshot{
+				RequestHash: exploreSnapshotRequestHash(request), IDs: []int64{1}, Generation: 1, IndexComplete: tc.indexComplete,
+			})
+			rec := httptest.NewRecorder()
+			_, _, ok := srv.resolveExploreVectorSearch(t.Context(), rec, resolved, tc.requireIndex)
+			assert.Equal(t, tc.want, ok, rec.Body.String())
+			if !tc.want {
+				assert.Contains(t, rec.Body.String(), "run the search again")
+			}
+		})
+	}
 }

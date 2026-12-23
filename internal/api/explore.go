@@ -1556,7 +1556,7 @@ func (s *Server) resolveExploreSearchWith(
 		return query.SearchSpec{}, "", false
 	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
-		return s.resolveExploreVectorSearch(ctx, w, request)
+		return s.resolveExploreVectorSearch(ctx, w, request, requireIndex)
 	}
 	if request.SearchMode != exploreSearchModeFullText {
 		writeError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be full_text, semantic, or hybrid")
@@ -1694,7 +1694,10 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 	return false
 }
 
-func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+func (s *Server) resolveExploreVectorSearch(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
+	indexComplete := s.ftsIndexComplete.Load()
 	// Gate BEFORE the snapshot branch: a cached candidate snapshot would
 	// otherwise keep serving a wrongly-scoped index after scope drift
 	// without touching any fingerprint check at all.
@@ -1711,6 +1714,10 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 		snapshot, ok := state.snapshot(request.CandidateSnapshotID, requestHash)
 		if !ok {
 			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot is missing, expired, or belongs to another predicate")
+			return query.SearchSpec{}, "", false
+		}
+		if requireIndex && !snapshot.IndexComplete {
+			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The search ran before the full-text index was complete, so excluded words may have been missed; run the search again")
 			return query.SearchSpec{}, "", false
 		}
 		// A snapshot pins the generation its candidates were drawn from, so
@@ -1868,6 +1875,7 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 	snapshotID := state.issueSnapshot(exploreCandidateSnapshot{
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs, Hits: snapshotHits,
 		Generation: int64(meta.Generation.ID), LexicalRevision: lexicalRevision, PoolSaturated: poolSaturated,
+		IndexComplete: indexComplete,
 	})
 	generation := int64(meta.Generation.ID)
 	spec := query.SearchSpec{Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids, VectorGeneration: &generation, CandidatePoolSaturated: poolSaturated}
@@ -1918,6 +1926,7 @@ func (s *Server) resolveEmptyVectorCandidates(
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs,
 		Hits: make([]exploreCandidateHit, 0), Generation: generation,
 		LexicalRevision: lexicalRevision, PoolSaturated: lexicalSpec.CandidatePoolSaturated,
+		IndexComplete: s.ftsIndexComplete.Load(),
 	})
 	spec := query.SearchSpec{
 		Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids,

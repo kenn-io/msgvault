@@ -72,6 +72,7 @@ func TestStageDeleteCommand(t *testing.T) {
 		status     int
 		wantQuery  string
 		wantSource int64
+		usesIndex  bool
 		wantOutput string
 	}{
 		{
@@ -79,6 +80,14 @@ func TestStageDeleteCommand(t *testing.T) {
 			query:      []string{"from:alice@example.com", "older_than:1y"},
 			status:     http.StatusCreated,
 			wantQuery:  "from:alice@example.com older_than:1y",
+			wantOutput: "Staged 3 message(s) for deletion in batch batch-191.\nReview with 'msgvault show-deletion batch-191', then execute with 'msgvault delete-staged batch-191'.\n",
+		},
+		{
+			name:       "text_checks_the_index_first",
+			query:      []string{"receipt"},
+			status:     http.StatusCreated,
+			wantQuery:  "receipt",
+			usesIndex:  true,
 			wantOutput: "Staged 3 message(s) for deletion in batch batch-191.\nReview with 'msgvault show-deletion batch-191', then execute with 'msgvault delete-staged batch-191'.\n",
 		},
 		{
@@ -142,7 +151,11 @@ func TestStageDeleteCommand(t *testing.T) {
 
 			require.NoError(t, root.Execute(), tt.name)
 			assert.Equal(t, tt.wantOutput, stdout.String())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			wantRoutes := []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}
+			if tt.usesIndex {
+				wantRoutes = append([]string{"/api/v1/cli/search"}, wantRoutes...)
+			}
+			assert.Equal(t, wantRoutes, *routes)
 		})
 	}
 
@@ -159,7 +172,7 @@ func TestStageDeleteCommand(t *testing.T) {
 
 		require.NoError(t, root.Execute())
 		assert.Contains(t, stdout.String(), "batch-191")
-		assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+		assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 	})
 
 	t.Run("invalid_and_empty", func(t *testing.T) {
@@ -391,7 +404,7 @@ func TestStageDeleteCommand(t *testing.T) {
 			})
 
 			root := newRegisteredStageDeleteTestRoot(t, testCtx)
-			root.SetArgs([]string{"stage-delete", "subject:receipt"})
+			root.SetArgs([]string{"stage-delete", "receipt"})
 			err := root.Execute()
 
 			require.ErrorContains(t, err, "staging from search criteria could")
@@ -409,7 +422,7 @@ func TestStageDeleteCommand(t *testing.T) {
 			root := newRegisteredStageDeleteTestRoot(t, testCtx)
 			root.SetArgs([]string{"stage-delete", "list:announce.example.org"})
 			require.NoError(t, root.Execute())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 		})
 
 		t.Run("ordinary_query", func(t *testing.T) {
@@ -421,7 +434,7 @@ func TestStageDeleteCommand(t *testing.T) {
 			root := newRegisteredStageDeleteTestRoot(t, testCtx)
 			root.SetArgs([]string{"stage-delete", "subject:test"})
 			require.NoError(t, root.Execute())
-			assert.Equal(t, []string{"/api/v1/cli/search", "/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
+			assert.Equal(t, []string{"/api/v1/explore", "/api/v1/explore/preflight", "/api/v1/deletions"}, *routes)
 		})
 	})
 }

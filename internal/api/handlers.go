@@ -4383,7 +4383,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		// The other modes match subjects and senders without the index.
-		if searchMode == string(query.DeletionSearchDeep) && !s.requireCompleteSearchIndex(w, r, parsed) {
+		if searchMode == string(query.DeletionSearchDeep) && parsed.HasAnyTextTerms() && !s.requireCompleteSearchIndex(w, r) {
 			return
 		}
 		switch searchMode {

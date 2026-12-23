@@ -820,3 +820,21 @@ func TestStageDeletionRequiresCompleteSearchIndex(t *testing.T) {
 	assertions.Equal(http.StatusCreated, staged.Code, staged.Body.String())
 	assertions.Len(st.saved, 1)
 }
+
+func TestStageDeletionSemanticSearchNeedsIndexOnlyForExcludedWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ query, want string }{
+		{"receipt -invoice", "search_index_incomplete"},
+		{"receipt", "candidate_snapshot_expired"}, // reaches the search, where this snapshot is unknown
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			refused := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"semantic"},"cache_revision":"revision","candidate_snapshot_id":"snapshot"}}`,
+				tc.query))
+			assert.Contains(t, refused.Body.String(), tc.want)
+		})
+	}
+}
