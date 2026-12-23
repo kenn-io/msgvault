@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"strings"
@@ -141,12 +142,12 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 			retErr = errors.Join(retErr, imp.store.FailSyncWithCheckpointContext(post, syncID, retErr.Error(), &store.Checkpoint{MessagesProcessed: int64(summary.Records), MessagesAdded: int64(summary.Added)}))
 		}
 	}()
-	senders := make(map[string]string)
-	convID, err = prepareTextChat(ctx, st, source.ID, opts, rows, senders)
+	senders, names := map[string]string{}, map[string]string{}
+	convID, err = prepareTextChat(ctx, st, source.ID, opts, rows, senders, names)
 	if err != nil {
 		return summary, err
 	}
-	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders)
+	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders, names)
 	if err != nil {
 		return summary, err
 	}
@@ -249,7 +250,7 @@ type textChatMetadata struct {
 	Other       map[string]jsontext.Value `json:",inline"`
 }
 
-func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) (int64, error) {
+func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders, names map[string]string) (int64, error) {
 	key := textChatKey(opts.ChatID)
 	existing, err := st.ConversationMetadataBatchContext(ctx, sourceID, []string{key})
 	if err != nil {
@@ -262,11 +263,7 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 		}
 	}
 	want := textAssumptionsFor(opts)
-	for _, row := range rows {
-		if row.Sender != "" && row.Sender != opts.Me {
-			senders[row.Sender] = row.Sender
-		}
-	}
+	seedTextSenders(senders, rows, opts.Me)
 	if raw := metadata.Assumptions; raw != nil {
 		var got textAssumptions
 		if err := json.Unmarshal(raw, &got, json.RejectUnknownMembers(true)); err != nil {
@@ -278,6 +275,7 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 		if err := matchTextOverlap(ctx, st, sourceID, opts, rows, senders, &metadata); err != nil {
 			return 0, err
 		}
+		maps.Copy(names, textNoticeAliases(senders, metadata.Aliases))
 	}
 	metadata.Assumptions, err = json.Marshal(want)
 	if err != nil {
