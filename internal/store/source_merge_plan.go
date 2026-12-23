@@ -590,6 +590,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	// consistent with all conversation metadata on this source.
 	read := func(sourceID int64) (map[string]bool, error) {
 		families := map[string]bool{}
+		var messenger, otherRoute bool
 		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
 		if err != nil {
 			return nil, err
@@ -602,6 +603,14 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			}
 			var metadata map[string]any
 			if json.Unmarshal([]byte(raw), &metadata) == nil {
+				route, _ := metadata["messaging_route"].(map[string]any)
+				switch route["network"] {
+				case "facebookgo":
+					messenger = true
+				case nil, "":
+				default:
+					otherRoute = true
+				}
 				for _, key := range []string{"network", "service"} {
 					if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
 						families[strings.ToLower(strings.TrimSpace(value))] = false
@@ -624,7 +633,16 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				return nil, err
 			}
 			_, matches := metadata[slug]
-			families[slug] = len(metadata) == 0 || (len(metadata) == 1 && matches)
+			consistent := len(metadata) == 0 || (len(metadata) == 1 && matches)
+			// Meta also hosts Instagram. Only the self-hosted side needs
+			// positive Messenger evidence, but neither side may contradict it.
+			switch slug {
+			case "sh-meta":
+				consistent = consistent && messenger && !otherRoute
+			case "facebookgo":
+				consistent = consistent && !otherRoute
+			}
+			families[slug] = consistent
 		}
 		return families, errors.Join(rows.Err(), rows.Close())
 	}
@@ -647,13 +665,14 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	// Only these recorded bridge names establish cross-generation compatibility.
 	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
 	bridges := map[string]string{
+		"sh-meta":    "facebookgo",
 		"sh-wechat":  "wechat",
 		"sh-line":    "line",
 		"sh-twitter": "x",
 	}
 	// Dynamic slugs and metadata can contain account handles. Report only
 	// recognized names, keeping the output bounded by the service catalog.
-	known := map[string]bool{"facebookgo": true, "sh-meta": true}
+	known := map[string]bool{"facebookgo": true}
 	for _, service := range seededCommunicationServices {
 		known[service.Slug] = true
 	}

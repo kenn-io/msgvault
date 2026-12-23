@@ -784,24 +784,31 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		name, from, into         string
 		fromNetwork, intoNetwork string
 		refusal                  string
+		fromRoutes, intoRoutes   string
 	}{
-		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", "", "", ""},
-		{"reverse WeChat", "wechat", "sh-wechat", "", "", ""},
-		{"LINE", "line", "sh-line sh-line-example", "", "", ""},
-		{"reverse LINE", "sh-line", "line", "", "", ""},
-		{"X", "x", "sh-twitter", "", "", ""},
-		{"reverse X", "sh-twitter", "x", "", "", ""},
-		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", "", "", "facebookgo"},
-		{"Instagram on Meta", "facebookgo", "sh-meta", "", "instagram", "instagram"},
-		{"ambiguous Meta", "instagram", "sh-meta", "", "", "sh-meta"},
-		{"different networks", "signal", "whatsapp", "", "", "from [signal], into [whatsapp]"},
-		{"mixed families", "signal line", "whatsapp sh-line", "", "", "from [line signal], into [sh-line whatsapp]"},
-		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
-		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
-		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
-		{"metadata only", "", "", "line", "sh-line", "from [line], into [sh-line]"},
-		{"conflicting metadata", "line", "sh-line", "", "signal", "signal"},
-		{"shared room conflict", "line", "sh-line", "line", "sh-line", "shared conversation has incompatible provider identity"},
+		{name: "Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", intoRoutes: "facebookgo"},
+		{name: "reverse Messenger", from: "sh-meta", into: "facebookgo", fromRoutes: "facebookgo"},
+		{name: "legacy route only", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", fromRoutes: "facebookgo"},
+		{name: "ambiguous route", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", intoRoutes: "meta"},
+		{name: "legacy conflict", from: "facebookgo", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", refusal: "sh-meta"},
+		{name: "mixed routes", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", intoRoutes: "instagramgo facebookgo"},
+		{name: "WeChat", from: "sh-wechat sh-wechat-example-123", into: "wechat"},
+		{name: "reverse WeChat", from: "wechat", into: "sh-wechat"},
+		{name: "LINE", from: "line", into: "sh-line sh-line-example"},
+		{name: "reverse LINE", from: "sh-line", into: "line"},
+		{name: "X", from: "x", into: "sh-twitter"},
+		{name: "reverse X", from: "sh-twitter", into: "x"},
+		{name: "unverified Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", refusal: "facebookgo"},
+		{name: "Instagram on Meta", from: "facebookgo", into: "sh-meta", intoNetwork: "instagram", refusal: "instagram"},
+		{name: "ambiguous Meta", from: "instagram", into: "sh-meta", refusal: "sh-meta"},
+		{name: "different networks", from: "signal", into: "whatsapp", refusal: "from [signal], into [whatsapp]"},
+		{name: "mixed families", from: "signal line", into: "whatsapp sh-line", refusal: "from [line signal], into [sh-line whatsapp]"},
+		{name: "multiple networks", from: "whatsapp signal", into: "sh-line sh-line-example", refusal: "from [signal whatsapp], into [sh-line unknown]"},
+		{name: "unknown bridge", from: "opaque", into: "sh-opaque", refusal: "unknown"},
+		{name: "qualified only", from: "line", into: "sh-line-example", refusal: "unknown"},
+		{name: "metadata only", fromNetwork: "line", intoNetwork: "sh-line", refusal: "from [line], into [sh-line]"},
+		{name: "conflicting metadata", from: "line", into: "sh-line", intoNetwork: "signal", refusal: "signal"},
+		{name: "shared room conflict", from: "line", into: "sh-line", fromNetwork: "line", intoNetwork: "sh-line", refusal: "shared conversation has incompatible provider identity"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
@@ -817,6 +824,13 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`),
 						`{"network":"`+network+`"}`, room)
 					require.NoError(err)
+				}
+			}
+			for id, routes := range map[int64]string{from.ID: tt.fromRoutes, into.ID: tt.intoRoutes} {
+				for i, network := range strings.Fields(routes) {
+					room, err := st.EnsureConversation(t.Context(), id, fmt.Sprintf("!route%d:example.test", i), "Example route")
+					require.NoError(err)
+					require.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), room, store.MessagingRouteEvidence{Network: network, NetworkLabel: "facebookgo"}))
 				}
 			}
 			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
