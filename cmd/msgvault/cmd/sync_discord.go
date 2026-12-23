@@ -37,7 +37,12 @@ func newSyncDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 		Short: "Sync registered Discord guild history",
 		Long: `Sync one registered Discord guild, or every registered guild when no
 argument is supplied. Guilds run sequentially in stable source order, and one
-guild failure does not prevent later guilds from running.`,
+guild failure does not prevent later guilds from running.
+
+Without your numeric Discord user ID, sync reports a channel error for each
+stub room and continues with other rooms. Run
+msgvault identity add --source-id <source-id> <numeric-discord-user-id>
+and sync again without --full.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if invocationFromContext(cmd.Context()) != nil && deps.bind != nil {

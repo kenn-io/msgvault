@@ -3114,7 +3114,20 @@ func (imp *Importer) fetchLinkedMessage(ctx context.Context, cc *chatScope, m *M
 }
 
 func (cc *chatScope) directlyInvolvesOwner(m *Message) bool {
-	return m.IsSender || slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
+	if m.IsSender {
+		return true
+	}
+	if m.Mentions != nil {
+		return slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
+	}
+	// Legacy messages omit mentions and can quote the parent's links.
+	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
+	for id := range cc.self {
+		if strings.Contains(text, `href="https://matrix.to/#/`+id+`"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // A reply can precede its parent or refer to a message skipped by the page walk.

@@ -817,9 +817,6 @@ func (imp *Importer) importContainer(
 				summary.owners[identity.Address] = true
 			}
 		}
-		if len(summary.owners) == 0 {
-			slog.WarnContext(ctx, "Keeping all Discord stub messages without a confirmed numeric user ID", "source_id", sourceID)
-		}
 	}
 	containerState.RepairLower, err = minimumSnowflake(containerState.RepairLower, repairLower)
 	if err != nil {
@@ -828,6 +825,10 @@ func (imp *Importer) importContainer(
 	state.Containers[container.Channel.ID] = containerState
 	if err := imp.saveCheckpoint(ctx, syncID, state, summary); err != nil {
 		return err
+	}
+	if summary.retention == conversationpolicy.Stub && len(summary.owners) == 0 {
+		err := fmt.Errorf("stub requires your numeric Discord user ID, run msgvault identity add --source-id %d <numeric-discord-user-id>", sourceID)
+		return imp.recordChannelFailure(ctx, syncID, container.Channel.ID, container.Channel.Name, err, summary)
 	}
 	if !containerState.BackfillComplete {
 		if err := imp.backfill(
@@ -1848,7 +1849,7 @@ func (imp *Importer) persistPage(
 			}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
-			if summary.retention == conversationpolicy.Stub && !existed && len(summary.owners) > 0 && !summary.owners[message.Author.ID] {
+			if summary.retention == conversationpolicy.Stub && !existed && !summary.owners[message.Author.ID] {
 				keep := message.Type == 19 && (message.ReferencedMessage == nil || summary.owners[message.ReferencedMessage.Author.ID])
 				for _, mention := range message.Mentions {
 					keep = keep || summary.owners[mention.ID]

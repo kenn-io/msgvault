@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -249,45 +250,53 @@ func TestImporterPinNoticeKeepsTargetWithoutPersonalActivity(t *testing.T) {
 }
 
 func TestStubRetention(t *testing.T) {
-	for _, known := range []bool{true, false} {
-		st := testutil.NewTestStore(t)
-		settings := conversationpolicy.RecommendedSettings()
-		settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Stub}}
-		_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
-		require.NoError(t, err)
-		api := newImporterFakeAPI(importerTestChannel("300", "room"))
-		src, err := st.GetOrCreateSource("discord", "200")
-		require.NoError(t, err)
-		require.NoError(t, st.AddAccountIdentity(src.ID, "me@example.test", "manual"))
-		if known {
-			require.NoError(t, st.AddAccountIdentity(src.ID, "789", "manual"))
-		}
-		mine := importerTestMessage("1001", "300", "mine")
-		mine.Author.ID = "789"
-		reply := importerTestMessage("1002", "300", "reply")
-		reply.Type = 19
-		reply.ReferencedMessage = &mine
-		reply.MessageReference = &MessageReference{MessageID: mine.ID, ChannelID: "300"}
-		forward := importerTestMessage("1005", "300", "forward")
-		forward.MessageReference = reply.MessageReference
-		mention := importerTestMessage("1003", "300", "mention")
-		mention.Mentions = []User{{ID: "789"}}
-		api.messages["300"] = []Message{mine, reply, mention, importerTestMessage("1004", "300", "noise"), forward}
-		imp := newTestImporter(st, api)
-		imp.pageSize = 1
-		_, err = imp.Import(t.Context(), ImportOptions{GuildID: "200"})
-		require.NoError(t, err)
-		ids, err := st.MessageExistsBatchContext(t.Context(), src.ID, []string{"1001", "1002", "1003", "1004", "1005"})
-		require.NoError(t, err)
-		if known {
-			assert.Contains(t, ids, reply.ID)
-			assert.NotContains(t, ids, forward.ID)
-			assert.Len(t, ids, 3)
-			assert.NotContains(t, ids, "1004")
-		} else {
-			assert.Len(t, ids, 5)
-		}
-	}
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "discord", SourceIdentifier: "200", ConversationID: "300", Tier: conversationpolicy.Stub}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	api := newImporterFakeAPI(importerTestChannel("300", "room"), importerTestChannel("301", "other"))
+	src, err := st.GetOrCreateSource("discord", "200")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "me@example.test", "manual"))
+	api.messages["301"] = []Message{importerTestMessage("1006", "301", "other")}
+	mine := importerTestMessage("1001", "300", "mine")
+	mine.Author.ID = "789"
+	reply := importerTestMessage("1002", "300", "reply")
+	reply.Type = 19
+	reply.ReferencedMessage = &mine
+	reply.MessageReference = &MessageReference{MessageID: mine.ID, ChannelID: "300"}
+	forward := importerTestMessage("1005", "300", "forward")
+	forward.MessageReference = reply.MessageReference
+	mention := importerTestMessage("1003", "300", "mention")
+	mention.Mentions = []User{{ID: "789"}}
+	api.messages["300"] = []Message{mine, reply, mention, importerTestMessage("1004", "300", "noise"), forward}
+	imp := newTestImporter(st, api)
+	imp.pageSize = 1
+	opts := ImportOptions{GuildID: "200"}
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	assert.Empty(t, api.channelQueries("300"))
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+	run, err := st.GetLastSuccessfulSync(src.ID)
+	require.NoError(t, err)
+	items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "300", items[0].SourceMessageID)
+	assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("msgvault identity add --source-id %d <numeric-discord-user-id>", src.ID))
+
+	require.NoError(t, st.AddAccountIdentity(src.ID, "789", "manual"))
+	sum, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, sum.Errors)
+	ids, err := st.MessageExistsBatchContext(t.Context(), src.ID, []string{"1001", "1002", "1003", "1004", "1005"})
+	require.NoError(t, err)
+	assert.Contains(t, ids, reply.ID)
+	assert.NotContains(t, ids, forward.ID)
+	assert.Len(t, ids, 3)
+	assert.NotContains(t, ids, "1004")
 }
 
 func TestSkipPackageRetention(t *testing.T) {

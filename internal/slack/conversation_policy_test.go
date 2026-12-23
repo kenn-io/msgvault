@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"github.com/stretchr/testify/assert"
@@ -491,9 +492,9 @@ func TestSlackdumpStubRetention(t *testing.T) {
 	require.NoError(t, err)
 	sum, err := ImportSlackdump(t.Context(), st, dir, SlackdumpImportOptions{Me: "self@example.test"})
 	require.NoError(t, err)
-	assert.Equal(t, 4, sum.MessagesProcessed)
+	assert.Equal(t, 3, sum.MessagesProcessed)
 	_, err = st.InspectMessage(sourceMessageID("ROOM", ts(4)))
-	require.NoError(t, err)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 	assert.Zero(t, sum.AttachmentsSkipped)
 	assert.Zero(t, sum.AttachmentsDownloaded)
 }

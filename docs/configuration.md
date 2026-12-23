@@ -836,10 +836,18 @@ packages) and Teams. Other sources, including native `sync-telegram`, reject
 them. Both tiers preserve the roster and existing history. Search retained text
 with `include:cold`.
 
-`stub` leaves out call records in Teams meeting chats. Teams reads your ID from
-Graph. For Discord, use `identity add` with your numeric Discord user ID; without
-it, Discord keeps all messages. Discord also keeps replies whose parent it cannot
-return. `skip` also stops updates and deletion marks for stored messages.
+Slack and Slackdump keep replies under `stub` only when the parent author is
+known to be you, unless the message is yours or mentions you. For older Beeper
+messages without a mention list, a Matrix link to your ID counts as a mention
+outside the quoted reply. Teams reads your ID from Graph and leaves out call
+records in meeting chats under `stub`.
+
+For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
+Without a numeric user ID, sync records a channel error for each `stub` room
+and continues with other rooms. After adding your ID, sync again without
+`--full`. Discord keeps replies whose parent it cannot return.
+
+`skip` also stops updates and deletion marks for stored messages.
 
 After switching back to `full` or `cold`, run the provider’s sync with
 `--full` or reimport the Slackdump export. For a Discord data package,

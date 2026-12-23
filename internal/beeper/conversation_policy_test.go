@@ -573,3 +573,12 @@ func TestSkipRetentionRecovery(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Equal(t, 1, messages)
 }
+
+func TestLegacyStubMention(t *testing.T) {
+	cc := chatScope{self: map[string]bool{"@me:example.test": true}}
+	const link = `<a href="https://matrix.to/#/@me:example.test">Me</a>`
+	assert.True(t, cc.directlyInvolvesOwner(&Message{Text: link}))
+	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: link, Mentions: []string{}}))
+	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: "<mx-reply>" + link + "</mx-reply>hello"}))
+	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: `<a href="https://matrix.to/#/@me:example.test.other">Peer</a>`}))
+}

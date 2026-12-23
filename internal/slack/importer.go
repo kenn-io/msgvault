@@ -1420,7 +1420,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		if m.Subtype == "thread_broadcast" && m.Root != nil && m.Root.User != "" {
 			parent = m.Root.User
 		}
-		keepReply := parent == imp.ownerID || (parent == "" && m.IsThreadReply())
+		keepReply := parent == imp.ownerID
 		if existing[id] == 0 && m.User != imp.ownerID && !keepReply && !slices.Contains(m.MentionedUserIDs(), imp.ownerID) {
 			return nil
 		}
