@@ -2414,30 +2414,7 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 		}
 		return conditions, args
 	}
-	parts := make([]string, 0, len(addresses))
-	matchArgs := make([]any, 0, len(addresses)*2)
-	for _, address := range addresses {
-		switch {
-		case strings.HasPrefix(address, "@"):
-			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
-			matchArgs = append(matchArgs, "%"+escapeSQLiteLike(strings.ToLower(address)))
-		default:
-			lower := strings.ToLower(address)
-			parts = append(parts, `((LOWER(p_addr.email_address) = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+
-				`) OR (p_addr.phone_number = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'phone'", "p_addr.phone_number")+`))`)
-			matchArgs = append(matchArgs, lower, lower)
-		}
-	}
-	conditions = append(conditions, fmt.Sprintf(`m.id NOT IN (
-		SELECT mr_addr.message_id FROM message_recipients mr_addr
-		WHERE mr_addr.recipient_type = ?
-		  AND mr_addr.participant_id IN (
-			SELECT p_addr.id FROM participants p_addr WHERE %s
-		  )
-	)`, strings.Join(parts, " OR ")))
-	args = append(args, recipientType)
-	args = append(args, matchArgs...)
-	return conditions, args
+	return appendRecipientLookup(conditions, args, addresses, recipientType, "NOT IN")
 }
 
 // appendSQLiteAddressCondition resolves matching participants first and looks
@@ -2461,30 +2438,47 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 		}
 		return conditions, args
 	}
+	return appendRecipientLookup(conditions, args, addresses, recipientType, "IN")
+}
+
+func appendRecipientLookup(conditions []string, args []any, addresses []string, recipientType, op string) ([]string, []any) {
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
+	var stored []string
+	var storedArgs []any
+	missing := search.MissingEmail("participants", "mr_addr.participant_id")
 	for _, address := range addresses {
 		switch {
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
-			matchArgs = append(matchArgs, "%"+escapeSQLiteLike(strings.ToLower(address)))
+			stored = append(stored, `LOWER(mr_addr.email_address) LIKE ? ESCAPE '\'`)
+			missing = "mr_addr.participant_id IN (SELECT id FROM participants WHERE COALESCE(email_address, '') = '')"
+			pattern := "%" + escapeSQLiteLike(strings.ToLower(address))
+			storedArgs = append(storedArgs, pattern)
+			matchArgs = append(matchArgs, pattern)
 		default:
 			lower := strings.ToLower(address)
 			parts = append(parts, `((LOWER(p_addr.email_address) = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+
 				`) OR (p_addr.phone_number = ? AND `+store.FullParticipantValueWhere("p_addr.id", "'phone'", "p_addr.phone_number")+`))`)
+			stored = append(stored, "LOWER(TRIM(mr_addr.email_address)) = ?")
+			storedArgs = append(storedArgs, lower)
 			matchArgs = append(matchArgs, lower, lower)
 		}
 	}
-	conditions = append(conditions, fmt.Sprintf(`m.id IN (
+	conditions = append(conditions, fmt.Sprintf(`m.id %s (
 		SELECT mr_addr.message_id FROM message_recipients mr_addr
 		WHERE mr_addr.recipient_type = ?
 		  AND mr_addr.participant_id IN (
 			SELECT p_addr.id FROM participants p_addr WHERE %s
 		  )
-	)`, strings.Join(parts, " OR ")))
+		UNION ALL SELECT mr_addr.message_id FROM message_recipients mr_addr
+		WHERE mr_addr.recipient_type = ? AND mr_addr.email_address IS NOT NULL AND TRIM(mr_addr.email_address) <> ''
+		  AND (%s) AND %s
+	)`, op, strings.Join(parts, " OR "), strings.Join(stored, " OR "), missing))
 	args = append(args, recipientType)
 	args = append(args, matchArgs...)
-	return conditions, args
+	args = append(args, recipientType)
+	return conditions, append(args, storedArgs...)
 }
 
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {

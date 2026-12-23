@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -42,6 +43,9 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	joann := f.EnsureParticipant("joann@example.org", "Joann", "example.org")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[20], "to", []int64{ann}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[21], "to", []int64{joann}, nil))
+	for i, id := range []int64{chat, decoy} {
+		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[22+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{id}, EmailAddresses: []string{"phone@stored.test"}}))
+	}
 	except := func(skip ...int64) []int64 {
 		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return slices.Contains(skip, id) })
 	}
@@ -51,6 +55,11 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		input string
 		want  []int64
 	}{
+		{"to:phone@stored.test", []int64{ids[22]}},
+		{"to:@stored.test", []int64{ids[22]}},
+		{"to:phon", []int64{ids[22]}},
+		{"smaller:2K to:phone@stored.test", []int64{ids[22]}},
+		{"-to:phone@stored.test", except(ids[22])},
 		{"from:alex", []int64{ids[4], ids[11]}},
 		{"from:álvaro", []int64{ids[10]}},
 		{"from:alice", []int64{ids[0]}},
