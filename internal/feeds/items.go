@@ -108,6 +108,9 @@ func plainTitle(title string) string {
 	tokens := html.NewTokenizer(strings.NewReader(title))
 	var source strings.Builder
 	for kind := tokens.Next(); kind != html.ErrorToken; kind = tokens.Next() {
+		if kind == html.CommentToken {
+			continue
+		}
 		raw := string(tokens.Raw())
 		if kind == html.TextToken {
 			raw = strings.ReplaceAll(raw, "<", "&lt;")
