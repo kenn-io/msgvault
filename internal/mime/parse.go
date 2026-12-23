@@ -751,22 +751,46 @@ func hasNumericOffset(s string) bool {
 	return numericOffsetRe.MatchString(s)
 }
 
+// rfc5322ZoneOffsets maps the obsolete North American timezone abbreviations
+// defined in RFC 5322 section 4.3 to their fixed UTC offsets in seconds.
+var rfc5322ZoneOffsets = map[string]int{
+	"EDT": -4 * 3600,
+	"EST": -5 * 3600,
+	"CDT": -5 * 3600,
+	"CST": -6 * 3600,
+	"MDT": -6 * 3600,
+	"MST": -7 * 3600,
+	"PDT": -7 * 3600,
+	"PST": -8 * 3600,
+}
+
 // toUTC converts a time to UTC. If the original had a numeric offset, perform
-// proper timezone conversion. Otherwise (named timezone only), keep the same
-// local time values but mark them as UTC (since named TZ offsets are unreliable
-// across platforms).
+// proper timezone conversion. For the eight named zones with fixed RFC 5322
+// section 4.3 offsets (EST/EDT/CST/CDT/MST/MDT/PST/PDT), apply those offsets
+// regardless of host timezone. Otherwise (unrecognized named timezone or no
+// zone), keep the same local time values and mark them as UTC.
 func toUTC(t time.Time, numericOffset bool) time.Time {
 	if numericOffset {
 		return t.UTC()
 	}
-	// Named timezone: keep same time values, mark as UTC
+	if name, _ := t.Zone(); name != "" {
+		if offset, ok := rfc5322ZoneOffsets[name]; ok {
+			return time.Date(
+				t.Year(), t.Month(), t.Day(),
+				t.Hour(), t.Minute(), t.Second(), t.Nanosecond(),
+				time.FixedZone(name, offset),
+			).UTC()
+		}
+	}
+	// Unknown named timezone or no timezone: keep same time values, mark as UTC
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
 // parseDate attempts to parse a date string in various formats.
 // Returns the time in UTC for consistent storage.
-// Named timezones (like "MST") are treated as UTC since their offsets
-// can't be reliably determined across platforms.
+// Named timezones defined in RFC 5322 section 4.3 (EST, EDT, CST, CDT, MST,
+// MDT, PST, PDT) use their fixed offsets; other named timezones are treated
+// as UTC since their offsets cannot be reliably determined across platforms.
 // parseDate returns the zero time when no known format matches; callers
 // detect failure via the zero value rather than an error.
 func parseDate(s string) time.Time {
@@ -790,9 +814,9 @@ func parseDate(s string) time.Time {
 	}
 
 	// Use ParseInLocation with time.UTC so that named timezone abbreviations
-	// (EST, PST, etc.) are treated as offset 0 rather than resolved against
-	// the local system timezone, which is platform-dependent. Numeric offsets
-	// like -0700 are absolute and unaffected by the reference location.
+	// are never resolved against the local system timezone (which is
+	// platform-dependent). Numeric offsets like -0700 are absolute, and
+	// RFC 5322 section 4.3 named zones are converted explicitly in toUTC.
 	for _, format := range dateFormats {
 		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
 			return toUTC(t, hasNumericOffset(s))
