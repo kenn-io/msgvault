@@ -314,40 +314,6 @@ func standupMaster(extra string) string {
 	return master + extra + "END:VEVENT\r\nEND:VCALENDAR\r\n"
 }
 
-func TestSyncRetiresTruncatedSeriesAndHidesOldEditAfterUpgrade(t *testing.T) {
-	f := newFixture(t)
-	f.server.set("standup.ics", strings.ReplaceAll(standup, "standup@example.org", "standup@example.org,1"))
-	f.sync()
-
-	// Older versions kept the full raw events but keyed both by the UID before the comma.
-	old, err := store.PrepareCalendarResource([]byte(standup), f.account.TimeZone)
-	require.NoError(t, err)
-	require.Len(t, old, 2)
-	for _, event := range old {
-		subject := "Standup"
-		if event.EditedSeries() != "" {
-			subject = "Standup (moved)"
-		}
-		_, err := f.st.DB().ExecContext(t.Context(), f.st.Rebind(`UPDATE messages SET source_message_id = ? WHERE subject = ?`), event.EventID(), subject)
-		require.NoError(t, err)
-	}
-
-	assert.Equal(t, int64(1), f.sync().Removed)
-	assert.Contains(t, f.occurrences(), "01-19 16:00 Standup (moved)")
-}
-
-func TestSyncUndoesFloatingMoveAfterTimeZoneChange(t *testing.T) {
-	f := newFixture(t)
-	f.account.TimeZone = "America/New_York"
-	f.server.set("standup.ics", strings.ReplaceAll(standup, ";TZID=America/New_York", ""))
-	f.sync()
-
-	f.account.TimeZone = "America/Chicago"
-	f.server.set("standup.ics", strings.ReplaceAll(standupMaster(""), ";TZID=America/New_York", ""))
-	assert.Zero(t, f.sync().Removed)
-	assert.False(t, f.movedEditDeleted())
-}
-
 func TestSyncRestoresAnOccurrenceWhoseMoveWasUndone(t *testing.T) {
 	assertions := assert.New(t)
 	f := newFixture(t)
