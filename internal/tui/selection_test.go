@@ -1151,15 +1151,17 @@ func TestBackToViewLeftWhileLoadingReloadsIt(t *testing.T) {
 // TestBackToSearchLeftWhileLoadingRerunsIt covers a message search left for a
 // sub-grouping before its results arrived.
 func TestBackToSearchLeftWhileLoadingRerunsIt(t *testing.T) {
+	found := []query.MessageSummary{{ID: 42, SourceID: 1, SourceMessageID: "search-hit"}}
 	model := searchFor(t, drilledIntoSender(t), "invoice")
+	model.engine = &querytest.MockEngine{SearchFastResults: found, ListResults: deletionScopeMessages(2)}
 	model, _ = sendKey(t, model, keyTab())
 	require.Equal(t, levelDrillDown, model.level)
 	model, cmd := sendKey(t, model, keyEsc())
 	require.Equal(t, levelMessageList, model.level)
 	assert.True(t, model.loading)
-	assert.NotNil(t, cmd)
+	require.NotNil(t, cmd)
 
-	model = applySearchResults(t, model, model.searchRequestID, deletionScopeMessages(1), 1)
+	model = sendMsg(t, model, cmd())
 	assert.False(t, model.loading)
-	assert.Len(t, model.messages, 1)
+	assert.Equal(t, found, model.messages)
 }
