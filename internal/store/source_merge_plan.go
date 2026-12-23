@@ -586,11 +586,11 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 
 // Provider-recorded families are stronger evidence than mutable display names.
 func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into int64) error {
-	// Every key can match literally. A true value marks an observation
-	// consistent with all conversation metadata on this source.
+	var missingMessenger, conflictingRoute bool
+	// A true value marks an observation consistent with conversation metadata.
 	read := func(sourceID int64) (map[string]bool, error) {
 		families := map[string]bool{}
-		var messenger, otherRoute bool
+		var messenger bool
 		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
 		if err != nil {
 			return nil, err
@@ -607,9 +607,9 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				switch route["network"] {
 				case "facebookgo":
 					messenger = true
-				case nil, "":
+				case nil, "", "meta":
 				default:
-					otherRoute = true
+					conflictingRoute = true
 				}
 				for _, key := range []string{"network", "service"} {
 					if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
@@ -634,13 +634,8 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			}
 			_, matches := metadata[slug]
 			consistent := len(metadata) == 0 || (len(metadata) == 1 && matches)
-			// Meta also hosts Instagram. Only the self-hosted side needs
-			// positive Messenger evidence, but neither side may contradict it.
-			switch slug {
-			case "sh-meta":
-				consistent = consistent && messenger && !otherRoute
-			case "facebookgo":
-				consistent = consistent && !otherRoute
+			if slug == "sh-meta" {
+				missingMessenger = !messenger
 			}
 			families[slug] = consistent
 		}
@@ -657,11 +652,6 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	if len(left) == 0 || len(right) == 0 {
 		return nil
 	}
-	for name := range left {
-		if _, ok := right[name]; ok {
-			return nil
-		}
-	}
 	// Only these recorded bridge names establish cross-generation compatibility.
 	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
 	bridges := map[string]string{
@@ -676,16 +666,37 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	for _, service := range seededCommunicationServices {
 		known[service.Slug] = true
 	}
+	for name := range bridges {
+		known[name] = true
+	}
+	var leftKnown, rightKnown bool
+	for name := range known {
+		_, l := left[name]
+		_, r := right[name]
+		if l && r {
+			return nil
+		}
+		leftKnown = leftKnown || l
+		rightKnown = rightKnown || r
+	}
+	// A shared opaque slug cannot override two recognized networks.
+	if !leftKnown || !rightKnown {
+		for name := range left {
+			if _, ok := right[name]; ok {
+				return nil
+			}
+		}
+	}
 	describe := func(families map[string]bool) ([]string, string) {
 		var names []string
 		for name := range families {
-			if known[name] || bridges[name] != "" {
+			if known[name] {
 				names = append(names, name)
 			}
 		}
 		// An alias cannot settle a conflict between recognized networks.
 		var candidate string
-		if len(names) == 1 && families[names[0]] {
+		if len(names) == 1 {
 			candidate = names[0]
 		}
 		sort.Strings(names)
@@ -696,9 +707,22 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	}
 	fromNames, a := describe(left)
 	intoNames, b := describe(right)
+	reason := ""
 	if a != "" && b != "" && (bridges[a] == b || bridges[b] == a) {
-		return nil
+		// Meta also hosts Instagram. Only sh-meta needs positive Messenger
+		// evidence, but neither source may contradict it.
+		if a == "sh-meta" || b == "sh-meta" {
+			switch {
+			case conflictingRoute:
+				reason = ": conflicting bridge type recorded for Messenger"
+			case missingMessenger:
+				reason = ": no recorded facebookgo bridge type on sh-meta; run msgvault sync-beeper --full"
+			}
+		}
+		if left[a] && right[b] && reason == "" {
+			return nil
+		}
 	}
-	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %v, into %v)",
-		fromNames, intoNames))
+	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %v, into %v)%s",
+		fromNames, intoNames, reason))
 }

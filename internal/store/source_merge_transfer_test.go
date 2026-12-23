@@ -787,9 +787,11 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		fromRoutes, intoRoutes   string
 	}{
 		{name: "Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", intoRoutes: "facebookgo"},
+		{name: "Messenger after ambiguous route", from: "facebookgo", into: "sh-meta", intoRoutes: "meta facebookgo"},
+		{name: "shared opaque slug", from: "facebookgo opaque", into: "sh-meta opaque", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
 		{name: "reverse Messenger", from: "sh-meta", into: "facebookgo", fromRoutes: "facebookgo"},
 		{name: "legacy route only", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", fromRoutes: "facebookgo"},
-		{name: "ambiguous route", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", intoRoutes: "meta"},
+		{name: "ambiguous route", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta", intoRoutes: "meta"},
 		{name: "legacy conflict", from: "facebookgo", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", refusal: "sh-meta"},
 		{name: "mixed routes", from: "facebookgo", into: "sh-meta", refusal: "sh-meta", intoRoutes: "instagramgo facebookgo"},
 		{name: "WeChat", from: "sh-wechat sh-wechat-example-123", into: "wechat"},
