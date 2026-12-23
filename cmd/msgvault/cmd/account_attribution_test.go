@@ -36,9 +36,7 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 		t.Run(map[bool]string{false: "scanner", true: "csv"}[csv], func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			if csv {
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
-			}
+			setPairedCacheSnapshotMode(t, csv)
 			path := filepath.Join(t.TempDir(), "archive.db")
 			st := testutil.NewSQLiteTestStoreAt(t, path)
 			src, err := st.GetOrCreateSource("gmail", "inbox@example.net")
@@ -88,12 +86,14 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 				assert.Equal(liveCount, duckCount, selector)
 				liveRows, err := live.Search(t.Context(), parsed, 100, 0)
 				require.NoError(err)
-				// The sqlite_scan fallback exists only where DuckDB loads the
-				// scanner extension; the Parquet path below runs everywhere.
-				duckRows, err := duck.Search(t.Context(), parsed, 100, 0)
-				if err == nil || !strings.Contains(err.Error(), "Search requires SQLite") {
-					require.NoError(err, selector)
-					assert.Equal(summaryIDs(liveRows), summaryIDs(duckRows), selector)
+				// The live sqlite_scan query selects the same IDs regardless
+				// of how we exported Parquet. Check that path once per selector.
+				if !csv {
+					duckRows, err := duck.Search(t.Context(), parsed, 100, 0)
+					if err == nil || !strings.Contains(err.Error(), "Search requires SQLite") {
+						require.NoError(err, selector)
+						assert.Equal(summaryIDs(liveRows), summaryIDs(duckRows), selector)
+					}
 				}
 				cachedRows, err := duck.SearchFast(t.Context(), parsed, query.MessageFilter{}, 100, 0)
 				require.NoError(err)
