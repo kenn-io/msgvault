@@ -15,10 +15,12 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2" // Register the DuckDB driver for Parquet queries.
 	_ "github.com/mattn/go-sqlite3"    // Register the SQLite driver for fixture archives.
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/duckdbutil"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -640,4 +642,94 @@ func SummaryIDs(rows []query.MessageSummary) []int64 {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+const CalendarBoundaryEventID = "utf8-boundary-event"
+
+func ReadCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
+	t.Helper()
+	require := require.New(t)
+
+	duckDB, err := sql.Open("duckdb", "")
+	require.NoError(err, "open DuckDB")
+	defer func() {
+		assert.NoError(t, duckDB.Close(), "close DuckDB")
+	}()
+
+	pattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
+	var count int
+	require.NoError(duckDB.QueryRowContext(t.Context(), `
+		SELECT COUNT(*)
+		FROM read_parquet(?, hive_partitioning=true)
+		WHERE source_message_id = ? AND message_type = ?`,
+		pattern,
+		CalendarBoundaryEventID,
+		gcal.MessageTypeCalendarEvent,
+	).Scan(&count), "count boundary event in Parquet")
+	require.Equal(1, count, "boundary event must have exactly one Parquet row")
+
+	var got sql.NullString
+	require.NoError(duckDB.QueryRowContext(t.Context(), `
+		SELECT snippet
+		FROM read_parquet(?, hive_partitioning=true)
+		WHERE source_message_id = ? AND message_type = ?`,
+		pattern,
+		CalendarBoundaryEventID,
+		gcal.MessageTypeCalendarEvent,
+	).Scan(&got), "read boundary snippet from Parquet")
+	require.True(got.Valid, "Parquet snippet must be non-NULL")
+	return got.String
+}
+
+type UnsentFixture struct {
+	Store                                                            *store.Store
+	DBPath, Analytics                                                string
+	SourceID, ConversationID, OwnerID, AliceID, DraftID, SentLabelID int64
+	SentAt                                                           time.Time
+}
+
+func NewUnsentSource(t *testing.T) UnsentFixture {
+	t.Helper()
+	testutil.SkipIfPostgres(t, "analytics cache is SQLite-only")
+	require := require.New(t)
+	dbPath := filepath.Join(t.TempDir(), "archive.db")
+	analytics := filepath.Join(t.TempDir(), "analytics")
+	st, err := store.Open(dbPath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(st.InitSchema())
+	src, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
+	labels, err := st.EnsureLabelsBatch(t.Context(), src.ID, map[string]store.LabelInfo{
+		"DRAFT": {Name: "Drafts", Type: "system", SystemRole: store.LabelSystemRoleDrafts},
+		"SENT":  {Name: "Sent", Type: "system", SystemRole: store.LabelSystemRoleSent},
+	})
+	require.NoError(err)
+	owner, err := st.EnsureParticipant("owner@example.test", "Owner", "example.test")
+	require.NoError(err)
+	alice, err := st.EnsureParticipant("alice@example.test", "Alice", "example.test")
+	require.NoError(err)
+	conv, err := st.EnsureConversationWithType(src.ID, "thread", "email_thread", "Hello")
+	require.NoError(err)
+	july1 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	july20 := time.Date(2026, 7, 20, 12, 0, 0, 0, time.UTC)
+	received, err := st.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: conv, SourceMessageID: "received", MessageType: "email",
+		SenderID: sql.NullInt64{Int64: alice, Valid: true}, SentAt: sql.NullTime{Time: july1, Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageRecipients(received, "to", []int64{owner}, []string{"Owner"}))
+
+	draft, err := st.UpsertMessage(&store.Message{
+		SourceID: src.ID, ConversationID: conv, SourceMessageID: "draft", MessageType: "email",
+		SenderID: sql.NullInt64{Int64: owner, Valid: true}, SentAt: sql.NullTime{Time: july20, Valid: true}, IsFromMe: true,
+	})
+	require.NoError(err)
+	require.NoError(st.ReplaceMessageRecipients(draft, "to", []int64{alice}, []string{"Alice"}))
+	require.NoError(st.ReplaceMessageLabels(draft, []int64{labels["DRAFT"]}))
+	f := UnsentFixture{Store: st, DBPath: dbPath, Analytics: analytics,
+		SourceID: src.ID, ConversationID: conv, OwnerID: owner, AliceID: alice,
+		DraftID: draft, SentLabelID: labels["SENT"], SentAt: july20}
+	return f
 }

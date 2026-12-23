@@ -361,7 +361,7 @@ func BuildDerivedOnly(
 		return nil, err
 	}
 	defer func() { _ = buildLock.Unlock() }()
-	return RefreshDerivedDatasetsOnly(
+	return refreshDerivedDatasetsOnly(
 		ctx,
 		dbPath,
 		analyticsDir,
@@ -596,7 +596,7 @@ func Build(
 	fullRebuild bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*Result, error) {
-	return BuildCacheImpl(ctx, dbPath, analyticsDir, fullRebuild, !fullRebuild, builderOverrides...)
+	return buildCacheImpl(ctx, dbPath, analyticsDir, fullRebuild, !fullRebuild, builderOverrides...)
 }
 
 // BuildFullKeepingMailRecords forces a full Parquet rebuild of message
@@ -625,7 +625,7 @@ func BuildAuto(
 	dbPath, analyticsDir string,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*Result, error) {
-	return BuildCacheImpl(ctx, dbPath, analyticsDir, false, true, builderOverrides...)
+	return buildCacheImpl(ctx, dbPath, analyticsDir, false, true, builderOverrides...)
 }
 
 // BuildScheduled rechecks both staleness and the configured minimum
@@ -666,7 +666,7 @@ func BuildScheduled(
 				builderOverrides...)
 		}
 		if relatedDriftOnly(staleness) {
-			return RefreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
 				true, builderOverrides...)
 		}
 		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheBuildOptions{
@@ -679,7 +679,7 @@ func BuildScheduled(
 	}, dbPath, analyticsDir, builderOverrides...)
 }
 
-func BuildCacheImpl(
+func buildCacheImpl(
 	ctx context.Context,
 	dbPath, analyticsDir string,
 	fullRebuild, recheckStaleness bool,
@@ -830,7 +830,7 @@ func refreshIdentityDatasetsOnly(
 	dbPath, analyticsDir string,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*Result, error) {
-	return RefreshDerivedDatasetsOnly(
+	return refreshDerivedDatasetsOnly(
 		ctx,
 		dbPath,
 		analyticsDir,
@@ -926,7 +926,7 @@ func buildCacheLockedAttempt(
 			return refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir, builderOverrides...)
 		}
 		if relatedDriftOnly(staleness) {
-			return RefreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
 				true, builderOverrides...)
 		}
 		fullRebuild = staleness.FullRebuild
@@ -1221,7 +1221,7 @@ func buildCacheLockedAttempt(
 		if err := sourceSnapshot.Close(); err != nil {
 			return nil, fmt.Errorf("close SQLite snapshot before related repair: %w", err)
 		}
-		return RefreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+		return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
 			true, builderOverrides...)
 	}
 	if hasPreviousState && maxID <= lastMessageID && !fullRebuild {
@@ -1229,7 +1229,7 @@ func buildCacheLockedAttempt(
 			return nil, fmt.Errorf("close SQLite snapshot after metadata check: %w", err)
 		}
 		if identityRevision != previousState.IdentityRevision {
-			return RefreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir, false, builderOverrides...)
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir, false, builderOverrides...)
 		}
 		return &Result{Skipped: true, OutputDir: analyticsDir}, nil
 	}

@@ -29,7 +29,7 @@ var derivedPublishBeforeMarkerHook func() error
 // pins its source snapshot.
 var derivedRefreshBeforeSnapshotHook func()
 
-func RefreshDerivedDatasetsOnly(
+func refreshDerivedDatasetsOnly(
 	ctx context.Context,
 	dbPath, analyticsDir string,
 	repairRelated bool,
