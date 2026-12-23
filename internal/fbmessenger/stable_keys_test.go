@@ -325,6 +325,29 @@ func TestImportDYI_FolderMoveBesideFlatFile(t *testing.T) {
 	assert.Equal(t, before["messages"], after["messages"])
 }
 
+func TestImportDYI_AmbiguousFolderKeepsOwnChat(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, inbox := messengerThreadDir(t)
+	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	messages := filepath.Dir(filepath.Dir(inbox))
+	archived := filepath.Join(messages, "archived_threads", filepath.Base(inbox))
+	require.NoError(t, os.MkdirAll(archived, 0755))
+	body := messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`)
+	writeMessengerFile(t, inbox, body)
+	writeMessengerFile(t, archived, body)
+	_, err := ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	require.Equal(t, 2, snapshotRowCounts(t, st)["conversations"])
+
+	filtered := filepath.Join(messages, "filtered_threads", filepath.Base(inbox))
+	require.NoError(t, os.MkdirAll(filepath.Dir(filtered), 0755))
+	require.NoError(t, os.Rename(inbox, filtered))
+	require.NoError(t, os.RemoveAll(archived))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 3, snapshotRowCounts(t, st)["conversations"])
+}
+
 func TestImportDYI_LimitedThreadLabels(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)

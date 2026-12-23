@@ -304,24 +304,10 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		summary.ThreadsProcessed++
 		threadKey := td.Section + "/" + td.Name
 		if td.FilePath == "" && folders[td.Name] == 1 && !stored[threadKey] {
-			for _, section := range knownSections {
-				key := section + "/" + td.Name
-				if !stored[key] {
-					continue
-				}
-				// Flat encrypted files share this section with ordinary folders.
-				if section == "e2ee_cutover" {
-					folder, err := st.ConversationHasRawFormatContext(ctx, source.ID, key, "fbmessenger_json", "fbmessenger_html")
-					if err != nil {
-						syncErr = err
-						return nil, err
-					}
-					if !folder || folders[key] > 0 {
-						continue
-					}
-				}
-				threadKey = key
-				break
+			threadKey, err = storedFolderKey(ctx, st, source.ID, td.Name, threadKey, stored, folders)
+			if err != nil {
+				syncErr = err
+				return nil, err
 			}
 		}
 		err := importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
@@ -357,6 +343,33 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 	summary.Duration = time.Since(start)
 	return summary, nil
+}
+
+// storedFolderKey returns the key of the only stored chat folder called name, so
+// a moved folder keeps its conversation. With none or several, it returns current.
+func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name, current string, stored map[string]bool, counts map[string]int) (string, error) {
+	var matches []string
+	for _, section := range knownSections {
+		key := section + "/" + name
+		if !stored[key] {
+			continue
+		}
+		// Flat encrypted files share this section with ordinary folders.
+		if section == "e2ee_cutover" {
+			folder, err := st.ConversationHasRawFormatContext(ctx, sourceID, key, "fbmessenger_json", "fbmessenger_html")
+			if err != nil {
+				return "", err
+			}
+			if !folder || counts[key] > 0 {
+				continue
+			}
+		}
+		matches = append(matches, key)
+	}
+	if len(matches) != 1 {
+		return current, nil
+	}
+	return matches[0], nil
 }
 
 // countThreadNames counts chat folders by name. Flat encrypted files are not
