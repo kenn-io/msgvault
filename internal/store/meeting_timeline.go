@@ -400,7 +400,13 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		memberPred = "EXISTS (SELECT 1 FROM activity_event_persons aep WHERE aep.message_id = ae.message_id AND aep.person_id = ?)"
 		memberArgs = []any{q.PersonID}
 	} else {
-		memberPred, memberArgs = timelineParticipantPredicate("ae", q.ParticipantID)
+		edges, err := s.loadComponentEdgesContext(ctx, func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+			return reader.QueryContext(ctx, query, args...)
+		}, q.ParticipantID, q.ParticipantID)
+		if err != nil {
+			return result, err
+		}
+		memberPred, memberArgs = timelineParticipantPredicate(q.ParticipantID, edges)
 	}
 
 	// 1. Person/participant-linked calendar candidates.
