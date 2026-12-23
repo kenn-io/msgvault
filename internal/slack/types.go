@@ -126,6 +126,13 @@ type UserProfile struct {
 	BotID       string `json:"bot_id"`
 }
 
+// UnmarshalJSON keeps the name and address of a profile with unexpected fields.
+func (p *UserProfile) UnmarshalJSON(b []byte) error {
+	type alias UserProfile // avoid recursion into this method
+	_ = decodeMembers(b, (*alias)(p))
+	return nil
+}
+
 // UnmarshalJSON flattens the nested profile object into User.
 func (u *User) UnmarshalJSON(b []byte) error {
 	type alias User // avoid recursion into this method
@@ -174,12 +181,11 @@ type File struct {
 	IsExternal         bool   `json:"is_external"`
 }
 
-// UnmarshalJSON keeps a file whose other fields have unexpected types.
+// UnmarshalJSON keeps a file that has unexpected fields. One without a readable
+// ID is skipped later; an error here would drop the message's other files too.
 func (f *File) UnmarshalJSON(b []byte) error {
 	type alias File // avoid recursion into this method
-	if err := decodeMembers(b, (*alias)(f)); err != nil && f.ID == "" {
-		return err
-	}
+	_ = decodeMembers(b, (*alias)(f))
 	return nil
 }
 
@@ -313,8 +319,13 @@ func (m *Message) UnmarshalJSON(b []byte) error {
 	type alias Message // avoid recursion into this method
 	var a alias
 	// Raw keeps any member the types here cannot hold.
-	if err := decodeMembers(b, &a); err != nil && a.TS == "" {
-		return err
+	if err := decodeMembers(b, &a); err != nil {
+		if a.TS == "" {
+			return err
+		}
+		if a.Type == "" {
+			a.Type = "message" // an unreadable type must not hide the message
+		}
 	}
 	*m = Message(a)
 	m.Raw = jsontext.Value(strings.Clone(string(b)))

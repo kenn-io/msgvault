@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,8 +20,8 @@ func TestClientKeepsPageWithUnexpectedRecords(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true,"messages":[
 			{"ts":"1.000001","text":"half an emoji \ud83d here"},
-			{"ts":"2.000002","text":"kept","reply_count":"many",
-			 "files":[{"id":"F1","name":"a.txt","size":"big"}],
+			{"type":["message"],"ts":"2.000002","text":"kept","reply_count":"many",
+			 "files":[{"id":{},"name":"no-id.txt"},{"id":"F1","name":"a.txt","size":"big"}],
 			 "blocks":[{"type":"section","text":{"text":"block text"},"rows":7}],
 			 "attachments":["odd",{"text":"card text","fields":[{"title":"Count","value":3}]}]},
 			{"ts":"3.000003","text":"ordinary"}]}`))
@@ -37,8 +38,10 @@ func TestClientKeepsPageWithUnexpectedRecords(t *testing.T) {
 	assert.Equal("half an emoji \ufffd here", page.Messages[0].Text)
 	odd := page.Messages[1]
 	assert.Equal("kept", odd.Text)
-	require.Len(odd.Files, 1)
-	assert.Equal("a.txt", odd.Files[0].Name)
+	assert.Equal("message", odd.Type)
+	require.Len(odd.Files, 2)
+	assert.Empty(odd.Files[0].ID)
+	assert.Equal("a.txt", odd.Files[1].Name)
 	require.Len(odd.Blocks, 1)
 	require.NotNil(odd.Blocks[0].Text)
 	assert.Equal("block text", odd.Blocks[0].Text.Text)
@@ -79,4 +82,14 @@ func TestNextDayStartAdvancesOnEveryDay(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUserKeepsReadableProfileFields(t *testing.T) {
+	t.Parallel()
+	var user User
+	require.NoError(t, json.Unmarshal([]byte(
+		`{"id":"U1","is_bot":"no","profile":{"email":"user@example.com","real_name":7,"display_name":"Sample"}}`), &user))
+	assert.Equal(t, "U1", user.ID)
+	assert.Equal(t, "user@example.com", user.Profile.Email)
+	assert.Equal(t, "Sample", user.DisplayName())
 }
