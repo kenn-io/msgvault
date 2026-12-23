@@ -148,10 +148,11 @@
   }
 
   // The picker hands over typed text as written. A listed zone typed in
-  // another case means that zone.
+  // another case means that zone. The saved or draft zone is not listed, so
+  // its case can still be corrected.
   function selectZone(typed: string) {
     const name = typed.replaceAll(' ', '_');
-    const listed = zoneMenu.find((option) => option.name.toLowerCase() === name.toLowerCase());
+    const listed = zoneOptions().find((option) => option.name.toLowerCase() === name.toLowerCase());
     update(listed?.name ?? name, parts.expression);
   }
 

@@ -25,13 +25,19 @@ describe('CronField in a browser that cannot list time zones', () => {
     expect(oninput).toHaveBeenLastCalledWith('CRON_TZ=America/New_York 0 3 * * *');
   });
 
-  it('takes a listed zone typed in another case as that zone', async () => {
+  it('matches another case only to a listed zone, so a typed name can be corrected', async () => {
     const oninput = vi.fn();
     render(CronField, { value: '0 3 * * *', label: 'Schedule', oninput });
 
-    const search = await openTypeahead('Time zone');
-    await fireEvent.input(search, { target: { value: 'utc' } });
-    await fireEvent.keyDown(search, { key: 'Enter' });
-    expect(oninput).toHaveBeenLastCalledWith('CRON_TZ=UTC 0 3 * * *');
+    for (const [typed, zone] of [
+      ['utc', 'UTC'],
+      ['asia/tokyo', 'asia/tokyo'],
+      ['Asia/Tokyo', 'Asia/Tokyo'],
+    ]) {
+      const search = await openTypeahead('Time zone');
+      await fireEvent.input(search, { target: { value: typed } });
+      await fireEvent.keyDown(search, { key: 'Enter' });
+      expect(oninput).toHaveBeenLastCalledWith(`CRON_TZ=${zone} 0 3 * * *`);
+    }
   });
 });
