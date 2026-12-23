@@ -752,25 +752,39 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoing bool, metadata string) int64 {
+	t.Helper()
+	require := require.New(t)
+
+	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+
+	chat, err := f.Store.EnsureConversationWithType(f.Source.ID, id, "direct_chat", id)
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(chat, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(chat, friend, "member"))
+	sender := friend
+	if outgoing {
+		sender = owner
+	}
+	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: kind, SourceMessageID: id,
+			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
+		},
+		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
+		Metadata: &sql.NullString{String: metadata, Valid: true},
+	})
+	require.NoError(err)
+	return message
+}
+
 func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
-	owner := f.EnsureParticipant(me, "", "example.com")
-	friend := f.EnsureParticipant(alex, "", "example.test")
-	conversation, err := f.Store.EnsureConversationWithType(f.Source.ID, "chat-question", "direct_chat", "Question")
-	require.NoError(err)
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
-	question, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: conversation, MessageType: "whatsapp", SourceMessageID: "chat-question",
-			SenderID: sql.NullInt64{Int64: friend, Valid: true}, SentAt: sql.NullTime{Time: ago(2 * day), Valid: true},
-		},
-		BodyText: sql.NullString{String: "Can you send the contract?", Valid: true},
-	})
-	require.NoError(err)
+	question := addChatQuestion(t, f, "chat-question", "whatsapp", false, "{}")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
@@ -809,30 +823,10 @@ func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
 func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
-	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
-	owner := f.EnsureParticipant(me, "", "example.com")
-	friend := f.EnsureParticipant(alex, "", "example.test")
-	add := func(id string, sender int64, metadata string) int64 {
-		t.Helper()
-		chat, err := f.Store.EnsureConversationWithType(f.Source.ID, id, "direct_chat", id)
-		require.NoError(err)
-		require.NoError(f.Store.EnsureConversationParticipant(chat, owner, "member"))
-		require.NoError(f.Store.EnsureConversationParticipant(chat, friend, "member"))
-		message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-			Message: &store.Message{
-				SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
-				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
-			},
-			BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
-			Metadata: &sql.NullString{String: metadata, Valid: true},
-		})
-		require.NoError(err)
-		return message
-	}
 	const forwarded = `{"forwarded_from":"Channel"}`
-	add("incoming", friend, forwarded)
-	add("outgoing", owner, forwarded)
-	direct := add("direct", friend, "{}")
+	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
+	addChatQuestion(t, f, "outgoing", "telegram", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)

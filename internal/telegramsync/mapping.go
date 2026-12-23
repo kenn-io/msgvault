@@ -1,6 +1,7 @@
 package telegramsync
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strconv"
@@ -100,10 +101,8 @@ func mapMessage(msg *tg.Message, dialog Dialog, ownerKey, ownerName string, n na
 		}
 	}
 	if fwd, ok := msg.GetFwdFrom(); ok {
-		m.ForwardedFrom = fwd.FromName
-		if m.ForwardedFrom == "" && fwd.FromID != nil {
-			m.ForwardedFrom = n.of(fwd.FromID)
-		}
+		// Both source fields are optional, but the header still marks a forward.
+		m.ForwardedFrom = cmp.Or(fwd.FromName, n.of(fwd.FromID), peerKey(fwd.FromID), "Unknown")
 	}
 	if msg.EditDate != 0 && !msg.EditHide {
 		m.EditedUnixtime = strconv.Itoa(msg.EditDate)
