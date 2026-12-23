@@ -966,30 +966,6 @@ func applePlaceholderCount(parts []msgmime.PartFingerprint) int {
 	return count
 }
 
-func eligibleCopies(group *DuplicateGroup) []int {
-	candidates := allIndexes(len(group.Messages))
-	var currentIndexes []int
-	for _, i := range candidates {
-		if !group.Messages[i].ArchiveOnly {
-			currentIndexes = append(currentIndexes, i)
-		}
-	}
-	if len(currentIndexes) > 0 {
-		candidates = currentIndexes
-	}
-	var sentIdxs []int
-	for _, i := range candidates {
-		if group.Messages[i].IsSentCopy() {
-			sentIdxs = append(sentIdxs, i)
-		}
-	}
-	if len(sentIdxs) > 0 {
-		candidates = sentIdxs
-	}
-
-	return candidates
-}
-
 // selectSurvivor picks the best message to keep in a duplicate group.
 func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	if len(group.Messages) <= 1 {
@@ -1014,7 +990,25 @@ func (e *Engine) survivorCandidates(group *DuplicateGroup) ([]int, bool) {
 		priorityMap[st] = i
 	}
 
-	candidates := eligibleCopies(group)
+	candidates := allIndexes(len(group.Messages))
+	var currentIndexes []int
+	for _, i := range candidates {
+		if !group.Messages[i].ArchiveOnly {
+			currentIndexes = append(currentIndexes, i)
+		}
+	}
+	if len(currentIndexes) > 0 {
+		candidates = currentIndexes
+	}
+	var sentIdxs []int
+	for _, i := range candidates {
+		if group.Messages[i].IsSentCopy() {
+			sentIdxs = append(sentIdxs, i)
+		}
+	}
+	if len(sentIdxs) > 0 {
+		candidates = sentIdxs
+	}
 
 	// Restored MIME may differ only at placeholder positions. Gate the entire
 	// group so unrelated same-ID collisions retain the deterministic fallback
