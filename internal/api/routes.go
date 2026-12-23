@@ -162,7 +162,7 @@ func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
 	configureHuma()
 
 	config := huma.DefaultConfig("msgvault API", APISchemaVersion)
-	config.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", prefixedSchemaName)
+	config.Components.Schemas = newSchemaRegistry()
 	jsonFormat := huma.Format{
 		Marshal: marshalAPIJSON,
 		Unmarshal: func(data []byte, value any) error {
@@ -186,10 +186,6 @@ func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
 	// raw handlers already use, instead of the $schema-wrapped variant.
 	config.CreateHooks = nil
 	config.Transformers = append(config.Transformers, transformHumaError)
-	config.Components.Schemas.RegisterTypeAlias(
-		reflect.TypeFor[query.MessageSummary](),
-		reflect.TypeFor[CLIQueryMessageSummary](),
-	)
 	if s.daemonVersion != "" {
 		if config.Info.Extensions == nil {
 			config.Info.Extensions = map[string]any{}
