@@ -36,9 +36,8 @@ type Reminder = gcalmodel.Reminder
 type Reminders = gcalmodel.Reminders
 
 type MutationOptions struct {
-	SendUpdates     string
-	IfMatch         string
-	SwitchEventKind bool
+	SendUpdates string
+	IfMatch     string
 }
 
 // ErrOutcomeUnknown means a provider mutation may have completed. Inspect the
@@ -120,9 +119,9 @@ func (c *Client) controlRequest(ctx context.Context, method, path string, payloa
 	var data []byte
 	var err error
 	if payload != nil {
-		if method == http.MethodPatch && opts.SwitchEventKind {
+		if method == http.MethodPatch {
 			// Google merges nested fields, so omitting the old value keeps it.
-			data, err = json.Marshal(payload, json.WithMarshalers(json.MarshalFunc(marshalSwitchedBound)))
+			data, err = json.Marshal(payload, json.WithMarshalers(json.MarshalFunc(marshalPatchBound)))
 		} else {
 			data, err = json.Marshal(payload)
 		}
@@ -203,7 +202,8 @@ func (c *Client) InsertEvent(ctx context.Context, calendarID string, input Event
 	}
 	return decodeControlEvent(body)
 }
-func marshalSwitchedBound(bound EventDateTime) ([]byte, error) {
+
+func marshalPatchBound(bound EventDateTime) ([]byte, error) {
 	if bound.IsAllDay() {
 		return json.Marshal(struct {
 			EventDateTime

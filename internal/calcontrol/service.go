@@ -3,7 +3,6 @@
 package calcontrol
 
 import (
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -276,13 +275,10 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 				if value.IsZero() || value.IsAllDay() {
 					continue
 				}
-				if value.TimeZone == "" {
-					value.TimeZone = cmp.Or(bounds.prior.TimeZone, cal.TimeZone)
+				*bounds.target, err = recurrenceTimeZone(&value, bounds.prior.TimeZone, cal.TimeZone)
+				if err != nil {
+					return nil, err
 				}
-				if value.TimeZone == "" {
-					return nil, invalid("timed recurrence requires a time zone on the event or target calendar")
-				}
-				*bounds.target = &value
 			}
 		}
 	}
@@ -434,7 +430,6 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		case actionCreate:
 			ev, err = s.Client.InsertEvent(ctx, step.CalendarID, step.Event, gcal.MutationOptions{SendUpdates: updates})
 		case actionUpdate, "respond":
-			opts.SwitchEventKind = step.Event.Start != nil && step.Event.Start.IsAllDay() != existing.Start.IsAllDay()
 			ev, err = s.Client.PatchEvent(ctx, step.CalendarID, step.EventID, step.Event, opts)
 		case "delete":
 			err = s.Client.DeleteEvent(ctx, step.CalendarID, step.EventID, opts)
