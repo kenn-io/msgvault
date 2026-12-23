@@ -488,3 +488,37 @@ func TestPersonRecentMeetingsTokyoAllDay(t *testing.T) {
 	assert.Equal(t, date, page.Items[0].Start)
 	assert.Equal(t, &date, page.LastInvitedAt)
 }
+
+func TestPersonRecentMeetingsNewestLinkedInvitation(t *testing.T) {
+	st := openTestStore(t)
+	var ids []int64
+	for day := 1; day <= 3; day++ {
+		raw := fmt.Sprintf(`{"id":"day%[1]d","start":{"dateTime":"2026-01-0%[1]dT10:00:00Z"},"end":{"dateTime":"2026-01-0%[1]dT11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`, day)
+		_, id := calendarFixture(t, st, fmt.Sprintf("day%d", day), raw)
+		ids = append(ids, id)
+	}
+	_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: ids[0]}, MeetingLinkRef{Kind: "evt", MessageID: ids[2]}, "link")
+	require.NoError(t, err)
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	page, err := st.ListPersonRecentMeetingsContext(t.Context(), nil, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(0, 0, 3), 2)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	assert.Equal(t, start.AddDate(0, 0, 2), page.Items[0].Start)
+	assert.Equal(t, start.AddDate(0, 0, 1), page.Items[1].Start)
+}
+
+func TestPersonRecentMeetingsBoundLinkCandidates(t *testing.T) {
+	f := newMeetingQueryFixture(t)
+	start := time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
+	old := f.persistMeeting(t, f.sourceOne, "old", "Old transcript", &start, "{}")
+	calendarFixture(t, f.store, "daily", fmt.Sprintf(`{"id":"daily","start":{"dateTime":"2027-01-02T10:00:00Z","timeZone":"UTC"},"end":{"dateTime":"2027-01-02T11:00:00Z","timeZone":"UTC"},"recurrence":["RRULE:FREQ=DAILY;COUNT=%d"],"attendees":[{"email":"guest@example.org"}]}`, maxTimelineBurstLimit-1))
+	_, latest := calendarFixture(t, f.store, "latest", `{"id":"latest","start":{"dateTime":"2027-12-01T10:00:00Z"},"end":{"dateTime":"2027-12-01T11:00:00Z"},"attendees":[{"email":"guest@example.org"}]}`)
+	_, err := f.store.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "msg", MessageID: old}, MeetingLinkRef{Kind: "evt", MessageID: latest}, "link")
+	require.NoError(t, err)
+	page, err := f.store.ListPersonRecentMeetingsContext(t.Context(), []int64{f.attendee}, []string{"guest@example.org"}, start.Add(-time.Hour), start.AddDate(1, 0, 0), 1)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, start.AddDate(0, 11, 0), page.Items[0].Start)
+	assert.Equal(t, &start, page.LastMetAt)
+	assert.True(t, page.Truncated)
+}

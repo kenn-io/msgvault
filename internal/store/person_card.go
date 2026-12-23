@@ -206,6 +206,7 @@ func (s *Store) ListPersonRecentMeetingsContext(
 			return PersonRecentMeetings{}, err
 		}
 		truncated = truncated || invTruncated
+		slices.Reverse(invited)
 		out = append(out, invited...)
 	}
 
@@ -223,6 +224,14 @@ func (s *Store) ListPersonRecentMeetingsContext(
 			t := start
 			lastInvitedAt = &t
 		}
+	}
+	// Bound link lookups without losing either source's latest date.
+	slices.SortStableFunc(out, func(a, b PersonMeetingSummary) int {
+		return b.Start.Compare(a.Start)
+	})
+	if len(out) > maxTimelineBurstLimit {
+		out = out[:maxTimelineBurstLimit]
+		truncated = true
 	}
 	coalesced, coalesceTruncated, err := s.coalescePersonMeetings(ctx, out)
 	if err != nil {
