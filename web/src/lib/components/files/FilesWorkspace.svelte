@@ -712,7 +712,6 @@
 
   function togglePersonDirection(direction: PersonFileDirection): void {
     if (personDirections.includes(direction)) {
-      if (personDirections.length === 1) return;
       personDirections = personDirections.filter((value) => value !== direction);
       onPersonDirectionsChange?.(personDirections);
       return;

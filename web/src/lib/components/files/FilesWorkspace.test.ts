@@ -577,43 +577,39 @@ describe('FilesWorkspace', () => {
     });
     await screen.findByText('fixture.pdf');
 
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'To them' }));
-    await waitFor(() => expect(requests).toHaveLength(2));
-    await expect(requests[1]!.clone().json()).resolves.toMatchObject({
-      directions: ['from_person', 'to_person']
-    });
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
-    await waitFor(() => expect(requests).toHaveLength(3));
-    await expect(requests[2]!.clone().json()).resolves.toMatchObject({
-      directions: ['from_person', 'to_person', 'group']
-    });
-
-    await view.rerender({ identityScope: { kind: 'domain', domain: 'example.com' } });
-    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'To them' })).toBeNull());
-    expect(screen.queryByRole('radio', { name: 'Files' })).toBeNull();
-  });
-
-  it('disables the only ticked person direction so the boxes keep matching the files', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(personResponse()));
-    render(FilesWorkspace, {
-      client: createAPIClient(fetchFn), predicate: { filters: [], presentation: 'table' },
-      identityScope: { kind: 'person', id: 1 },
-      sort: { field: 'occurred_at', direction: 'desc' }
-    });
-    await screen.findByText('fixture.pdf');
     const from = screen.getByRole<HTMLInputElement>('checkbox', { name: 'From them' });
     const to = screen.getByRole<HTMLInputElement>('checkbox', { name: 'To them' });
     expect(from.disabled).toBe(true);
     expect(to.disabled).toBe(false);
 
     await fireEvent.click(to);
+    await waitFor(() => expect(requests).toHaveLength(2));
+    await expect(requests[1]!.clone().json()).resolves.toMatchObject({
+      directions: ['from_person', 'to_person']
+    });
     expect(from.disabled).toBe(false);
     expect(to.disabled).toBe(false);
 
     await fireEvent.click(from);
+    await waitFor(() => expect(requests).toHaveLength(3));
+    await expect(requests[2]!.clone().json()).resolves.toMatchObject({
+      directions: ['to_person']
+    });
     expect(from.checked).toBe(false);
     expect(to.checked).toBe(true);
     expect(to.disabled).toBe(true);
+
+    await fireEvent.click(from);
+    await waitFor(() => expect(requests).toHaveLength(4));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Group conversations' }));
+    await waitFor(() => expect(requests).toHaveLength(5));
+    await expect(requests[4]!.clone().json()).resolves.toMatchObject({
+      directions: ['from_person', 'to_person', 'group']
+    });
+
+    await view.rerender({ identityScope: { kind: 'domain', domain: 'example.com' } });
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'To them' })).toBeNull());
+    expect(screen.queryByRole('radio', { name: 'Files' })).toBeNull();
   });
 
   it('switches a person to bounded image/video media cards and reuses the file viewer', async () => {
