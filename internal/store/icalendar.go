@@ -202,12 +202,12 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 			}
 		}
 	}
-	// Only a complete file or server resource can establish a cross-organizer link.
+	// Only a complete file or server resource can link an edit to its series across organizers.
 	if !fromEmail {
 		for i, item := range out {
 			master, seen := masters[item.component.UID]
 			out[i].multipleMasters = seen && master == ""
-			if master != "" && item.EditedSeries() != "" && item.EditedSeries() != master {
+			if master != "" && item.EditedSeries() != "" {
 				out[i].meta.SeriesID = master
 			}
 		}
