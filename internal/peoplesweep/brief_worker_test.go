@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // briefCadenceDue is a contact cadence one day out, inside the default 72h
@@ -92,7 +93,11 @@ type briefRetireCall struct {
 	at      time.Time
 }
 
-func (s *briefFakeStore) RetirePersonSweepBrief(_ context.Context, lease Lease, version int, at time.Time) error {
+func (*briefFakeStore) CheckPersonSweepBriefEmails(context.Context, int64, int) (BriefEmailCheck, error) {
+	return BriefEmailCheck{}, nil
+}
+
+func (s *briefFakeStore) ApplyPersonSweepBriefWithdrawal(_ context.Context, lease Lease, version int, at time.Time, _ []personfacts.EvidenceStatusChange) error {
 	s.retireCalls = append(s.retireCalls, briefRetireCall{lease: lease, version: version, at: at})
 	return s.retireErr
 }

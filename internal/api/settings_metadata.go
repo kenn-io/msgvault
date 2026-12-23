@@ -272,7 +272,7 @@ var settingsMetadata = map[string]settingMetadata{
 	"integrations.tasks.default_project":      {"Default task project", "Project used when creating or looking up tasks.", ""},
 	"integrations.kata.enabled":               {"Kata person agendas", "Show live Kata tasks linked to people.", ""},
 	"integrations.kata.trust_private_network": {"Trust private network", "Allow plaintext HTTP, including the API key, on a network you trust.", ""},
-	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer (macOS and Linux).", ""},
+	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer.", ""},
 	"integrations.kata.api_key":               {"Kata API key", "Bearer key the daemon sends to Kata.", ""},
 	"integrations.kata.default_project":       {"Kata project", "Kata project used for person agendas.", ""},
 }
@@ -355,7 +355,9 @@ var settingsValidation = map[string]SettingValidation{
 	"people.enrichment.batch_size":     atLeast(1),
 	"people.enrichment.lease_duration": {Hint: "Duration such as 5m or 1h.", Required: true},
 	"integrations.tasks.endpoint":      {Hint: "HTTPS URL, loopback HTTP URL, or a Unix socket you own."},
-	"integrations.kata.endpoint":       {Hint: "HTTPS, loopback HTTP, trusted private-network HTTP, or a Unix socket you own."},
+	"integrations.kata.endpoint":       {Hint: "Leave blank for Kata on this computer."},
+	"integrations.tasks.api_key":       {Hint: "Required for HTTP addresses."},
+	"integrations.kata.api_key":        {Hint: "Required for HTTP addresses."},
 }
 
 func atLeast(minimum float64) SettingValidation {

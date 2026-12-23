@@ -639,6 +639,17 @@ func extendActivePersonMergeLineageTx(
 	slices.Sort(mergeIDs)
 	for _, mergeID := range mergeIDs {
 		mergeLineage := lineage[mergeID]
+		// This merge and later ones added links between two people. Lineage
+		// doesn't pass over those, so each merge stays reversible.
+		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
+			return slices.ContainsFunc(mergeIDs, func(id int64) bool {
+				a, hasA := lineage[id][e.a]
+				b, hasB := lineage[id][e.b]
+				return id >= mergeID && hasA && hasB && a.origin != b.origin
+			})
+		})
+		left := sortedComponentMembers(lo, localEdges)
+		right := sortedComponentMembers(hi, localEdges)
 		leftState, leftPresent, leftUnambiguous := activePersonMergeComponentState(
 			left, mergeLineage,
 		)
