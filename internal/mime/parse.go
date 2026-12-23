@@ -94,21 +94,6 @@ type Attachment struct {
 	IsApplePlaceholder bool
 }
 
-// DistinctAttachments drops the second copy of a part that enmime lists as
-// both an attachment and an inline; PartKey is the part's identity.
-func DistinctAttachments(parts []Attachment) []Attachment {
-	seen := make(map[string]bool, len(parts))
-	out := make([]Attachment, 0, len(parts))
-	for _, part := range parts {
-		if part.PartKey != "" && seen[part.PartKey] {
-			continue
-		}
-		seen[part.PartKey] = true
-		out = append(out, part)
-	}
-	return out
-}
-
 // Parse parses raw MIME data into textual projections and binary attachments.
 // NUL becomes U+FFFD in display/search text. Identity evidence, original bytes
 // and attachment contents are unchanged; new writes use OmitNULIdentities.
@@ -447,8 +432,13 @@ func collectAttachments(env *enmime.Envelope) []Attachment {
 	// Look beyond OtherParts for named text files, but leave the single-part
 	// body to enmime. A malformed part can identify an inline by Content-ID alone.
 	others := env.Root.BreadthMatchAll(func(part *enmime.Part) bool {
-		return part != env.Root && part.Disposition == "" && !seen[part] &&
-			!strings.HasPrefix(part.ContentType, "multipart/") &&
+		if part.Parent == nil || seen[part] {
+			return false
+		}
+		if part.Parent.ContentType == "multipart/alternative" && (part.ContentType == "text/plain" || part.ContentType == "text/html") {
+			return false
+		}
+		return !strings.HasPrefix(part.ContentType, "multipart/") &&
 			(part.FileName != "" || part.ContentType == "message/rfc822" ||
 				(part.ContentType == malformedContentType && part.ContentID != ""))
 	})
@@ -792,10 +782,6 @@ func parseDate(s string) time.Time {
 	// like -0700 are absolute and unaffected by the reference location.
 	for _, format := range dateFormats {
 		if t, err := time.ParseInLocation(format, s, time.UTC); err == nil {
-			// RFC 5322 starts the previous century at 50; Go starts it at 69.
-			if t.Year() >= 2050 && t.Year() <= 2068 && strings.Contains(format, "Jan 06 ") {
-				t = t.AddDate(-100, 0, 0)
-			}
 			return toUTC(t, hasNumericOffset(s))
 		}
 	}

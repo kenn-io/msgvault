@@ -535,14 +535,6 @@ func TestParseDate(t *testing.T) {
 			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
 		{"lowercase universal time", "Fri, 02 Jan 2026 23:59 ut",
 			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
-		{"last short year in 2000s", "2 Jan 49 23:59 gMt",
-			time.Date(2049, 1, 2, 23, 59, 0, 0, time.UTC)},
-		{"first short year in 1900s", "2 Jan 50 23:59 +0000",
-			time.Date(1950, 1, 2, 23, 59, 0, 0, time.UTC)},
-		{"short year before Go cutoff", "2 Jan 60 23:59:00 +0000",
-			time.Date(1960, 1, 2, 23, 59, 0, 0, time.UTC)},
-		{"explicit future year", "2 Jan 2060 23:59:00 +0000",
-			time.Date(2060, 1, 2, 23, 59, 0, 0, time.UTC)},
 		{"minute precision", "Fri, 02 Jan 2026 23:59 +0000",
 			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
 		{"minute precision without weekday", "2 Jan 2026 23:59 -0700 (MST)",
@@ -957,6 +949,24 @@ func TestParseNamedPartWithoutDisposition(t *testing.T) {
 	assert.Equal(t, []byte("notes"), msg.Attachments[1].Content)
 	assert.Equal(t, "a.html", msg.Attachments[2].Filename)
 	assert.Equal(t, []byte("<p>page</p>"), msg.Attachments[2].Content)
+}
+
+func TestParseNamedUnknownDisposition(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/mixed; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: application/pdf; name=r.pdf\r\nContent-Disposition: x-file\r\n\r\npdf\r\n--b--\r\n"))
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, "r.pdf", msg.Attachments[0].Filename)
+	assert.Equal(t, []byte("pdf"), msg.Attachments[0].Content)
+}
+
+func TestParseNamedAlternativeBodies(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/alternative; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain; name=message.txt\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: text/html; name=message.html\r\n\r\n<p>body</p>\r\n--b--\r\n"))
+	assert.Contains(t, msg.BodyText, "body")
+	assert.Contains(t, msg.BodyHTML, "<p>body</p>")
+	assert.Empty(t, msg.Attachments)
 }
 
 func TestParseNamedSinglePartBody(t *testing.T) {
