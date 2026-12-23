@@ -69,6 +69,9 @@
 
   const uid = $props.id();
   const statusID = `${uid}-status`;
+  const zoneHintID = `${uid}-zone-hint`;
+  // A browser that cannot list zones takes a typed name instead.
+  const zonesUnlisted = typeof Intl.supportedValuesOf !== 'function';
   // The zone and the five fields are edited separately but stored as one
   // string. Remember the last split this field produced so typing keeps its
   // exact text and a zone survives while the expression is empty.
@@ -156,6 +159,10 @@
   }
 </script>
 
+{#snippet zoneHint()}
+  <div class="cron__zone-hint" id={zoneHintID}>Type a full zone name, like Asia/Tokyo</div>
+{/snippet}
+
 <div class="cron" class:cron--disabled={disabled}>
   <div class="cron__row">
     <div class="cron__presets" class:cron__presets--custom={presetValue === 'custom'}>
@@ -219,7 +226,9 @@
           allowClear
           clearLabel="Server time"
           {disabled}
-          allowCustom={typeof Intl.supportedValuesOf !== 'function'}
+          allowCustom={zonesUnlisted}
+          header={zonesUnlisted ? zoneHint : undefined}
+          ariaDescribedby={zonesUnlisted ? zoneHintID : undefined}
           onselect={(zone) => update(zone.replaceAll(' ', '_'), parts.expression)}
         />
       </div>
@@ -363,6 +372,13 @@
     --typeahead-min-width: 0;
     --typeahead-max-width: none;
     --typeahead-panel-min-width: 18rem;
+  }
+  /* Reads as the app's other muted menu lines, on the rows' left edge. */
+  .cron__zone-hint {
+    padding: var(--space-tight) var(--list-item-pad-x) 0;
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
+    color: var(--text-muted);
   }
   .cron__legend {
     position: absolute;
