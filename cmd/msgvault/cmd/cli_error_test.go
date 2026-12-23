@@ -367,8 +367,10 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 				tags, _, err := rootCmd.Find([]string{"message", "tags"})
 				require.NoError(err)
 				add := tags.Flags().Lookup("add")
+				values, ok := add.Value.(pflag.SliceValue)
+				require.True(ok, "--add must implement pflag.SliceValue")
 				t.Cleanup(func() {
-					assert.NoError(add.Value.(pflag.SliceValue).Replace(nil))
+					assert.NoError(values.Replace(nil))
 					add.Changed = false
 				})
 			}
