@@ -278,11 +278,12 @@ remote daemon.
    The wrapper also ends a download when the rate limiter reports that the
    deadline is too close. The downloader would retry that error without a
    limit, and each retry reserves another second of the shared rate limit.
-4. A failed or short download marks the slot `failed`, counts as a run
+4. If a connection drops and cancels a download, the next sync resumes the unfinished page.
+   A failed or short download otherwise marks the slot `failed`, counts as a run
    error, and the sync continues. A file storage error stops the sync. Matrix
    does not count media errors because it retries them; Telegram
    does not retry yet.
-5. The sync does not retry failed slots or fill slots of stored messages.
+5. The sync skips media disabled by policy or `--no-media` and does not retry failed or skipped slots.
    File references expire, so that needs a refetch of each message by id,
    and the message can be deleted, edited, or out of reach by then. A
    separate backfill command, like `backfill-slack-media`, will handle it.

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,76 +31,36 @@ const (
 	documentID = 502
 )
 
-type fakeMediaServer struct {
-	t        *testing.T
-	history  []tg.MessageClass
-	files    map[int64][]byte
-	fileErr  map[int64]error
-	getFiles int
-	onFile   func(id int64)
+func newFakeMediaServer(messages ...tg.MessageClass) *fakeHistoryServer {
+	slices.Reverse(messages)
+	return &fakeHistoryServer{messages: messages, topID: messages[0].GetID(), files: map[int64][]byte{}, fileErr: map[int64]error{}}
 }
 
-func newFakeMediaServer(t *testing.T, messages ...tg.MessageClass) *fakeMediaServer {
-	t.Helper()
-	f := &fakeMediaServer{t: t, files: map[int64][]byte{}, fileErr: map[int64]error{}}
-	for _, m := range messages {
-		f.history = append([]tg.MessageClass{m}, f.history...)
+func (f *fakeHistoryServer) client(t *testing.T) *tg.Client {
+	return tg.NewClient(chain(f.invoker(t), readOnly(syncReadOnlyMethods)))
+}
+
+func (f *fakeHistoryServer) getFile(t *testing.T, req *tg.UploadGetFileRequest) (bin.Encoder, error) {
+	f.getFiles++
+	var id int64
+	switch loc := req.Location.(type) {
+	case *tg.InputPhotoFileLocation:
+		assert.Equal(t, "y", loc.ThumbSize)
+		id = loc.ID
+	case *tg.InputDocumentFileLocation:
+		assert.Empty(t, loc.ThumbSize)
+		id = loc.ID
 	}
-	return f
-}
-
-func (f *fakeMediaServer) client() *tg.Client {
-	return tg.NewClient(chain(tgmock.Invoker(f.invoke), readOnly(syncReadOnlyMethods)))
-}
-
-func (f *fakeMediaServer) top() int {
-	return f.history[0].GetID()
-}
-
-func (f *fakeMediaServer) invoke(input bin.Encoder) (bin.Encoder, error) {
-	users := []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}}
-	switch req := input.(type) {
-	case *tg.UsersGetUsersRequest:
-		return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}}, nil
-	case *tg.MessagesGetDialogsRequest:
-		return &tg.MessagesDialogs{
-			Dialogs:  []tg.DialogClass{&tg.Dialog{Peer: &tg.PeerUser{UserID: 11}, TopMessage: f.top()}},
-			Messages: []tg.MessageClass{&tg.Message{ID: f.top(), PeerID: &tg.PeerUser{UserID: 11}}},
-			Users:    users,
-		}, nil
-	case *tg.MessagesGetHistoryRequest:
-		res := &tg.MessagesMessages{Users: users}
-		for _, m := range f.history {
-			if m.GetID() > req.MinID {
-				res.Messages = append(res.Messages, m)
-			}
-		}
-		return res, nil
-	case *tg.UploadGetFileRequest:
-		f.getFiles++
-		var id int64
-		switch loc := req.Location.(type) {
-		case *tg.InputPhotoFileLocation:
-			assert.Equal(f.t, "y", loc.ThumbSize)
-			id = loc.ID
-		case *tg.InputDocumentFileLocation:
-			assert.Empty(f.t, loc.ThumbSize)
-			id = loc.ID
-		}
-		if f.onFile != nil {
-			f.onFile(id)
-		}
-		if err := f.fileErr[id]; err != nil {
-			return nil, err
-		}
-		data := f.files[id]
-		start := min(int(req.Offset), len(data))
-		end := min(start+req.Limit, len(data))
-		return &tg.UploadFile{Type: &tg.StorageFilePartial{}, Bytes: data[start:end]}, nil
-	default:
-		assert.Failf(f.t, "unexpected Telegram RPC", "%T", input)
-		return nil, fmt.Errorf("unexpected Telegram RPC %T", input)
+	if f.onFile != nil {
+		f.onFile(id)
 	}
+	if err := f.fileErr[id]; err != nil {
+		return nil, err
+	}
+	data := f.files[id]
+	start := min(int(req.Offset), len(data))
+	end := min(start+req.Limit, len(data))
+	return &tg.UploadFile{Type: &tg.StorageFilePartial{}, Bytes: data[start:end]}, nil
 }
 
 func mediaMessage(id int, media tg.MessageMediaClass) *tg.Message {
@@ -147,7 +108,7 @@ func assertStored(t *testing.T, dir string, ref store.AttachmentRef, want []byte
 func TestSyncDownloadsMediaOfNewMessages(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	photo := bytes.Repeat([]byte("p"), 700<<10)
-	server := newFakeMediaServer(t, mediaMessage(1, photoMedia(len(photo))), mediaMessage(2, documentMedia(5)),
+	server := newFakeMediaServer(mediaMessage(1, photoMedia(len(photo))), mediaMessage(2, documentMedia(5)),
 		mediaMessage(3, &tg.MessageMediaContact{FirstName: "Ada", LastName: "Lovelace", PhoneNumber: "+15550100"}))
 	server.files[photoID] = photo
 	server.files[documentID] = []byte("%PDF-")
@@ -155,7 +116,7 @@ func TestSyncDownloadsMediaOfNewMessages(t *testing.T) {
 	before, err := st.DerivedDataRevisionContext(t.Context())
 	require.NoError(t, err)
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 
 	assert.Equal(t, int64(3), summary.MediaDownloaded)
@@ -170,26 +131,28 @@ func TestSyncDownloadsMediaOfNewMessages(t *testing.T) {
 	assert.Equal(t, before, after, "media of new messages does not invalidate the cache")
 }
 
-func TestSyncNoMediaLeavesSlotsPending(t *testing.T) {
+func TestSyncNoMediaMarksSlotsSkipped(t *testing.T) {
 	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(5)))
 	opts := mediaOptions(t)
 	opts.NoMedia = true
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Zero(t, summary.MediaDownloaded)
 	assert.Zero(t, server.getFiles)
-	assert.Equal(t, attachmentpolicy.DownloadState(""), slotOfMessage(t, st, sourceID, "user11:1").State)
+	doc := slotOfMessage(t, st, sourceID, "user11:1")
+	assert.Equal(t, attachmentpolicy.StateSkipped, doc.State)
+	assert.Equal(t, attachmentpolicy.SkipAccountPolicy, doc.SkipReason)
 }
 
 func TestSyncSkipsMediaOverSizeLimit(t *testing.T) {
 	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(2<<20)), mediaMessage(2, photoMedia(4)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(2<<20)), mediaMessage(2, photoMedia(4)))
 	server.files[photoID] = []byte("jpeg")
 	opts := mediaOptions(t)
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MediaDownloaded)
 	doc := slotOfMessage(t, st, sourceID, "user11:1")
@@ -201,13 +164,13 @@ func TestSyncSkipsMediaOverSizeLimit(t *testing.T) {
 
 func TestSyncSkipsMediaThatStreamsOverSizeLimit(t *testing.T) {
 	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
 	server.files[documentID] = []byte("ddddddddd")
 	server.files[photoID] = []byte("jpeg")
 	opts := mediaOptions(t)
 	opts.MediaPolicy.MaxBytes = 8
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MediaDownloaded)
 	doc := slotOfMessage(t, st, sourceID, "user11:1")
@@ -219,11 +182,11 @@ func TestSyncSkipsMediaThatStreamsOverSizeLimit(t *testing.T) {
 
 func TestSyncDisabledMediaMarksSlotsSkipped(t *testing.T) {
 	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, photoMedia(4)))
+	server := newFakeMediaServer(mediaMessage(1, photoMedia(4)))
 	opts := mediaOptions(t)
 	opts.MediaPolicy.DisabledReason = attachmentpolicy.SkipPolicyScope
 
-	_, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	_, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	photo := slotOfMessage(t, st, sourceID, "user11:1")
 	assert.Equal(t, attachmentpolicy.StateSkipped, photo.State)
@@ -241,13 +204,13 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 		d.ID = int64(600 + id)
 		messages = append(messages, mediaMessage(id, doc))
 	}
-	server := newFakeMediaServer(t, messages...)
+	server := newFakeMediaServer(messages...)
 	server.fileErr[601] = tgerr.New(400, "FILE_ID_INVALID")
 	server.fileErr[602] = tgerr.New(500, "INTERNAL")
 	server.files[603] = []byte("%PDF-")
 	opts := mediaOptions(t)
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), summary.MediaFailed)
 	status, errorsCount := lastSyncRun(t, st, sourceID)
@@ -265,10 +228,10 @@ func TestSyncMarksFailedMediaAndContinues(t *testing.T) {
 func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	opts := mediaOptions(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
 	server.fileErr[photoID] = tgerr.New(400, "FILE_ID_INVALID")
 	server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	require.NotNil(t, summary.Paused)
 	failed := slotOfMessage(t, st, sourceID, "user11:2")
@@ -276,9 +239,9 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 
 	refreshed := documentMedia(5)
 	refreshed.Document.(*tg.Document).FileReference = []byte{3}
-	server = newFakeMediaServer(t, mediaMessage(1, refreshed), mediaMessage(2, documentMedia(5)))
+	server = newFakeMediaServer(mediaMessage(1, refreshed), mediaMessage(2, documentMedia(5)))
 	server.files[documentID] = []byte("%PDF-")
-	_, err = Sync(t.Context(), server.client(), st, sourceID, opts)
+	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, 1, server.getFiles)
 	assert.Equal(t, failed, slotOfMessage(t, st, sourceID, "user11:2"))
@@ -288,18 +251,18 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 func TestSyncIgnoresReplacedDocumentOnResume(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	opts := mediaOptions(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(5)))
 	server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	require.NotNil(t, summary.Paused)
 	pending := slotOfMessage(t, st, sourceID, "user11:1")
 
 	replacement := documentMedia(5)
 	replacement.Document.(*tg.Document).ID = documentID + 1
-	server = newFakeMediaServer(t, mediaMessage(1, replacement))
+	server = newFakeMediaServer(mediaMessage(1, replacement))
 	server.files[documentID+1] = []byte("other")
-	_, err = Sync(t.Context(), server.client(), st, sourceID, opts)
+	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Zero(t, server.getFiles)
 	assert.Equal(t, pending, slotOfMessage(t, st, sourceID, "user11:1"))
@@ -310,7 +273,7 @@ func TestSyncIgnoresReplacedDocumentOnResume(t *testing.T) {
 func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 	for _, tt := range []struct {
 		name string
-		stop func(server *fakeMediaServer, blocker string, cancel context.CancelFunc)
+		stop func(server *fakeHistoryServer, blocker string, cancel context.CancelFunc)
 		want func(t *testing.T, summary *SyncSummary, err error)
 		// counted is the conversation's message count after the stopped run.
 		// Only a canceled run leaves it to the next one.
@@ -320,7 +283,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 		{
 			name:       "flood wait",
 			photoState: attachmentpolicy.StateFailed,
-			stop: func(server *fakeMediaServer, _ string, _ context.CancelFunc) {
+			stop: func(server *fakeHistoryServer, _ string, _ context.CancelFunc) {
 				server.fileErr[photoID] = tgerr.New(400, "FILE_ID_INVALID")
 				server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
 			},
@@ -333,9 +296,22 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			counted: 2,
 		},
 		{
+			name:       "connection dropped",
+			photoState: attachmentpolicy.StateStored,
+			stop: func(server *fakeHistoryServer, _ string, _ context.CancelFunc) {
+				server.fileErr[documentID] = context.Canceled
+			},
+			want: func(t *testing.T, summary *SyncSummary, err error) {
+				t.Helper()
+				require.ErrorContains(t, err, context.Canceled.Error())
+				assert.Zero(t, summary.MediaFailed)
+			},
+			counted: 2,
+		},
+		{
 			name:       "canceled",
 			photoState: attachmentpolicy.StateStored,
-			stop: func(server *fakeMediaServer, _ string, cancel context.CancelFunc) {
+			stop: func(server *fakeHistoryServer, _ string, cancel context.CancelFunc) {
 				server.onFile = func(id int64) {
 					if id == documentID {
 						cancel()
@@ -351,7 +327,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			name:       "attachment storage fails",
 			photoState: attachmentpolicy.StateStored,
 			// A file sits where the folder for the document's hash has to go.
-			stop: func(_ *fakeMediaServer, blocker string, _ context.CancelFunc) {
+			stop: func(_ *fakeHistoryServer, blocker string, _ context.CancelFunc) {
 				require.NoError(t, os.WriteFile(blocker, nil, 0o600))
 			},
 			want: func(t *testing.T, _ *SyncSummary, err error) {
@@ -364,7 +340,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			st, sourceID := newSyncStore(t)
 			// A page is read newest first, so the photo is attempted before the document stops the run.
-			server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
+			server := newFakeMediaServer(mediaMessage(1, documentMedia(5)), mediaMessage(2, photoMedia(4)))
 			server.files[photoID] = []byte("jpeg")
 			server.files[documentID] = []byte("%PDF-")
 			opts := mediaOptions(t)
@@ -373,7 +349,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			defer cancel()
 			tt.stop(server, blocker, cancel)
 
-			summary, err := Sync(ctx, server.client(), st, sourceID, opts)
+			summary, err := Sync(ctx, server.client(t), st, sourceID, opts)
 			tt.want(t, summary, err)
 			assert.Equal(t, int64(2), summary.MessagesAdded)
 			assert.Equal(t, tt.photoState, slotOfMessage(t, st, sourceID, "user11:2").State)
@@ -388,7 +364,7 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			}
 			before, err := st.DerivedDataRevisionContext(t.Context())
 			require.NoError(t, err)
-			summary, err = Sync(t.Context(), server.client(), st, sourceID, opts)
+			summary, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
 			require.NoError(t, err)
 
 			assert.Zero(t, summary.MessagesAdded)
@@ -408,9 +384,9 @@ func TestSyncLeavesDisappearingMediaAlone(t *testing.T) {
 	photo, document := photoMedia(4), documentMedia(5)
 	photo.SetTTLSeconds(0x7FFFFFFF) // view once
 	document.SetTTLSeconds(30)
-	server := newFakeMediaServer(t, mediaMessage(1, photo), mediaMessage(2, document))
+	server := newFakeMediaServer(mediaMessage(1, photo), mediaMessage(2, document))
 
-	_, err := Sync(t.Context(), server.client(), st, sourceID, mediaOptions(t))
+	_, err := Sync(t.Context(), server.client(t), st, sourceID, mediaOptions(t))
 
 	require.NoError(t, err)
 	assert.Zero(t, server.getFiles)
@@ -458,11 +434,11 @@ func TestContactVCardEscapesValues(t *testing.T) {
 
 func TestSyncMarksShortDownloadFailed(t *testing.T) {
 	st, sourceID := newSyncStore(t)
-	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(500)))
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(500)))
 	server.files[documentID] = []byte("%PDF-")
 	opts := mediaOptions(t)
 
-	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MediaFailed)
 	assert.Equal(t, attachmentpolicy.StateFailed, slotOfMessage(t, st, sourceID, "user11:1").State)

@@ -12,6 +12,7 @@ import (
 	"github.com/gotd/td/tgmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -246,6 +247,10 @@ type fakeHistoryServer struct {
 	topID    int
 	onCall   func(call int, req *tg.MessagesGetHistoryRequest) error
 	calls    int
+	files    map[int64][]byte
+	fileErr  map[int64]error
+	getFiles int
+	onFile   func(id int64)
 }
 
 func (f *fakeHistoryServer) invoker(t *testing.T) tg.Invoker {
@@ -268,6 +273,8 @@ func (f *fakeHistoryServer) invoker(t *testing.T) tg.Invoker {
 				}
 			}
 			return f.getHistory(req), nil
+		case *tg.UploadGetFileRequest:
+			return f.getFile(t, req)
 		default:
 			t.Fatalf("unexpected Telegram RPC %T", input)
 			return nil, nil
@@ -518,7 +525,7 @@ func TestSyncRejectsMismatchedSessionUser(t *testing.T) {
 	assert.True(t, mock.AllWereMet())
 }
 
-func TestSyncPreservesRawPayloadAndPendingMediaSlots(t *testing.T) {
+func TestSyncPreservesRawPayloadAndSkippedMediaSlots(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	ts := func(id int) int { return int(syncStart.Add(time.Duration(id) * time.Minute).Unix()) }
 	msgs := []tg.MessageClass{
@@ -568,7 +575,7 @@ func TestSyncPreservesRawPayloadAndPendingMediaSlots(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ids, 5)
 
-	// Verify captioned photo kept both its raw TL payload (tagged with TL layer) and its pending photo slot.
+	// Verify captioned photo kept both its raw TL payload (tagged with TL layer) and its skipped photo slot.
 	archivedRaws, err := st.ScanArchivedRawMessagesContext(t.Context(), sourceID, rawPayloadFormat, 0, 10)
 	require.NoError(t, err)
 	require.Len(t, archivedRaws, 5)
@@ -587,6 +594,8 @@ func TestSyncPreservesRawPayloadAndPendingMediaSlots(t *testing.T) {
 	assert.Equal(t, "photo", photoRefs[0].SourcePartKey)
 	assert.Equal(t, "photo", photoRefs[0].MediaType)
 	assert.Empty(t, photoRefs[0].ContentHash)
+	assert.Equal(t, attachmentpolicy.StateSkipped, photoRefs[0].State)
+	assert.Equal(t, attachmentpolicy.SkipAccountPolicy, photoRefs[0].SkipReason)
 
 	docRefs, err := st.MessageMIMEAttachmentsContext(t.Context(), ids["user11:2"])
 	require.NoError(t, err)

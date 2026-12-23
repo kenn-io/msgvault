@@ -54,7 +54,7 @@ type SyncOptions struct {
 	Limit        int
 	PageSize     int
 	Progress     func(string)
-	// NoMedia leaves media slots pending.
+	// NoMedia marks media slots as skipped.
 	NoMedia        bool
 	AttachmentsDir string
 	MediaPolicy    attachmentpolicy.Policy

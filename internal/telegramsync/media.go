@@ -28,7 +28,6 @@ type mediaFetcher struct {
 	sourceID int64
 	dir      string
 	policy   attachmentpolicy.Policy
-	noMedia  bool
 	summary  *SyncSummary
 }
 
@@ -47,8 +46,11 @@ type storedFile struct {
 var errStoreMedia = errors.New("store Telegram media")
 
 func newMediaFetcher(api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions, summary *SyncSummary) *mediaFetcher {
+	if opts.NoMedia || opts.AttachmentsDir == "" {
+		opts.MediaPolicy.DisabledReason = attachmentpolicy.SkipAccountPolicy
+	}
 	return &mediaFetcher{api: api, st: st, sourceID: sourceID, dir: opts.AttachmentsDir, policy: opts.MediaPolicy,
-		noMedia: opts.NoMedia || opts.AttachmentsDir == "", summary: summary}
+		summary: summary}
 }
 
 func (f *mediaFetcher) wants(pm *telegram.PendingMedia) bool {
@@ -56,14 +58,11 @@ func (f *mediaFetcher) wants(pm *telegram.PendingMedia) bool {
 		pm.State, pm.SkipReason = attachmentpolicy.StateSkipped, f.policy.DisabledReason
 		return false
 	}
-	return !f.noMedia
+	return true
 }
 
 // archived returns the archive IDs of the messages that are already stored.
 func (f *mediaFetcher) archived(ctx context.Context, items []mediaItem) (map[string]int64, error) {
-	if len(items) == 0 {
-		return map[string]int64{}, nil
-	}
 	keys := make([]string, len(items))
 	for i, item := range items {
 		keys[i] = item.key
@@ -151,7 +150,7 @@ func (f *mediaFetcher) fetch(ctx context.Context, media tg.MessageMediaClass, w 
 		return ctx.Err()
 	case isFlood:
 		return flood
-	case IsSessionRevoked(err) || errors.Is(err, errStoreMedia):
+	case IsSessionRevoked(err), errors.Is(err, errStoreMedia), errors.Is(err, context.Canceled):
 		return err
 	case errors.Is(err, export.ErrAttachmentTooLarge):
 		w.State, w.SkipReason = attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
