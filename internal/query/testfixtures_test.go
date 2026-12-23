@@ -3,6 +3,7 @@ package query
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -192,6 +193,14 @@ type TestDataBuilder struct {
 	// legacyRecipientSchema writes message_recipients without the
 	// email_address and envelope_address columns, modeling a pre-v17 cache.
 	legacyRecipientSchema bool
+	relationshipIndex     bool
+}
+
+// WithRelationshipIndex builds every derived relationship dataset. Without it a
+// fixture has only the activity dataset, and reading any other one fails.
+func (b *TestDataBuilder) WithRelationshipIndex() *TestDataBuilder {
+	b.relationshipIndex = true
+	return b
 }
 
 // NewTestDataBuilder creates a new typed test data builder.
@@ -731,6 +740,7 @@ func (b *TestDataBuilder) Build() (string, func()) {
 	pb.unsentMessages = b.unsentMessages
 	pb.meetingGroups = b.meetingGroups
 	pb.legacyRecipientSchema = b.legacyRecipientSchema
+	pb.relationshipIndex = b.relationshipIndex
 	b.addMessageTables(pb)
 	b.addAuxiliaryTables(pb)
 	b.addAttachmentsTable(pb)
@@ -864,6 +874,7 @@ type parquetBuilder struct {
 	unsentMessages        string
 	meetingGroups         string
 	legacyRecipientSchema bool
+	relationshipIndex     bool
 }
 
 // Like dbtest.schemaTemplates and testutil.sqliteTemplate, retain templates in
@@ -888,7 +899,7 @@ func (b *parquetBuilder) contentKey() [sha256.Size]byte {
 			_, _ = fmt.Fprintf(h, "%d:%s", len(field), field)
 		}
 	}
-	_, _ = fmt.Fprintf(h, "%d:%s:%t", len(b.unsentMessages), b.unsentMessages, b.legacyRecipientSchema)
+	_, _ = fmt.Fprintf(h, "%d:%s:%t:%t", len(b.unsentMessages), b.unsentMessages, b.legacyRecipientSchema, b.relationshipIndex)
 	_, _ = fmt.Fprintf(h, "%d:%s", len(b.meetingGroups), b.meetingGroups)
 	return [sha256.Size]byte(h.Sum(nil))
 }
@@ -989,13 +1000,20 @@ func (b *parquetBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResul
 		require.NoError(b.t, err)
 		require.NoError(b.t, os.Rename(currentPath, recipientPath))
 	}
-	derived, err := identityindex.Build(b.t.Context(), db, identityindex.BuildOptions{
+	var derived identityindex.BuildResult
+	options := identityindex.BuildOptions{
 		Mode:           identityindex.ModeFull,
 		StagedBaseRoot: tmpDir,
 		OutputRoot:     tmpDir,
 		UnsentMessages: b.unsentMessages,
 		MeetingGroups:  b.meetingGroups,
-	})
+	}
+	if b.relationshipIndex {
+		derived, err = identityindex.Build(b.t.Context(), db, options)
+	} else {
+		err = identityindex.BuildActivity(b.t.Context(), db, options)
+		require.NoError(b.t, os.CopyFS(tmpDir, unreadableRelationshipIndex(b.t)), "add unreadable relationship index")
+	}
 	require.NoError(b.t, err, "derive identity fixture datasets")
 	if b.legacyRecipientSchema {
 		require.NoError(b.t, os.WriteFile(recipientPath, legacyRecipients, 0o600))
@@ -1021,6 +1039,63 @@ func (b *parquetBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResul
 	})
 	require.NoError(b.t, err, "read parquet template")
 	return files, derived
+}
+
+var unreadableIndex struct {
+	mu    sync.Mutex
+	files fstest.MapFS
+}
+
+// unreadableRelationshipIndex returns the datasets that BuildActivity leaves
+// out. The engine needs the files and their schemas, so each keeps its Parquet
+// footer, but its data is overwritten. A query that reads a row fails, which
+// tells the test to call WithRelationshipIndex.
+func unreadableRelationshipIndex(tb testing.TB) fstest.MapFS {
+	tb.Helper()
+	unreadableIndex.mu.Lock()
+	defer unreadableIndex.mu.Unlock()
+	if unreadableIndex.files != nil {
+		return unreadableIndex.files
+	}
+	b := NewTestDataBuilder(tb).WithRelationshipIndex()
+	source := b.AddSourceWithType("owner@example.test", "granola")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
+	b.AddOwnerParticipant(source, owner)
+	at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	first := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_transcript", SentAt: at})
+	second := b.AddMessage(MessageOpt{SourceID: source, MessageType: "meeting_transcript", SentAt: at})
+	for _, id := range []int64{first, second} {
+		b.AddFrom(id, owner, "Owner")
+		b.AddTo(id, person, "Alice")
+	}
+	b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+	dir, cleanup := b.Build()
+	defer cleanup()
+
+	db, err := sql.Open("duckdb", "")
+	require.NoError(tb, err)
+	defer func() { _ = db.Close() }()
+	files := fstest.MapFS{}
+	for _, dataset := range identityindex.RequiredDatasets {
+		if dataset == identityindex.DatasetActivity {
+			continue
+		}
+		path := filepath.Join(dir, dataset, "data.parquet")
+		var rows int64
+		require.NoError(tb, db.QueryRowContext(tb.Context(), "SELECT count(*) FROM read_parquet('"+escapePath(path)+"')").Scan(&rows))
+		require.Positive(tb, rows, "%s needs a row, or reading it would not fail", dataset)
+		data, err := os.ReadFile(path)
+		require.NoError(tb, err)
+		// The file ends with the footer, its length, and four magic bytes.
+		footer := len(data) - 8 - int(binary.LittleEndian.Uint32(data[len(data)-8:]))
+		for i := 4; i < footer; i++ {
+			data[i] = 0xff
+		}
+		files[dataset+"/data.parquet"] = &fstest.MapFile{Data: data, Mode: 0o600}
+	}
+	unreadableIndex.files = files
+	return files
 }
 
 func (b *parquetBuilder) ensureParticipantIdentifiersTable() {
