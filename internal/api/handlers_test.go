@@ -6889,7 +6889,7 @@ func (e *drillRecordingTextEngine) GetTextStats(
 
 func TestTextAggregatesAndStatsForwardDrill(t *testing.T) {
 	t.Parallel()
-	engine := &drillRecordingTextEngine{textEngineWithoutSnapshot: textEngineWithoutSnapshot{MockEngine: &querytest.MockEngine{}}}
+	engine := &drillRecordingTextEngine{MockEngine: &querytest.MockEngine{}}
 	srv := newTestServerWithEngine(t, engine)
 	const drill = "contact_phone=%2B14155550001&contact_name=Ann&source_type=sms&label=Work&time_period=2026-01"
 	for _, path := range []string{
