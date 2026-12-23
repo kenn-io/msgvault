@@ -970,29 +970,26 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			meetingEntries = meetingEntries[:maxMeetingsPerDay]
 		}
 		entries = append(entries, meetingEntries...)
+	}
 
-		if req.Scope.Owner {
-			dates := map[string]bool{anchorDate: true}
-			for _, e := range entries {
-				dates[EntryLocalDate(e, loc)] = true
-			}
-			for date := range dates {
-				notes, err := dailyNoteEntries(ctx, src, date, loc, out)
-				if err != nil {
-					return err
-				}
-				entries = append(entries, notes...)
-			}
-		} else {
-			out.OmittedSections = append(out.OmittedSections, "notes")
+	if req.Scope.Owner {
+		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
+		for _, e := range entries {
+			dates[EntryLocalDate(e, loc)] = true
 		}
+		for date := range dates {
+			notes, err := dailyNoteEntries(ctx, src, date, loc, out)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, notes...)
+		}
+	} else {
+		out.OmittedSections = append(out.OmittedSections, "notes")
 	}
 
 	slices.SortStableFunc(entries, func(a, b Entry) int {
-		if c := entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Ref, b.Ref)
+		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
 	})
 	out.History = entries
 	if len(entries) > 0 {

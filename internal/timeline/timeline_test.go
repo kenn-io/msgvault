@@ -206,6 +206,46 @@ func TestTimelineAnchorDailyNotes(t *testing.T) {
 	assert.Equal(t, []string{"Note for 2026-10-21", "Met Alice about Q4 targets"}, bodies)
 }
 
+func TestTimelineAnchorSkippedDate(t *testing.T) {
+	f := storetest.New(t)
+	loc, err := time.LoadLocation("Pacific/Apia")
+	require.NoError(t, err)
+	for _, date := range []string{"2011-12-30", "2011-12-31"} {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: date, Body: date, Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+		Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 1)
+	require.NotNil(t, tl.History[0].Note)
+	assert.Equal(t, "2011-12-30", tl.History[0].Note.Body.Text)
+}
+
+func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
+	f := storetest.New(t)
+	const day = "2001-01-01"
+	// Backdated notes share midnight. Include IDs on both sides of 10.
+	for i := 1; i <= 10; i++ {
+		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+			LocalDate: day, Body: strconv.Itoa(i), Author: "owner",
+		})
+		require.NoError(t, err)
+	}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store}, timeline.Request{
+		Around: day, Scope: timeline.Scope{Owner: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, tl.History, 10)
+	for i, entry := range tl.History {
+		require.NotNil(t, entry.Note)
+		require.Equal(t, strconv.Itoa(i+1), entry.Note.Body.Text)
+	}
+}
+
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	f, src, alicePersonID, msg1, msg2, evtRef := seedTimelineArchive(t)
 
@@ -316,11 +356,13 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal(timeline.ModeAnchor, tl.Mode)
 		require.NotNil(tl.Anchor)
 		assert.Equal(msgRef, tl.Anchor.Ref)
-		require.Len(tl.History, 1, "before=0 after=0 must not include surrounding 48h meetings")
-		assert.True(tl.History[0].Anchor)
-		assert.Equal(msgRef, tl.History[0].Ref)
-		require.NotNil(tl.History[0].Message)
-		assert.Equal("Draft attached", tl.History[0].Message.Snippet.Text)
+		require.Len(tl.History, 2, "before=0 after=0 must include only the daily note and anchor, without surrounding meetings")
+		require.NotNil(tl.History[0].Note)
+		assert.Equal("Met Alice about Q4 targets", tl.History[0].Note.Body.Text)
+		assert.True(tl.History[1].Anchor)
+		assert.Equal(msgRef, tl.History[1].Ref)
+		require.NotNil(tl.History[1].Message)
+		assert.Equal("Draft attached", tl.History[1].Message.Snippet.Text)
 		_, err = json.Marshal(tl)
 		require.NoError(err)
 	})
@@ -1120,9 +1162,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:     timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.NoError(err)
-		require.Len(tl.History, 1)
-		require.NotNil(tl.History[0].Meeting)
-		assert.Equal("cancelled", tl.History[0].Meeting.Status)
+		require.Len(tl.History, 2)
+		require.NotNil(tl.History[0].Note)
+		require.NotNil(tl.History[1].Meeting)
+		assert.Equal("cancelled", tl.History[1].Meeting.Status)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "[meeting cancelled] Cancelled Sync")
 	})
