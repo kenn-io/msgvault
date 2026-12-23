@@ -1776,6 +1776,22 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 	if m.textState.filter.SortDirection == query.SortAsc {
 		slices.Reverse(msg.messages)
 	}
+	// Record the view being replaced so Esc can return to it. A repeat
+	// search from the results keeps the step already recorded.
+	if m.textState.level != textLevelTimeline {
+		m.textState.breadcrumbs = append(
+			m.textState.breadcrumbs,
+			textNavSnapshot{
+				level:                m.textState.level,
+				viewType:             m.textState.viewType,
+				cursor:               m.textState.cursor,
+				scrollOffset:         m.textState.scrollOffset,
+				filter:               m.textState.filter,
+				selectedConvID:       m.textState.selectedConvID,
+				globalSearchTimeline: m.textState.globalSearchTimeline,
+			},
+		)
+	}
 	m.textState.messages = msg.messages
 	m.textState.level = textLevelTimeline
 	m.textState.globalSearchTimeline = true

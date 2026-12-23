@@ -700,7 +700,7 @@ func (m Model) textFooterView() string {
 	switch m.textState.level {
 	case textLevelConversations, textLevelAggregate,
 		textLevelDrillConversations:
-		keys = []string{helpLabelVertical, helpLabelEnter}
+		keys = []string{helpLabelEnter}
 		// Without a breadcrumb, Esc has nowhere to go.
 		if len(m.textState.breadcrumbs) > 0 {
 			keys = append(keys, helpLabelBack)
