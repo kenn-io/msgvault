@@ -244,13 +244,16 @@ func TestLoopRoutesUnavailableWithoutStoreCapability(t *testing.T) {
 }
 
 func TestLoopActionsRetryAfterIncompleteEvidence(t *testing.T) {
+	// serial: changes the package global listEvidenceBudget.
+	const budget = 5
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	for _, action := range []string{"done", "snooze"} {
 		t.Run(action, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 			f := storetest.New(t)
 			now := time.Now().UTC()
-			storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, now)
+			storetest.PersistLoopOriginalReadFixture(f, budget+1, now)
 			var anchor, conversationID int64
 			require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'`).Scan(&anchor, &conversationID))
 			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET conversation_id = ?`), conversationID)
