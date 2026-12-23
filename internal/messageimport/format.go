@@ -2,13 +2,13 @@ package messageimport
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"html"
 	"net/url"
 	"strings"
-	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
@@ -26,7 +26,7 @@ type Snapshot struct {
 	ConversationTitle    string
 	MessageType          string
 	Title                string
-	SentAt               time.Time
+	SentAt               sql.NullTime
 	BodyText             string
 	BodyHTML             string
 	Snippet              string
@@ -87,7 +87,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 		ConversationTitle:    message.Conversation.Title,
 		MessageType:          message.MessageType,
 		Title:                message.Title,
-		SentAt:               req.SentAt,
+		SentAt:               sql.NullTime{Time: req.SentAt, Valid: message.SentAt != ""},
 		BodyText:             bodyText,
 		BodyHTML:             bodyHTML,
 		Snippet:              textutil.PrefixRunes(bodyText, 200),
@@ -125,14 +125,14 @@ func renderBodies(body string, format BodyFormat, messageURL string) (string, st
 // an email or phone. A URL names the same sender in every source. An ID or a
 // name means something only inside its source, so it carries the source
 // identifier, escaped so that it cannot contain the ":" separator.
-func senderIdentifier(sourceIdentifier string, sender MessageImportSender) string {
+func senderIdentifier(sourceIdentifier string, sender MessageImportSender) (canonical, legacy string) {
 	switch {
 	case sender.ID != "":
-		return boundedIdentifier("id", url.QueryEscape(sourceIdentifier)+":"+sender.ID)
+		return boundedIdentifier("id", url.QueryEscape(sourceIdentifier)+":"+sender.ID), ""
 	case sender.URL != "":
-		return boundedIdentifier("url", identityURL(sender.URL))
+		return identityURL(sender.URL)
 	default:
-		return boundedIdentifier("name", url.QueryEscape(sourceIdentifier)+":"+sender.Name)
+		return boundedIdentifier("name", url.QueryEscape(sourceIdentifier)+":"+sender.Name), ""
 	}
 }
 
@@ -153,13 +153,18 @@ func boundedIdentifier(kind, value string) string {
 	return kind + "-sha256:" + hex.EncodeToString(digest[:])
 }
 
-// identityURL folds the case-insensitive parts of a URL so that one site is
-// one sender. Validation has already accepted the URL.
-func identityURL(value string) string {
+// identityURL returns the canonical identifier and, for HTTP roots,
+// the slashless spelling that older archives may already use.
+func identityURL(value string) (canonical, legacy string) {
 	parsed, err := url.Parse(value)
 	if err != nil {
-		return value
+		return boundedIdentifier("url", value), ""
 	}
 	parsed.Host = strings.ToLower(parsed.Host)
-	return parsed.String()
+	if (parsed.Scheme == "http" || parsed.Scheme == "https") && (parsed.EscapedPath() == "" || parsed.EscapedPath() == "/") {
+		parsed.Path = ""
+		legacy = boundedIdentifier("url", parsed.String())
+		parsed.Path = "/"
+	}
+	return boundedIdentifier("url", parsed.String()), legacy
 }

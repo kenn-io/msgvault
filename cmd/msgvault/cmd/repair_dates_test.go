@@ -290,6 +290,77 @@ func TestRunRepairDatesLocalReportsUnresolvedReasons(t *testing.T) {
 	assert.Contains(out, fmt.Sprintf("message %d", noSignalID))
 }
 
+func TestRunRepairDatesLocalRecoversPstDates(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dataDir := t.TempDir()
+	cfg := &config.Config{
+		HomeDir: dataDir,
+		Data:    config.DataConfig{DataDir: dataDir},
+	}
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	source, err := st.GetOrCreateSource("pst", "archive@example.com")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "pst-dates", "PST dates")
+	require.NoError(err)
+
+	// v0.28.0 stored this date for a message sent 2015-03-06 16:19:13.25 UTC.
+	badDate := time.Date(6118, 9, 26, 0, 2, 5, 0, time.UTC)
+	raw := []byte("From: sender@example.com\r\n" +
+		"To: recipient@example.com\r\n" +
+		"Date: Mon, 26 Sep 6118 00:02:05 +0000\r\n" +
+		"Subject: Sent item\r\n\r\nBody\r\n")
+	newMessage := func(sourceMessageID string, sentAt sql.NullTime) int64 {
+		id, err := st.UpsertMessage(&store.Message{
+			ConversationID:  conversationID,
+			SourceID:        source.ID,
+			SourceMessageID: sourceMessageID,
+			MessageType:     "email",
+			SentAt:          sentAt,
+			InternalDate:    sql.NullTime{Time: badDate, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageRaw(id, raw))
+		return id
+	}
+	goodSentAt := time.Date(2015, 3, 6, 16, 18, 44, 0, time.UTC)
+	pstID := newMessage("pst-e892af7026d8-2097188", sql.NullTime{})
+	pstGoodSentAtID := newMessage("pst-e892af7026d8-2097220", sql.NullTime{Time: goodSentAt, Valid: true})
+	otherID := newMessage("other-message", sql.NullTime{})
+	otherGoodSentAtID := newMessage("other-good-sent-at", sql.NullTime{Time: goodSentAt, Valid: true})
+	require.NoError(st.Close())
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetOut(&out)
+	require.NoError(runRepairDatesLocal(cmd, true, time.Date(2026, 7, 23, 12, 0, 0, 0, time.UTC)))
+
+	assert.Contains(out.String(), "Found 3 message(s)")
+	assert.Contains(out.String(), "Repaired 2 message(s)")
+	realDate := time.Date(2015, 3, 6, 16, 19, 13, 250_000_000, time.UTC)
+	assert.Equal(realDate, readMessageSentAt(t, cfg.DatabaseDSN(), pstID))
+	assert.Equal(goodSentAt, readMessageSentAt(t, cfg.DatabaseDSN(), pstGoodSentAtID),
+		"a good sent date stays as it is")
+	st, err = store.OpenForTest(t.Context(), cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(st.Close()) })
+	for id, want := range map[int64]time.Time{
+		pstID:             realDate,
+		pstGoodSentAtID:   realDate,
+		otherID:           badDate,
+		otherGoodSentAtID: badDate,
+	} {
+		var got time.Time
+		require.NoError(st.DB().QueryRowContext(t.Context(),
+			"SELECT internal_date FROM messages WHERE id = ?", id).Scan(&got))
+		assert.Equal(want, got.UTC(), "internal_date of message %d", id)
+	}
+	assert.Contains(out.String(), "No plausible replacement: 1")
+	assert.Contains(out.String(), fmt.Sprintf("    message %d\n", otherID),
+		"only PST messages get the conversion undone")
+}
+
 func TestAvailableDateRepairLedgerPathDoesNotOverwriteExistingLedger(t *testing.T) {
 	require := require.New(t)
 	dataDir := t.TempDir()

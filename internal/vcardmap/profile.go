@@ -153,6 +153,7 @@ type projectedProperty struct {
 	// are copied from the occurrence the owner binds to, so an imported value
 	// survives a re-render instead of being dropped.
 	CarriedParameters []string
+	ImportedPhoneText string
 	// FullNameFallback marks the derived FN. It is rendered only when the card
 	// would otherwise carry no FN, which is decided where the tree is visible.
 	FullNameFallback bool
@@ -374,8 +375,16 @@ func projectContactPoint(point store.PersonContactPoint) (projectedProperty, boo
 	projected := ownedProjection(ownerContactPoint, point.Envelope, valueOwnedParameters, property)
 	if point.Envelope.Source == store.ProvenanceCardDAVImport {
 		projected.CarriedParameters = []string{"TYPE", "PREF"}
+		if point.AddressKind == store.ContactAddressPhone && projection.ValueType == nil {
+			projected.carryPhoneValue(point.OriginalValue)
+		}
 	}
 	return projected, true, nil
+}
+
+func (p *projectedProperty) carryPhoneValue(value string) {
+	p.CarriedParameters = append(p.CarriedParameters, "VALUE")
+	p.ImportedPhoneText = value
 }
 
 func projectAddresses(

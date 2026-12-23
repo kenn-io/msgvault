@@ -5,6 +5,7 @@ import type { HybridSearchItemSenderClass } from "./hybridSearchItemSenderClass"
 import type { HybridSearchItemSenderClassBasis } from "./hybridSearchItemSenderClassBasis";
 import type { HybridSearchItemSenderRelationship } from "./hybridSearchItemSenderRelationship";
 import type { HybridSearchMatch } from "./hybridSearchMatch";
+import type { MessageRecipients } from "./messageRecipients";
 import type { ScoreBreakdown } from "./scoreBreakdown";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
@@ -26,6 +27,8 @@ export interface HybridSearchItem {
   matches?: HybridSearchMatch[];
   matches_truncated?: boolean;
   message_type?: string;
+  /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
+  recipients?: MessageRecipients;
   score?: ScoreBreakdown;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */

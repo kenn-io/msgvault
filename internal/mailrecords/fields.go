@@ -39,7 +39,7 @@ var fields = map[string][]fieldSpec{
 	},
 	"Invoice": {
 		{"invoice_number", "confirmationNumber", fieldText},
-		{"merchant", "broker.name|provider.name", fieldText},
+		{"merchant", "provider.name|broker.name", fieldText},
 		{"amount", "totalPaymentDue.value|price", "decimal"},
 		{"currency", "totalPaymentDue.currency|priceCurrency", "currency"},
 		{"payment_due_date", "paymentDueDate", fieldDate},
@@ -101,32 +101,41 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 }
 
 func atPath(object map[string]any, paths string, context jsonldContext) (any, bool) {
+	var rejected any
+	var present bool
 	for path := range strings.SplitSeq(paths, "|") {
-		var value any = object
-		pathContext := context
-		found := true
-		for key := range strings.SplitSeq(path, ".") {
-			m, ok := value.(map[string]any)
-			if !ok {
-				found = false
-				break
-			}
-			pathContext = objectContext(m, pathContext)
-			if pathContext == contextUnsupported {
-				found = false
-				break
-			}
-			value, ok = m[key]
-			if !ok {
-				found = false
-				break
+		value, found := lookupPath(object, path, context)
+		if !found {
+			continue
+		}
+		if path == "provider.name" {
+			if _, _, valid := typedValue(value, fieldText); !valid {
+				rejected, present = value, true
+				continue
 			}
 		}
-		if found {
-			return value, true
+		return value, true
+	}
+	return rejected, present
+}
+
+func lookupPath(object map[string]any, path string, context jsonldContext) (any, bool) {
+	var value any = object
+	for key := range strings.SplitSeq(path, ".") {
+		m, ok := value.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		context = objectContext(m, context)
+		if context == contextUnsupported {
+			return nil, false
+		}
+		value, ok = m[key]
+		if !ok {
+			return nil, false
 		}
 	}
-	return nil, false
+	return value, true
 }
 
 var decimal = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,4})?$`)
