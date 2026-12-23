@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -291,16 +293,19 @@ type ThreadQuery struct {
 
 // ThreadMessage is one archived message in a conversation listing.
 type ThreadMessage struct {
-	ID                  int64      `json:"id"`
-	SourceMessageID     string     `json:"source_message_id"`
-	Subject             string     `json:"subject"`
-	SentAt              *time.Time `json:"sent_at,omitzero"`
-	From                []Address  `json:"from"`
-	To                  []Address  `json:"to"`
-	Cc                  []Address  `json:"cc"`
-	HasRaw              bool       `json:"has_raw"`
-	AttachmentCount     int        `json:"attachment_count"`
-	DeletedFromSourceAt *time.Time `json:"deleted_from_source_at,omitzero"`
+	senderclass.Readout
+	SenderAuth          *senderauth.Verdict `json:"sender_auth,omitempty"`
+	MessageType         string              `json:"-"`
+	ID                  int64               `json:"id"`
+	SourceMessageID     string              `json:"source_message_id"`
+	Subject             string              `json:"subject"`
+	SentAt              *time.Time          `json:"sent_at,omitzero"`
+	From                []Address           `json:"from"`
+	To                  []Address           `json:"to"`
+	Cc                  []Address           `json:"cc"`
+	HasRaw              bool                `json:"has_raw"`
+	AttachmentCount     int                 `json:"attachment_count"`
+	DeletedFromSourceAt *time.Time          `json:"deleted_from_source_at,omitzero"`
 }
 
 // ThreadPage is one page of a conversation in chronological order. The
@@ -363,7 +368,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	}
 
 	statement := `
-		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
+		SELECT m.id, COALESCE(m.message_type,''), COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
 		       COALESCE(m.attachment_count, 0), m.deleted_from_source_at,
 		       CASE WHEN EXISTS (
 		           SELECT 1 FROM message_raw mr
@@ -388,7 +393,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		var msg ThreadMessage
 		var sentAt, deletedAt sql.NullTime
 		var hasRaw int
-		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.Subject, &sentAt,
+		if err := rows.Scan(&msg.ID, &msg.MessageType, &msg.SourceMessageID, &msg.Subject, &sentAt,
 			&msg.AttachmentCount, &deletedAt, &hasRaw); err != nil {
 			return nil, fmt.Errorf("scan thread message: %w", err)
 		}

@@ -213,6 +213,11 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		detail.ToParticipants = participants
 		messages = append(messages, detail)
 	}
+	rows := make([]senderRow, len(messages))
+	for i := range messages {
+		rows[i] = messages[i].senderRow()
+	}
+	s.fillSenders(r.Context(), rows)
 	writeJSON(w, http.StatusOK, ConversationResponse{
 		ID:        conversationID,
 		AnchorID:  anchorID,

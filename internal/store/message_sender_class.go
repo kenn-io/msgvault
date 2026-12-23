@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -18,47 +19,62 @@ type MessageSenderEvidence struct {
 	SourceIsFromMe bool
 }
 
-// MessageSenderEvidenceContext reads the message's sender and its relationship
-// evidence in one snapshot. nil sourceIDs admits owner archive evidence; an
-// empty non-nil slice admits none. Message bodies are not read.
-func (s *Store) MessageSenderEvidenceContext(ctx context.Context, messageID int64, sourceIDs []int64) (MessageSenderEvidence, error) {
-	var result MessageSenderEvidence
-	if messageID <= 0 || (sourceIDs != nil && len(sourceIDs) == 0) {
-		return result, errors.New("message sender evidence requires a message and readable sources")
+// MessageSenderEvidenceContext reads authorized senders and their exact-address
+// relationships in one snapshot. A nil source scope admits all sources.
+func (s *Store) MessageSenderEvidenceContext(ctx context.Context, messageIDs []int64, sourceIDs []int64) (map[int64]MessageSenderEvidence, error) {
+	result := make(map[int64]MessageSenderEvidence, len(messageIDs))
+	if len(messageIDs) == 0 || sourceIDs != nil && len(sourceIDs) == 0 {
+		return result, nil
 	}
 	ctx, release, err := s.BeginReadSnapshotContext(ctx)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer release()
+	var addresses []string
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		var sourceID int64
-		err := tx.QueryRowContext(ctx, `SELECT m.source_id, (`+s.senderNativeOwnershipSQL()+`),
-			COALESCE((SELECT CASE WHEN COUNT(*)=1 THEN MIN(`+senderRecipientAddress+`) ELSE '' END
-				FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from'), '')
-			FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id=?`, messageID).
-			Scan(&sourceID, &result.SourceIsFromMe, &result.Address)
-		if err != nil {
-			return err
-		}
-		if sourceIDs != nil && !slices.Contains(sourceIDs, sourceID) {
-			return errors.New("message sender not readable")
-		}
-		// SQLite LOWER cannot match non-ASCII uppercase addresses.
-		if result.SourceIsFromMe || result.Address == "" || result.Address != strings.ToLower(result.Address) {
+		// queryInChunksContext formats its template with Sprintf. Preserve LIKE wildcards.
+		ownership := strings.ReplaceAll(s.senderNativeOwnershipSQL(), "%", "%%")
+		return queryInChunksContext(ctx, tx, messageIDs, nil, `SELECT m.id, m.source_id, (`+ownership+`),
+            COALESCE((SELECT CASE WHEN COUNT(*)=1 THEN MIN(`+senderRecipientAddress+`) ELSE '' END
+            FROM message_recipients mr WHERE mr.message_id=m.id AND mr.recipient_type='from'), '')
+            FROM messages m JOIN sources src ON src.id=m.source_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+			var id, sourceID int64
+			var row MessageSenderEvidence
+			if err := rows.Scan(&id, &sourceID, &row.SourceIsFromMe, &row.Address); err != nil {
+				return err
+			}
+			if sourceIDs != nil && !slices.Contains(sourceIDs, sourceID) {
+				return nil
+			}
+			result[id] = row
+			// SQLite LOWER cannot match non-ASCII uppercase addresses.
+			if !row.SourceIsFromMe && row.Address == strings.ToLower(row.Address) && validSenderRelationshipAddress(row.Address) {
+				addresses = append(addresses, row.Address)
+			}
 			return nil
-		}
-		relationships, err := s.SenderRelationshipsWithOptions(ctx, []string{result.Address}, SenderRelationshipOptions{AllowedSourceIDs: sourceIDs})
-		if err != nil {
-			return err
-		}
-		if evidence, found := relationships[result.Address]; found {
-			result.Relationship = &evidence
-		}
-		return nil
+		})
 	})
 	if err != nil {
-		return MessageSenderEvidence{}, fmt.Errorf("read message sender evidence: %w", err)
+		return nil, fmt.Errorf("read message sender evidence: %w", err)
+	}
+	slices.Sort(addresses)
+	relationships := map[string]SenderRelationshipEvidence{}
+	for batch := range slices.Chunk(slices.Compact(addresses), MaxSenderRelationshipAddresses) {
+		evidence, err := s.SenderRelationships(ctx, batch, sourceIDs)
+		if errors.Is(err, ErrSenderRelationshipLimit) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(relationships, evidence)
+	}
+	for id, row := range result {
+		if evidence, found := relationships[row.Address]; found && !row.SourceIsFromMe {
+			row.Relationship = &evidence
+			result[id] = row
+		}
 	}
 	return result, nil
 }

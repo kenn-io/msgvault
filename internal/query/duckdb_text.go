@@ -518,7 +518,7 @@ func (e *DuckDBEngine) listConversationMessages(
 			msg.hidden_text_present,
 			COALESCE(msg.attachment_count, 0) AS attachment_count,
 			msg.deleted_from_source_at,
-			COALESCE(msg.message_type, '') AS message_type,
+			msg.source_id, COALESCE(msg.message_type, '') AS message_type,
 			COALESCE(c.title, '') AS conv_title
 		FROM msg
 		JOIN filtered_msgs fm ON fm.id = msg.id
@@ -664,7 +664,7 @@ func scanMessageSummaries(rows *sql.Rows) ([]MessageSummary, error) {
 			&msg.HiddenTextPresent,
 			&msg.AttachmentCount,
 			&deletedAt,
-			&msg.MessageType,
+			&msg.SourceID, &msg.MessageType,
 			&msg.ConversationTitle,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)

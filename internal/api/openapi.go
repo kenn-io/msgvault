@@ -508,7 +508,8 @@ import (
 // 5.115.0 adds attachment counts to message summaries.
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
-const APISchemaVersion = "5.118.0"
+// 5.119.0 adds sender authentication and class to message rows.
+const APISchemaVersion = "5.119.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1472,7 +1473,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			mime.Nullable = true
 		}
 	}
-	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "MessageSummary", "CLIQueryMessageSummary", "HybridSearchItem", "ThreadMessage", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
 		if schema := schemas[name]; schema != nil {
 			for property, suffix := range map[string]string{
 				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",

@@ -277,7 +277,7 @@ func scanTextMessageSnapshotRow(rows *sql.Rows) (MessageSummary, []any, error) {
 		&row.HiddenTextPresent,
 		&row.AttachmentCount,
 		&deletedAt,
-		&row.MessageType,
+		&row.SourceID, &row.MessageType,
 		&row.ConversationTitle,
 	); err != nil {
 		return MessageSummary{}, nil, err
@@ -304,7 +304,7 @@ func scanTextMessageSnapshotRow(rows *sql.Rows) (MessageSummary, []any, error) {
 		row.HiddenTextPresent,
 		row.AttachmentCount,
 		deletedAt.Time,
-		row.MessageType,
+		row.SourceID, row.MessageType,
 		row.ConversationTitle,
 	}, nil
 }
@@ -364,7 +364,7 @@ func (e *SQLiteEngine) sqliteTextSnapshotQuery(scope TextSnapshotScope) (string,
 				m.hidden_text_present,
 				COALESCE(m.attachment_count, 0),
 				m.deleted_from_source_at,
-				COALESCE(m.message_type, ''),
+				m.source_id, COALESCE(m.message_type, ''),
 				COALESCE(c.title, '')
 			FROM messages m
 			LEFT JOIN participants p_sender ON p_sender.id = m.sender_id
@@ -797,7 +797,7 @@ func (e *SQLiteEngine) sqliteConversationMessagesQuery(convID int64, filter Text
 			m.hidden_text_present,
 			COALESCE(m.attachment_count, 0) AS attachment_count,
 			m.deleted_from_source_at,
-			COALESCE(m.message_type, '') AS message_type,
+			m.source_id, COALESCE(m.message_type, '') AS message_type,
 			COALESCE(c.title, '') AS conv_title
 		FROM messages m
 		LEFT JOIN participants p_sender ON p_sender.id = m.sender_id
@@ -854,7 +854,7 @@ func sqliteFTSTextSearch(
 			m.hidden_text_present,
 			0 AS attachment_count,
 			m.deleted_from_source_at,
-			COALESCE(m.message_type, '') AS message_type,
+			m.source_id, COALESCE(m.message_type, '') AS message_type,
 			COALESCE(c.title, '') AS conv_title
 		FROM messages_fts fts
 		JOIN messages m ON m.id = fts.rowid

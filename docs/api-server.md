@@ -233,7 +233,12 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.119.0**.
+
+Schema 5.119.0 adds `sender_class`, `sender_class_basis`, and, when available,
+`sender_relationship` and `sender_auth` to message lists, search results, threads,
+and conversation windows. See [sender class](configuration.md#sender-class).
+Text message rows also include `source_id`.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
@@ -256,8 +261,7 @@ Schema 5.78.0 adds claim kind, freshness status, and the optional latest support
 
 Schema 5.74.0 adds `sender_class`, `sender_class_basis`, and
 `sender_relationship` to message details and `GET /api/v1/cli/message`; see
-[sender class](configuration.md#sender-class). List and search responses omit
-these fields.
+[sender class](configuration.md#sender-class).
 
 Schema 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
 
@@ -2264,8 +2268,7 @@ Schema 3.42.0 adds an optional `sender_auth` object to message details and
 [receiver pins](configuration.md#sender-authentication). It carries `verified`,
 `domain`, `authserv_id`, `spf`, `dkim`, and `dmarc`, with only `verified`
 always present and empty results setting `verified: false`. Verification covers
-the `From` domain as reported by the pinned receiving server. List and search
-responses omit this field.
+the `From` domain as reported by the pinned receiving server.
 
 ---
 

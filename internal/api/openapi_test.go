@@ -33,7 +33,7 @@ func TestOpenAPISenderAuthSchemaName(t *testing.T) {
 	for _, document := range []*huma.OpenAPI{OpenAPIDocument(), openAPIClientDocument()} {
 		schemas := document.Components.Schemas.Map()
 		requirements.NotNil(schemas["SenderAuthVerdict"])
-		for _, name := range []string{"MessageDetail", "CliMessageResponse"} {
+		for _, name := range []string{"MessageSummary", "CLIQueryMessageSummary", "HybridSearchItem", "ThreadMessage", "MessageDetail", "CliMessageResponse"} {
 			requirements.NotNil(schemas[name])
 			property := schemas[name].Properties["sender_auth"]
 			requirements.NotNil(property)

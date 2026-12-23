@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -21,10 +24,15 @@ func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
 	owner := f.EnsureParticipant("owner@example.test", "Owner", "example.test")
 	sender := f.EnsureParticipant("sender@example.test", "Sender", "example.test")
 	sent := f.NewMessage().WithSentAt(time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)).Build()
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	requirements.NoError(err)
+	sent.SourceID = other.ID
+	sent.ConversationID, err = f.Store.EnsureConversation(t.Context(), other.ID, "sent", "Sent")
+	requirements.NoError(err)
 	sent.IsFromMe = true
 	sent.IsSent = sql.NullBool{Bool: true, Valid: true}
 	sent.SenderID = sql.NullInt64{Int64: owner, Valid: true}
-	_, err := f.Store.PersistMessage(&store.MessagePersistData{
+	_, err = f.Store.PersistMessage(&store.MessagePersistData{
 		Message: sent,
 		Recipients: []store.RecipientSet{
 			{Type: "from", ParticipantIDs: []int64{owner}, EmailAddresses: []string{"owner@example.test"}},
@@ -40,11 +48,104 @@ func TestSenderClassHidesRelationshipFromIncomingRestrictedReads(t *testing.T) {
 	})
 	requirements.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, Logger: testLogger()})
-	verified := &senderauth.Verdict{Verified: true, DMARC: "pass"}
-
-	assert.Equal(t, senderclass.Readout{SenderClass: senderclass.Known, SenderClassBasis: senderclass.OwnerSentTo, SenderRelationship: senderclass.RelationshipKnown},
-		srv.senderClass(t.Context(), id, "sender@example.test", verified))
-	restricted := sourcescope.WithIncomingSenders(sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID}), map[int64][]string{f.Source.ID: {"sender@example.test"}})
-	assert.Equal(t, senderclass.UnavailableReadout(), srv.senderClass(restricted, id, "sender@example.test", verified),
+	read := func(ctx context.Context) senderclass.Readout {
+		rows := []MessageSummary{{ID: id, FromEmail: "sender@example.test", SourceID: f.Source.ID, MessageType: "email"}}
+		srv.summarySenders(ctx, rows)
+		return rows[0].Readout
+	}
+	assert.Equal(t, senderclass.RelationshipKnown, read(t.Context()).SenderRelationship)
+	assert.Equal(t, senderclass.RelationshipNone, read(sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID})).SenderRelationship)
+	assert.Equal(t, senderclass.UnavailableReadout(), read(sourcescope.WithSourceIDs(t.Context(), []int64{other.ID})))
+	restricted := sourcescope.WithIncomingSenders(sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID, other.ID}), map[int64][]string{f.Source.ID: {"sender@example.test"}})
+	assert.Equal(t, senderclass.UnavailableReadout(), read(restricted),
 		"an incoming-sender grant cannot learn about outgoing mail it cannot read")
+}
+
+func TestSenderClassRows(t *testing.T) {
+	f := storetest.New(t)
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	cfg.SenderAuth.Sources = []config.SenderAuthSource{{SourceID: f.Source.ID, TrustedAuthservIDs: []string{"mx.example.test"}}}
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: testLogger()})
+	type row struct {
+		ID       int64           `json:"id"`
+		SourceID int64           `json:"source_id"`
+		Auth     json.RawMessage `json:"sender_auth"`
+		senderclass.Readout
+	}
+	get := func(t *testing.T, path string, out any) {
+		t.Helper()
+		w := doGet(t.Context(), srv, "/api/v1/"+path)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), out))
+	}
+	want := map[int64]row{}
+	var anchor int64
+	for _, tc := range []struct {
+		address, dmarc string
+		class          senderclass.Class
+	}{
+		{"contact@example.test", "pass", senderclass.Contact},
+		{"stranger@example.test", "pass", senderclass.Verified},
+		{"contact@example.test", "fail", senderclass.Unverified},
+		{"owner@example.test", "pass", senderclass.Self},
+	} {
+		pid := f.EnsureParticipant(tc.address, "Sender", "example.test")
+		m := f.NewMessage().WithSubject("glacier").Build()
+		m.IsFromMe = tc.class == senderclass.Self
+		m.SenderID = sql.NullInt64{Int64: pid, Valid: true}
+		id, err := f.Store.PersistMessage(&store.MessagePersistData{Message: m, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{pid}, EmailAddresses: []string{tc.address}}}})
+		require.NoError(t, err)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("From: "+tc.address+"\r\nAuthentication-Results: mx.example.test; dmarc="+tc.dmarc+" header.from=example.test\r\n\r\nglacier")))
+		require.NoError(t, f.Store.UpsertFTSContext(t.Context(), id, "glacier", "glacier", tc.address, "", ""))
+		if tc.class == senderclass.Contact {
+			_, _, err = f.Store.CreatePersonFromParticipant(pid)
+			require.NoError(t, err)
+		}
+		var detail row
+		get(t, fmt.Sprintf("messages/%d", id), &detail)
+		require.Equal(t, tc.class, detail.SenderClass)
+		require.NotEmpty(t, detail.Auth)
+		if tc.dmarc == "fail" {
+			anchor = id
+			require.Equal(t, senderclass.RelationshipContact, detail.SenderRelationship)
+		}
+		want[id] = detail
+	}
+	check := func(t *testing.T, path string) {
+		t.Helper()
+		var page struct{ Messages, Results []row }
+		get(t, path, &page)
+		rows := append(page.Messages, page.Results...)
+		require.Len(t, rows, len(want), path)
+		for _, got := range rows {
+			expected := want[got.ID]
+			assert.Equal(t, expected.Auth, got.Auth, path)
+			assert.Equal(t, expected.Readout, got.Readout, path)
+		}
+	}
+	for _, path := range []string{
+		"messages", "messages/filter", "search?q=glacier", "search/fast?q=glacier",
+		"search/deep?q=glacier", "search/domains?domains=example.test", "cli/search?q=glacier",
+		fmt.Sprintf("cli/message/thread?id=%d", anchor),
+		fmt.Sprintf("conversations/%d?anchor=%d", f.ConvID, anchor),
+	} {
+		t.Run(path, func(t *testing.T) { check(t, path) })
+	}
+	// The PostgreSQL engine does not implement the text routes.
+	if f.Store.IsPostgreSQL() {
+		return
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET message_type='sms' WHERE id=?"), anchor)
+	require.NoError(t, err)
+	for _, path := range []string{"text/search?q=glacier", fmt.Sprintf("text/conversations/%d/messages", f.ConvID)} {
+		var page struct{ Messages []row }
+		get(t, path, &page)
+		require.Len(t, page.Messages, 1, path)
+		got := page.Messages[0]
+		assert.Equal(t, f.Source.ID, got.SourceID)
+		assert.Empty(t, got.Auth)
+		assert.Equal(t, senderclass.ReadoutFor(false, senderclass.AuthNone, senderclass.RelationshipContact), got.Readout)
+	}
 }

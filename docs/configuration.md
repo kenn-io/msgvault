@@ -3501,8 +3501,9 @@ and unique across entries, and authentication service IDs must be nonblank with
 no whitespace. Matching is case-insensitive and requires an exact ID. Restart
 the daemon after changing these pins.
 
-Single-message HTTP, CLI JSON, and MCP reads include `sender_auth` for pinned
-email sources, evaluated from the topmost `Authentication-Results` header only.
+For pinned email sources, HTTP and MCP include `sender_auth` in message details,
+list rows, search results, and threads. Single-message CLI JSON also includes
+it. Only the topmost `Authentication-Results` header counts.
 `verified` means the pinned receiver reported `dmarc=pass` for the domain in
 both the archived `From` header and the displayed sender address; it covers the
 sender domain only. Empty results mean either the pinned receiver reported
@@ -3518,7 +3519,7 @@ values also return no result.
 
 ### Sender class
 
-The same single-message reads include `sender_class`, `sender_class_basis`,
+The same reads include `sender_class`, `sender_class_basis`,
 and `sender_relationship`. They combine `sender_auth` with what the archive
 records about the exact `From` address:
 
@@ -3542,6 +3543,11 @@ address, the read returns `unverified` with `evidence_unavailable` and omits
 `sender_relationship`. The class is computed on every read, so saving a person
 changes it immediately. It does not establish who wrote the message or
 authorize an action.
+
+For lists, searches, and threads, msgvault checks up to 100 distinct sender
+addresses together. If a batch exceeds the history limit, its incoming
+messages report `evidence_unavailable`. Open one message to check its address
+separately. Source-native `self` messages need no relationship lookup.
 
 ### Relayed email senders
 

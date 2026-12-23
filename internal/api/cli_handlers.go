@@ -2550,6 +2550,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Search leaves summary BodyText empty; /cli/message serves full bodies.
+	s.querySenders(r.Context(), results)
 	resp.Results = results
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
@@ -3610,8 +3611,7 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	if len(msg.From) == 1 {
 		from = msg.From[0].Email
 	}
-	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
-	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
+	s.fillSenders(r.Context(), []senderRow{{msg.ID, msg.SourceID, msg.MessageType, from, &msg.SenderAuth, &msg.Readout}})
 	s.maskMessageDetail(r, msg)
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }

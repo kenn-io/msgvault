@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -11,31 +12,63 @@ import (
 )
 
 type messageSenderEvidenceReader interface {
-	MessageSenderEvidenceContext(ctx context.Context, messageID int64, sourceIDs []int64) (store.MessageSenderEvidence, error)
+	MessageSenderEvidenceContext(ctx context.Context, messageIDs []int64, sourceIDs []int64) (map[int64]store.MessageSenderEvidence, error)
 }
 
-// senderClass classifies the sender of a message already authorized for this
-// request. from is the single displayed From address; any mismatch with the
-// archived envelope leaves the evidence unavailable rather than borrowing it.
-// Relationship evidence spans messages an incoming-sender restriction hides,
-// so restricted reads report it unavailable.
-func (s *Server) senderClass(ctx context.Context, id int64, from string, auth *senderauth.Verdict) senderclass.Readout {
+type senderRow struct {
+	id, sourceID      int64
+	messageType, from string
+	auth              **senderauth.Verdict
+	readout           *senderclass.Readout
+}
+
+func (m *MessageSummary) senderRow() senderRow {
+	return senderRow{m.ID, m.SourceID, m.MessageType, m.FromEmail, &m.SenderAuth, &m.Readout}
+}
+
+func (s *Server) summarySenders(ctx context.Context, messages []MessageSummary) {
+	rows := make([]senderRow, len(messages))
+	for i := range messages {
+		rows[i] = messages[i].senderRow()
+	}
+	s.fillSenders(ctx, rows)
+}
+
+func (s *Server) querySenders(ctx context.Context, messages []query.MessageSummary) {
+	rows := make([]senderRow, len(messages))
+	for i := range messages {
+		m := &messages[i]
+		rows[i] = senderRow{m.ID, m.SourceID, m.MessageType, m.FromEmail, &m.SenderAuth, &m.Readout}
+	}
+	s.fillSenders(ctx, rows)
+}
+
+// fillSenders runs after authorization. Incoming restrictions hide outgoing
+// history, so those requests can only see the per-message authentication.
+func (s *Server) fillSenders(ctx context.Context, rows []senderRow) {
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.id
+		*row.auth = s.senderAuth(ctx, row.id, row.sourceID, row.messageType, row.from)
+		*row.readout = senderclass.UnavailableReadout()
+	}
 	reader, ok := s.store.(messageSenderEvidenceReader)
-	if !ok || sourcescope.IncomingRestricted(ctx) {
-		return senderclass.UnavailableReadout()
+	if !ok || len(rows) == 0 || sourcescope.IncomingRestricted(ctx) {
+		return
 	}
-	evidence, err := reader.MessageSenderEvidenceContext(ctx, id, sourcescope.IDs(ctx))
+	evidence, err := reader.MessageSenderEvidenceContext(ctx, ids, sourcescope.IDs(ctx))
 	if err != nil {
-		s.logger.Warn("failed to read sender class evidence", "message_id", id, "error", err)
-		return senderclass.UnavailableReadout()
+		s.logger.Warn("failed to read sender class evidence", "error", err)
+		return
 	}
-	if evidence.SourceIsFromMe {
-		return senderclass.ReadoutFor(true, senderclass.AuthNone, "")
+	for _, row := range rows {
+		e := evidence[row.id]
+		if e.SourceIsFromMe {
+			*row.readout = senderclass.ReadoutFor(true, senderclass.AuthNone, "")
+		} else if e.Relationship != nil && strings.EqualFold(e.Address, strings.TrimSpace(row.from)) {
+			*row.readout = senderclass.ReadoutFor(false, senderClassAuth(*row.auth), senderclass.Relationship(e.Relationship.Relationship))
+		}
 	}
-	if evidence.Relationship == nil || !strings.EqualFold(evidence.Address, strings.TrimSpace(from)) {
-		return senderclass.UnavailableReadout()
-	}
-	return senderclass.ReadoutFor(false, senderClassAuth(auth), senderclass.Relationship(evidence.Relationship.Relationship))
 }
 
 // senderClassAuth reads only an aligned DMARC pass (Verified) as authenticated;

@@ -76,6 +76,8 @@ func generatedMessageToAPIMessage(m generated.MessageSummary) store.APIMessage {
 		}
 	}
 	return store.APIMessage{
+		SenderAuth:        senderAuthFromGenerated(m.SenderAuth),
+		Readout:           senderClassFromGenerated(m.SenderClass, m.SenderClassBasis, m.SenderRelationship),
 		ID:                m.ID,
 		SourceID:          int64Value(m.SourceID),
 		SourceMessageID:   stringValue(m.SourceMessageID),

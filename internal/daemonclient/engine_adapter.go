@@ -585,6 +585,8 @@ func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
 		fromEmail = msg.From
 	}
 	return query.MessageSummary{
+		SenderAuth:           msg.SenderAuth,
+		Readout:              msg.Readout,
 		ID:                   msg.ID,
 		SourceID:             msg.SourceID,
 		SourceMessageID:      msg.SourceMessageID,
@@ -898,6 +900,8 @@ func (e *Engine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]q
 			continue
 		}
 		summary := query.MessageSummary{
+			SenderAuth:           md.SenderAuth,
+			Readout:              md.Readout,
 			ID:                   md.ID,
 			WebURL:               md.WebURL,
 			SourceID:             md.SourceID,
