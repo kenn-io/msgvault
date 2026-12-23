@@ -221,7 +221,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners loopOwners) ([]LoopConversation, error) {
 	var emailIDs, directIDs []int64
 	for _, c := range chunk {
-		if c.ConversationType == "direct_chat" {
+		if c.ConversationType == string(MessageExportConversationDirectChat) {
 			directIDs = append(directIDs, c.ConversationID)
 		} else {
 			emailIDs = append(emailIDs, c.ConversationID)
@@ -323,7 +323,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 		}
 		c.Messages = byConversation[c.ConversationID]
 		limit := loopPageMessages
-		if c.ConversationType == "direct_chat" {
+		if c.ConversationType == string(MessageExportConversationDirectChat) {
 			limit = loopFirstChatMessages
 		}
 		if count[c.ConversationID] == limit {
@@ -513,7 +513,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 			m.Direction = DirectionOutbound
 		case recipientIsOwner && m.Direction == DirectionObserved:
 			m.Direction = DirectionInbound
-		case c.ConversationType == "direct_chat" && m.Direction == DirectionObserved:
+		case c.ConversationType == string(MessageExportConversationDirectChat) && m.Direction == DirectionObserved:
 			// A direct chat holds you and one other side, and your own
 			// messages are outbound already. Importers that don't know your
 			// handle, such as iMessage without --me, leave no owner address
