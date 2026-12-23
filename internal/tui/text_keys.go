@@ -260,6 +260,19 @@ func (m Model) handleTextInlineSearchKeys(
 			m.loading = true
 			return m, m.loadTextSearch(queryStr)
 		}
+		// Save current state so Esc can return from search results
+		m.textState.breadcrumbs = append(
+			m.textState.breadcrumbs,
+			textNavSnapshot{
+				level:                m.textState.level,
+				viewType:             m.textState.viewType,
+				cursor:               m.textState.cursor,
+				scrollOffset:         m.textState.scrollOffset,
+				filter:               m.textState.filter,
+				selectedConvID:       m.textState.selectedConvID,
+				globalSearchTimeline: m.textState.globalSearchTimeline,
+			},
+		)
 		m.loading = true
 		cmd := m.loadTextSearch(queryStr)
 		return m, cmd

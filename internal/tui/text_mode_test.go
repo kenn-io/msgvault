@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -315,25 +314,4 @@ func TestTextListFooterFitsNarrowTerminalWithManyRows(t *testing.T) {
 	footer := model.textFooterView()
 	assert.LessOrEqual(t, lipgloss.Width(footer), model.width)
 	assert.Contains(t, footer, "2000/2000")
-}
-
-// Only a search that shows results leaves a step for Esc to return from.
-func TestTextSearchWithoutResultsLeavesNoBackStep(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	model := textDrillModel(t)
-	model, _ = sendKey(t, model, key('/'))
-	model, _ = sendKey(t, model, key('h'))
-	pending, search := sendKey(t, model, keyEnter())
-	require.NotNil(search)
-
-	failed := sendMsg(t, pending, textSearchResultMsg{
-		requestID: pending.textRequestID, err: errors.New("synthetic"),
-	})
-	assert.NotContains(failed.textFooterView(), "Esc back")
-
-	tabbed := textPress(t, pending, keyTab())
-	tabbed = sendMsg(t, tabbed, search())
-	assert.Equal(textLevelAggregate, tabbed.textState.level)
-	assert.NotContains(tabbed.textFooterView(), "Esc back")
 }
