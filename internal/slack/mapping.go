@@ -321,17 +321,18 @@ func appendCardSource(src []payloadSource, b *Block) []payloadSource {
 	return src
 }
 
-// tableRowText joins a table row's non-blank cells, which are raw or rich text.
+// tableRowText joins a table row's cells, which are raw or rich text. Blank
+// cells keep their place unless the whole row is blank.
 func tableRowText(row []BlockElement) string {
-	var cells []string
+	cells := make([]string, len(row))
 	for i := range row {
-		text := mrkdwnEscaper.Replace(row[i].Text)
+		cells[i] = mrkdwnEscaper.Replace(row[i].Text)
 		if row[i].Type == "rich_text" {
-			text = richTextLines(row[i].Elements)
+			cells[i] = richTextLines(row[i].Elements)
 		}
-		if strings.TrimSpace(text) != "" {
-			cells = append(cells, text)
-		}
+	}
+	if strings.TrimSpace(strings.Join(cells, "")) == "" {
+		return ""
 	}
 	return strings.Join(cells, " | ")
 }
