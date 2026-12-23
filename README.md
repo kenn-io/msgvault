@@ -5,7 +5,7 @@
 <h1 align="center">msgvault</h1>
 
 <p align="center">
-  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go" alt="Go 1.27+"></a>
+  <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go" alt="Go 1.27.5+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <a href="https://msgvault.io"><img src="https://img.shields.io/badge/Docs-msgvault.io-blue" alt="Docs"></a>
   <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
@@ -23,6 +23,10 @@ msgvault is a local-first, open-source archive for email, chat, meetings,
 calendars, and contacts. Keep your history on your own hardware, find messages
 and files, and connect the addresses and handles that belong to the same person.
 Use the browser, terminal, CLI, HTTP API, or an AI assistant through MCP.
+
+<p align="center">
+  <img src="https://msgvault.io/docs/assets/generated/web/people-dark-comfortable.png" alt="The msgvault Web UI showing a list of people, the selected person's activity calendar, and their messages.">
+</p>
 
 > **Alpha software.** APIs, storage format, and CLI flags may change. Back up
 > your data. This README follows current `main`; see the
@@ -85,8 +89,8 @@ separate DuckDB installation are needed. See the setup guide for
 [native runtime requirements](docs/setup.md#runtime-requirements) and
 [vendoring a pinned executable](docs/setup.md#vendor-a-pinned-binary).
 
-To build from source on macOS or Linux instead (requires **Go 1.27+**, **Bun
-1.3.14+**, **Node.js 20.19+ on 20.x, 22.13+ on 22.x, or 24+**, and a C/C++
+To build from source on macOS or Linux instead (requires **Go 1.27.5+**, **Bun
+1.4.4+**, **Node.js 22.23.4+ on 22.x, 24.22.1+ on 24.x, or 26.12.1+**, and a C/C++
 compiler for CGO and to statically link DuckDB; on Debian/Ubuntu also install
 `libsqlite3-dev` for the `sqlite3.h` header used by the default `sqlite_vec`
 build):
