@@ -1,4 +1,4 @@
-// Each walk-to-end invocation loads at most this many pages so `End` on a
-// multi-million-row view cannot spiral into thousands of sequential
-// round-trips. The cursor is preserved: pressing End again continues.
+// Keep each End press bounded. Pressing End again continues from the cursor.
 export const LOAD_THROUGH_END_MAX_PAGES = 20;
+export const EXPLORE_BULK_ROWS = 5000;
+export const END_BULK_PAGES = 2;
