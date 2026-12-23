@@ -1594,20 +1594,25 @@ func cliRunArgsContainFlag(args []string, name string) bool {
 	return false
 }
 
-// RedactedCLIRunArgs returns args for logging. For `comment reply` it
-// replaces the reply text given with --body by a placeholder; other commands'
-// args are returned as they are.
+// RedactedCLIRunArgs hides WhatsApp backup keys and comment replies in logs.
 func RedactedCLIRunArgs(args []string) []string {
-	if len(args) < 2 || args[0] != "comment" || args[1] != "reply" {
+	var flag string
+	switch {
+	case len(args) >= 2 && args[0] == "comment" && args[1] == "reply":
+		flag = "--body"
+	case len(args) >= 1 && args[0] == "import-whatsapp",
+		len(args) >= 2 && args[0] == "import" && args[1] == "whatsapp":
+		flag = "--key-file"
+	default:
 		return args
 	}
 	redacted := slices.Clone(args)
 	for i, arg := range redacted {
 		switch {
-		case arg == "--body" && i+1 < len(redacted):
+		case arg == flag && i+1 < len(redacted):
 			redacted[i+1] = "[redacted]"
-		case strings.HasPrefix(arg, "--body="):
-			redacted[i] = "--body=[redacted]"
+		case strings.HasPrefix(arg, flag+"="):
+			redacted[i] = flag + "=[redacted]"
 		}
 	}
 	return redacted

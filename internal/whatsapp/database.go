@@ -61,7 +61,7 @@ func detectDatabaseKind(ctx context.Context, db *sql.DB) (databaseKind, error) {
 		  AND name IN ('message', 'jid', 'chat', 'ZWAMESSAGE', 'ZWACHATSESSION')
 	`)
 	if err != nil {
-		return databaseKindUnknown, fmt.Errorf("inspect whatsapp database schema: %w", err)
+		return databaseKindUnknown, fmt.Errorf("inspect whatsapp database schema: %w (for an encrypted msgstore.db.crypt15 backup, pass its 64-digit key in a file with --key-file)", err)
 	}
 	defer func() { _ = rows.Close() }()
 

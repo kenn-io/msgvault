@@ -40,6 +40,7 @@ func TestDetectDatabaseKind(t *testing.T) {
 			`,
 			want: databaseKindApple,
 		},
+		{name: "Unreadable schema", want: databaseKindUnknown, wantErr: "--key-file"},
 		{
 			name:    "Unknown",
 			schema:  `CREATE TABLE unrelated (id INTEGER);`,
@@ -58,6 +59,9 @@ func TestDetectDatabaseKind(t *testing.T) {
 			_, err = db.ExecContext(t.Context(), tt.schema)
 			require.NoError(err)
 
+			if tt.schema == "" {
+				require.NoError(db.Close())
+			}
 			got, err := detectDatabaseKind(t.Context(), db)
 			if tt.wantErr != "" {
 				require.ErrorContains(err, tt.wantErr)
