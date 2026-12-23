@@ -11,7 +11,7 @@ import (
 func loopEmails(now time.Time) (question, ack EmailSpec) {
 	const body = "Can you send the contract?"
 	question = EmailSpec{Thread: "question", Subject: body, From: "alex@example.test", To: []string{OwnerAddress}, Body: body, SentAt: now.Add(-2 * 24 * time.Hour)}
-	ack = EmailSpec{From: question.From, To: question.To, Body: "Thanks!", SentAt: now.Add(-3 * 24 * time.Hour)}
+	ack = EmailSpec{From: question.From, To: question.To, Bcc: question.Bcc, Body: "Thanks!", SentAt: now.Add(-3 * 24 * time.Hour)}
 	return question, ack
 }
 
@@ -29,15 +29,11 @@ func PersistLoopOriginalReadFixture(f *Fixture, acknowledgements int, now time.T
 func PersistLoopRetryThread(f *Fixture, acknowledgements int, now time.Time) int64 {
 	f.T.Helper()
 	question, ack := loopEmails(now)
-	require.NoError(f.T, f.Store.AddAccountIdentity(f.Source.ID, OwnerAddress, "manual"))
-	convID, err := f.Store.EnsureConversation(f.T.Context(), f.Source.ID, question.Thread, question.Subject)
-	require.NoError(f.T, err)
-	from := f.EnsureParticipant(question.From, "", "example.com")
-	to := []int64{f.EnsureParticipant(OwnerAddress, "", "example.com")}
+	convID, from, to, bcc := f.resolveEmail(question)
 	batch := make([]*store.MessagePersistData, acknowledgements+1)
-	batch[0] = f.emailData(question, convID, from, to, nil)
+	batch[0] = f.emailData(question, convID, from, to, bcc)
 	for i := range acknowledgements {
-		batch[i+1] = f.emailData(ack, convID, from, to, nil)
+		batch[i+1] = f.emailData(ack, convID, from, to, bcc)
 	}
 	ids, err := f.Store.PersistMessagesContext(f.T.Context(), batch)
 	require.NoError(f.T, err)
