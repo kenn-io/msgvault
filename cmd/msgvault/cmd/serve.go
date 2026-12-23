@@ -1887,6 +1887,7 @@ func daemonStartupDatabaseLabel(dsn string) string {
 }
 
 func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(serveAPIShutdownTimeout)
 	var active bool
 	if gate != nil {
 		_, _, active = gate.Holder()
@@ -1904,7 +1905,7 @@ func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (cont
 		}
 		select {
 		case <-stopCtx.Done():
-		case <-time.After(serveAPIShutdownTimeout):
+		case <-time.After(max(time.Until(deadline), time.Second)):
 			cancel()
 		}
 	}()
@@ -1935,16 +1936,21 @@ func shutdownServeRuntime(
 		shutdownCtx, shutdownCancel = serveStopContext(ctx, gate)
 		defer shutdownCancel()
 	}
+	var schedCtx context.Context
+	if sched != nil {
+		schedCtx = sched.Stop()
+	}
+	if gate != nil {
+		if _, _, active := gate.Holder(); active {
+			_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
+		}
+	}
 	var shutdownErr error
 	if apiServer != nil {
 		shutdownErr = apiServer.Shutdown(shutdownCtx)
 	}
 
 	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
-	var schedCtx context.Context
-	if sched != nil {
-		schedCtx = sched.Stop()
-	}
 	if schedCtx != nil {
 		select {
 		case <-schedCtx.Done():
@@ -1954,7 +1960,6 @@ func shutdownServeRuntime(
 	}
 
 	if gate != nil {
-		_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
 		if err := gate.Wait(ctx); err != nil {
 			return fmt.Errorf("wait for active archive operations: %w", err)
 		}

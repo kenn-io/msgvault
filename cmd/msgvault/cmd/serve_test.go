@@ -840,8 +840,8 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 	require.NoError(t, err, "shutdownServeRuntime")
 	assert.Equal(t, []string{
 		"gate-start-drain",
-		"api-shutdown",
 		"scheduler-stop",
+		"api-shutdown",
 		"gate-wait",
 	}, events, "shutdown order")
 }
@@ -868,14 +868,25 @@ func (l *inProcessListener) Close() error {
 
 func (l *inProcessListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
+type stoppingJob struct {
+	cancel context.CancelFunc
+	done   context.Context
+}
+
+func (j stoppingJob) Stop() context.Context {
+	j.cancel()
+	return j.done
+}
+
 func TestShutdownSlowHTTPRequest(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		restarting, archiveWork bool
+		name                               string
+		restarting, archiveWork, scheduled bool
 	}{
-		{"stop during archive work", false, true},
-		{"stop", false, false},
-		{"restart", true, false},
+		{"stop during archive work", false, true, false},
+		{"stop during scheduled work", false, false, true},
+		{"stop", false, false, false},
+		{"restart", true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -919,9 +930,25 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 					requestDone <- err
 				}()
 				<-started
+				var sched serveRuntimeScheduler
+				wantErr := context.DeadlineExceeded
+				if tc.scheduled {
+					unlock, ok := gate.BeginWork()
+					require.True(t, ok)
+					job, cancel := context.WithCancel(t.Context())
+					done, finish := context.WithCancel(t.Context())
+					sched = stoppingJob{cancel, done}
+					go func() {
+						<-job.Done()
+						time.Sleep(3 * time.Second)
+						unlock()
+						finish()
+					}()
+					wantErr = context.Canceled
+				}
 				shutdownDone := make(chan error, 1)
 				go func() {
-					shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, nil, gate, tc.restarting)
+					shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, sched, gate, tc.restarting)
 				}()
 				time.Sleep(serveAPIShutdownTimeout + time.Second)
 				synctest.Wait()
@@ -937,7 +964,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				} else {
 					select {
 					case err := <-shutdownDone:
-						require.ErrorIs(t, err, context.DeadlineExceeded)
+						require.ErrorIs(t, err, wantErr)
 					default:
 						assert.Fail(t, "stop did not time out")
 					}
