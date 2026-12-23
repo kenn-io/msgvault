@@ -21,8 +21,8 @@ func escapeLike(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
-// senderMatch classifies domains, complete addresses, and metadata fragments.
-func senderMatch(value string) (operator, pattern string, metadata bool) {
+// AddressMatch classifies domains, complete addresses, and metadata fragments.
+func AddressMatch(value string) (operator, pattern string, metadata bool) {
 	value = normalizeAddr(value)
 	if strings.HasPrefix(value, "@") {
 		return "LIKE", "%" + escapeLike(value), false
@@ -76,7 +76,7 @@ type SenderIndex func(fragment string) (recipients, participants string, arg any
 // Both forms bind identical arguments so adaptive search can switch between them.
 // Callers supply trusted table references and the outer message alias.
 func SenderLookup(value string, lower func(string) string, messages, recipients, participants, alias string, eligible SenderEligibility) (condition, matching string, args []any) {
-	operator, pattern, metadata := senderMatch(value)
+	operator, pattern, metadata := AddressMatch(value)
 	participant, _ := senderCondition(operator, pattern, metadata, lower, eligible)
 	envelope := senderEnvelope(participants, operator, lower)
 	condition = `(EXISTS (SELECT 1 FROM ` + recipients + ` mr2 WHERE mr2.message_id = ` + alias + `.id AND mr2.recipient_type = 'from' AND ` + envelope + `) OR EXISTS (SELECT 1 FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id
@@ -95,7 +95,7 @@ func SenderLookup(value string, lower func(string) string, messages, recipients,
 // header name and every participant; an index that serves the fragment
 // restricts those comparisons to its candidates.
 func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
-	operator, pattern, metadata := senderMatch(value)
+	operator, pattern, metadata := AddressMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, eligible)
 	envelope := senderEnvelope(participants, operator, lower)
 	if metadata && index != nil {

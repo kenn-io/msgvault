@@ -936,27 +936,21 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}{{"to", q.ToAddrs}, {"cc", q.CcAddrs}, {"bcc", q.BccAddrs}} {
 		for _, addr := range group.addrs {
 			match, storedMatch, exact, arg := recipientAddressMatch(group.role, addr)
-			storedRows := "SELECT mr2.message_id FROM message_recipients mr2 WHERE " + storedMatch
-			if !rowIDs {
-				// SQLite otherwise scans all recipients for a fragment.
-				lookup := storedRows
-				if !exact {
-					lookup = "SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant WHERE " + storedMatch
-				}
-				operators = append(operators, searchOperator{condition: len(conditions), matching: fmt.Sprintf(`SELECT mr2.message_id FROM message_recipients mr2 INDEXED BY idx_message_recipients_participant
-					WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
-					(SELECT p2.id FROM participants p2 WHERE %s
-					AND %s)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")) + " UNION ALL " + lookup, args: []any{arg, arg}})
-			}
-			conditions = append(conditions, "("+fmt.Sprintf(`EXISTS (
-			SELECT 1 FROM message_recipients mr2
-			JOIN participants p2 ON p2.id = mr2.participant_id
-			WHERE mr2.message_id = m.id
-			AND mr2.recipient_type = '%s'
-			AND %s
-			AND %s
-		)`, group.role, match, FullParticipantValueWhere("p2.id", "'email'", "p2.email_address"))+" OR m.id IN ("+storedRows+"))")
 			args = append(args, arg, arg)
+			postgres := s.IsPostgreSQL()
+			eligible := FullParticipantValueWhere("p2.id", "'email'", "p2.email_address")
+			if postgres || !rowIDs {
+				matching := recipientLookup(group.role, match, eligible, storedMatch, exact, postgres)
+				if postgres {
+					conditions = append(conditions, "m.id IN ("+matching+")")
+					continue
+				}
+				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: []any{arg, arg}})
+			}
+			conditions = append(conditions, fmt.Sprintf(`(EXISTS (
+				SELECT 1 FROM message_recipients mr2 JOIN participants p2 ON p2.id = mr2.participant_id
+				WHERE mr2.message_id = m.id AND mr2.recipient_type = '%s' AND %s AND %s
+			) OR m.id IN (SELECT mr2.message_id FROM message_recipients mr2 WHERE %s))`, group.role, match, eligible, storedMatch))
 		}
 	}
 	for _, lbl := range q.Labels {
@@ -1357,16 +1351,33 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
+// PostgreSQL can drive the search from matching recipients when both address
+// sources appear in a single IN. SQLite probes the same lookup for selectivity.
+func recipientLookup(role, match, eligible, storedMatch string, exact, postgres bool) string {
+	const rows = "SELECT mr2.message_id FROM message_recipients mr2"
+	main, stored := rows, rows
+	if !postgres {
+		main += " INDEXED BY idx_message_recipients_participant"
+		if !exact {
+			// SQLite otherwise scans all recipients for a fragment.
+			stored = main
+		}
+	}
+	return fmt.Sprintf(`%s WHERE mr2.recipient_type = '%s' AND mr2.participant_id IN
+		(SELECT p2.id FROM participants p2 WHERE %s AND %s)
+		UNION ALL %s WHERE %s`, main, role, match, eligible, stored, storedMatch)
+}
+
 // recipientAddressMatch returns participant and stored-address predicates,
 // whether the lookup is exact, and the argument shared by both predicates.
 func recipientAddressMatch(role, addr string) (string, string, bool, any) {
 	rows := `mr2.recipient_type = '` + role + `' AND `
-	if address, err := search.ParseAccountAddress(addr); err == nil {
+	op, pattern, _ := search.AddressMatch(addr)
+	if op == "=" {
 		return "LOWER(p2.email_address) = ?", rows + `mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> ''
- AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, address
+ AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, pattern
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(mr2.email_address) LIKE ? ESCAPE '\'
- AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, "%" + escapeLike(strings.ToLower(addr)) + "%"
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(mr2.email_address) LIKE ? ESCAPE '\' AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, pattern
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

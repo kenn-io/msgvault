@@ -46,6 +46,11 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	for i, id := range []int64{chat, decoy} {
 		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[22+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{id}, EmailAddresses: []string{"phone@stored.test"}}))
 	}
+	uk := f.EnsureParticipant("other@example.org.uk", "Other", "example.org.uk")
+	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[24], "to", []int64{uk}, nil))
+	for i, address := range []string{"chat@example.org", "chat@example.org.uk"} {
+		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[25+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{address}}))
+	}
 	except := func(skip ...int64) []int64 {
 		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return slices.Contains(skip, id) })
 	}
@@ -75,6 +80,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"label:work_", []int64{ids[0]}},
 		{"label:100%", []int64{ids[0]}},
 		{"to:absent", []int64{}},
+		{"to:@example.org", []int64{ids[20], ids[21], ids[25]}},
+		{"-to:@example.org", except(ids[20], ids[21], ids[25])},
 		{"to:ann@example.org", []int64{ids[20]}},
 		{"to:Ann@Example.org", []int64{ids[20]}},
 		{"to:ann", []int64{ids[20], ids[21]}},
