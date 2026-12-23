@@ -1,4 +1,4 @@
-package store_test
+package packcatalog_test
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/kit/packstore/packstoretest"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -44,7 +45,7 @@ func TestPackCatalogMalformedReferenceDoesNotBlockValidPackingOrPermitOrphanSwee
 	orphanHash := writeLoose([]byte("incomplete reachability must preserve this loose object"))
 	layout, err := packstore.NewLayout(root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
 
@@ -74,7 +75,7 @@ func TestMaintenancePackCatalogResolvesUnknownThumbnailSize(t *testing.T) {
 	require.NoError(os.MkdirAll(filepath.Join(root, thumbnailHash[:2]), 0o700))
 	require.NoError(os.WriteFile(filepath.Join(root, filepath.FromSlash(thumbnailPath)), thumbnail, 0o600))
 
-	candidates, err := store.NewMaintenancePackCatalog(st, root).ListUnpacked(t.Context())
+	candidates, err := packcatalog.NewMaintenance(st, root).ListUnpacked(t.Context())
 	require.NoError(err)
 	var got *packstore.Candidate
 	for i := range candidates {
@@ -107,7 +108,7 @@ func TestMaintenancePacksThumbnailFromRecordedNoncanonicalPath(t *testing.T) {
 	layout, err := packstore.NewLayout(root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
 	maintainer, err := packstore.NewMaintainer(
-		store.NewMaintenancePackCatalog(st, root), layout, packstore.MaintainerOptions{},
+		packcatalog.NewMaintenance(st, root), layout, packstore.MaintainerOptions{},
 	)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
@@ -136,7 +137,7 @@ func newMsgvaultPackHarness(t *testing.T) packstoretest.CatalogHarness {
 }
 
 func (h *msgvaultPackHarness) Catalog() packstore.Catalog {
-	return store.NewPackCatalog(h.store)
+	return packcatalog.New(h.store)
 }
 
 func (h *msgvaultPackHarness) SetMember(hash packstore.Hash, member bool) {
@@ -245,7 +246,7 @@ func TestPackCatalogCancellationWhileWaitingForDatabase(t *testing.T) {
 			defer cancel()
 			initial := st.DB().Stats().WaitCount
 			done := make(chan error, 1)
-			catalog := store.NewPackCatalog(st)
+			catalog := packcatalog.New(st)
 			go func() {
 				var err error
 				switch method {
@@ -310,7 +311,7 @@ func TestPackVerificationWindowListsRowsAsKitReadsThem(t *testing.T) {
 	require.NoError(st.AdoptPackedBlobs(store.PackRecord{PackID: newPack, EntryCount: 1, StoredBytes: 64, CreatedAt: created},
 		[]store.PackIndexEntry{{BlobHash: hash, PackID: newPack, Offset: 6, StoredLen: 64, RawLen: 64}}))
 	// The missing physical pack makes this mapping a verification candidate.
-	indexed, err := store.NewMaintenancePackCatalog(st, t.TempDir()).ListIndexed(ctx)
+	indexed, err := packcatalog.NewMaintenance(st, t.TempDir()).ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(indexed, 1)
 	assert.Equal(newPack, indexed[0].PackID)
@@ -334,7 +335,7 @@ func TestPackVerificationWindowKeepsItsRangeAcrossListings(t *testing.T) {
 	ctx, pass, err := st.BeginPackVerification(t.Context(), 128, 32<<20)
 	require.NoError(err)
 	// Missing physical packs make these mappings verification candidates.
-	catalog := store.NewMaintenancePackCatalog(st, t.TempDir())
+	catalog := packcatalog.NewMaintenance(st, t.TempDir())
 	repair, err := catalog.ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(repair, 1)
@@ -368,7 +369,7 @@ func TestSkipLooseEnumerationReportsNoCandidates(t *testing.T) {
 	require.NoError(os.WriteFile(loosePath, content, 0o600))
 	fx.addAttachment(hash, hash[:2]+"/"+hash, len(content))
 
-	catalog := store.NewMaintenancePackCatalog(st, root)
+	catalog := packcatalog.NewMaintenance(st, root)
 	candidates, err := catalog.ListUnpacked(t.Context())
 	require.NoError(err)
 	require.Len(candidates, 1, "the loose blob is a candidate without the flag")
@@ -397,7 +398,9 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	// More missing-pack mappings than one window's lookahead must still be
 	// reached after the cursor advances.
 	tail := []string{fmt.Sprintf("%064x", 0x1005), fmt.Sprintf("%064x", 0x1006), fmt.Sprintf("%064x", 0x1007)}
-	for i := range 300 {
+	// Two whole batches have no index entries before the first mapping.
+	const lookupBatchSize = 2
+	for i := range 2 * lookupBatchSize {
 		hash := fmt.Sprintf("%064x", i+1)
 		path := filepath.Join(root, hash[:2], hash)
 		require.NoError(os.MkdirAll(filepath.Dir(path), 0o700))
@@ -421,9 +424,10 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	require.NoError(err)
 	require.NoError(os.MkdirAll(filepath.Dir(layout.CompressedLoosePath(hash)), 0o700))
 	require.NoError(os.WriteFile(layout.CompressedLoosePath(hash), []byte("synthetic"), 0o600))
-	catalog := store.NewMaintenancePackCatalog(st, root)
+	catalog := packcatalog.NewMaintenance(st, root)
 	ctx, pass, err := st.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
+	pass.LookupBatchSize = lookupBatchSize
 	first, err := catalog.ListIndexed(ctx)
 	require.NoError(err)
 	require.Len(first, 2)
@@ -432,6 +436,7 @@ func TestPackVerificationSelectsLooseAndMissingPackMappings(t *testing.T) {
 	cancel()
 	_, err = st.FinishPackVerification(canceled, pass)
 	require.Error(err)
+	// Replaying with the default batch size must yield the same window.
 	ctx, pass, err = st.BeginPackVerification(t.Context(), 2, 100)
 	require.NoError(err)
 	replayed, err := catalog.ListIndexed(ctx)

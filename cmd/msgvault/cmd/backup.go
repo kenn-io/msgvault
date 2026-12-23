@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 var (
@@ -1113,7 +1114,7 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 		return fmt.Errorf("open archive for backup content reads: %w", err)
 	}
 	defer func() { _ = roStore.Close() }()
-	blobs, err := attachmentstore.New(store.NewPackCatalog(roStore), cfg.AttachmentsDir())
+	blobs, err := attachmentstore.New(packcatalog.New(roStore), cfg.AttachmentsDir())
 	if err != nil {
 		return fmt.Errorf("open attachment content store for backup: %w", err)
 	}
