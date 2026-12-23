@@ -214,3 +214,41 @@ func TestTextConversationOpenedFromMonthShowsAllTexts(t *testing.T) {
 	model = textPress(t, model, keyEsc())
 	assert.Equal("Time: 2026-01", model.textBreadcrumb())
 }
+
+func TestTextHeaderKeepsMonthAndGrouping(t *testing.T) {
+	model := textDrillModel(t)
+	model.textState.filter.ContactPhone = "+15550000001"
+	model.textState.filter.ContactName = "Alexandra Featherstonehaug"
+	model.textState.filter.SourceType = "imessage"
+	model.textState.filter.TimeRange.Period = "2026-01"
+	model.textState.stats = &query.TotalStats{MessageCount: 123456, TotalSize: 5 << 30}
+
+	model.width = 80
+	model.textState.level = textLevelDrillConversations
+	assert.Contains(t, strings.Split(model.textHeaderView(), "\n")[1], "2026-01")
+
+	model.width = 60
+	model.textState.level = textLevelAggregate
+	model.textState.viewType = query.TextViewSources
+	line := strings.Split(model.textHeaderView(), "\n")[1]
+	assert.Contains(t, line, "2026-01")
+	assert.Contains(t, line, "(by Sources)")
+	assert.Equal(t, 60, lipgloss.Width(line))
+}
+
+// A conversation and search results are not what the list totals count.
+func TestTextHeaderHasNoTotalOverMessages(t *testing.T) {
+	model := textDrillModel(t)
+	model = textPress(t, model, key('t'))
+	model = textPress(t, model, keyEnter())
+	require.Contains(t, model.textHeaderView(), "msgs")
+
+	conversation := textPress(t, model, keyEnter())
+	assert.NotContains(t, conversation.textHeaderView(), "msgs")
+
+	search, _ := sendKey(t, model, key('/'))
+	search, _ = sendKey(t, search, key('h'))
+	search = textPress(t, search, keyEnter())
+	require.True(t, search.textState.globalSearchTimeline)
+	assert.NotContains(t, search.textHeaderView(), "msgs")
+}

@@ -39,7 +39,9 @@ func (m Model) textHeaderView() string {
 	statsStyled := m.styles.stats.Render(m.textStatsString() + " ")
 	// The totals keep their place; a long breadcrumb gets what's left.
 	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.stats.Render("  "))
-	breadcrumb := truncateRunes(m.textBreadcrumb(), max(room, 0))
+	label, grouping := m.textBreadcrumbParts()
+	label = truncateRunes(label, max(room-lipgloss.Width(grouping), 0))
+	breadcrumb := truncateRunes(label+grouping, max(room, 0))
 	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
 	gap := max(m.width-
 		lipgloss.Width(breadcrumbStyled)-
@@ -75,44 +77,52 @@ func (m Model) textTitleBar() string {
 
 // textBreadcrumb builds the breadcrumb for the current text view.
 func (m Model) textBreadcrumb() string {
+	label, grouping := m.textBreadcrumbParts()
+	return label + grouping
+}
+
+// textBreadcrumbParts splits off the grouping name, which a narrow header
+// keeps while it shortens the rest.
+func (m Model) textBreadcrumbParts() (label, grouping string) {
 	drill := textDrillLabel(m.textState.filter.Drill())
 	switch m.textState.level {
 	case textLevelConversations, textLevelDrillConversations:
 		if drill == "" {
-			return "Conversations"
+			return "Conversations", ""
 		}
 		// Tab back to the conversation list keeps the filters.
 		if m.textState.level == textLevelConversations {
-			return drill + " (by Conversations)"
+			return drill, " (by Conversations)"
 		}
-		return drill
+		return drill, ""
 	case textLevelAggregate:
 		if drill == "" {
-			return m.textState.viewType.String()
+			return m.textState.viewType.String(), ""
 		}
-		return fmt.Sprintf("%s (by %s)", drill, m.textState.viewType)
+		return drill, fmt.Sprintf(" (by %s)", m.textState.viewType)
 	case textLevelTimeline:
 		order := "\u2191 oldest first"
 		if m.textState.filter.SortDirection == query.SortDesc {
 			order = "\u2193 newest first"
 		}
-		return "Timeline " + order
+		return "Timeline " + order, ""
 	case textLevelDetail:
-		return "Message"
+		return "Message", ""
 	}
-	return ""
+	return "", ""
 }
 
 // textDrillLabel names every active drill filter, so the screen shows what
-// the rows and counts are limited to.
+// the rows and counts are limited to. The month is short, so it goes first
+// where a narrow header can't cut it off.
 func textDrillLabel(d query.TextDrill) string {
 	var parts []string
 	for _, part := range []struct{ prefix, key string }{
+		{"Time", d.TimePeriod},
 		{"Contact", d.ContactPhone},
 		{"Name", d.ContactName},
 		{"Source", d.SourceType},
 		{"Label", d.Label},
-		{"Time", d.TimePeriod},
 	} {
 		if part.key != "" {
 			parts = append(parts, part.prefix+": "+truncateRunes(textutil.SanitizeTerminal(part.key), 30))
@@ -121,9 +131,11 @@ func textDrillLabel(d query.TextDrill) string {
 	return strings.Join(parts, " > ")
 }
 
-// textStatsString builds the stats summary for the Texts header.
+// textStatsString builds the stats summary for the Texts header. The totals
+// count the lists, so a conversation and search results show none.
 func (m Model) textStatsString() string {
-	if m.textState.stats != nil {
+	overMessages := m.textState.level == textLevelTimeline || m.textState.level == textLevelDetail
+	if m.textState.stats != nil && !overMessages {
 		return fmt.Sprintf(
 			"%d msgs | %s",
 			m.textState.stats.MessageCount,
