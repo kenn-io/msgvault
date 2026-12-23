@@ -170,7 +170,6 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		}
 		attCount++
 	}
-	preview := msgsegment.WithoutForwardedSeparators(text)
 	msg := store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
@@ -178,7 +177,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 		MessageType:     "teams",
 		SentAt:          sql.NullTime{Time: gm.CreatedDateTime, Valid: !gm.CreatedDateTime.IsZero()},
 		ReceivedAt:      sql.NullTime{Time: gm.CreatedDateTime, Valid: !gm.CreatedDateTime.IsZero()},
-		Snippet:         sql.NullString{String: textutil.PrefixRunes(preview, 100), Valid: preview != ""},
+		Snippet:         sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""},
 		SizeEstimate:    int64(len(text)),
 		HasAttachments:  attCount > 0,
 		AttachmentCount: attCount,

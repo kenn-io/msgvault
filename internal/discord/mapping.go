@@ -123,7 +123,6 @@ func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage
 		return mappedMessage{}, errors.New("map Discord message: message is nil")
 	}
 	body := renderMessageBody(message)
-	preview := msgsegment.WithoutForwardedSeparators(body)
 	raw := append([]byte(nil), message.Raw...)
 	if len(raw) == 0 {
 		var err error
@@ -145,7 +144,7 @@ func mapMessage(message *Message, conversationID, sourceID int64) (mappedMessage
 			MessageType:     discordMessageType,
 			SentAt:          sql.NullTime{Time: message.Timestamp, Valid: !message.Timestamp.IsZero()},
 			ReceivedAt:      sql.NullTime{Time: message.Timestamp, Valid: !message.Timestamp.IsZero()},
-			Snippet:         sql.NullString{String: discordSnippet(preview), Valid: preview != ""},
+			Snippet:         sql.NullString{String: discordSnippet(body), Valid: body != ""},
 			SizeEstimate:    int64(len(raw)),
 			HasAttachments:  len(attachments) > 0,
 			AttachmentCount: len(attachments),

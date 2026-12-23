@@ -53,7 +53,7 @@ type discordExportMessageRow struct {
 	deletedFromSource      bool
 }
 
-var discordExportURLPattern = regexp.MustCompile(`https?://(?:[^\s"'<>()]|\([^\s"'<>/()]*\))+`)
+var discordExportURLPattern = regexp.MustCompile(`https?://[^\s"'<>()]+`)
 
 // DiscordExport returns every container for sourceID and messages whose
 // effective timestamp falls in the half-open interval [start, end).
