@@ -509,7 +509,7 @@ func TestRecipientEscReturnsToFilteredGroupsDuringSenderSearch(t *testing.T) {
 	m.loading = false
 	m.rows = []query.AggregateRow{{Key: "bob@example.test", Count: 1}}
 	next, _ := m.enterDrillDown(m.rows[0])
-	m = next.(Model)
+	m = asModel(t, next)
 	m.loading = false
 	m = applyMessageListKey(t, m, keyEsc())
 
