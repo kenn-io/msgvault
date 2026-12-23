@@ -115,6 +115,16 @@ func TestImporterCreatesMessageAndSyncRun(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Equal(int64(0), latest.MessagesUpdated)
+
+	req := validRequest(t)
+	req.Message.ExternalID = "entry-43"
+	req.Message.SentAt = "0001-01-01T00:00:00Z"
+	result, err = importer.Import(t.Context(), req)
+	require.NoError(err)
+	var zeroSentAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id = ?"), result.MessageID).Scan(&zeroSentAt))
+	assert.True(zeroSentAt.Valid)
+	assert.True(zeroSentAt.Time.IsZero())
 }
 
 func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
@@ -650,16 +660,4 @@ func TestWriterSenderIdentifierType(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id, is_from_me FROM messages WHERE id = ?`), result.MessageID).Scan(&sender, &fromMe))
 	assert.Equal(t, participant, sender)
 	assert.True(t, fromMe)
-}
-
-func TestImporterPreservesExplicitZeroTimestamp(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	req := validRequest(t)
-	req.Message.SentAt = "0001-01-01T00:00:00Z"
-	result, err := NewImporter(st, Hooks{}).Import(t.Context(), req)
-	require.NoError(t, err)
-	var sentAt sql.NullTime
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id = ?"), result.MessageID).Scan(&sentAt))
-	assert.True(t, sentAt.Valid)
-	assert.True(t, sentAt.Time.IsZero())
 }

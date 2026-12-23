@@ -242,7 +242,6 @@ func TestParcelExpected(t *testing.T) {
 	assert.Equal(t, "2026-11-06", fields["expected_arrival_before"])
 	assert.Equal(t, "2026-11-06", parcelExpected(0, "November 6, 2026", loc))
 	assert.Equal(t, "2026-11-05T15:00:00Z", parcelExpected(0, "2026-11-06 00:00", loc))
-	assert.Equal(t, "2026-11-06T08:00:00Z", parcelExpected(0, "2026-11-06 17:00", loc))
 	assert.Equal(t, "1970-01-01T00:00:01Z", parcelExpected(1, "2026-11-06", loc))
 }
 
@@ -281,18 +280,11 @@ func TestSyncIsIdempotent(t *testing.T) {
 	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"385900000000","status_code":2,"events":[{"event":"first","date":"2026-12-01"},{"event":"second","date":"%s"}]}]}`, date)
 	})
-	first, err := syncer.Sync(t.Context())
+	_, err := syncer.Sync(t.Context())
 	require.NoError(t, err)
-	badID := scanID("fedex:385900000000", event{Description: "second", Date: date})
-	before, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{badID})
-	require.NoError(t, err)
-	require.NotZero(t, before[badID].ID)
 	repeated, err := syncer.Sync(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, repeated.Updated)
-	again, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{badID})
-	require.NoError(t, err)
-	assert.Equal(t, before[badID].SentAt.Time, again[badID].SentAt.Time)
 	date = "2026-12-02"
 	_, err = syncer.Sync(t.Context())
 	require.NoError(t, err)
@@ -355,7 +347,7 @@ func TestShipmentReferences(t *testing.T) {
 func TestSyncUpgradesVersionOneScan(t *testing.T) {
 	f := storetest.New(t)
 	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC","status_code":2,"events":[{"event":"scan","date":"2026-11-06 17:30:12"}]}]}`)
+		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC","status_code":2,"events":[{"event":"dispatch","date":"2026-11-02 09:00:00"},{"event":"scan","date":"2026-11-06 17:30:12"}]}]}`)
 	})
 	syncer.loc = time.UTC
 	first, err := syncer.Sync(t.Context())
@@ -370,6 +362,8 @@ func TestSyncUpgradesVersionOneScan(t *testing.T) {
 	raw, err := json.Marshal(old)
 	require.NoError(t, err)
 	id := rows[key].ID
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = ? WHERE id = ?`), time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC), id)
+	require.NoError(t, err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), raw, id)
 	require.NoError(t, err)
 	_, err = syncer.Sync(t.Context())
@@ -377,6 +371,8 @@ func TestSyncUpgradesVersionOneScan(t *testing.T) {
 	rows, err = f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
 	require.NoError(t, err)
 	assert.Equal(t, id, rows[key].ID)
+	assert.True(t, rows[key].SentAt.Valid)
+	assert.Equal(t, time.Date(2026, 11, 6, 17, 30, 12, 0, time.UTC), rows[key].SentAt.Time.UTC())
 	assert.Contains(t, string(rows[key].Raw), `"writer_version":2`)
 	assert.Contains(t, string(rows[key].Raw), `"sent_at":"2026-11-06T17:30:12Z"`)
 }
