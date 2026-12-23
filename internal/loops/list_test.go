@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
@@ -818,6 +821,20 @@ func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
 			assert.Equal(t, question, result.Loops[0].Anchor.ID)
 		})
 	}
+}
+
+func TestListPriorImportedTelegramHistory(t *testing.T) {
+	f := storetest.New(t)
+	id := addChatQuestion(t, f, "imported", "telegram", false, `{"forwarded_from":"Ann"}`)
+	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
+	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
+	var buf bin.Buffer
+	require.NoError(t, msg.Encode(&buf))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(id, buf.Raw(), fmt.Sprintf("telegram_tl_layer_%d", tg.Layer)))
+
+	result := list(t, f, loops.Options{})
+	require.Len(t, result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
 }
 
 func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {

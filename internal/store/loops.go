@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
@@ -585,6 +587,7 @@ const loopMessageDetailsSQL = `SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m
 
 func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map[int64]LoopMessage, error) {
 	out := make(map[int64]LoopMessage, len(messageIDs))
+	var forwarded []int64
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		loopMessageDetailsSQL,
 		func(rows *loggedRows) error {
@@ -595,11 +598,9 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 				&m.FromAddress, &m.HasFileAttachment, &metadata); err != nil {
 				return err
 			}
-			if len(metadata) > 0 {
-				var telegram struct {
-					ForwardedFrom string `json:"forwarded_from"`
-				}
-				m.Forwarded = json.Unmarshal(metadata, &telegram) == nil && telegram.ForwardedFrom != ""
+			if hasTelegramForward(metadata) {
+				m.Forwarded = true
+				forwarded = append(forwarded, id)
 			}
 			out[id] = m
 			return nil
@@ -607,7 +608,32 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	if err != nil {
 		return nil, fmt.Errorf("load loop message details: %w", err)
 	}
-	return out, nil
+	return out, s.restoreImportedTelegramQuestions(ctx, forwarded, out)
+}
+
+func hasTelegramForward(metadata []byte) bool {
+	var telegram struct {
+		ForwardedFrom string `json:"forwarded_from"`
+	}
+	return len(metadata) > 0 && json.Unmarshal(metadata, &telegram) == nil && telegram.ForwardedFrom != ""
+}
+
+// Older syncs also stored the original author's name in forwarded_from
+// for imported history. Only the archived Telegram header distinguishes it.
+func (s *Store) restoreImportedTelegramQuestions(ctx context.Context, ids []int64, messages map[int64]LoopMessage) error {
+	raws, err := s.GetMessageRawsContext(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for id, raw := range raws {
+		var msg tg.Message
+		if msg.Decode(&bin.Buffer{Buf: raw}) == nil && msg.FwdFrom.Imported {
+			m := messages[id]
+			m.Forwarded = false
+			messages[id] = m
+		}
+	}
+	return nil
 }
 
 func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandidate) (map[int64]LoopParticipant, error) {
