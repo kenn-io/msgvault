@@ -653,7 +653,9 @@ func (c *Client) RunCLICommand(
 		id := rand.Text()
 		body.RunID = &id
 		stop := context.AfterFunc(ctx, func() {
-			if _, err := apiClient.CancelCLIRun(stream, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
+			cancelCtx, release := context.WithTimeout(stream, 5*time.Second)
+			defer release()
+			if _, err := apiClient.CancelCLIRun(cancelCtx, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
 				cancel()
 			}
 		})
