@@ -1508,7 +1508,55 @@ var peopleHelpLines = []string{
 	"[↑/↓] Scroll  [Any other key] Close",
 }
 
+var textHelpLines = []string{
+	"Texts Shortcuts",
+	"",
+	"Navigation",
+	"  ↑/k, ↓/j    Move cursor or scroll message",
+	"  Ctrl+p/n    Move cursor or scroll message",
+	"  PgUp/PgDn   Page up/down",
+	"  Ctrl+u/d    Page up/down",
+	"  Home/End/G  Go to first/last",
+	"  Enter       Open row, conversation, or message",
+	"  Esc         Go back",
+	"  Backspace   Go back",
+	"",
+	"Lists",
+	"  Tab         Next view",
+	"  Shift-Tab   Previous view",
+	"  t           Jump to Time view",
+	"  s           Cycle sort field",
+	"  r/v         Reverse sort order",
+	"  a           Show all conversations and clear filters",
+	"  A           Select account",
+	"  /           Search all texts",
+	"",
+	"Conversation",
+	"  r           Reverse message order",
+	"  /           Search this conversation",
+	"",
+	"Message",
+	"  /           Find in message",
+	"  n/N         Next/previous match",
+	"  g           Go to top",
+	"  e           Browse attachments",
+	"  s           Save message to current directory",
+	"",
+	"Other",
+	"  m           Cycle Email/Texts/Meetings/People",
+	"  ,           Open Settings",
+	"  ?           Show this help",
+	"  q           Quit",
+	"",
+	"Texts are read-only in the TUI.",
+	"",
+	"[↑/↓] Scroll  [Any other key] Close",
+}
+
 func (m Model) activeHelpLines() []string {
+	if m.mode == modeTexts {
+		return textHelpLines
+	}
 	if m.mode == modeTimeline {
 		return timelineHelpLines
 	}
