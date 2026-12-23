@@ -29,10 +29,10 @@ var repairDatesCmd = &cobra.Command{
 	Long: `Scan email messages whose stored sent_at is missing, before 1990, or
 more than 30 days in the future. For each candidate, resolve a canonical sent
 time from the Date header, the oldest plausible Received timestamp, or stored
-source metadata. Outlook PST messages imported by v0.28.0 or earlier, whose
-stored dates are thousands of years in the future, get their real date back.
-The archived raw message does not change, so its Date header can still show
-the wrong year.
+source metadata. Outlook PST messages imported by v0.28.0 or earlier have an
+internal_date thousands of years in the future. They get their real date back,
+even when their sent_at is right. The archived raw message does not change,
+so its Date header can still show the wrong year.
 
 The default is a read-only report. Pass --apply to update the archive, write an
 audit ledger under the data directory, and rebuild the analytics cache for
@@ -49,9 +49,13 @@ SQLite archives. Original source files and remote servers are never modified.`,
 type plannedDateRepair struct {
 	store.MessageDateRepair
 
-	source    mime.DateSource
-	oldSentAt sql.NullTime
+	source          mime.DateSource
+	oldSentAt       sql.NullTime
+	oldInternalDate sql.NullTime
 }
+
+// dateSourceUnchanged marks a message whose sent_at was already right.
+const dateSourceUnchanged mime.DateSource = "unchanged"
 
 // unresolvedDateReason categorizes why a candidate could not be resolved to
 // a plausible sent time, so operators can see what signal is missing instead
@@ -302,6 +306,33 @@ func scanAndPlanDateRepairs(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		var fallback time.Time
+		var newInternalDate sql.NullTime
+		if candidate.InternalDate.Valid {
+			fallback = candidate.InternalDate.Time
+			if strings.HasPrefix(candidate.SourceMessageID, "pst-") && !mime.IsPlausibleDate(fallback, now) {
+				if recovered := undoPstDateConversion(fallback); mime.IsPlausibleDate(recovered, now) {
+					fallback = recovered
+					newInternalDate = sql.NullTime{Time: recovered, Valid: true}
+				}
+			}
+		}
+		if candidate.SentAt.Valid && mime.IsPlausibleDate(candidate.SentAt.Time, now) {
+			if !newInternalDate.Valid {
+				plan.candidateCount--
+				continue
+			}
+			plan.repairs = append(plan.repairs, plannedDateRepair{
+				ID:                     candidate.ID,
+				SentAt:                 candidate.SentAt.Time,
+				InternalDate:           newInternalDate,
+				ExpectedLastModifiedAt: candidate.LastModifiedAt,
+				source:                 dateSourceUnchanged,
+				oldSentAt:              candidate.SentAt,
+				oldInternalDate:        candidate.InternalDate,
+			})
+			continue
+		}
 		parsed := &mime.Message{}
 		raw, rawErr := st.GetMessageRawContext(ctx, candidate.ID)
 		if rawErr != nil {
@@ -315,13 +346,6 @@ func scanAndPlanDateRepairs(
 			}
 		}
 
-		var fallback time.Time
-		if candidate.InternalDate.Valid {
-			fallback = candidate.InternalDate.Time
-			if strings.HasPrefix(candidate.SourceMessageID, "pst-") && !mime.IsPlausibleDate(fallback, now) {
-				fallback = undoPstDateConversion(fallback)
-			}
-		}
 		resolved, source := mime.ResolveMessageDate(
 			parsed.Date,
 			parsed.ReceivedDates,
@@ -338,9 +362,11 @@ func scanAndPlanDateRepairs(
 		plan.repairs = append(plan.repairs, plannedDateRepair{
 			ID:                     candidate.ID,
 			SentAt:                 resolved,
+			InternalDate:           newInternalDate,
 			ExpectedLastModifiedAt: candidate.LastModifiedAt,
 			source:                 source,
 			oldSentAt:              candidate.SentAt,
+			oldInternalDate:        candidate.InternalDate,
 		})
 	}
 	return plan, nil
@@ -409,7 +435,7 @@ func printDateRepairPlan(cmd *cobra.Command, plan *dateRepairPlan) {
 	out := cmd.OutOrStdout()
 	_, _ = fmt.Fprintf(
 		out,
-		"Found %d message(s) with missing or implausible sent_at.\n",
+		"Found %d message(s) with missing or implausible dates.\n",
 		plan.candidateCount,
 	)
 	_, _ = fmt.Fprintf(out, "Repairable: %d\n", len(plan.repairs))
@@ -438,14 +464,26 @@ func printDateRepairPlan(cmd *cobra.Command, plan *dateRepairPlan) {
 		if repair.oldSentAt.Valid {
 			old = repair.oldSentAt.Time.UTC().Format(time.RFC3339)
 		}
-		_, _ = fmt.Fprintf(
-			out,
-			"  message %d: %s -> %s (%s)\n",
-			repair.ID,
-			old,
-			repair.SentAt.UTC().Format(time.RFC3339),
-			repair.source,
-		)
+		if repair.source == dateSourceUnchanged {
+			_, _ = fmt.Fprintf(out, "  message %d: sent_at unchanged\n", repair.ID)
+		} else {
+			_, _ = fmt.Fprintf(
+				out,
+				"  message %d: %s -> %s (%s)\n",
+				repair.ID,
+				old,
+				repair.SentAt.UTC().Format(time.RFC3339),
+				repair.source,
+			)
+		}
+		if repair.InternalDate.Valid {
+			_, _ = fmt.Fprintf(
+				out,
+				"    internal_date: %s -> %s\n",
+				repair.oldInternalDate.Time.UTC().Format(time.RFC3339),
+				repair.InternalDate.Time.Format(time.RFC3339),
+			)
+		}
 	}
 }
 
@@ -462,10 +500,12 @@ type dateRepairLedger struct {
 }
 
 type dateRepairLedgerEntry struct {
-	MessageID int64           `json:"message_id"`
-	OldSentAt *time.Time      `json:"old_sent_at"`
-	NewSentAt time.Time       `json:"new_sent_at"`
-	Source    mime.DateSource `json:"source"`
+	MessageID       int64           `json:"message_id"`
+	OldSentAt       *time.Time      `json:"old_sent_at"`
+	NewSentAt       time.Time       `json:"new_sent_at"`
+	Source          mime.DateSource `json:"source"`
+	OldInternalDate *time.Time      `json:"old_internal_date,omitempty"`
+	NewInternalDate *time.Time      `json:"new_internal_date,omitempty"`
 }
 
 func newDateRepairLedger(
@@ -484,6 +524,11 @@ func newDateRepairLedger(
 			OldSentAt: oldSentAt,
 			NewSentAt: repair.SentAt.UTC(),
 			Source:    repair.source,
+		}
+		if repair.InternalDate.Valid {
+			old := repair.oldInternalDate.Time.UTC()
+			entries[i].OldInternalDate = &old
+			entries[i].NewInternalDate = &repair.InternalDate.Time
 		}
 	}
 	return &dateRepairLedger{
