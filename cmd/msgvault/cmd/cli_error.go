@@ -296,6 +296,12 @@ func hintForAPICode(code string) string {
 		return "list confirmed senders with 'msgvault identity list --json' and select one with --from"
 	case "draft_exists", "draft_conflict":
 		return "inspect the existing provider draft before retrying"
+	case "unsupported_provider":
+		return "choose a message from a connected Gmail, IMAP, or Microsoft Graph account; check account types with 'msgvault account list'"
+	case "unsupported_keywords":
+		return "choose a keyword from available_tags in 'msgvault message tags <id> --json'; if none are listed, check which custom keywords the mail server allows in this mailbox"
+	case "archive_unsupported":
+		return "choose a Gmail message, or a Beeper chat that reports its archive state; check account types with 'msgvault account list'"
 	case "insufficient_scope":
 		return "check the provider account authorization and required permissions"
 	case "not_permitted":
