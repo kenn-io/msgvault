@@ -33,6 +33,7 @@ const (
 
 // convScope carries per-conversation state through the persist call chain.
 type convScope struct {
+	present         map[string]struct{} // nil unless this walk can cover the entire channel
 	channelID       string
 	title           string
 	convID          int64
@@ -116,6 +117,7 @@ type Importer struct {
 	store          *store.Store
 	client         *Client
 	res            *participantResolver
+	channelNames   map[string]string
 	lastCheckpoint time.Time
 	// checkpointMinInterval throttles checkpoint flushes; tests set it to 0 to disable the throttle.
 	checkpointMinInterval time.Duration
@@ -137,6 +139,13 @@ type Importer struct {
 // NewImporter creates an Importer backed by the given store and Slack client.
 func NewImporter(s *store.Store, c *Client, teamID string) *Importer {
 	return &Importer{store: s, client: c, res: newParticipantResolver(s, teamID), now: time.Now, checkpointMinInterval: defaultCheckpointMinInterval, rosters: make(map[int64][]string)}
+}
+
+func (imp *Importer) mentionName(mention string) string {
+	if mention[0] == '#' {
+		return imp.channelNames[mention[1:]]
+	}
+	return imp.res.displayName(mention[1:])
 }
 
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
@@ -309,9 +318,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 
 	var convs []Conversation
-	listed := map[string]bool{}
+	imp.channelNames = make(map[string]string)
 	err = imp.client.AllConversations(ctx, func(c Conversation) error {
-		listed[c.ID] = true
+		imp.channelNames[c.ID] = c.Name
 		if includeConversation(&c, &opts) {
 			convs = append(convs, c)
 		}
@@ -321,7 +330,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return sum, fmt.Errorf("enumerate slack conversations: %w", err)
 	}
 	for _, id := range opts.ChannelIDs {
-		if !listed[id] {
+		if _, listed := imp.channelNames[id]; !listed {
 			// The credential user no longer sees this conversation: it was
 			// deleted, archived away, or the user left it.
 			sum.UnavailableChannels = append(sum.UnavailableChannels, id)
@@ -516,7 +525,13 @@ func includeConversation(c *Conversation, opts *ImportOptions) bool {
 // walks as recorded drain debt (paid before anything else each run) and
 // discovered by the reply sweep thereafter.
 func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int64, c *Conversation, opts ImportOptions, state *SyncState, sum *ImportSummary) (_ *convScope, retErr error) {
-	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), conversationTitle(c, imp.res.displayName))
+	if c.IsIM {
+		if err := imp.res.loadMissingUser(ctx, c.User); err != nil {
+			return nil, err
+		}
+	}
+	title := conversationTitle(c, imp.res.displayName)
+	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, c.ID, conversationType(c), title)
 	if err != nil {
 		return nil, err
 	}
@@ -537,7 +552,7 @@ func (imp *Importer) syncConversation(ctx context.Context, syncID, sourceID int6
 	}
 	cs := state.EnsureConv(c.ID)
 	cc := &convScope{
-		channelID: c.ID, title: conversationTitle(c, imp.res.displayName),
+		channelID: c.ID, title: title,
 		convID: convID, sourceID: sourceID, syncID: syncID,
 		opts: opts, cs: cs, toRecipients: toRecipients,
 		membershipReady: !c.IsMpim || toRecipients != nil,
@@ -686,6 +701,9 @@ func (imp *Importer) ensureMembership(ctx context.Context, syncID, convID int64,
 	var members []store.ConversationParticipantRef
 	directRecipients := make([]messageRecipient, 0)
 	for _, userID := range userIDs {
+		if err := imp.res.loadMissingUser(ctx, userID); err != nil {
+			return nil, 0, err
+		}
 		pid, err := imp.res.resolveID(ctx, userID, convID)
 		if err != nil {
 			return nil, 0, err
@@ -743,6 +761,10 @@ func (imp *Importer) replayRoster(ctx context.Context, convID int64) error {
 func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncState, sum *ImportSummary) error {
 	cs := cc.cs
 	initial := !cs.Done
+	// A resumed walk lacks the IDs returned before its saved cursor.
+	if initial && cs.BackfillCursor == "" && !cc.opts.NoThreads {
+		cc.present = make(map[string]struct{})
+	}
 	if cs.BackfillLatest == "" {
 		cs.BackfillLatest = tsFormat(imp.now())
 	}
@@ -796,6 +818,9 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 			imp.recordFetchError(ctx, cc, cc.channelID, "fetch", err, sum)
 			return nil
+		}
+		if page.IsLimited {
+			cc.present = nil // Slack hid older history behind the plan limit.
 		}
 		if err := imp.processPage(ctx, cc, page.Messages, sum); err != nil {
 			return err
@@ -879,6 +904,22 @@ func (imp *Importer) walkWindow(ctx context.Context, cc *convScope, state *SyncS
 			}
 		}
 		if page.NextCursor == "" {
+			if cc.present != nil && len(cs.PendingThreads) == 0 {
+				// Slack's clock can put archived messages beyond our inclusive history pin.
+				covered := func(id string) bool {
+					ts, ok := strings.CutPrefix(id, cc.channelID+":")
+					return ok && !tsLess(prevBackfillLatest, ts)
+				}
+				_, err := imp.store.ReconcileConversationMessageWindow(ctx, cc.sourceID, cc.convID, cc.present, covered)
+				if err != nil {
+					// Replay the whole window to rebuild the in-memory set of IDs.
+					cs.Done, cs.Cursor = prevDone, prevCursor
+					cs.BackfillLatest = prevBackfillLatest
+					cs.SweptThrough = prevSweptThrough
+					cs.AuditedThrough = ""
+					return err
+				}
+			}
 			return nil
 		}
 		if len(cs.PendingThreads) > 0 {
@@ -1340,7 +1381,11 @@ func (imp *Importer) preloadPageExisting(ctx context.Context, cc *convScope, mes
 	for i := range messages {
 		m := &messages[i]
 		if m.Type == "message" && m.TS != "" {
-			ids = append(ids, sourceMessageID(cc.channelID, m.TS))
+			id := sourceMessageID(cc.channelID, m.TS)
+			ids = append(ids, id)
+			if cc.present != nil {
+				cc.present[id] = struct{}{}
+			}
 		}
 	}
 	existing, err := imp.store.MessageExistsBatchContext(ctx, cc.sourceID, ids)
@@ -1443,7 +1488,7 @@ func (imp *Importer) prepareSlackMessage(
 	existing map[string]int64,
 	sum *ImportSummary,
 ) (preparedSlackMessage, error) {
-	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.res.displayName)
+	msg, text := mapMessage(m, cc.channelID, cc.convID, cc.sourceID, m.User == imp.ownerID, imp.mentionName)
 	if existing == nil {
 		var err error
 		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{msg.SourceMessageID})

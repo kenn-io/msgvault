@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
@@ -53,7 +54,7 @@ func TestImportSlackdumpPersistsSlackSemantics(t *testing.T) {
 
 	rootSourceID := "C001:1704067200.000001"
 	replySourceID := "C001:1704153600.000002"
-	root, err := st.InspectMessage(rootSourceID)
+	root, err := msginspect.Message(st, rootSourceID)
 	require.NoError(err)
 	assert.Equal("first day @Bob Test", root.BodyText)
 	assert.Equal(1, root.RecipientCounts["from"])
@@ -213,10 +214,10 @@ func TestImportSlackdumpLimitDoesNotReadPastCap(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(5, summary.MessagesProcessed)
 
-	rootMessage, err := st.InspectMessage("C001:1704067200.000001")
+	rootMessage, err := msginspect.Message(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("first day @Bob Test", rootMessage.BodyText)
-	_, err = st.InspectMessage("C001:1704153600.000002")
+	_, err = msginspect.Message(st, "C001:1704153600.000002")
 	require.Error(err)
 }
 
@@ -489,7 +490,7 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 	messagePath := filepath.Join(root, "general", "2024-01-02.json")
 	content, err := os.ReadFile(messagePath)
 	require.NoError(err)
-	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated second day reply"))
+	content = []byte(strings.ReplaceAll(string(content), "second day reply", "updated reply in <#C001|>"))
 	require.NoError(os.WriteFile(messagePath, content, 0o644))
 	firstDayPath := filepath.Join(root, "general", "2024-01-01.json")
 	firstDay, err := os.ReadFile(firstDayPath)
@@ -523,9 +524,9 @@ func TestImportSlackdumpRerunUpdatesWithoutDuplicates(t *testing.T) {
 		Scan(&hasAttachments, &attachmentCount))
 	assert.True(hasAttachments, "retained attachment rows must remain visible after a file is omitted")
 	assert.Equal(1, attachmentCount)
-	body, err := st.InspectBodyText("C001:1704153600.000002")
+	body, err := msginspect.BodyText(st, "C001:1704153600.000002")
 	require.NoError(err)
-	assert.Equal("updated second day reply", body)
+	assert.Equal("updated reply in #general", body)
 }
 
 func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {
@@ -556,7 +557,7 @@ func TestImportSlackdumpOlderReplyPreservesSnapshot(t *testing.T) {
 	stored, err := st.StoredMessagesContext(t.Context(), first.SourceID, "slack_json", []string{parentID, replyID})
 	require.NoError(err)
 	require.Len(stored, 2)
-	body, err := st.InspectBodyText(replyID)
+	body, err := msginspect.BodyText(st, replyID)
 	require.NoError(err)
 	assert.Equal("latest reply", body)
 	wantRaw := []byte(latest)
@@ -591,14 +592,14 @@ func TestImportSlackdumpRetainedEditCountsOnce(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(5, limited.MessagesProcessed)
 	assert.Equal(5, limited.MessagesUpdated)
-	body, err := st.InspectBodyText("C001:1704067200.000001")
+	body, err := msginspect.BodyText(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("edited", body)
 
 	opts.Limit = 0
 	full, err := ImportSlackdump(t.Context(), st, root, opts)
 	require.NoError(err)
-	body, err = st.InspectBodyText("C001:1704067200.000001")
+	body, err = msginspect.BodyText(st, "C001:1704067200.000001")
 	require.NoError(err)
 	assert.Equal("later", body)
 	assert.Equal(6, full.MessagesProcessed)
@@ -617,13 +618,13 @@ func TestImportSlackdumpTombstoneSurvivesReimport(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	root := copySlackdumpFixture(t)
-	importRoot := func(fields string) *store.MessageInspection {
+	importRoot := func(fields string) *msginspect.MessageInspection {
 		t.Helper()
 		data := `[{"type":"message","ts":"1704067200.000001","user":"UALICE",` + fields + `}]`
 		require.NoError(os.WriteFile(filepath.Join(root, "general", "2024-01-01.json"), []byte(data), 0o644))
 		_, err := ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
 		require.NoError(err)
-		msg, err := st.InspectMessage("C001:1704067200.000001")
+		msg, err := msginspect.Message(st, "C001:1704067200.000001")
 		require.NoError(err)
 		return msg
 	}
@@ -665,7 +666,7 @@ func TestImportSlackdumpCompletesMessageWithoutRaw(t *testing.T) {
 
 	_, err = ImportSlackdump(t.Context(), st, slackdumpFixture, SlackdumpImportOptions{Me: "UALICE"})
 	require.NoError(err)
-	msg, err := st.InspectMessage(smid)
+	msg, err := msginspect.Message(st, smid)
 	require.NoError(err)
 	assert.True(t, msg.RawDataExists)
 	assert.Equal(t, "first day @Bob Test", msg.BodyText)

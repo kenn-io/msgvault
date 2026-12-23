@@ -20,6 +20,7 @@ import (
 // of the request rather than being handed them by the test. Everything else on
 // the path — window, packet, parser, renderer, apply — is production code.
 type scriptedBriefRunner struct {
+	briefErr      error
 	afterBrief    func()
 	beforePrepare func()
 	t             *testing.T
@@ -74,6 +75,9 @@ func (r *scriptedBriefRunner) RunPreparedStructured(
 		return response, nil
 	}
 	r.briefRequests++
+	if r.briefErr != nil {
+		return peoplesweep.StructuredResponse{}, r.briefErr
+	}
 	packet := decodeBriefPacket(r.t, request.InputText)
 	r.briefPackets = append(r.briefPackets, packet)
 	response.Output = briefCandidateForPacket(r.t, packet)
@@ -225,6 +229,11 @@ type briefWorkerEndToEndFixture struct {
 	runner  *scriptedBriefRunner
 	worker  peoplesweep.Worker
 	now     time.Time
+}
+
+func briefRunIDs(prefix string) func() string {
+	sequence := 0
+	return func() string { sequence++; return fmt.Sprintf("%s-%d", prefix, sequence) }
 }
 
 func newBriefWorkerEndToEndFixture(

@@ -34,50 +34,8 @@ type Operation struct {
 // freezes, and agent token management, without the daemon's shutdown token or
 // same-host checks.
 func (s *Server) Handler(authorize func(http.ResponseWriter, *http.Request, Operation) bool) http.Handler {
-	mux := http.NewServeMux()
-	api := s.setupHumaAPI(mux)
-	gate := s.requestGateMiddleware(nil)
-	api.UseMiddleware(func(ctx huma.Context, next func(huma.Context)) {
-		r, w := humago.Unwrap(ctx)
-		op := ctx.Operation()
-		operation := Operation{ID: op.OperationID, Method: op.Method, Path: op.Path}
-		if authorize != nil && !authorize(w, r, operation) {
-			return
-		}
-		if sourcescope.Restricted(r.Context()) && !sourceScopedOperation(r, operation) {
-			writeError(w, http.StatusForbidden, "unsupported_source_scope", "This operation does not support source authorization")
-			return
-		}
-		// The humago context retains this request pointer. Update it after
-		// admission so both raw handlers and the gate see caller authorization.
-		security, _ := securityFromRequest(r)
-		security.auth = requestAuthentication{Mode: AuthModeCaller}
-		*r = *r.WithContext(context.WithValue(r.Context(), requestSecurityContextKey{}, security))
-		// Select timeout policy after admission. Keep Huma's request pointer in
-		// sync with the context and body passed through timeout and gate handling.
-		s.timeoutMiddleware(gate(http.HandlerFunc(func(_ http.ResponseWriter, timed *http.Request) {
-			*r = *timed
-			// getHealth reports server status rather than archive rows, so it
-			// skips the read snapshot slot just like delegated health probes.
-			if sourcescope.Restricted(r.Context()) && operation.ID != "getHealth" {
-				begin := s.beginCallerRead
-				if permission, ok := hostScopedCLIReads[operation.ID]; ok {
-					begin = func(r *http.Request) (func(), *apiHTTPError) {
-						return s.beginAgentRead(r, operation.ID, nil, permission)
-					}
-				}
-				release, apiErr := begin(r)
-				if apiErr != nil {
-					writeAPIHTTPError(w, apiErr)
-					return
-				}
-				defer release()
-			}
-			s.stampAnalyticsEngine(r.Context(), w)
-			next(ctx)
-		}))).ServeHTTP(w, r)
-	})
-	s.registerHumaRoutes(api, huma.NewGroup(api, "/api/v1"))
+	router := sharedRouter(sharedRouterKey{daemonVersion: s.daemonVersion, library: true})
+	call := libraryCall{authorize: authorize, gate: s.requestGateMiddleware(nil)}
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		boundary := &readResponseWriter{ResponseWriter: w}
 		ctx := context.WithValue(r.Context(), readResponseKey{}, boundary)
@@ -88,10 +46,67 @@ func (s *Server) Handler(authorize func(http.ResponseWriter, *http.Request, Oper
 		security := requestSecurity{
 			auth: requestAuthentication{Mode: AuthModeRequired}, scheme: scheme, host: r.Host,
 		}
-		mux.ServeHTTP(boundary, r.WithContext(context.WithValue(ctx, requestSecurityContextKey{}, security)))
+		ctx = context.WithValue(ctx, requestSecurityContextKey{}, security)
+		ctx = context.WithValue(ctx, servingServerKey{}, s)
+		ctx = context.WithValue(ctx, libraryCallKey{}, call)
+		router.ServeHTTP(boundary, r.WithContext(ctx))
 	})
 	h = s.analyticsEngineMiddleware(h)
 	h = s.recoverMiddleware(h)
 	h = apiCacheControlMiddleware(h)
 	return requestIDMiddleware(h)
+}
+
+type libraryCallKey struct{}
+
+// libraryCall holds what one Handler adds to the routes it shares.
+type libraryCall struct {
+	authorize func(http.ResponseWriter, *http.Request, Operation) bool
+	gate      func(http.Handler) http.Handler
+}
+
+func libraryMiddleware(ctx huma.Context, next func(huma.Context)) {
+	r, w := humago.Unwrap(ctx)
+	s := servingServer(r.Context())
+	call, ok := r.Context().Value(libraryCallKey{}).(libraryCall)
+	if !ok {
+		panic("api: library route has no Handler")
+	}
+	op := ctx.Operation()
+	operation := Operation{ID: op.OperationID, Method: op.Method, Path: op.Path}
+	if call.authorize != nil && !call.authorize(w, r, operation) {
+		return
+	}
+	if sourcescope.Restricted(r.Context()) && !sourceScopedOperation(r, operation) {
+		writeError(w, http.StatusForbidden, "unsupported_source_scope", "This operation does not support source authorization")
+		return
+	}
+	// The humago context retains this request pointer. Update it after
+	// admission so both raw handlers and the gate see caller authorization.
+	security, _ := securityFromRequest(r)
+	security.auth = requestAuthentication{Mode: AuthModeCaller}
+	*r = *r.WithContext(context.WithValue(r.Context(), requestSecurityContextKey{}, security))
+	// Select timeout policy after admission. Keep Huma's request pointer in
+	// sync with the context and body passed through timeout and gate handling.
+	s.timeoutMiddleware(call.gate(http.HandlerFunc(func(_ http.ResponseWriter, timed *http.Request) {
+		*r = *timed
+		// getHealth reports server status rather than archive rows, so it
+		// skips the read snapshot slot just like delegated health probes.
+		if sourcescope.Restricted(r.Context()) && operation.ID != "getHealth" {
+			begin := s.beginCallerRead
+			if permission, ok := hostScopedCLIReads[operation.ID]; ok {
+				begin = func(r *http.Request) (func(), *apiHTTPError) {
+					return s.beginAgentRead(r, operation.ID, nil, permission)
+				}
+			}
+			release, apiErr := begin(r)
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return
+			}
+			defer release()
+		}
+		s.stampAnalyticsEngine(r.Context(), w)
+		next(ctx)
+	}))).ServeHTTP(w, r)
 }

@@ -289,6 +289,9 @@ func TestParseWithRecovery_FatalMultipartSalvagesHeaders(t *testing.T) {
 	assert.Equal([]string{"root@example.test", "parent@example.test"}, msg.References)
 	assert.Contains(msg.BodyText, "MIME parsing failed")
 	assert.Contains(msg.BodyText, "Raw MIME data is preserved")
+	assert.True(IsRecoveryPlaceholder(msg.BodyText))
+	assert.False(IsRecoveryPlaceholder(msg.BodyText + "\nWhat does this mean?"))
+	assert.False(IsRecoveryPlaceholder("The error was:\n" + msg.BodyText))
 	assert.Empty(msg.BodyHTML)
 	assert.Empty(msg.Attachments)
 }
@@ -525,6 +528,20 @@ func TestParseDate(t *testing.T) {
 		want  time.Time // Zero value means we expect parse failure
 	}{
 		// Valid RFC date formats with numeric offsets
+		{"multiple trailing comments", "Fri, 02 Jan 2026 23:59 +0000 (UTC) (sender)",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"short year with weekday", "Fri, 2 Jan 26 23:59 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"short year with seconds", "2 Jan 26 23:59:00 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"universal time", "Fri, 02 Jan 2026 23:59 UT",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"lowercase universal time", "Fri, 02 Jan 2026 23:59 ut",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"minute precision", "Fri, 02 Jan 2026 23:59 +0000",
+			time.Date(2026, 1, 2, 23, 59, 0, 0, time.UTC)},
+		{"minute precision without weekday", "2 Jan 2026 23:59 -0700 (MST)",
+			time.Date(2026, 1, 3, 6, 59, 0, 0, time.UTC)},
 		{"RFC1123Z", "Mon, 02 Jan 2006 15:04:05 -0700",
 			time.Date(2006, 1, 2, 22, 4, 5, 0, time.UTC)},
 		{"no weekday", "02 Jan 2006 15:04:05 -0700",
@@ -544,6 +561,10 @@ func TestParseDate(t *testing.T) {
 
 		// Named timezone handling - time values kept as-is, marked UTC
 		// Named TZ offsets are platform-dependent, so we treat them as UTC
+		{"minute precision EST in summer", "2 Jul 2026 23:30 EST",
+			time.Date(2026, 7, 2, 23, 30, 0, 0, time.UTC)},
+		{"minute precision EDT in winter", "Fri, 02 Jan 2026 23:30 EDT",
+			time.Date(2026, 1, 2, 23, 30, 0, 0, time.UTC)},
 		{"RFC1123 named zone MST", "Mon, 2 Jan 2006 15:04:05 MST",
 			time.Date(2006, 1, 2, 15, 4, 5, 0, time.UTC)},
 		{"single-digit day named zone", "Mon, 2 Jan 2006 15:04:05 PST",
@@ -597,18 +618,28 @@ func TestParseDate(t *testing.T) {
 	}
 }
 
-func TestHTMLBodyTextMatchesParse(t *testing.T) {
-	for name, html := range map[string]string{
-		"Gmail reply":   `<div dir="ltr">Sounds good.</div><div class="gmail_quote"><div class="gmail_attr">On Mon, Jan 5, 2026 at 9:00 AM Alice &lt;alice@example.com&gt; wrote:<br></div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`,
-		"Outlook reply": `<div>Sounds good.</div><hr><div id="divRplyFwdMsg"><b>From:</b> Alice &lt;alice@example.com&gt;<br><b>Sent:</b> Monday, January 5, 2026 9:00 AM<br><b>Subject:</b> Lunch</div><div>Lunch at noon?</div>`,
-		"no text":       `<img src="cid:logo@example.com">`,
+func TestParseHTMLBodyText(t *testing.T) {
+	for _, tc := range []struct{ html, want string }{
+		{`<p><b>Sale</b> to<i>day</i>: CPU < 5%</p><table><tr><td>Plan</td><td>Free</td></tr></table><div><a href="https://shop.example">Shop</a> <img alt="now"><script>skip()</script></div>`, "Sale today: CPU < 5%\n\nPlan\tFree\nShop (https://shop.example) now"},
+		{`<img src="cid:logo@example.com">`, ""},
+		{"<template>draft</template>", "draft"},
+		{strings.Repeat("<div>", 520) + "deep", "deep"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			parsed, err := Parse([]byte("Content-Type: text/html; charset=utf-8\r\n\r\n" + html))
-			require.NoError(t, err)
-			assert.Equal(t, parsed.GetBodyText(), HTMLBodyText(html))
-		})
+		msg := mustParse(t, []byte("Content-Type: text/html; charset=utf-8\r\n\r\n"+tc.html))
+		assert.Equal(t, tc.want, msg.BodyText)
+		assert.Equal(t, tc.want, (&Message{BodyHTML: tc.html}).GetBodyText())
+		assert.Equal(t, tc.want, HTMLBodyText(tc.html))
 	}
+}
+
+func TestPreserveTextLines(t *testing.T) {
+	assert.Equal(t, "<pre>one<br>two</pre>", PreserveTextLines("<pre>one\r\ntwo</pre>"))
+	assert.Equal(t, "<b>one</b><br><i>two</i>", PreserveTextLines("<b>one</b>\n<i>two</i>"))
+	const link = `<a
+ href="https://example.org">one</a>`
+	assert.Equal(t, link+"<br>two", PreserveTextLines(link+"\ntwo"))
+	const indented = "<b>one</b>\n  <i>two</i>"
+	assert.Equal(t, indented, PreserveTextLines(indented))
 }
 
 func TestStripHTML(t *testing.T) {
@@ -621,6 +652,7 @@ func TestStripHTML(t *testing.T) {
 		{"paragraph", "<p>Hello</p>", "Hello"},
 		{"nested_span", "<div><span>Nested</span></div>", "Nested"},
 		{"no_tags", "No tags", "No tags"},
+		{"comparisons", "<p>x<5 and y>3</p><div>a <= b > c</div>", "x<5 and y>3\n\na <= b > c"},
 		{"inline_tags", "<b>Bold</b> and <i>italic</i>", "Bold and italic"},
 		{"empty", "", ""},
 
@@ -908,4 +940,122 @@ func TestReferencesAdjacentBracketedIDs(t *testing.T) {
 			assert.Equal(t, want, ExtractEmailLinkage(raw).References)
 		})
 	}
+}
+
+func TestParseNamedPartWithoutDisposition(t *testing.T) {
+	msg := mustParse(t, []byte("MIME-Version: 1.0\r\n"+
+		"Content-Type: multipart/mixed; boundary=outer\r\n\r\n"+
+		"--outer\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--outer\r\nContent-Type: application/pdf; name=\"r.pdf\"\r\n\r\npdf\r\n"+
+		"--outer\r\nContent-Type: text/plain; name=notes.txt\r\n\r\nnotes\r\n"+
+		"--outer\r\nContent-Type: text/html; name=a.html\r\n\r\n<p>page</p>\r\n"+
+		"--outer--\r\n"))
+
+	require.Len(t, msg.Attachments, 3)
+	file := msg.Attachments[0]
+	assert.Equal(t, "r.pdf", file.Filename)
+	assert.Equal(t, "application/pdf", file.ContentType)
+	assert.Equal(t, []byte("pdf"), file.Content)
+	assert.Empty(t, file.Disposition)
+	assert.False(t, file.IsInline)
+	assert.Equal(t, "notes.txt", msg.Attachments[1].Filename)
+	assert.Equal(t, []byte("notes"), msg.Attachments[1].Content)
+	assert.Equal(t, "a.html", msg.Attachments[2].Filename)
+	assert.Equal(t, []byte("<p>page</p>"), msg.Attachments[2].Content)
+}
+
+func TestParseNamedUnknownDisposition(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/mixed; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: application/pdf; name=r.pdf\r\nContent-Disposition: x-file\r\n\r\npdf\r\n--b--\r\n"))
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, "r.pdf", msg.Attachments[0].Filename)
+	assert.Equal(t, []byte("pdf"), msg.Attachments[0].Content)
+}
+
+func TestParseNamedAlternativeBodies(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/alternative; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain; name=message.txt\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: text/html; name=message.html\r\n\r\n<p>body</p>\r\n--b--\r\n"))
+	assert.Contains(t, msg.BodyText, "body")
+	assert.Contains(t, msg.BodyHTML, "<p>body</p>")
+	assert.Empty(t, msg.Attachments)
+}
+
+func TestParseNamedRelatedBodyInAlternative(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/alternative; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: multipart/related; boundary=r\r\n\r\n"+
+		"--r\r\nContent-Type: text/html; name=message.html\r\n\r\n<p>body</p>\r\n"+
+		"--r\r\nContent-Type: image/png; name=image.png\r\nContent-ID: <image>\r\n\r\npng\r\n--r--\r\n--b--\r\n"))
+	assert.Contains(t, msg.BodyHTML, "<p>body</p>")
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, "image.png", msg.Attachments[0].Filename)
+}
+
+func TestParseNamedSinglePartBody(t *testing.T) {
+	for _, mediaType := range []string{"text/plain", "text/html"} {
+		t.Run(mediaType, func(t *testing.T) {
+			msg := mustParse(t, []byte("Content-Type: "+mediaType+"; name=body.txt\r\n\r\nbody"))
+			assert.Contains(t, msg.BodyText, "body")
+			assert.Empty(t, msg.Attachments)
+		})
+	}
+}
+
+func TestParse_ExtendedAttachmentName(t *testing.T) {
+	for _, tc := range []struct{ contentType, disposition, want string }{
+		{"application/pdf", "attachment; filename*=UTF-8''caf%C3%A9.pdf; filename*=ISO-8859-1''Fa%E7ade.pdf", "café.pdf"},
+		{"application/pdf", "attachment; filename*=ISO-8859-1''Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*=windows-1252'en'%80.pdf", "attachment", "€.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*0*=gb2312''%D6; filename*1*=%D0.pdf", "中.pdf"},
+		{"application/pdf; name*0*=koi8-r''%D1; name*1=.pdf", "attachment", "я.pdf"},
+		{"application/pdf", "attachment; filename*0*=iso-2022-jp''%1B%24B; filename*1*=%24%22%1B%28B.pdf", "あ.pdf"},
+		{"application/pdf", "attachment; filename*=cp850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename*=cp-850''a%3DFa%87ade.pdf", "a=Façade.pdf"},
+		{"application/pdf", "attachment; filename*=ibm850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-kr''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-cn''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=hz-gb-2312''~%7BVP~%7D.pdf", "中.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*=UTF-16BE''bad%ZZ.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="=?UTF-8?B?Y2Fmw6kucGRm?="; filename*=ISO-8859-1''bad%ZZ.pdf`, "café.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=gb2312''%D6.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=gb2312''%D6.pdf", "\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*0*=ISO-8859-1''; filename*1*=Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*0*=ISO-8859-1''; name*1*=Fa%E7ade.pdf", "attachment", "Façade.pdf"},
+		{"application/pdf", `attachment; filename="~{VP~}.pdf"; filename*=hz-gb-2312''~%7BVP~%7D.pdf`, "中.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf", "中\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf; filename=report.pdf", "report.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="a; filename*1=b.pdf"; filename*0*=unknown-8bit''%E7; filename*1=".pdf"`, "a; filename*1=b.pdf"},
+		{"application/pdf", "attachment; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", ".pdf"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			raw := "From: sender@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: " + tc.contentType + "\r\nContent-Disposition: " + tc.disposition + "\r\n\r\nPDF\r\n--b--\r\n"
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].Filename)
+		})
+	}
+}
+
+func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
+	const returned = "From: me@example.com\r\nSubject: Signed lease\r\n\r\nHere is the lease."
+	msg := mustParse(t, []byte("MIME-Version: 1.0\r\n"+
+		"Content-Type: multipart/report; report-type=delivery-status; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nDelivery failed.\r\n"+
+		"--b\r\nContent-Type: message/delivery-status\r\n\r\nAction: failed\r\n"+
+		"--b\r\nContent-Type: message/rfc822\r\n\r\n"+returned+"\r\n--b--\r\n"))
+
+	assert.Equal(t, "Delivery failed.", msg.BodyText)
+	require.Len(t, msg.Attachments, 1)
+	file := msg.Attachments[0]
+	assert.Equal(t, "attached-message.eml", file.Filename)
+	assert.Equal(t, "message/rfc822", file.ContentType)
+	assert.Equal(t, []byte(returned), file.Content)
+	assert.Empty(t, file.Disposition)
+	assert.False(t, file.IsInline)
 }

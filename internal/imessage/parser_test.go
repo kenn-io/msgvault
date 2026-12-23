@@ -355,6 +355,7 @@ func TestSnippet(t *testing.T) {
 		want   string
 	}{
 		{"short text", "hello", 100, "hello"},
+		{"inline attachment", "before\uFFFCafter", 100, "before after"},
 		{"long text", "hello world this is a long message", 10, "hello worl"},
 		{"empty", "", 100, ""},
 		{"multiline", "line1\nline2\nline3", 100, "line1 line2 line3"},

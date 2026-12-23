@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
@@ -54,6 +55,12 @@ from the local database. This is irreversible.
 
 If the same identifier exists for multiple source types (e.g., gmail
 and mbox), use --type to specify which one to remove.
+
+If deduplicate hid a copy of this account's mail in another account, removal
+is refused even if that account still shows a copy.
+The error gives the "msgvault deduplicate --undo" command that makes the hidden
+copies visible again. Run it, then remove the account again. Use --dry-run to
+check without removing anything.
 
 The Parquet analytics cache is rebuilt automatically because it is shared
 across accounts.
@@ -296,7 +303,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 	isSQLite := !store.IsPostgresURL(cfg.DatabaseDSN())
 	var unlockCache func() error
 	if isSQLite {
-		unlockCache, err = lockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
+		unlockCache, err = cachebuild.LockCacheAndInvalidateSyncState(s, cfg.AnalyticsDir())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for account removal: %w", err)
 		}
@@ -353,24 +360,24 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := buildCacheLocked(
+		_, refreshErr := cachebuild.BuildLocked(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
 			true,
 			false,
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		)
 		return errors.Join(
 			refreshErr,
-			wrapError(unlockCache(), "release analytics cache lock"),
+			cachebuild.WrapError(unlockCache(), "release analytics cache lock"),
 		)
 	}
 	if removeErr != nil {
 		cacheRefreshErr := refreshCache()
 		return errors.Join(
 			fmt.Errorf("remove account: %w", removeErr),
-			wrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
+			cachebuild.WrapError(cacheRefreshErr, "restore analytics cache after failed account removal"),
 		)
 	}
 

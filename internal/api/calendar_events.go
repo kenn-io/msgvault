@@ -15,7 +15,7 @@ type CalendarEventStore interface {
 	ListCalendarOccurrencesContext(ctx context.Context, from, to time.Time) (store.CalendarOccurrencePage, error)
 }
 
-func (s *Server) registerCalendarEventsRoute(api huma.API) {
+func registerCalendarEventsRoute(api huma.API) {
 	op := rawAPIV1Operation("listCalendarEvents", http.MethodGet, "/calendar/events", "List archived calendar occurrences")
 	op.Tags = []string{"Calendar"}
 	op.Parameters = []*huma.Param{
@@ -25,7 +25,7 @@ func (s *Server) registerCalendarEventsRoute(api huma.API) {
 	op.Responses = jsonResponsesFor[store.CalendarOccurrencePage](api)
 	op.Errors = []int{400, 401, 403, 500, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, s.handleCalendarEvents)
+	registerRawHumaRoute(api, op, withServer((*Server).handleCalendarEvents))
 }
 func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 	from, err := time.Parse(time.RFC3339, r.URL.Query().Get("from"))

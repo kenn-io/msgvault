@@ -49,14 +49,14 @@ type SearchCoverageResponse struct {
 	Actions           []SearchCoverageAction `json:"actions"`
 }
 
-func (s *Server) registerSearchCoverageRoute(api huma.API) {
+func registerSearchCoverageRoute(api huma.API) {
 	op := rawAPIV1Operation("getSearchCoverage", http.MethodPost, "/search/coverage", "Get semantic index coverage for an analytical context")
 	op.Tags = []string{"Exploration"}
 	op.RequestBody = jsonRequestBodyFor[SearchCoverageRequest](api)
 	op.Responses = jsonResponsesFor[SearchCoverageResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
 	op.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, op, s.handleSearchCoverage)
+	registerRawHumaRoute(api, op, withServer((*Server).handleSearchCoverage))
 }
 
 func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {

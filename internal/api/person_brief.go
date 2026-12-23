@@ -128,14 +128,14 @@ type PutPersonBriefEnrollmentRequest struct {
 	Track    bool `json:"track" required:"false"`
 }
 
-func (s *Server) registerPersonBriefRoutes(api huma.API) {
+func registerPersonBriefRoutes(api huma.API) {
 	current := rawAPIV1Operation("getPersonBrief", http.MethodGet,
 		"/people/{id}/brief", "Get a person's current brief version")
 	addPersonIDParameter(&current)
 	current.Responses = jsonResponsesFor[PersonBrief](api)
 	addErrorResponses(api, current.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, current, s.handleGetPersonBrief)
+	registerRawHumaRoute(api, current, withServer((*Server).handleGetPersonBrief))
 
 	versions := rawAPIV1Operation("listPersonBriefVersions", http.MethodGet,
 		"/people/{id}/brief/versions", "List a person's brief version history")
@@ -148,7 +148,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	versions.Responses = jsonResponsesFor[PersonBriefVersionsResponse](api)
 	addErrorResponses(api, versions.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, versions, s.handleListPersonBriefVersions)
+	registerRawHumaRoute(api, versions, withServer((*Server).handleListPersonBriefVersions))
 
 	reject := rawAPIV1Operation("rejectPersonBrief", http.MethodPost,
 		"/people/{id}/brief/reject", "Reject a person's current brief version")
@@ -157,7 +157,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	reject.Responses = jsonResponsesFor[PersonBrief](api)
 	addErrorResponses(api, reject.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, reject, s.handleRejectPersonBrief)
+	registerRawHumaRoute(api, reject, withServer((*Server).handleRejectPersonBrief))
 
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
 		"/people/{id}/brief/generate", "Generate a person's brief now")
@@ -165,7 +165,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	generate.Responses = jsonResponsesFor[PersonBriefRun](api)
 	addErrorResponses(api, generate.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, generate, s.handleGeneratePersonBrief)
+	registerRawHumaRoute(api, generate, withServer((*Server).handleGeneratePersonBrief))
 
 	getEnrollment := rawAPIV1Operation("getPersonBriefEnrollment", http.MethodGet,
 		"/people/{id}/brief-enrollment", "Get a person's brief enrollment")
@@ -173,7 +173,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	getEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
 	addErrorResponses(api, getEnrollment.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, getEnrollment, s.handleGetPersonBriefEnrollment)
+	registerRawHumaRoute(api, getEnrollment, withServer((*Server).handleGetPersonBriefEnrollment))
 
 	setEnrollment := rawAPIV1Operation("setPersonBriefEnrollment", http.MethodPut,
 		"/people/{id}/brief-enrollment", "Replace a person's brief enrollment")
@@ -182,7 +182,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	setEnrollment.Responses = jsonResponsesFor[store.PersonBriefEnrollment](api)
 	addErrorResponses(api, setEnrollment.Responses, http.StatusBadRequest,
 		http.StatusConflict, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, setEnrollment, s.handleSetPersonBriefEnrollment)
+	registerRawHumaRoute(api, setEnrollment, withServer((*Server).handleSetPersonBriefEnrollment))
 }
 
 func (s *Server) handleGetPersonBrief(w http.ResponseWriter, r *http.Request) {
@@ -358,13 +358,43 @@ func (s *Server) personBriefRequestStore(
 	return briefs, personID, true
 }
 
+// personBriefEvidence checks receiver pins only for the requested versions.
+// The sweep fully revalidates current citations. History needs no body reads.
+func (s *Server) personBriefEvidence(
+	ctx context.Context, briefs PersonBriefStore, briefID int64,
+) ([]store.PersonBriefEvidencePointer, error) {
+	pointers, err := briefs.ListPersonBriefEvidenceContext(ctx, briefID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pointers {
+		p := &pointers[i]
+		if !p.Supported || !p.IsVerifiedEmail() {
+			continue
+		}
+		p.Supported = false
+		if !s.cfg.People.Sweep.Brief.VerifiedEmail {
+			continue
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(p.SourceRef)
+		if err != nil {
+			return nil, err
+		}
+		// The pointer has no displayed sender. Only check whether the
+		// topmost result still names a receiver pinned for this source.
+		verdict := s.senderAuth(ctx, ref.MessageID, ref.SourceID, store.MessageTypeEmail, "")
+		p.Supported = verdict != nil && verdict.AuthservID != ""
+	}
+	return pointers, nil
+}
+
 // personBriefDTO projects one stored version, loading its evidence pointers and
 // rebuilding the sentence map. It writes the error response and reports false
 // when the evidence read fails.
 func (s *Server) personBriefDTO(
 	w http.ResponseWriter, r *http.Request, briefs PersonBriefStore, brief store.PersonBrief,
 ) (PersonBrief, bool) {
-	pointers, err := briefs.ListPersonBriefEvidenceContext(r.Context(), brief.ID)
+	pointers, err := s.personBriefEvidence(r.Context(), briefs, brief.ID)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return PersonBrief{}, false

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 )
 
 const SourceType = "telegram"
@@ -45,10 +47,12 @@ func (c *Chat) PeerKey() string {
 func (c *Chat) ConvType() string { return chatTypes[c.Type].conversation }
 
 type PendingMedia struct {
-	Slot      string
-	MediaType string
-	Filename  string
-	MIMEType  string
+	Slot       string
+	MediaType  string
+	Filename   string
+	MIMEType   string
+	State      attachmentpolicy.DownloadState
+	SkipReason attachmentpolicy.SkipReason
 }
 
 type Message struct {

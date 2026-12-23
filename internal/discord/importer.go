@@ -107,6 +107,8 @@ type Importer struct {
 	api      API
 	pageSize int
 	now      func() time.Time
+	// channelNames holds the current run's guild channel names by ID.
+	channelNames map[string]string
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -279,6 +281,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
+	imp.channelNames = catalog.channelNames
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -1767,7 +1770,7 @@ func (imp *Importer) persistPage(
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
-		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID, imp.channelNames)
 		if err != nil {
 			return err
 		}

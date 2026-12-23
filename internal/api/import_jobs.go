@@ -65,7 +65,7 @@ type importJobStore interface {
 	GetSyncOperation(operationID string) (*store.SyncOperation, error)
 }
 
-func (s *Server) registerImportJobRoutes(api huma.API) {
+func registerImportJobRoutes(api huma.API) {
 	createOp := rawAPIV1Operation("createImportJob", http.MethodPost, "/imports", "Start a bounded historical import")
 	createOp.RequestBody = jsonRequestBodyFor[ImportJobRequest](api)
 	createOp.Responses = jsonResponsesFor[ImportJobResponse](api, http.StatusAccepted)
@@ -75,12 +75,12 @@ func (s *Server) registerImportJobRoutes(api huma.API) {
 		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
 		http.StatusInternalServerError, http.StatusServiceUnavailable,
 	)
-	registerRawHumaRoute(api, createOp, s.handleCreateImportJob)
+	registerRawHumaRoute(api, createOp, withServer((*Server).handleCreateImportJob))
 
 	getOp := rawAPIV1Operation("getImportJob", http.MethodGet, "/imports/{job_id}", "Get historical import status")
 	getOp.Responses = jsonResponsesFor[ImportJobResponse](api)
 	addErrorResponses(api, getOp.Responses, http.StatusNotFound, http.StatusUnauthorized)
-	registerRawHumaRoute(api, getOp, s.handleGetImportJob)
+	registerRawHumaRoute(api, getOp, withServer((*Server).handleGetImportJob))
 }
 
 func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
