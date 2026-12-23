@@ -171,7 +171,7 @@ Press `Enter` on any row to drill into it. For example, selecting a sender lists
 <figure class="screenshot" data-lightbox>
   <img src="/docs/assets/generated/tui-drilldown.svg" alt="msgvault TUI drill-down showing messages from a specific sender" loading="lazy">
 </figure>
-From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through the views you haven't used yet. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names. If you then open a label, `g` skips both Senders and Labels.
+From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through the views you haven't used yet. Time stays available after you open a year or month, grouped by a shorter period. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names. If you then open a label, `g` skips both Senders and Labels.
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
   <figure style="margin: 0; text-align: center;" data-lightbox>
