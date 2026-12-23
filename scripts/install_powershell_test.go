@@ -72,6 +72,12 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 		assert.Equal(t, "new", string(data))
 		return string(output)
 	}
+	manual := filepath.Join(dir, ".msgvault-install-manual.exe.old")
+	stale := filepath.Join(dir, ".msgvault-install-01234567-89ab-cdef-0123-456789abcdef.exe.old")
+	require.NoError(t, os.WriteFile(manual, nil, 0o600))
+	require.NoError(t, os.WriteFile(stale, nil, 0o600))
 	assert.Contains(t, run(dir), "msgvault daemon restart")
+	assert.FileExists(t, manual)
+	assert.NoFileExists(t, stale)
 	assert.NotContains(t, run(t.TempDir()), "msgvault daemon restart", "fresh install")
 }

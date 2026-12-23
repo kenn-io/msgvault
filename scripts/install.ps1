@@ -355,6 +355,7 @@ function Install-Msgvault {
 
         # A running process may keep its old binary locked until a later install.
         Get-ChildItem -LiteralPath $installDir -Filter '.msgvault-install-*.exe.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\.msgvault-install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe\.old$' } |
             Remove-Item -Force -ErrorAction SilentlyContinue
 
         Write-Host ""
