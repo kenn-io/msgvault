@@ -34,9 +34,9 @@ func TestTextHelpListsTextKeys(t *testing.T) {
 
 	help := strings.Join(model.activeHelpLines(), "\n")
 	for _, want := range []string{
-		"Texts Shortcuts", "Show all conversations and clear filters",
-		"Jump to Time view", "Search all texts", "Search this conversation",
-		"Find in message", "Shift-Tab", "Open Settings",
+		"Texts Shortcuts", "Show all conversations (keeps account)",
+		"Show texts by month", "Search texts", "Search this conversation",
+		"Find in this message", "Shift-Tab", "Open Settings",
 	} {
 		assert.Contains(help, want)
 	}

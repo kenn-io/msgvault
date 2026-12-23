@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- In the terminal UI's Texts mode, after opening a contact, source, label, or month, Tab now counts only those messages, the header total matches, and the line above the list names the filter. The counts covered the whole archive.
+- In the terminal UI's Texts mode, when you open a contact, source, label, or month and press Tab, the counts and the total at the top now cover only the texts you opened. The line above the list shows what you opened. Before, the counts ignored it.

@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- In the terminal UI, `?` in Texts mode now lists the Texts keys. It listed the Email keys, including ones that do nothing in Texts.
+- Pressing `?` in the terminal UI's Texts mode now shows the keys that work there. It showed the Email keys, and some of them do nothing in Texts.
