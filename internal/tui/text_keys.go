@@ -496,7 +496,10 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			m.textState.filter.SourceType = row.Key
 		case query.TextViewLabels:
 			m.textState.filter.Label = row.Key
-		case query.TextViewConversations, query.TextViewTime, query.TextViewTypeCount:
+		case query.TextViewTime:
+			// Time rows are months: the TUI requests no other bucket.
+			m.textState.filter.TimeRange = query.TimeRange{Period: row.Key, Granularity: query.TimeMonth}
+		case query.TextViewConversations, query.TextViewTypeCount:
 			// Not an aggregate drill source.
 		}
 		m.textState.level = textLevelDrillConversations

@@ -113,6 +113,9 @@ func textDrillKey(m Model) string {
 	if f.Label != "" {
 		return truncateRunes(f.Label, 30)
 	}
+	if f.TimeRange.Period != "" {
+		return f.TimeRange.Period
+	}
 	return "?"
 }
 
