@@ -128,7 +128,7 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 		}
 	}()
 	i.recordedNames = make(map[recordedName]struct{})
-	batch := &recordBatch{sourceID: sourceID, summary: &summary, keys: make(map[string]bool)}
+	batch := &recordBatch{summary: &summary, keys: make(map[string]bool)}
 	for _, file := range files {
 		rc, err := file.Opener()
 		if err != nil {
@@ -150,10 +150,7 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 }
 
 type recordBatch struct {
-	sourceID int64
 	summary  *ImportSummary
-	// emptied lists chats that pending writes move messages out of.
-	emptied  []int64
 	writes   []*store.MessagePersistData
 	keys     map[string]bool
 	rawBytes int
@@ -178,12 +175,6 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	clear(b.keys)
 	clear(b.writes)
 	b.writes = b.writes[:0]
-	for _, conversationID := range b.emptied {
-		if err := st.RemoveEmptySynctechConversation(ctx, b.sourceID, conversationID); err != nil {
-			return err
-		}
-	}
-	b.emptied = b.emptied[:0]
 	return nil
 }
 
@@ -351,21 +342,13 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	if err != nil {
 		return nil, isNew, err
 	}
-	oldConversationID := expected.ConversationID
 	name := contactName("", mms.ContactName.String)
 	kind := "direct_chat"
 	if len(participantIDs) > 2 {
 		kind = "group_chat"
 	}
 	if unchanged && kind == "group_chat" {
-		storedKind, err := i.store.ConversationTypeContext(ctx, expected.ConversationID)
-		if err != nil {
-			return nil, false, err
-		}
-		if storedKind != kind {
-			_, err = i.store.EnsureConversationWithTypeContext(ctx, sourceID, textConversationKey(participantIDs), kind, "")
-		}
-		return nil, isNew, err
+		return nil, isNew, i.store.SetConversationGroupChat(ctx, sourceID, expected.ConversationID)
 	}
 	if !unchanged {
 		convID, err := i.store.EnsureConversationWithTypeContext(ctx, sourceID, textConversationKey(participantIDs), kind, name)
@@ -403,9 +386,6 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	if unchanged {
 		return nil, isNew, nil
 	}
-	if oldConversationID != 0 && oldConversationID != expected.ConversationID && people.sender != people.oldSender {
-		batch.emptied = append(batch.emptied, oldConversationID)
-	}
 	return data, isNew, nil
 }
 
@@ -414,27 +394,23 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 // imports left it out of the key, so a row archived under that key keeps it for
 // its own sender.
 func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, people mmsPeople, batch *recordBatch) (string, *store.StoredMessage, error) {
-	senderKey := strconv.FormatInt(people.oldSender, 10)
 	ids := func(text string) []string {
 		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(people.listed)}
-		return []string{stableID(append(parts, senderKey)...), stableID(parts...)}
+		key := func(sender int64) string { return stableID(append(parts, strconv.FormatInt(sender, 10))...) }
+		return []string{key(cmp.Or(people.sender, people.oldSender)), key(people.oldSender), stableID(parts...)}
 	}
 	keys := ids(text)
 	if lookup := legacySurrogateText(text); lookup != text {
 		keys = append(keys, ids(lookup)...)
 	}
-	rows, err := i.storedRows(ctx, sourceID, batch, keys, keys[2:], holdsText(func(m MMS) string { return mmsPartsText(m, true) }, legacySurrogateText(text), text))
+	rows, err := i.storedRows(ctx, sourceID, batch, keys, keys[3:], holdsText(func(m MMS) string { return mmsPartsText(m, true) }, legacySurrogateText(text), text))
 	if err != nil {
 		return "", nil, err
 	}
-	// A senderless key may belong to a different copy with the same recovered sender.
-	for _, start := range []int{0, 1} {
-		for j := start; j < len(keys); j += 2 {
-			key := keys[j]
-			row := rows[key]
-			if row.ID != 0 && (row.SenderID.Int64 == people.sender || row.SenderID.Int64 == people.oldSender) {
-				return key, &row, nil
-			}
+	for _, key := range keys {
+		row := rows[key]
+		if row.ID != 0 && (row.SenderID.Int64 == people.sender || row.SenderID.Int64 == people.oldSender) {
+			return key, &row, nil
 		}
 	}
 	msgID := keys[0]

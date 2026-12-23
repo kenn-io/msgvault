@@ -60,23 +60,21 @@ func (s *Store) ConversationExistsContext(ctx context.Context, conversationID in
 	return exists, nil
 }
 
-// RemoveEmptySynctechConversation drops a displaced MMS chat unless it still holds messages or user data.
-func (s *Store) RemoveEmptySynctechConversation(ctx context.Context, sourceID, conversationID int64) error {
-	scope, args := sourceScopeClause(ctx, "source_id")
-	_, err := s.db.ExecContext(ctx, s.Rebind(`DELETE FROM conversations WHERE source_id = ? AND id = ?
- AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = conversations.id)
- AND NOT EXISTS (SELECT 1 FROM chat_drafts WHERE conversation_id = conversations.id)
- AND NOT EXISTS (SELECT 1 FROM conversation_policy WHERE conversation_id = conversations.id)
- AND NOT EXISTS (SELECT 1 FROM source_merge_conversations WHERE conversation_id = conversations.id OR destination_conversation_id = conversations.id)`+scope), append([]any{sourceID, conversationID}, args...)...)
-	return err
-}
-
-// ConversationTypeContext returns the archived chat type for a conversation.
-func (s *Store) ConversationTypeContext(ctx context.Context, conversationID int64) (string, error) {
-	var kind string
-	scope, args := sourceScopeClause(ctx, "source_id")
-	err := s.db.QueryRowContext(ctx, s.Rebind("SELECT conversation_type FROM conversations WHERE id = ?"+scope), append([]any{conversationID}, args...)...).Scan(&kind)
-	return kind, err
+// SetConversationGroupChat marks an archived conversation as a group.
+func (s *Store) SetConversationGroupChat(ctx context.Context, sourceID, conversationID int64) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	write := func(q querier) error {
+		_, err := q.Exec(fmt.Sprintf(`UPDATE conversations SET conversation_type = 'group_chat', updated_at = %s
+			WHERE id = ? AND source_id = ? AND conversation_type <> 'group_chat'`, s.dialect.Now()),
+			conversationID, sourceID)
+		return err
+	}
+	if s.syncGeneration != nil {
+		return s.withTxContext(ctx, func(tx *loggedTx) error { return write(boundQuerier{ctx: ctx, q: tx}) })
+	}
+	return write(boundQuerier{ctx: ctx, q: s.db})
 }
 
 // conversationRangeClause builds the optional time-bound SQL fragment for the

@@ -58,7 +58,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				// Even after cancellation, match committed participants by normalized phone, not the legacy source key.
 				identityops.ConfirmDefaultIdentity(context.WithoutCancel(cmd.Context()), cmd.OutOrStdout(), st, summary.SourceID, opts.OwnerPhone, textimport.NormalizeAddress(opts.OwnerPhone).Value, "phone-e164", state.logger)
 			}
-			err = errors.Join(err, runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state))
+			err = errors.Join(err, runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, true, state))
 			if err != nil {
 				return err
 			}
