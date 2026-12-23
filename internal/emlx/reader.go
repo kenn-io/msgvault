@@ -108,7 +108,7 @@ func Parse(data []byte) (*Message, error) {
 // out of the MIME payload and stores them in a sibling Attachments/<num>/
 // directory instead, leaving an X-Apple-Content-Length placeholder in the
 // part header. ParseFile restores attachment parts into Raw as
-// base64. Nested attachments keep their placeholders.
+// base64.
 // Attachments are only restored while the message, with the
 // restored parts base64-encoded, stays within maxBytes; a part that would
 // exceed the remaining budget keeps its placeholder.

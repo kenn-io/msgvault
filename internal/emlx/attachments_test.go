@@ -579,3 +579,22 @@ func TestParseFile_NestedCachedAttachment(t *testing.T) {
 	assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==\n--inner--")
 	assert.True(t, bytes.HasSuffix(msg.Raw, []byte("\r\n--a--\r\n")))
 }
+
+func TestParseFile_AttachedMessageAndQuotedBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, wrapper, boundary string }{
+		{"quoted space", "", "inner boundary"},
+		{"attached email", "Content-Type: message/rfc822\r\n\r\n", "inner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n" + tc.wrapper +
+				placeholderMIME("\r\n", tc.boundary, "invoice.pdf", 7) + "\r\n--outer--\r\n"
+			path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"1.2/invoice.pdf": []byte("invoice")})
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(t, err)
+			require.Equal(t, 1, msg.RestoredAttachments)
+			assert.Equal(t, "1.2", msg.RestorationParts[0].Key)
+			assert.Contains(t, string(msg.Raw), tc.wrapper+"From: alice@example.com")
+			assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==")
+		})
+	}
+}

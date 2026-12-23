@@ -20,7 +20,7 @@ import (
 const applePlaceholderHeader = "X-Apple-Content-Length:"
 
 var (
-	boundaryRe = regexp.MustCompile(`(?i)boundary\s*=\s*"?([^";\s]+)"?`)
+	boundaryRe = regexp.MustCompile(`(?i)boundary\s*=\s*(?:"([^"]+)"|([^";\s]+))`)
 	filenameRe = regexp.MustCompile(`(?i)filename="?([^";]+)"?`)
 )
 
@@ -215,6 +215,15 @@ func indexBlank(lines []string, from int) int {
 	return -1
 }
 
+// CountPlaceholders includes markers even when the MIME layout is unreadable.
+func CountPlaceholders(raw []byte) int64 {
+	count := bytes.Count(raw, []byte("\n"+applePlaceholderHeader))
+	if bytes.HasPrefix(raw, []byte(applePlaceholderHeader)) {
+		count++
+	}
+	return int64(count)
+}
+
 func hasPlaceholder(header []string) bool {
 	for _, h := range header {
 		if strings.HasPrefix(h, applePlaceholderHeader) {
@@ -244,7 +253,7 @@ func findBoundary(header []string) string {
 			continue
 		}
 		if m := boundaryRe.FindStringSubmatch(l); m != nil {
-			return m[1]
+			return m[1] + m[2]
 		}
 	}
 	return ""

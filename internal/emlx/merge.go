@@ -231,14 +231,35 @@ func attachmentLayout(raw []byte) (chunks [][]byte, keys []string, err error) {
 	return chunks, keys, nil
 }
 
+func isAttachedMessage(header []string) bool {
+	for line := range strings.SplitSeq(unfold(header), "\n") {
+		name, value, _ := strings.Cut(line, ":")
+		if strings.EqualFold(name, "Content-Type") {
+			mediaType, _, _ := strings.Cut(value, ";")
+			return strings.EqualFold(strings.TrimSpace(mediaType), "message/rfc822")
+		}
+	}
+	return false
+}
+
 // splitParts keeps every original byte, including mixed line endings and the
 // preamble/epilogue. Delimiters may carry MIME trailing whitespace;
 // EOF after the final part is retained without inventing a closing delimiter.
 func splitParts(raw []byte) ([][]byte, error) {
 	lines := strings.Split(string(raw), "\n")
+	allLines := lines
 	hdr := indexBlank(lines, 0)
 	if hdr < 0 {
 		return nil, errors.New("missing EMLX MIME headers")
+	}
+	// Keep the attached email's envelope in the preamble. Its multipart
+	// children use the enclosing message part's path.
+	for !hasPlaceholder(lines[:hdr]) && isAttachedMessage(lines[:hdr]) {
+		lines = lines[hdr+1:]
+		hdr = indexBlank(lines, 0)
+		if hdr < 0 {
+			return nil, errors.New("missing attached message headers")
+		}
 	}
 	boundary := findBoundary(lines[:hdr])
 	if boundary == "" {
@@ -248,7 +269,7 @@ func splitParts(raw []byte) ([][]byte, error) {
 	var starts []int
 	offset := 0
 	closed := false
-	for _, line := range lines {
+	for _, line := range allLines {
 		trimmed := delimiterLine(line)
 		closing := trimmed == closeB
 		if !closed && (trimmed == open || closing) {
