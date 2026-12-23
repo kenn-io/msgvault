@@ -100,9 +100,9 @@ const (
 	BodyFormatText     BodyFormat = "text"
 )
 
-// NormalizedRequest is a validated request. Message holds the trimmed,
-// canonical fields and is stored as the message's raw evidence; SentAt and
-// Body are parsed from it.
+// NormalizedRequest is a validated request. Message holds the canonical
+// fields, preserving Markdown indentation, and is stored as raw evidence.
+// SentAt and Body are parsed from it.
 type NormalizedRequest struct {
 	Source     MessageImportSource
 	Message    ImportedMessage
@@ -209,6 +209,8 @@ func normalizeMessage(message ImportedMessage) (NormalizedRequest, error) {
 		if body.format == BodyFormatMarkdown {
 			// Leading indentation can turn a Markdown block into code.
 			value = strings.TrimRightFunc(value, unicode.IsSpace)
+			indent := len(value) - len(strings.TrimLeftFunc(value, unicode.IsSpace))
+			value = value[strings.LastIndexAny(value[:indent], "\r\n")+1:]
 		} else {
 			value = strings.TrimSpace(value)
 		}
