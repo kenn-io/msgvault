@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -59,12 +61,30 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 	}
 	defer func() { _ = st.Close() }()
 
-	result, accepted, err := st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, queryFresh)
-	if err != nil {
-		return fmt.Errorf("query: %w", err)
-	}
-	for accepted != nil {
-		_, err := fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
+	var result *query.QueryResult
+	fresh := queryFresh
+	for {
+		var accepted *daemonclient.CacheBuildAccepted
+		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, fresh)
+		if err != nil {
+			// A missing DuckDB engine also returns engine_unavailable. Only
+			// startup rejects the query before the runner can accept a build.
+			apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+			if !ok || apiErr.Status != http.StatusServiceUnavailable ||
+				apiErr.Code != "engine_unavailable" || apiErr.Message != "Analytics engine is initializing" {
+				return fmt.Errorf("query: %w", err)
+			}
+			select {
+			case <-cmd.Context().Done():
+				return fmt.Errorf("query: %w", cmd.Context().Err())
+			case <-time.After(250 * time.Millisecond):
+				continue
+			}
+		}
+		if accepted == nil {
+			break
+		}
+		_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache build %s: %s; waiting for completion\n",
 			accepted.Status, accepted.JobID)
 		if err != nil {
 			return fmt.Errorf("write cache build status: %w", err)
@@ -72,10 +92,7 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 		if err := st.WaitForCacheBuild(cmd.Context(), accepted.JobID); err != nil {
 			return fmt.Errorf("query: %w", err)
 		}
-		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, false)
-		if err != nil {
-			return fmt.Errorf("query: %w", err)
-		}
+		fresh = false
 	}
 	if strings.ToLower(strings.TrimSpace(queryFormat)) != outputFormatJSON && result.Cache != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Analytics cache published %s; generation %s",

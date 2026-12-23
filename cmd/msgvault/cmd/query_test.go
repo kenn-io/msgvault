@@ -115,7 +115,14 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 				}
 				assert.Equal("SELECT id FROM messages", req.SQL)
 				w.Header().Set("Content-Type", "application/json")
-				if queries.Add(1) == 1 {
+				attempt := queries.Add(1)
+				if test.outcome == "published" && attempt == 1 {
+					assert.Equal(test.fresh, req.Fresh)
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"engine_unavailable","message":"Analytics engine is initializing"}`))
+					return
+				}
+				if attempt == 1 || (test.outcome == "published" && attempt == 2) {
 					assert.Equal(test.fresh, req.Fresh)
 					w.WriteHeader(http.StatusAccepted)
 					_, _ = w.Write([]byte(`{"status":"queued","job_id":"synthetic-job"}`))
@@ -173,7 +180,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 			if test.outcome == "published" {
 				require.NoError(err)
 				assert.JSONEq(`{"columns":["id"],"rows":[[9007199254740993]],"row_count":1}`, stdout.String())
-				assert.Equal(int32(2), queries.Load())
+				assert.Equal(int32(3), queries.Load())
 			} else {
 				if test.outcome == "canceled" {
 					require.ErrorIs(err, context.Canceled)
