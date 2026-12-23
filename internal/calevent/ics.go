@@ -223,7 +223,7 @@ func propText(props ical.Props, name string) (string, error) {
 	}
 	text := parts[0]
 	switch name {
-	case "SUMMARY", "LOCATION", "DESCRIPTION":
+	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION":
 		// These fields contain one string, even when the sender left commas unescaped.
 		text = strings.Join(parts, ",")
 	}
