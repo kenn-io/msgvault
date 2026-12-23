@@ -121,7 +121,8 @@ func projectionAfterScheduledSource(sched *scheduler.Scheduler, run func(context
 // change messages. A failed import may still have written some.
 func (a *storeAPIAdapter) queueProjectionAfterCLI(args []string) {
 	if len(args) > 0 && (strings.HasPrefix(args[0], "import") || attachmentProducingCommand(args) ||
-		attachmentRemovalCommand(args) || manualSyncCLICommand(args) || commentWriteCLICommand(args)) {
+		attachmentRemovalCommand(args) || manualSyncCLICommand(args) || commentWriteCLICommand(args) ||
+		deduplicateWriteCLICommand(args)) {
 		queueActivityProjection(a.embeddingsScheduler, a.logger)
 	}
 }

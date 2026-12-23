@@ -212,6 +212,7 @@ func newServeSchedulers(
 }
 
 type serveRuntimeOperationGate interface {
+	Holder() (string, time.Time, bool)
 	StartDrain()
 	Wait(ctx context.Context) error
 }
@@ -747,7 +748,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+					return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				})
 			}),
 		}); err != nil {
 			logger.Error("failed to schedule telegram sync", "error", err)
@@ -1885,6 +1888,40 @@ func daemonStartupDatabaseLabel(dsn string) string {
 	return dsn
 }
 
+// withStopCause adds why ctx was canceled to err and keeps err.
+func withStopCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); err != nil && !errors.Is(err, cause) {
+		return errors.Join(cause, err)
+	}
+	return err
+}
+
+func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(serveAPIShutdownTimeout)
+	var active bool
+	if gate != nil {
+		_, _, active = gate.Holder()
+	}
+	if !active {
+		return context.WithTimeout(ctx, serveAPIShutdownTimeout)
+	}
+
+	// Close the listener now, but give the active operation's HTTP
+	// handler time to send its response after it releases the gate.
+	stopCtx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		if gate.Wait(stopCtx) != nil {
+			return
+		}
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(max(time.Until(deadline), time.Second)):
+			cancel(context.DeadlineExceeded)
+		}
+	}()
+	return stopCtx, func() { cancel(nil) }
+}
+
 func shutdownServeRuntime(
 	ctx context.Context,
 	out io.Writer,
@@ -1906,19 +1943,24 @@ func shutdownServeRuntime(
 	shutdownCtx := ctx
 	if !restarting {
 		var shutdownCancel context.CancelFunc
-		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		shutdownCtx, shutdownCancel = serveStopContext(ctx, gate)
 		defer shutdownCancel()
 	}
-	var shutdownErr error
-	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
-	}
-
-	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	var schedCtx context.Context
 	if sched != nil {
 		schedCtx = sched.Stop()
 	}
+	if gate != nil {
+		if _, _, active := gate.Holder(); active {
+			_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
+		}
+	}
+	var shutdownErr error
+	if apiServer != nil {
+		shutdownErr = withStopCause(shutdownCtx, apiServer.Shutdown(shutdownCtx))
+	}
+
+	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	if schedCtx != nil {
 		select {
 		case <-schedCtx.Done():
@@ -1928,7 +1970,6 @@ func shutdownServeRuntime(
 	}
 
 	if gate != nil {
-		_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
 		if err := gate.Wait(ctx); err != nil {
 			return fmt.Errorf("wait for active archive operations: %w", err)
 		}
@@ -3308,7 +3349,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) {
+		defer func() {
+			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
+		}()
+	} else if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
 		defer func() {
 			force, skip := manualSyncCacheFlagValues(req.Args)
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))

@@ -401,8 +401,8 @@ func writeFoldedHeader(raw *bytes.Buffer, name, value string) {
 	raw.WriteString(line + "\r\n")
 }
 
-// BuildDraftReplacement keeps the envelope and thread headers of a plain-text
-// draft while replacing its body and assigning a new Date and Message-ID.
+// BuildDraftReplacement replaces a draft body while preserving its envelope
+// and thread headers and assigning a new Date and Message-ID.
 func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messageID string) (ReplyDraft, error) {
 	if len(currentRaw) == 0 {
 		return ReplyDraft{}, errors.New("draft message is empty")
@@ -417,21 +417,47 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 	if err := validateSingletonHeaders(message.Header); err != nil {
 		return ReplyDraft{}, err
 	}
+	for _, name := range []string{"Content-Type", "Content-Disposition", "Content-Transfer-Encoding"} {
+		if len(headerValues(message.Header, name)) > 1 {
+			return ReplyDraft{}, fmt.Errorf("duplicate draft %s header", name)
+		}
+	}
+	if disposition := message.Header.Get("Content-Disposition"); disposition != "" {
+		kind, params, err := stdmime.ParseMediaType(disposition)
+		if err != nil || strings.EqualFold(kind, "attachment") || params["filename"] != "" {
+			return ReplyDraft{}, errors.New("draft body is a file")
+		}
+	}
 	contentType := message.Header.Get("Content-Type")
+	var richType string
+	var richParams map[string]string
 	if contentType != "" {
-		mediaType, _, err := stdmime.ParseMediaType(contentType)
+		mediaType, params, err := stdmime.ParseMediaType(contentType)
 		if err != nil {
 			return ReplyDraft{}, fmt.Errorf("invalid draft Content-Type: %w", err)
 		}
-		if !strings.EqualFold(mediaType, "text/plain") {
-			return ReplyDraft{}, errors.New("draft replacement requires a plain-text message")
+		if params["name"] != "" {
+			return ReplyDraft{}, errors.New("draft body is a file")
+		}
+		if mediaType == "multipart/alternative" || mediaType == "multipart/mixed" || mediaType == "multipart/related" {
+			switch strings.ToLower(message.Header.Get("Content-Transfer-Encoding")) {
+			case "", "7bit", "8bit", "binary":
+			default:
+				return ReplyDraft{}, errors.New("unsupported multipart transfer encoding")
+			}
+			richType, richParams = mediaType, params
+		} else if !strings.EqualFold(mediaType, "text/plain") {
+			return ReplyDraft{}, errors.New("draft replacement requires a plain-text message or text and HTML alternatives")
 		}
 	}
 	parsedCurrent, err := msgmime.Parse(currentRaw)
 	if err != nil {
 		return ReplyDraft{}, fmt.Errorf("parse draft MIME: %w", err)
 	}
-	if len(parsedCurrent.Attachments) != 0 || parsedCurrent.BodyHTML != "" {
+	if parsedCurrent.Incomplete {
+		return ReplyDraft{}, errors.New("draft MIME has severe parse errors")
+	}
+	if richType == "" && (len(parsedCurrent.Attachments) != 0 || parsedCurrent.BodyHTML != "") {
 		return ReplyDraft{}, errors.New("draft replacement does not support multipart or attachments")
 	}
 
@@ -481,11 +507,15 @@ func BuildDraftReplacement(currentRaw []byte, body string, now time.Time, messag
 		return ReplyDraft{}, err
 	}
 
-	return renderPlainTextDraft(plainTextEnvelope{
+	envelope := plainTextEnvelope{
 		From: from, To: to, Cc: cc, Bcc: bcc, ReplyTo: replyTo,
 		Subject: subject, MessageID: messageID,
 		InReplyTo: inReplyTo, References: references,
-	}, body, now)
+	}
+	if richType != "" {
+		return renderRichDraft(envelope, body, now, currentRaw, message.Body, richType, richParams)
+	}
+	return renderPlainTextDraft(envelope, body, now)
 }
 
 func parseDraftHeaderAddresses(header mail.Header, name string, required bool) ([]*mail.Address, error) {

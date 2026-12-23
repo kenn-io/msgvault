@@ -811,6 +811,8 @@ type recordingServeGate struct {
 	events *[]string
 }
 
+func (g recordingServeGate) Holder() (string, time.Time, bool) { return "", time.Time{}, false }
+
 func (g recordingServeGate) StartDrain() {
 	*g.events = append(*g.events, "gate-start-drain")
 }
@@ -837,10 +839,47 @@ func TestShutdownServeRuntimeDrainsGateAroundHTTPAndScheduler(t *testing.T) {
 	require.NoError(t, err, "shutdownServeRuntime")
 	assert.Equal(t, []string{
 		"gate-start-drain",
-		"api-shutdown",
 		"scheduler-stop",
+		"api-shutdown",
 		"gate-wait",
 	}, events, "shutdown order")
+}
+
+type funcServeAPIServer func(context.Context) error
+
+func (f funcServeAPIServer) Shutdown(ctx context.Context) error { return f(ctx) }
+
+type activeServeGate struct{ recordingServeGate }
+
+func (activeServeGate) Holder() (string, time.Time, bool) { return "sync", time.Time{}, true }
+
+func TestShutdownServeRuntimeKeepsHTTPShutdownErrors(t *testing.T) {
+	failure := errors.New("close listener")
+	t.Run("time limit passes during scheduler cleanup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			done, cancel := context.WithTimeout(t.Context(), serveAPIShutdownTimeout+2*time.Second)
+			defer cancel()
+			events := []string{}
+			server := funcServeAPIServer(func(context.Context) error { return failure })
+			err := shutdownServeRuntime(t.Context(), io.Discard, server,
+				recordingServeScheduler{events: &events, ctx: done}, nil, false)
+			require.ErrorIs(t, err, failure)
+			assert.NotErrorIs(t, err, context.DeadlineExceeded)
+		})
+	})
+	t.Run("joined with a cut off request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			events := []string{}
+			server := funcServeAPIServer(func(ctx context.Context) error {
+				<-ctx.Done()
+				return errors.Join(failure, ctx.Err())
+			})
+			err := shutdownServeRuntime(t.Context(), io.Discard, server, nil,
+				activeServeGate{recordingServeGate{events: &events}}, false)
+			require.ErrorIs(t, err, failure)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+		})
+	})
 }
 
 type inProcessListener struct {
@@ -865,14 +904,39 @@ func (l *inProcessListener) Close() error {
 
 func (l *inProcessListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
 
+type stoppingJob struct {
+	cancel context.CancelFunc
+	done   context.Context
+}
+
+func (j stoppingJob) Stop() context.Context {
+	j.cancel()
+	return j.done
+}
+
 func TestShutdownSlowHTTPRequest(t *testing.T) {
-	for _, restarting := range []bool{false, true} {
-		t.Run(fmt.Sprintf("restart=%t", restarting), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                               string
+		restarting, archiveWork, scheduled bool
+	}{
+		{"stop during archive work", false, true, false},
+		{"stop during scheduled work", false, false, true},
+		{"stop", false, false, false},
+		{"restart", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				gate := api.NewSerialOperationGate()
 				started := make(chan struct{})
 				release := make(chan struct{})
 				listener := &inProcessListener{connections: make(chan net.Conn), closed: make(chan struct{})}
 				server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.archiveWork {
+						releaseWork, ok := gate.BeginWork()
+						if assert.True(t, ok) {
+							defer releaseWork()
+						}
+					}
 					close(started)
 					<-release
 					w.WriteHeader(http.StatusNoContent)
@@ -902,16 +966,33 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 					requestDone <- err
 				}()
 				<-started
+				var sched serveRuntimeScheduler
+				if tc.scheduled {
+					unlock, ok := gate.BeginWork()
+					require.True(t, ok)
+					job, cancel := context.WithCancel(t.Context())
+					done, finish := context.WithCancel(t.Context())
+					sched = stoppingJob{cancel, done}
+					go func() {
+						<-job.Done()
+						time.Sleep(3 * time.Second)
+						unlock()
+						finish()
+					}()
+				}
 				shutdownDone := make(chan error, 1)
-				go func() { shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, nil, nil, restarting) }()
+				go func() {
+					shutdownDone <- shutdownServeRuntime(t.Context(), io.Discard, server, sched, gate, tc.restarting)
+				}()
 				time.Sleep(serveAPIShutdownTimeout + time.Second)
 				synctest.Wait()
 				returned := false
-				if restarting {
+				wait := tc.restarting || tc.archiveWork
+				if wait {
 					select {
 					case err := <-shutdownDone:
 						returned = true
-						assert.Fail(t, "restart returned while request was active", "%v", err)
+						assert.Fail(t, "shutdown returned while request was active", "%v", err)
 					default:
 					}
 				} else {
@@ -924,7 +1005,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				}
 				close(release)
 				require.NoError(t, <-requestDone)
-				if restarting && !returned {
+				if wait && !returned {
 					require.NoError(t, <-shutdownDone)
 				}
 				require.ErrorIs(t, <-serveDone, http.ErrServerClosed)
