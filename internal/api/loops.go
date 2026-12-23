@@ -57,22 +57,22 @@ type SnoozeLoopRequest struct {
 	Until time.Time `json:"until"`
 }
 
-func (s *Server) registerLoopRoutes(api huma.API) {
+func registerLoopRoutes(api huma.API) {
 	list := rawAPIV1Operation("listLoops", http.MethodGet, "/loops", "List conversations waiting on a reply")
 	list.Errors = []int{400, 401, 403, 500, 503}
 	list.Responses = jsonResponsesFor[LoopListResponse](api)
 	addActivityErrorResponses(api, list.Responses, list.Errors...)
 	list.Parameters = loopListParameters()
-	registerRawHumaRoute(api, list, s.handleListLoops)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListLoops))
 
 	for _, action := range []struct {
 		id, path, summary string
 		handler           http.HandlerFunc
 		body              bool
 	}{
-		{"markLoopDone", "/loops/{message_id}/done", "Mark a loop done", s.handleLoopDone, false},
-		{"snoozeLoop", "/loops/{message_id}/snooze", "Hide a loop until a later time", s.handleLoopSnooze, true},
-		{"reopenLoop", "/loops/{message_id}/reopen", "Clear a loop decision", s.handleLoopReopen, false},
+		{"markLoopDone", "/loops/{message_id}/done", "Mark a loop done", withServer((*Server).handleLoopDone), false},
+		{"snoozeLoop", "/loops/{message_id}/snooze", "Hide a loop until a later time", withServer((*Server).handleLoopSnooze), true},
+		{"reopenLoop", "/loops/{message_id}/reopen", "Clear a loop decision", withServer((*Server).handleLoopReopen), false},
 	} {
 		op := rawAPIV1Operation(action.id, http.MethodPost, action.path, action.summary)
 		op.Errors = []int{400, 401, 403, 404, 413, 415, 500, 503}

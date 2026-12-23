@@ -1384,6 +1384,10 @@ func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
 		{"idx_calendar_events_series_id", "ON calendar_events(series_provider_id, message_id)"},
 		{"idx_calendar_events_ical_uid", "ON calendar_events(ical_uid)"},
 		{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
+		{"idx_imap_message_memberships_message", "ON imap_message_memberships(message_id)"},
+		{"idx_reactions_participant", "ON reactions(participant_id)"},
+		{"idx_visual_publications_current_token", "ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL"},
+		{"idx_visual_publications_pending_token", "ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL"},
 	}
 	for _, index := range concurrentIndexes {
 		if ctx.Err() != nil {

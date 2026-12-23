@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-30"
+last_edited: "2026-12-22"
 title: Microsoft Teams
 description: Archive Microsoft Teams chats and channels through delegated Microsoft Graph sync.
 ---
@@ -103,6 +103,8 @@ and the next sync retries it.
   appear in the same contact graph as your email and text-message contacts.
 - The original Graph message JSON in raw-message storage with format
   `teams_json`.
+- The original text of forwarded messages, under a
+  `---------- Forwarded message ----------` line in the message body.
 - Link attachments as attachment references.
 - Inline hosted-content images downloaded into msgvault's attachment store.
 - Call-recording event links in the searchable body text.

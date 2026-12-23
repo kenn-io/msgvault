@@ -33,7 +33,7 @@ func TestMapMessageSizeEstimate(t *testing.T) {
 
 func TestRenderText(t *testing.T) {
 	t.Parallel()
-	names := map[string]string{"UALICE": "Alice"}
+	names := map[string]string{"@UALICE": "Alice"}
 	lookup := func(id string) string { return names[id] }
 	tests := []struct {
 		name, in, want string
@@ -191,7 +191,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 	})
 
 	t.Run("fields the fallback does not state are kept", func(t *testing.T) {
-		bob := func(id string) string { return map[string]string{"U123": "Bob"}[id] }
+		bob := func(id string) string { return map[string]string{"@U123": "Bob"}[id] }
 		tests := []struct {
 			name, attachment, want string
 		}{

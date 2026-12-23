@@ -68,7 +68,7 @@ type PersonEnrichmentProviderUpdate struct {
 	MaxRequestsPerDay     int64    `json:"max_requests_per_day"`
 }
 
-func (s *Server) registerPersonEnrichmentSettingsRoute(api huma.API) {
+func registerPersonEnrichmentSettingsRoute(api huma.API) {
 	operation := rawAPIV1Operation("putSettingsPersonEnrichmentProvider", http.MethodPut,
 		settingsPersonEnrichmentProviderRoute, "Create or update one named person-enrichment provider")
 	operation.Parameters = append(operation.Parameters,
@@ -83,7 +83,7 @@ func (s *Server) registerPersonEnrichmentSettingsRoute(api huma.API) {
 		operation.Responses[httpStatusKey(status)] = errorResponseFor(api)
 	}
 	addSettingsETagHeader(operation.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, operation, s.handlePutPersonEnrichmentProviderSetting)
+	registerRawHumaRoute(api, operation, withServer((*Server).handlePutPersonEnrichmentProviderSetting))
 }
 
 func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter, r *http.Request) {
