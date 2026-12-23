@@ -114,7 +114,7 @@ func (s *Syncer) Sync(ctx context.Context, opts SyncOptions) (Summary, error) {
 			if ctx.Err() != nil || jobctx.PreemptionRequested(ctx) {
 				return
 			}
-			validators := Validators{ETag: feed.State.ETag, LastModified: feed.State.LastModified}
+			validators := Validators{URL: feed.State.ValidatorURL, ETag: feed.State.ETag, LastModified: feed.State.LastModified}
 			if opts.Full {
 				validators = Validators{}
 			}
@@ -425,6 +425,7 @@ func (r *syncRun) recordCheck(ctx context.Context, feedURL, title string, valida
 			state.Title = title
 		}
 		if validators != nil {
+			state.ValidatorURL = validators.URL
 			state.ETag = validators.ETag
 			state.LastModified = validators.LastModified
 		}

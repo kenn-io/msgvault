@@ -885,3 +885,38 @@ func TestUnreadableDateWarnsOnce(t *testing.T) {
 	assert.Contains(t, log.String(), "Post")
 	assert.Contains(t, log.String(), server.url("/rss"))
 }
+
+func TestRedirectValidatorsFollowDocument(t *testing.T) {
+	var mu sync.Mutex
+	target := "/monday"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/current" {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		w.Header().Set("Last-Modified", "Sat, 07 Nov 2026 15:00:00 GMT")
+		if r.Header.Get("If-None-Match") == `"v1"` || r.Header.Get("If-Modified-Since") != "" {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_, _ = w.Write([]byte(`<rss version="2.0"><channel><title>Ferries</title><item><title>` + r.URL.Path + `</title></item></channel></rss>`))
+	}))
+	t.Cleanup(server.Close)
+	st := testutil.NewTestStore(t)
+	syncer := newTestSyncer(st, time.Now())
+	_, err := syncer.Follow(t.Context(), []string{server.URL + "/current"})
+	require.NoError(t, err)
+	summary, err := syncer.Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	require.True(t, summary.Feeds[0].NotModified)
+	mu.Lock()
+	target = "/tuesday"
+	mu.Unlock()
+	summary, err = syncer.Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	assert.False(t, summary.Feeds[0].NotModified)
+	assert.Len(t, archivedItems(t, st), 2)
+}
