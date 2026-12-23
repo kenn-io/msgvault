@@ -870,20 +870,30 @@ func TestSyncSkipsJSONLinkOnlyItemWithoutID(t *testing.T) {
 }
 
 func TestUnreadableDateWarnsOnce(t *testing.T) {
-	server := newFeedServer(t, map[string]string{"/rss": `<rss version="2.0"><channel><title>News</title>
- <item><title>Post</title><pubDate>05 septembre 2025</pubDate></item>
- <item><title>Undated</title></item></channel></rss>`})
-	syncer := newTestSyncer(testutil.NewTestStore(t), time.Now())
+	server := newFeedServer(t, map[string]string{
+		"/rss": `<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>News</title>
+ <item><guid>post</guid><title>Post</title><pubDate>05 septiembre 2025</pubDate><dc:date>2025-10-01T00:00:00Z</dc:date></item>
+ <item><title>Undated</title></item></channel></rss>`,
+		"/atom": `<feed xmlns="http://www.w3.org/2005/Atom"><title>Updates</title>
+ <entry><title>Story</title><published>yesterday</published><updated>today</updated></entry></feed>`,
+	})
+	st := testutil.NewTestStore(t)
+	syncer := newTestSyncer(st, time.Now())
 	var log strings.Builder
 	syncer.logger = slog.New(slog.NewTextHandler(&log, nil))
-	_, err := syncer.Follow(t.Context(), []string{server.url("/rss")})
+	_, err := syncer.Follow(t.Context(), []string{server.url("/rss"), server.url("/atom")})
 	require.NoError(t, err)
-	_, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
-	require.NoError(t, err)
-	assert.Equal(t, 1, strings.Count(log.String(), "level=WARN"))
-	assert.Contains(t, log.String(), "05 septembre 2025")
+	assert.Equal(t, "2025-10-01T00:00:00Z", archivedItems(t, st)["post"].SentAt.UTC().Format(time.RFC3339))
+	assert.Equal(t, 2, strings.Count(log.String(), "level=WARN"))
+	assert.Contains(t, log.String(), "yesterday")
+	assert.Contains(t, log.String(), "today")
+	assert.Contains(t, log.String(), "05 septiembre 2025")
 	assert.Contains(t, log.String(), "Post")
 	assert.Contains(t, log.String(), server.url("/rss"))
+	log.Reset()
+	_, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(t, err)
+	assert.NotContains(t, log.String(), "level=WARN")
 }
 
 func TestRedirectValidatorsFollowDocument(t *testing.T) {

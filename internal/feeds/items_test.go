@@ -45,7 +45,7 @@ Second &amp; last</media:description></media:group></entry>
 func TestSeptemberDates(t *testing.T) {
 	const date = "Fri, 05 Sept 2025 12:00:00 +0200"
 	for _, doc := range []string{
-		`<rss version="2.0"><channel><item><title>Post</title><pubDate>` + date + `</pubDate></item></channel></rss>`,
+		`<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item><title>Post</title><pubDate>` + date + `</pubDate><dc:date>2025-10-01T00:00:00Z</dc:date></item></channel></rss>`,
 		`<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><item><dc:date>` + date + `</dc:date></item></channel></rss>`,
 		`<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Post</title><published>` + date + `</published><updated>2025-10-01T00:00:00Z</updated></entry></feed>`,
 	} {

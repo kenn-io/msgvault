@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -378,8 +379,17 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 			return added, skipped, len(keys), fmt.Errorf("archive %s: %w", itemName(message), err)
 		}
 		if write.Created {
-			if date := item.Custom[customUnreadDate]; date != "" {
-				r.syncer.logger.WarnContext(ctx, "could not read feed item date", "feed", feedURL, "item", itemName(message), "date", date)
+			var unread []string
+			for _, raw := range []string{item.Published, item.Updated} {
+				if strings.TrimSpace(raw) == "" || slices.Contains(unread, raw) {
+					continue
+				}
+				if _, ok := parseDate(raw); !ok {
+					unread = append(unread, raw)
+				}
+			}
+			if len(unread) > 0 {
+				r.syncer.logger.WarnContext(ctx, "could not read feed item date", "feed", feedURL, "item", itemName(message), "dates", unread)
 			}
 			added++
 			r.checkpoint.MessagesAdded++
