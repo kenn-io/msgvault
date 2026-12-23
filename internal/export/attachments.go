@@ -198,7 +198,7 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 }
 
 func resolveUniqueFilename(original, contentHash string, usedNames map[string]int) string {
-	filename := SanitizeFilename(filepath.Base(original))
+	filename := AttachmentFilename(original)
 	if filename == "" || filename == "." || filename == ".." || !filepath.IsLocal(filename) {
 		filename = contentHash
 	}
@@ -226,12 +226,7 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 	}
 }
 
-// maxFilenameBytes leaves room below the usual 255-byte limit for what callers
-// add to a name, such as "_1" or ".eml".
-const maxFilenameBytes = 240
-
-// SanitizeFilename replaces characters that are invalid in filenames and
-// shortens a name that is too long for most file systems, keeping its extension.
+// SanitizeFilename removes or replaces characters that are invalid in filenames.
 func SanitizeFilename(s string) string {
 	var result []rune
 	for _, r := range s {
@@ -242,18 +237,26 @@ func SanitizeFilename(s string) string {
 			result = append(result, r)
 		}
 	}
-	return shortenFilename(string(result))
+	return string(result)
 }
 
-func shortenFilename(name string) string {
-	if len(name) <= maxFilenameBytes {
+// maxAttachmentNameBytes leaves room below the usual 255-byte limit for the
+// numeric suffix that resolves a conflict.
+const maxAttachmentNameBytes = 240
+
+// AttachmentFilename returns a name for writing an attachment: sanitized, and
+// shortened if it is too long for most file systems, keeping its extension.
+// Different names can become the same, so the caller must resolve conflicts.
+func AttachmentFilename(original string) string {
+	name := SanitizeFilename(filepath.Base(original))
+	if len(name) <= maxAttachmentNameBytes {
 		return name
 	}
 	ext := filepath.Ext(name)
 	if len(ext) > 20 {
 		ext = "" // a dot inside the text, not a file type
 	}
-	end := maxFilenameBytes - len(ext)
+	end := maxAttachmentNameBytes - len(ext)
 	for !utf8.RuneStart(name[end]) {
 		end--
 	}

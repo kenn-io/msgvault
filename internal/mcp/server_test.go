@@ -2836,11 +2836,6 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
-		{strings.Repeat("a", 236) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
-		{strings.Repeat("a", 237) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
-		{strings.Repeat("a", 300), strings.Repeat("a", 240)},
-		{strings.Repeat("報", 100) + ".pdf", strings.Repeat("報", 78) + ".pdf"},
-		{"v1." + strings.Repeat("a", 300), "v1." + strings.Repeat("a", 237)},
 		{"", ""},
 	}
 	for _, tc := range tests {
@@ -2866,6 +2861,7 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 		{"dot filename falls back to hash", ".", hash},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
+		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
