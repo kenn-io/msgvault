@@ -17,8 +17,16 @@ func newDraftComposeCommand() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			flags := cmd.Flags()
-			if !flags.Changed("conversation") && !flags.Changed("reply-to") && !flags.Changed("account") && !flags.Changed("source-id") {
-				return usageErr(cmd, errors.New("--account or --source-id is required for drafts outside a conversation"))
+			if !flags.Changed("conversation") {
+				if flags.Changed("reply-to") {
+					return usageErr(cmd, errors.New("--reply-to requires --conversation"))
+				}
+				if !flags.Changed("account") && !flags.Changed("source-id") {
+					return usageErr(cmd, errors.New("--account or --source-id is required for drafts outside a conversation"))
+				}
+				if !flags.Changed("to") && !flags.Changed("cc") && !flags.Changed("bcc") {
+					return usageErr(cmd, errors.New("at least one of --to, --cc, or --bcc is required for drafts outside a conversation"))
+				}
 			}
 			return runDaemonCLICommandHTTPFromCobra(cmd, nil)
 		},

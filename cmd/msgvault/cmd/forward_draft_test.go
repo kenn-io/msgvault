@@ -84,6 +84,8 @@ func TestDraftRequiredFlagGroups(t *testing.T) {
 		want string
 	}{
 		{newDraftComposeCommand(), []string{"--to", "a@example.com"}, "--account or --source-id"},
+		{newDraftComposeCommand(), []string{"--source-id", "7"}, "--to, --cc, or --bcc"},
+		{newDraftComposeCommand(), []string{"--reply-to", "9"}, "--reply-to requires --conversation"},
 		{newDraftForwardCommand(), []string{"1", "--to", "a@example.com"}, "account source-id"},
 		{newDraftForwardCommand(), []string{"1", "--source-id", "7"}, "to cc bcc"},
 	} {
