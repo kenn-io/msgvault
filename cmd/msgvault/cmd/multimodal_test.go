@@ -10,29 +10,55 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/config"
 )
 
 func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
-	for _, local := range []bool{true, false} {
-		t.Run("local="+strconv.FormatBool(local), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		remote  bool
+		builtin bool
+	}{
+		{name: "local builtin", builtin: true},
+		{name: "remote builtin", remote: true, builtin: true},
+		{name: "remote hosted", remote: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			builds := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux := http.NewServeMux()
+			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: daemonService, Version: Version}))
+			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"status":"ok"}`)
+			})
+			mux.HandleFunc("/api/v1/multimodal/", func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/multimodal/build" {
 					builds++
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, `{"local":`+strconv.FormatBool(local)+
+				_, _ = io.WriteString(w, `{"local":`+strconv.FormatBool(tc.builtin)+
 					`,"reconciliation_complete":true,"generation":{"state":"active"}}`)
-			}))
+			})
+			server := httptest.NewServer(mux)
 			t.Cleanup(server.Close)
 			cmd := cloneCommandDefinition(multimodalBuildCmd, "build")
-			cmd.SetContext(configureRemoteDaemonForTest(t, server.URL))
+			if tc.remote {
+				cmd.SetContext(configureRemoteDaemonForTest(t, server.URL))
+			} else {
+				dataDir := t.TempDir()
+				cfg := lifecycleTestConfig(dataDir)
+				cfg.Vector.Multimodal.Provider = "builtin"
+				cfg.Server.DaemonAutoStart = new(false)
+				cmd.SetContext(withStoreResolverConfig(t, cfg))
+				rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(""))
+				_, err := daemonRuntimeStore(dataDir).Write(rt.Record)
+				require.NoError(t, err)
+			}
 			cmd.SetErr(io.Discard)
 
 			err := multimodalBuildCmd.RunE(cmd, nil)
 
-			if local {
+			if tc.builtin {
 				require.NoError(t, err)
 				assert.Equal(t, 1, builds)
 				return
