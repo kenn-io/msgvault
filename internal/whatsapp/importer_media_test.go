@@ -64,9 +64,9 @@ func TestHandleMediaFile(t *testing.T) {
 	})
 }
 
-func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
+func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
+	t.Helper()
 	require := require.New(t)
-	assert := assert.New(t)
 
 	mediaDir := t.TempDir()
 	attachmentsDir := t.TempDir()
@@ -108,11 +108,44 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require.NoError(err)
 	require.NoError(waDB.Close())
 
+	return waDBPath, ImportOptions{
+		Phone: "+15555550100", MediaDir: mediaDir, AttachmentsDir: attachmentsDir,
+	}
+}
+
+func TestImportCountsAttachmentAfterMetadataFailure(t *testing.T) {
+	waDBPath, opts := createStoredMediaFixture(t)
+	st := testutil.NewSQLiteTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		CREATE TRIGGER reject_document_metadata BEFORE UPDATE OF width ON attachments
+		WHEN OLD.filename = 'report.pdf'
+		BEGIN SELECT RAISE(ABORT, 'metadata rejected'); END;`)
+	require.NoError(t, err)
+
+	progress := &importProgressRecorder{}
+	summary, err := NewImporter(st, progress).Import(t.Context(), waDBPath, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.Errors)
+	require.Len(t, progress.errors, 1)
+	assert.Contains(t, progress.errors[0], "document-message")
+	assert.Contains(t, progress.errors[0], "metadata rejected")
+
+	var marked bool
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
+		SELECT has_attachments, attachment_count FROM messages
+		WHERE source_message_id = 'document-message'`).Scan(&marked, &count))
+	assert.True(t, marked)
+	assert.Equal(t, 1, count)
+}
+
+func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	waDBPath, opts := createStoredMediaFixture(t)
 	st := testutil.NewTestStore(t)
 	imp := NewImporter(st, nil)
-	summary, err := imp.Import(t.Context(), waDBPath, ImportOptions{
-		Phone: "+15555550100", MediaDir: mediaDir, AttachmentsDir: attachmentsDir,
-	})
+	summary, err := imp.Import(t.Context(), waDBPath, opts)
 	require.NoError(err)
 	var documentID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `

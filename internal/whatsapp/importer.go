@@ -431,8 +431,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 					if mediaType != "" || (media.Width.Valid && media.Width.Int64 > 0) {
 						if err := imp.updateAttachmentMetadata(ctx, messageID, mediaType, media); err != nil {
-							syncErr = err
-							return nil, fmt.Errorf("update attachment metadata: %w", err)
+							summary.Errors++
+							imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
 						}
 					}
 				}
