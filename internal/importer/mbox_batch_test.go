@@ -41,18 +41,23 @@ func TestImportMboxBatchCommit(t *testing.T) {
 	st.DB().SetMaxOpenConns(1)
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(t, err)
-	commits := 0
+	var commits, messageCommits int
 	require.NoError(t, conn.Raw(func(raw any) error {
 		c := raw.(*sqlite3.SQLiteConn)
-		inserted := false
+		var changed, inserted bool
 		c.RegisterUpdateHook(func(op int, _, table string, _ int64) {
+			changed = true
 			if op == sqlite3.SQLITE_INSERT && table == "messages" {
 				inserted = true
 			}
 		})
 		c.RegisterCommitHook(func() int {
-			if inserted {
+			if changed {
 				commits++
+				changed = false
+			}
+			if inserted {
+				messageCommits++
 				inserted = false
 			}
 			return 0
@@ -67,7 +72,9 @@ func TestImportMboxBatchCommit(t *testing.T) {
 	summary, err := ImportMbox(t.Context(), st, batchMboxFile(t, messages...), MboxImportOptions{Identifier: "me@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, int64(60), summary.MessagesAdded)
-	assert.Equal(t, 1, commits)
+	assert.Equal(t, 1, messageCommits)
+	// Each new thread still commits separately. Allow fixed source and sync writes.
+	assert.Less(t, commits, len(messages)+20)
 }
 
 func TestImportMboxBatchMatchesIndividual(t *testing.T) {
@@ -139,11 +146,11 @@ func TestImportMboxBatchRejectedMessage(t *testing.T) {
 
 func TestImportMboxBatchCancel(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	path := batchMboxFile(t, email.NewMessage().Subject("First").Bytes(), email.NewMessage().Subject("Second").Bytes(),
-		email.NewMessage().Subject("Third").Bytes(), email.NewMessage().Date("Mon, 01 Jan 1900 12:00:00 +0000").Bytes())
+	path := batchMboxFile(t, email.NewMessage().Subject("First").WithAttachment("hello.txt", "text/plain", []byte("hello")).Bytes(), email.NewMessage().Subject("Second").Bytes(),
+		email.NewMessage().Date("Mon, 01 Jan 1900 12:00:00 +0000").Bytes(), email.NewMessage().Subject("Last").Bytes())
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	opts := MboxImportOptions{Identifier: "me@example.com", CheckpointInterval: 2,
+	opts := MboxImportOptions{Identifier: "me@example.com", AttachmentsDir: t.TempDir(), CheckpointInterval: 4,
 		Logger: slog.New(&cancelOnLogMessageHandler{msg: "ignored implausible email Date header", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)})} //nolint:sloglint // The cancellation handler needs warnings enabled.
 	summary, err := ImportMbox(ctx, st, path, opts)
 	require.NoError(t, err)
@@ -153,13 +160,13 @@ func TestImportMboxBatchCancel(t *testing.T) {
 	assert.Equal(t, store.SyncStatusCancelled, run.Status)
 	records, err := st.SourceMessageMetadata(t.Context(), summary.SourceID)
 	require.NoError(t, err)
-	require.Len(t, records, 2)
-	assert.Equal(t, int64(2), run.MessagesAdded)
-	assert.Equal(t, int64(2), run.MessagesProcessed)
+	require.Len(t, records, 3)
+	assert.Equal(t, int64(3), run.MessagesAdded)
+	assert.Equal(t, int64(3), run.MessagesProcessed)
 	assert.Equal(t, run.MessagesAdded, summary.MessagesAdded)
 	summary, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), summary.MessagesAdded)
+	assert.Equal(t, int64(1), summary.MessagesAdded)
 	records, err = st.SourceMessageMetadata(t.Context(), summary.SourceID)
 	require.NoError(t, err)
 	assert.Len(t, records, 4)

@@ -456,20 +456,19 @@ func ImportMbox(
 			saved = make([]bool, len(pending))
 			for i, p := range pending {
 				if ctx.Err() != nil {
-					stopCancelled()
-					return true
+					break
 				}
-				_, raw := existingWithRaw[p.SourceMsg]
 				_, exists := existingAny[p.SourceMsg]
 				_, repair := savingHere[p.RawHash]
-				if raw || exists || repair {
+				if exists || repair {
 					continue
 				}
 				labels, err := resolveLabels(i)
 				if err != nil {
 					continue
 				}
-				data, err := prepareMboxMessage(ctx, st, src.ID, opts, groupFallback, labels, p.SourceMsg, p.RawHash, p.Msg, log)
+				// Finish the current message and commit its files and thread before stopping.
+				data, err := prepareMboxMessage(ownershipCtx, st, src.ID, opts, groupFallback, labels, p.SourceMsg, p.RawHash, p.Msg, log)
 				if err != nil {
 					continue
 				}
@@ -480,8 +479,8 @@ func ImportMbox(
 				if runErr = startRun(); runErr != nil {
 					return true
 				}
-				if _, err := st.PersistMessagesContext(ctx, batch); err != nil {
-					// Retry individually to isolate a bad message.
+				if _, err := st.PersistMessagesContext(ownershipCtx, batch); err != nil {
+					log.Warn("failed to save mbox batch; retrying individually", "error", err)
 					clear(saved)
 				} else {
 					// Account for the whole commit even if cancellation raced it.
@@ -973,10 +972,7 @@ func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, op
 	if err != nil {
 		return nil, err
 	}
-	if st.FTS5Available() {
-		data.FTS = &store.FTSDoc{Subject: data.Message.Subject.String, Body: data.BodyText.String,
-			FromAddr: joinEmails(parsed.From), ToAddrs: joinEmails(parsed.To), CcAddrs: joinEmails(parsed.Cc)}
-	}
+	data.FTS = emailFTSDoc(parsed, data.Message.Subject.String, data.BodyText.String)
 	for i := range parsed.Attachments {
 		row, err := prepareAttachment(opts.AttachmentsDir, &parsed.Attachments[i], true)
 		if err != nil {
@@ -986,9 +982,9 @@ func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, op
 			data.Attachments = append(data.Attachments, *row)
 		}
 	}
-	if opts.AttachmentsDir != "" && len(data.Attachments) == 0 {
-		data.Message.HasAttachments = false
-		data.Message.AttachmentCount = 0
+	if useStoredAttachmentCount(opts.AttachmentsDir, len(data.Attachments), len(parsed.Attachments)) {
+		data.Message.HasAttachments = len(data.Attachments) > 0
+		data.Message.AttachmentCount = len(data.Attachments)
 	}
 	return data, nil
 }

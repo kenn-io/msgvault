@@ -319,6 +319,17 @@ func repairSavedMessage(ctx context.Context, st *store.Store, sourceID int64, at
 	return completeSavedMessage(ctx, st, sourceID, attachmentsDir, messageID, parsed, textutil.EnsureUTF8(parsed.Subject), textutil.EnsureUTF8(parsed.GetBodyText()), textutil.EnsureUTF8(parsed.BodyHTML), log, images, true, true)
 }
 
+func useStoredAttachmentCount(dir string, stored, parsed int) bool {
+	return dir != "" || stored > parsed
+}
+
+func emailFTSDoc(parsed *mime.Message, subject, body string) *store.FTSDoc {
+	return &store.FTSDoc{
+		Subject: subject, Body: body,
+		FromAddr: joinEmails(parsed.From), ToAddrs: joinEmails(parsed.To), CcAddrs: joinEmails(parsed.Cc),
+	}
+}
+
 func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
 	var completionErr error
 	incomplete := func(err error) {
@@ -364,7 +375,7 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 			log.Warn("failed to count stored attachments",
 				"message", messageID, "error", err,
 			)
-		} else if attachmentsDir != "" || storedCount > attachmentCount {
+		} else if useStoredAttachmentCount(attachmentsDir, storedCount, attachmentCount) {
 			if err := st.RecomputeMessageAttachmentStatsContext(postCommit, messageID); err != nil {
 				incomplete(fmt.Errorf("attachment metadata: %w", err))
 				log.Warn("failed to update attachment metadata",
@@ -387,14 +398,8 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 
 	// FTS: best-effort outside the transaction
 	if st.FTS5Available() {
-		fromAddr := joinEmails(parsed.From)
-		toAddrs := joinEmails(parsed.To)
-		ccAddrs := joinEmails(parsed.Cc)
-		if err := st.UpsertFTSContext(
-			postCommit,
-			messageID, subject, bodyText,
-			fromAddr, toAddrs, ccAddrs,
-		); err != nil {
+		doc := emailFTSDoc(parsed, subject, bodyText)
+		if err := st.UpsertFTSContext(postCommit, messageID, doc.Subject, doc.Body, doc.FromAddr, doc.ToAddrs, doc.CcAddrs); err != nil {
 			incomplete(fmt.Errorf("index message: %w", err))
 			log.Warn("failed to upsert FTS",
 				"message", messageID, "error", err,
