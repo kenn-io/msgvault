@@ -290,7 +290,10 @@ func cancelMailWrite(t *testing.T, st *store.Store, afterCommit bool) context.Co
 	conn, err := st.DB().Conn(ctx)
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(raw any) error {
-		c := raw.(*sqlite3.SQLiteConn)
+		c, ok := raw.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("expected SQLite connection, got %T", raw)
+		}
 		inserted := false
 		c.RegisterUpdateHook(func(op int, _, table string, _ int64) {
 			if op == sqlite3.SQLITE_INSERT && table == "messages" {
