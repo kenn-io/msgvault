@@ -93,7 +93,7 @@ func TestImportChatsEndToEnd(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
 	require.NoError(err)
@@ -135,7 +135,7 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
 	require.NoError(err)
 
@@ -190,7 +190,7 @@ func TestImportChatsKeepsTheMeetingJoinURL(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 	require.NoError(err)
 
@@ -262,7 +262,7 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 	}))
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 
 	type note struct {
 		id       int64
@@ -411,7 +411,7 @@ func TestInlineImageDownloaded(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	dir := t.TempDir()
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", AttachmentsDir: dir})
 	require.NoError(err)
 	assert.EqualValues(1, sum.InlineImagesCopied)
@@ -458,7 +458,7 @@ func TestContentlessGraphAttachmentDoesNotSetMessageAttachmentStats(t *testing.T
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -516,7 +516,7 @@ func TestTeamsReimportRemovesStaleInlineAttachments(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	attachmentsDir := t.TempDir()
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -606,7 +606,7 @@ func TestTeamsInlineMarkerSurvivesLinkAttachmentReplacement(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	opts := ImportOptions{
 		Email: "me@example.com", AttachmentsDir: t.TempDir(), Full: true,
 		MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll, MaxBytes: 10},
@@ -698,7 +698,7 @@ func TestBackfillInlineMedia(t *testing.T) {
 
 	// baseURL carries the version segment, exactly like production, so the fix
 	// (stripping baseURL's path) is what makes the fetch path resolve correctly.
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, client)
 
 	sum, err := imp.BackfillInlineMedia(t.Context(), ImportOptions{
@@ -818,7 +818,7 @@ func TestBackfillInlineMediaSkipsMergedHistoryAndPreservesCopiedAttachments(t *t
 		FROM source_merge_attachments sa JOIN attachments a ON a.id = sa.attachment_id
 		WHERE a.message_id = ?`), liveMessage).Scan(&copiedAttachmentID, &copiedPath))
 
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "token", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "token", nil }, unlimited)
 	imp := NewImporter(st, client)
 	summary, err := imp.BackfillInlineMedia(t.Context(), ImportOptions{
 		Email: into.Identifier, AttachmentsDir: t.TempDir(),
@@ -863,7 +863,7 @@ func TestBackfillInlineMediaPolicySkipsChannelWithoutFetch(t *testing.T) {
 	require.NoError(err)
 	bodyHTML := `<img src="` + srv.URL + `/v1.0/teams/t/channels/c/messages/m/hostedContents/1/$value">`
 	require.NoError(st.UpsertMessageBody(messageID, sql.NullString{}, sql.NullString{String: bodyHTML, Valid: true}))
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, client)
 
 	sum, err := imp.BackfillInlineMedia(t.Context(), ImportOptions{
@@ -921,7 +921,7 @@ func TestBackfillInlineMediaPreservesLegacyStoredMediaUntilReplacementSucceeds(t
 			require.NoError(st.UpsertMessageBody(messageID, sql.NullString{}, sql.NullString{String: bodyHTML, Valid: true}))
 			require.NoError(st.UpsertAttachment(t.Context(), messageID, "", "", "legacy/inline.png", "legacy-inline-hash", 12))
 
-			imp := NewImporter(st, NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited))
 			_, err = imp.BackfillInlineMedia(t.Context(), ImportOptions{
 				Email: "me@example.com", AttachmentsDir: t.TempDir(), MediaPolicy: tc.policy,
 			})
@@ -961,7 +961,7 @@ func TestBackfillInlineMediaRecordsStreamedOversizeForRetryPolicy(t *testing.T) 
 	require.NoError(err)
 	bodyHTML := `<img src="` + srv.URL + `/v1.0/chats/c/messages/m/hostedContents/1/$value">`
 	require.NoError(st.UpsertMessageBody(messageID, sql.NullString{}, sql.NullString{String: bodyHTML, Valid: true}))
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, client)
 	opts := ImportOptions{
 		Email: "me@example.com", AttachmentsDir: t.TempDir(), OnlyIncomplete: true,
@@ -1040,7 +1040,7 @@ func TestImportChatsLimit(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
@@ -1064,7 +1064,7 @@ func TestLimitedChatImportDoesNotAdvanceCursor(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -1113,7 +1113,7 @@ func TestLimitedChatImportStopsPaging(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -1147,7 +1147,7 @@ func TestChatMemberFetchFailureDoesNotAdvanceCursor(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -1184,7 +1184,7 @@ func TestRawArchiveFailureFailsImport(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			installFailingTeamsRawArchiveTrigger(t, st)
 
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{
 				Email:           "me@example.com",
 				IncludeChannels: tc.includeChannels,
@@ -1272,7 +1272,7 @@ func TestChatMessageIDsAreNamespacedByConversation(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
 	require.NoError(err)
 
@@ -1291,7 +1291,7 @@ func TestImportChannelsEndToEnd(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(t, err)
 	assert.EqualValues(1, sum.ChannelsProcessed)
@@ -1317,7 +1317,7 @@ func TestFullSyncCountsOnlyNewMessages(t *testing.T) {
 			srv := tc.server(t, &addMessage)
 			defer srv.Close()
 			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			opts := ImportOptions{Email: "me@example.com", IncludeChannels: tc.includeChannels, Full: true}
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
@@ -1436,7 +1436,7 @@ func TestChannelMediaPolicyUsesTeamParticipantCount(t *testing.T) {
 			defer srv.Close()
 			st := testutil.NewTestStore(t)
 
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{
 				Email: "me@example.com", IncludeChannels: true, AttachmentsDir: t.TempDir(),
 				MediaPolicy: attachmentpolicy.Policy{
@@ -1597,7 +1597,7 @@ func TestPrivateChannelMediaPolicyUsesChannelRoster(t *testing.T) {
 			graph.channelRosterReadable = tc.channelRosterReadable
 			st := testutil.NewTestStore(t)
 
-			imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{
 				Email: "me@example.com", IncludeChannels: true, AttachmentsDir: t.TempDir(),
 				MediaPolicy: attachmentpolicy.Policy{
@@ -1634,7 +1634,7 @@ func TestBackfillPrivateChannelMediaRefreshesChannelRoster(t *testing.T) {
 		Scope: attachmentpolicy.ScopeAll, MaxParticipants: 2, MaxBytes: 100 << 20,
 	}
 
-	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	syncSum, err := imp.Import(t.Context(), ImportOptions{
 		Email: "me@example.com", IncludeChannels: true,
 		AttachmentsDir: attachmentsDir, MediaPolicy: policy,
@@ -1768,7 +1768,7 @@ func TestBackfillChannelMediaRefreshesUnknownTeamMembership(t *testing.T) {
 				return count
 			}
 
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			policy := attachmentpolicy.Policy{
 				Scope: attachmentpolicy.ScopeAll, MaxParticipants: tc.maxParticipants,
 				MaxBytes: 100 << 20,
@@ -1845,7 +1845,7 @@ func TestLimitedChannelImportDoesNotAdvanceDelta(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true, Limit: 1})
 	require.NoError(err)
 
@@ -1897,7 +1897,7 @@ func TestLimitedChannelImportStopsPagingAndDeltaPrime(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true, Limit: 1})
 	require.NoError(err)
 	assert.EqualValues(1, sum.MessagesAdded)
@@ -1944,7 +1944,7 @@ func TestChannelReplyFetchErrorDoesNotAdvanceDelta(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(err)
 	assert.EqualValues(1, sum.Errors)
@@ -1987,7 +1987,7 @@ func TestChannelDeltaPrimeErrorStillPersistsBackfill(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(err)
 	assert.EqualValues(1, sum.Errors)
@@ -2043,7 +2043,7 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(err)
 
@@ -2095,7 +2095,7 @@ func TestReplyBeforeRoot(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.NoError(err)
 
@@ -2152,7 +2152,7 @@ func TestRecipientAndMentionRows(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
@@ -2212,7 +2212,7 @@ func TestImportProgressCallback(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	var lines []string
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
@@ -2238,7 +2238,7 @@ func TestImportChannelProgressCallback(t *testing.T) {
 	st := testutil.NewTestStore(t)
 
 	var lines []string
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: true,
@@ -2261,7 +2261,7 @@ func TestCheckpointFlushedAfterEachConversation(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
@@ -2336,7 +2336,7 @@ func TestResumeFromCheckpoint(t *testing.T) {
 	require.NoError(st.FailSync(syncID, "simulated crash"))
 
 	// Now run a fresh import. It should pick up the checkpoint cursor.
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
@@ -2393,7 +2393,7 @@ func TestFullIgnoresCursor(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.CompleteSync(syncID, blob))
 
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
@@ -2425,7 +2425,7 @@ func TestImportMigratesLegacyRawMessageID(t *testing.T) {
 	})
 	require.NoError(err)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err = imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -2489,7 +2489,7 @@ func TestImportMigratesLegacyRawMessageIDBeforeDelete(t *testing.T) {
 	})
 	require.NoError(err)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err = imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -2519,7 +2519,7 @@ func TestTeamsImportEnqueuesPersistedMessages(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	enqueuer := &recordingEnqueuer{}
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -2566,7 +2566,7 @@ func TestTeamsReimportReplacesRemovedChildCollections(t *testing.T) {
 	}))
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false, Full: true})
 	require.NoError(err)
@@ -2625,7 +2625,7 @@ func TestCallRecordingAndAttachmentsPersisted(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
 	require.NoError(err)
@@ -2708,7 +2708,7 @@ func TestTeamsMixedInlineAndLinkAttachmentsRefreshMessageStats(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{
 		Email:           "me@example.com",
 		IncludeChannels: false,
@@ -2770,7 +2770,7 @@ func TestDuplicateMentionDedup(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	c := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 	imp := NewImporter(st, c)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
@@ -2973,7 +2973,7 @@ func TestChatMediaPolicyReresolvesRosterAfterLaterOutage(t *testing.T) {
 	opts := ImportOptions{
 		Email: "me@example.com", AttachmentsDir: attachmentsDir, MediaPolicy: policy,
 	}
-	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, unlimited))
 
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
@@ -3036,7 +3036,7 @@ func TestChatMediaPolicyFollowsRosterShrink(t *testing.T) {
 		Email: "me@example.com", AttachmentsDir: attachmentsDir, MediaPolicy: policy,
 	}
 
-	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(graph.url, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	require.Zero(graph.hostedFetches)
@@ -3134,7 +3134,7 @@ func TestChatSyncRecoversMessageSharingCursorTimestamp(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: false}
 
 	sum, err := imp.Import(t.Context(), opts)
@@ -3267,7 +3267,7 @@ func TestLimitedChatSyncDoesNotStrandTiedMessages(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	base := ImportOptions{Email: "me@example.com", IncludeChannels: false}
 
 	_, err = imp.Import(t.Context(), base)
@@ -3361,7 +3361,7 @@ func TestSyncImportsSelfChat(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: false})
 	require.NoError(err)
 
@@ -3432,7 +3432,7 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			var progress []string
 			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 			require.NoError(t, err)
@@ -3497,7 +3497,7 @@ func TestRefusedChatsNamedInSources(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	var progress []string
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 	require.NoError(t, err)
@@ -3573,7 +3573,7 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 			}))
 			defer srv.Close()
 			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 			require.NoError(err)
 			assert.EqualValues(tt.wantErrors, sum.Errors)
@@ -3633,7 +3633,7 @@ func TestSelfChatProbeErrorSurvivesLaterSyncFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", IncludeChannels: true})
 	require.Error(err)
 	assert.EqualValues(1, sum.Errors)
@@ -3655,7 +3655,7 @@ func TestSelfChatProbeCancellationStopsSync(t *testing.T) {
 	}))
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	sum, err := imp.Import(ctx, ImportOptions{Email: "me@example.com"})
 	require.ErrorIs(t, err, context.Canceled)
 	last, err := st.GetLastSuccessfulSync(sum.SourceID)
@@ -3708,10 +3708,10 @@ func TestChannelReplyLinkCancellationRelinksOnResume(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 
-	_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(ctx, opts)
+	_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, opts)
 	require.ErrorIs(err, context.Canceled)
 
-	_, err = NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), opts)
+	_, err = NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), opts)
 	require.NoError(err)
 
 	var replyTo, rootID sql.NullInt64
@@ -3810,8 +3810,8 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			opts := ImportOptions{Email: "me@example.com", IncludeChannels: tt.includeChannels}
 
-			_, firstErr := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(ctx, opts)
-			_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(t.Context(), opts)
+			_, firstErr := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, opts)
+			_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), opts)
 			require.NoError(err)
 
 			var reactions int
@@ -3853,7 +3853,7 @@ func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	var progress []string
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }})
 	require.ErrorContains(t, err, "message write blocked")
 	assert.NotContains(t, strings.Join(progress, "\n"), "stopped after")
@@ -3907,7 +3907,7 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 				}
 			}))
 			t.Cleanup(srv.Close)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			var progress []string
 			opts := ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }}
 			sum, err := imp.Import(t.Context(), opts)
@@ -3965,7 +3965,7 @@ func TestSelfChatRefusedLaterPageKeepsEarlierPage(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 1000))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	var progress []string
 	opts := ImportOptions{Email: "me@example.com", Progress: func(s string) { progress = append(progress, s) }}
 	sum, err := imp.Import(t.Context(), opts)
@@ -4158,7 +4158,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			serverURL = srv.URL
 			defer srv.Close()
 			st := testutil.NewTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+			imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 			opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 			_, err := imp.Import(t.Context(), opts)
 			require.NoError(t, err)
@@ -4312,7 +4312,7 @@ func TestExpiredChannelDeltaRereadRestoresReturnedPost(t *testing.T) {
 	defer srv.Close()
 
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 
 	// Stage 0: initial full sync ingests both c1 and c2 as live posts.
@@ -4446,7 +4446,7 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 	f.serverURL = srv.URL
 	t.Cleanup(srv.Close)
 	f.st = testutil.NewTestStore(t)
-	f.imp = NewImporter(f.st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	f.imp = NewImporter(f.st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	f.opts = ImportOptions{Email: "me@example.com", IncludeChannels: kind == "channel"}
 	sum, err := f.imp.Import(t.Context(), f.opts)
 	require.NoError(t, err)
@@ -4624,7 +4624,7 @@ func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)).Import(ctx, ImportOptions{Email: "me@example.com", Full: true})
+		_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, ImportOptions{Email: "me@example.com", Full: true})
 		done <- err
 	}()
 	<-started
@@ -4674,7 +4674,7 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
 
-	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50))
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
 	_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
 	require.NoError(err)
 
