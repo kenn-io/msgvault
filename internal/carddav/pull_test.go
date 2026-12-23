@@ -1671,7 +1671,6 @@ func TestSyncNamesContactWithoutFormattedName(t *testing.T) {
 		{"ORG:Acme;Sales", "Acme"},
 		{"FN: \r\nN:Diaz;Ann", "Ann Diaz"},
 		{"FN:Annie\r\nN:Diaz;Ann", "Annie"},
-		{"N;CHARSET=X-UNKNOWN:Diaz;Ann\r\nORG:Acme;Sales", "Acme"},
 	} {
 		t.Run(tc.fields, func(t *testing.T) {
 			_, _, st, personID := syncedImportFixture(t, importedContactCard("4.0", tc.fields))

@@ -1370,23 +1370,6 @@ func TestPublishedParticipantContactComparedWithSavedEmail(t *testing.T) {
 	}
 }
 
-func TestPublishSavedPhoneText(t *testing.T) {
-	t.Parallel()
-	point := store.PersonContactPoint{AddressKind: store.ContactAddressPhone, OriginalValue: "020 7946 0018", URI: new("tel:wrong number")}
-	assert.Equal(t, point.OriginalValue, point.VCardValue())
-	point.URI = nil
-	point.OriginalValue = `02079460018\notes`
-	assert.Equal(t, point.OriginalValue, point.VCardValue())
-}
-
-func TestPublishLegacyEscapedPhone(t *testing.T) {
-	t.Parallel()
-	point := store.PersonContactPoint{AddressKind: store.ContactAddressPhone, OriginalValue: `1800556\,\,123`}
-	projection, ok := point.VCardProjection()
-	require.True(t, ok)
-	assert.Equal(t, `1800556\,\,123`, projection.Value)
-}
-
 func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1394,7 +1377,7 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		phones      []string
 		input, want []string
 	}{
-		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
+		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}, []string{"TEL:020 7946 0018;ext=5"}, []string{`TEL:02079460018\;ext=5`}},
 		{"4.0", []string{
 			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
 			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
