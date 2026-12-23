@@ -6227,6 +6227,11 @@ func (s *Store) SplitConversationParticipantContext(ctx context.Context, sourceI
 			if err := repointSplitRecipientsWith(q, id, oldID, newID, addr.Email); err != nil {
 				return err
 			}
+			if _, err := q.Exec(`DELETE FROM reactions WHERE message_id=? AND participant_id=? AND EXISTS (
+				SELECT 1 FROM reactions r2 WHERE r2.message_id=reactions.message_id AND r2.participant_id=?
+				AND r2.reaction_type=reactions.reaction_type AND r2.reaction_value=reactions.reaction_value)`, id, oldID, newID); err != nil {
+				return err
+			}
 			if _, err := q.Exec(`UPDATE reactions SET participant_id=? WHERE message_id=? AND participant_id=?`, newID, id, oldID); err != nil {
 				return err
 			}

@@ -762,7 +762,7 @@ func TestImportInstagramDeletedAccounts(t *testing.T) {
 	assert.EqualValues(t, 4, replay.MessagesSkipped)
 	check()
 
-	// An older import adds the shared member and recipient back alongside the repaired ones.
+	// An older import adds the shared member, recipient, and reaction back alongside the repaired ones.
 	id, err := st.EmailParticipantContext(ctx, address("first", deleted))
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO conversation_participants (conversation_id, participant_id)
@@ -770,6 +770,9 @@ func TestImportInstagramDeletedAccounts(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
 		SELECT message_id, ?, 'to', ? FROM message_recipients WHERE participant_id=? AND recipient_type='to'`), shared, old, id)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
+		SELECT message_id, ?, reaction_type, reaction_value, created_at FROM reactions WHERE participant_id=?`), shared, id)
 	require.NoError(t, err)
 	replay, err = ImportInstagram(ctx, st, opts)
 	require.NoError(t, err)
