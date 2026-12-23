@@ -386,8 +386,9 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 type pagedConversationTextEngine struct {
 	meetingModeTextEngine
 
-	ids []int64 // Newest first
-	err error
+	ids      []int64 // Newest first
+	err      error
+	nextPage func() // Runs once, before the next request past the first page
 }
 
 func newPagedConversationTextEngine(total int) *pagedConversationTextEngine {
@@ -403,6 +404,10 @@ func (e *pagedConversationTextEngine) ListConversations(
 ) ([]query.ConversationRow, error) {
 	if e.err != nil {
 		return nil, e.err
+	}
+	if filter.Pagination.Offset > 0 && e.nextPage != nil {
+		e.nextPage()
+		e.nextPage = nil
 	}
 	ids := slices.Clone(e.ids)
 	if filter.SortDirection == query.SortAsc {
@@ -475,6 +480,29 @@ func TestTextConversationsLoadMoreAfterReorder(t *testing.T) {
 	model = sendMsg(t, model, cmd())
 
 	assert.Equal(t, engine.ids, conversationIDs(model.textState.conversations))
+}
+
+func TestTextConversationsLoadMoreAfterReorderBetweenPages(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	model := newPagedConversationModel(t, engine)
+
+	// A chat on the second page moves to the top after the first page is read.
+	engine.nextPage = func() {
+		last := len(engine.ids) - 1
+		engine.ids = append([]int64{engine.ids[last]}, engine.ids[:last]...)
+	}
+	end := tea.KeyPressMsg{Code: tea.KeyEnd}
+	model, cmd := sendKey(t, model, end)
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	assert.Len(model.textState.conversations, messageListPageSize+20, "no chat is listed twice")
+
+	model, cmd = sendKey(t, model, end)
+	require.NotNil(cmd, "the missed chat can still be loaded")
+	model = sendMsg(t, model, cmd())
+	assert.Equal(engine.ids, conversationIDs(model.textState.conversations))
 }
 
 func TestTextConversationsLoadMoreAfterFailedReload(t *testing.T) {

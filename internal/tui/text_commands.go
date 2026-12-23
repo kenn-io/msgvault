@@ -111,10 +111,11 @@ func (m *Model) loadTextConversationPages(through int) tea.Cmd {
 		func() tea.Msg {
 			ctx := context.Background()
 			var convs []query.ConversationRow
+			fetched := 0
 			complete := false
 			for !complete && len(convs) < through {
 				pageFilter := filter
-				pageFilter.Pagination.Offset = len(convs)
+				pageFilter.Pagination.Offset = fetched
 				page, err := te.ListConversations(ctx, pageFilter)
 				if err != nil {
 					return textConversationsLoadedMsg{
@@ -122,9 +123,13 @@ func (m *Model) loadTextConversationPages(through int) tea.Cmd {
 						err:   err, requestID: requestID, presentationGeneration: presentationGeneration,
 					}
 				}
-				convs = append(convs, page...)
+				fetched += len(page)
+				convs = appendUniqueConversations(convs, page)
 				complete = len(page) < messageListPageSize
 			}
+			// A repeat means chats moved between pages and one was missed,
+			// so leave the list open for the next load-more to reread.
+			complete = complete && len(convs) == fetched
 			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
 				SourceID: filter.SourceID,
 			})
