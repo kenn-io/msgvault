@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +11,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -935,116 +932,6 @@ func TestStore_RemoveSourceSerialized_PreservesPendingOperation(t *testing.T) {
 	requirements.NoError(err)
 	checks.Equal("pending", operation.Status)
 	requirements.NoError(fixture.Store.FinishSyncOperation(t.Context(), operationID, "failed"))
-}
-
-func TestStore_RemoveSourceSerialized_PackedLogicalGC(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	other, err := f.Store.GetOrCreateSource("gmail", "other@example.com")
-	require.NoError(err)
-	otherConv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other-thread", "Other")
-	require.NoError(err)
-	otherMsg, err := f.Store.UpsertMessage(&store.Message{
-		ConversationID: otherConv, SourceID: other.ID,
-		SourceMessageID: "other-packed", MessageType: "email",
-	})
-	require.NoError(err)
-
-	hash := func(prefix string) string { return prefix + strings.Repeat("0", 64-len(prefix)) }
-	uniqueContent := hash("aa01")
-	uniqueThumbnail := hash("bb02")
-	sharedContentContent := hash("cc03")
-	sharedThumbnailThumbnail := hash("dd04")
-	sharedContentThumbnail := hash("ee05")
-	sharedThumbnailContent := hash("ff06")
-
-	add := func(msgID int64, filename, contentHash string) {
-		require.NoError(f.Store.UpsertAttachment(t.Context(), msgID, filename, "application/octet-stream",
-			contentHash[:2]+"/"+contentHash, contentHash, 10))
-	}
-	setThumbnail := func(msgID int64, contentHash, thumbnailHash string) {
-		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
-			UPDATE attachments SET thumbnail_hash = ?, thumbnail_path = ?
-			WHERE message_id = ? AND content_hash = ?`),
-			thumbnailHash, thumbnailHash[:2]+"/"+thumbnailHash, msgID, contentHash)
-		require.NoError(err)
-	}
-
-	msgA := f.CreateMessage("msg-packed")
-	add(msgA, "unique.bin", uniqueContent)
-	setThumbnail(msgA, uniqueContent, uniqueThumbnail)
-	add(msgA, "shared-cc.bin", sharedContentContent)
-	carrierATT := hash("1007")
-	add(msgA, "carrier-att.bin", carrierATT)
-	setThumbnail(msgA, carrierATT, sharedThumbnailThumbnail)
-	add(msgA, "shared-ct.bin", sharedContentThumbnail)
-	carrierATC := hash("1108")
-	add(msgA, "carrier-atc.bin", carrierATC)
-	setThumbnail(msgA, carrierATC, sharedThumbnailContent)
-
-	add(otherMsg, "shared-cc.bin", sharedContentContent)
-	carrierBTT := hash("1209")
-	add(otherMsg, "carrier-btt.bin", carrierBTT)
-	setThumbnail(otherMsg, carrierBTT, sharedThumbnailThumbnail)
-	carrierBCT := hash("130a")
-	add(otherMsg, "carrier-bct.bin", carrierBCT)
-	setThumbnail(otherMsg, carrierBCT, sharedContentThumbnail)
-	add(otherMsg, "shared-tc.bin", sharedThumbnailContent)
-
-	const packID = "01hzy3v7q8r9s0t1a2v3w4x5r1"
-	packedHashes := []string{
-		uniqueContent, uniqueThumbnail, sharedContentContent,
-		sharedThumbnailThumbnail, sharedContentThumbnail, sharedThumbnailContent,
-	}
-	entries := make([]store.PackIndexEntry, 0, len(packedHashes))
-	for i, packedHash := range packedHashes {
-		entries = append(entries, store.PackIndexEntry{
-			BlobHash: packedHash, PackID: packID, Offset: int64(i * 10),
-			StoredLen: 10, RawLen: 10,
-		})
-	}
-	require.NoError(f.Store.RecordPackedBlobs(t.Context(), store.PackRecord{
-		PackID: packID, EntryCount: int64(len(entries)), StoredBytes: int64(len(entries) * 10),
-		CreatedAt: time.Date(2026, 7, 9, 12, 0, 0, 0, time.UTC),
-	}, entries))
-
-	attachmentsDir := t.TempDir()
-	loosePath := filepath.Join(attachmentsDir, uniqueContent[:2], uniqueContent)
-	require.NoError(os.MkdirAll(filepath.Dir(loosePath), 0o700))
-	require.NoError(os.WriteFile(loosePath, []byte("crash leftover"), 0o600))
-
-	had, removed, err := f.Store.RemoveSourceSerialized(t.Context(), f.Source.ID)
-	require.NoError(err)
-	assert.False(had)
-	assert.Equal(int64(2), removed, "unique content and thumbnail mappings are deleted")
-
-	src, err := f.Store.GetSourceByIdentifier(t.Context(), f.Source.Identifier)
-	require.ErrorIs(err, store.ErrSourceNotFound)
-	assert.Nil(src)
-
-	for _, removedHash := range []string{uniqueContent, uniqueThumbnail} {
-		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), removedHash)
-		require.NoError(err)
-		assert.Nil(entry, "%s is logically deleted", removedHash)
-	}
-	for _, sharedHash := range []string{
-		sharedContentContent, sharedThumbnailThumbnail,
-		sharedContentThumbnail, sharedThumbnailContent,
-	} {
-		entry, err := f.Store.GetAttachmentPackEntry(t.Context(), sharedHash)
-		require.NoError(err)
-		assert.NotNil(entry, "%s remains shared through either hash column", sharedHash)
-	}
-
-	bs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
-	require.NoError(err)
-	defer func() { require.NoError(bs.Close()) }()
-	_, _, err = bs.Open(t.Context(), uniqueContent)
-	require.ErrorIs(err, fs.ErrNotExist,
-		"logical deletion rejects even a canonical loose crash leftover")
-	assert.FileExists(loosePath, "file cleanup remains best effort and separate from logical GC")
 }
 
 func TestStore_RemoveSourceSerialized_PreservesPackedCaseAliasReferences(t *testing.T) {

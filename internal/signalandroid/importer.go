@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -1366,7 +1367,7 @@ func (r *run) storeAttachment(ctx context.Context, source string) (string, strin
 	if err != nil {
 		return "", "", 0, err
 	}
-	blobs, err := attachmentstore.New(store.NewPackCatalog(r.imp.store), r.opts.AttachmentsDir)
+	blobs, err := attachmentstore.New(packcatalog.New(r.imp.store), r.opts.AttachmentsDir)
 	if err != nil {
 		return "", hash, size, err
 	}

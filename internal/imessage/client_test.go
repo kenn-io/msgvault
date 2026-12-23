@@ -414,6 +414,10 @@ func TestImportPreservesArchivedBodyWhenAttributedBodyCannotBeDecoded(t *testing
 	assert.Contains(logs.String(), `level=WARN msg="failed to decode attributed body" rowid=1 archived_text_kept=true`)
 }
 
+func TestArchivedMessageBodyKeepsAttachmentMarkers(t *testing.T) {
+	assert.Equal(t, "\uFFFC", archivedMessageBody([]byte(`{"body":"\uFFFC"}`), ""))
+}
+
 func TestArchivedMessageBodyKeepsStoredTextOnMismatch(t *testing.T) {
 	const stored = "A\ufffdB"
 	assert.Equal(t, stored, archivedMessageBody([]byte(`{"body":"A\u0000C"}`), stored))
@@ -1009,9 +1013,13 @@ func TestImportRevisionText(t *testing.T) {
 		attributed, blob []byte
 		dateEdited       int64
 		archived, edited bool
+		wantSnippet      string
 		want             string
 		unreadable       int
 	}{
+		{name: "attachment only", text: "\uFFFC"},
+		{name: "multiple attachments", attributed: makeAttributedBodyBlob("\uFFFC\n\uFFFC")},
+		{name: "caption", wantSnippet: "see here", text: "see \uFFFC here", want: "see \uFFFC here"},
 		{name: "edit without date", edited: true, text: "oldmarker", blob: edit, want: "newmarker"},
 		{name: "edit and retraction at UTF-16 offsets", edited: true, text: "😀oldmarker", blob: mixed, archived: true, want: "newmarker"},
 		{name: "partial retraction", edited: true, text: "oldmarker", blob: partial, want: "marker"},
@@ -1048,7 +1056,11 @@ func TestImportRevisionText(t *testing.T) {
 			var snippet sql.NullString
 			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, is_edited, snippet FROM messages`).Scan(&id, &edited, &snippet))
 			assert.Equal(t, tc.edited, edited)
-			assert.Equal(t, tc.want, snippet.String)
+			if tc.wantSnippet != "" {
+				assert.Equal(t, tc.wantSnippet, snippet.String)
+			} else {
+				assert.Equal(t, tc.want, snippet.String)
+			}
 			body, err := st.GetMessageBodyText(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, body)
@@ -1351,5 +1363,36 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 				assert.Zero(t, count, "absorbed participant must not be recreated")
 			}
 		})
+	}
+}
+
+func TestImportOutgoingFirstDirectChatTitle(t *testing.T) {
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(ctx, `
+ INSERT INTO message (guid,date,text,is_from_me,handle_id) VALUES
+ ('sent',700000000,'Hello',1,NULL),('reply',700000001,'Hi',0,1);
+ INSERT INTO chat VALUES ('any;-;peer@example.test','', 'peer@example.test');
+ INSERT INTO chat_message_join VALUES (1,1),(1,2);
+ INSERT INTO chat_handle_join VALUES (1,1);`)
+	require.NoError(t, err)
+	client, err := NewClient(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("apple_messages", "outgoing-first")
+	require.NoError(t, err)
+
+	for i := range 2 {
+		if i == 1 {
+			// Simulate an archive imported before the title fallback.
+			_, err = st.DB().ExecContext(ctx, "UPDATE conversations SET title = ''")
+			require.NoError(t, err)
+		}
+		_, err = client.Import(ctx, st, source.ID)
+		require.NoError(t, err)
+		var title string
+		require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COALESCE(title, '') FROM conversations").Scan(&title))
+		assert.Equal(t, "peer@example.test", title)
 	}
 }

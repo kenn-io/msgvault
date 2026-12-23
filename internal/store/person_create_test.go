@@ -693,8 +693,8 @@ func TestDisplayNameEditsRetireEnrichmentCreatedName(t *testing.T) {
 func TestDisplayNameEditPreservesEqualSavedNames(t *testing.T) {
 	for _, source := range []store.Provenance{store.ProvenanceUser, store.ProvenanceEnrichment} {
 		for _, owner := range []store.Provenance{store.ProvenanceUser, store.ProvenanceEnrichment} {
-			for _, clear := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%s/clear=%t", source, owner, clear), func(t *testing.T) {
+			for _, clearLabel := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/clear=%t", source, owner, clearLabel), func(t *testing.T) {
 					f := storetest.New(t)
 					person, err := f.Store.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{
 						Name: "Alex Example", Source: owner,
@@ -709,7 +709,7 @@ func TestDisplayNameEditPreservesEqualSavedNames(t *testing.T) {
 					person, err = f.Store.GetPersonContext(t.Context(), person.ID)
 					require.NoError(t, err)
 					var label *string
-					if !clear {
+					if !clearLabel {
 						label = new("Alex Renamed")
 					}
 					person, err = f.Store.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, label)

@@ -365,13 +365,13 @@ serial and explains why in a `// serial:` comment.
 
 ### Local test scheduling
 
-`make test` automatically overlaps the CLI, store, API, and query package shards
+`make test` automatically overlaps the CLI, cache builder, store, API, and query shards
 with the remaining SQLite packages when at least 32 CPUs and 64 GiB of available
 memory are detected. The planner reserves four test-process slots for the
 unsharded remainder, then divides the remaining slots across the sharded
 packages, up to 16 shards each. Each slot budgets two Go execution threads
-(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For four sharded packages, a
-32-CPU budget permits three shards per package; 128 CPUs permits fifteen,
+(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For five sharded packages, a
+32-CPU budget permits two shards per package and 128 CPUs permit twelve,
 provided memory also permits them. This changes scheduling, not test coverage.
 
 The planner emits the per-process and remainder settings with its shard count,
@@ -460,9 +460,10 @@ runners. The `CI gate`, `changes`, `affected`, and `Sibling pins on main` jobs
 take seconds and always run on the Namespace profile `namespace-profile-linux-1cpu`.
 
 In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
-runners cannot hold up a merge. The build and test jobs use
-`namespace-profile-linux-4cpu`, and `checks` uses `namespace-profile-linux-8cpu`
-because golangci-lint needs more than 8 GB of memory. Both are Ubuntu 24.04,
+runners cannot hold up a merge. Most build and test jobs use
+`namespace-profile-linux-4cpu`. `checks` and `release-linux-smoke` use
+`namespace-profile-linux-8cpu` because golangci-lint can exceed
+8 GB of memory and the release build can run out of memory on 8 GB. Both profiles run Ubuntu 24.04,
 while most of these jobs use `ubuntu-latest` on GitHub-hosted runners. If you add
 a job that runs on `merge_group`, give it the same `runs-on` expression as the
 others in `.github/workflows/ci.yml`. One queue job on a GitHub-hosted runner is
@@ -602,11 +603,11 @@ Use generated metadata to compare the Directory verifier and bounded filename
 suggestions without a private archive:
 
 ```bash
-go test -tags 'fts5 sqlite_vec' ./internal/store \
+go test -tags 'fts5 sqlite_vec' ./internal/api \
   -run '^TestFilenameDiscoverySyntheticRecall$' -count=1
 go test -tags 'fts5 sqlite_vec' ./internal/namematch -run '^$' \
   -bench '^BenchmarkDirectoryVerifier$' -benchmem -count=3
-go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/store -run '^$' \
+go test -tags 'fts5 sqlite_vec sqlite_dbstat' ./internal/api -run '^$' \
   -bench '^BenchmarkFilenameDiscovery$' -benchtime=3x -benchmem -count=3
 ```
 

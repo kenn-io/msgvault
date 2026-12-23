@@ -192,6 +192,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 			tabTitle = messageTabTitle(message.ConversationType, message.MessageType, messageVerificationContent(message.Subject, message.Snippet, message.ConversationTitle, message.BodyText, message.BodyHTML, len(message.Attachments), func(i int) string { return message.Attachments[i].Filename }))
 		}
 		detail := MessageDetail{
+			Calendar:         message.Calendar,
 			RelatedMessageID: message.RelatedMessageID,
 			LinkedMessageIDs: message.LinkedMessageIDs,
 			TabTitle:         tabTitle,
