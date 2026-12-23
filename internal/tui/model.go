@@ -1676,12 +1676,20 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	m.textState.conversationsLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
 		return m, nil
 	}
 	if msg.err != nil {
-		m.showLoadError(msg.err, msg.retry, nil)
+		m.showLoadError(msg.err, msg.retry, func(m *Model) {
+			m.textState.conversationsLoadingMore = msg.append
+		})
+		return m, nil
+	}
+	m.textState.conversationsComplete = msg.complete
+	if msg.append {
+		m.textState.conversations = append(m.textState.conversations, msg.conversations...)
 		return m, nil
 	}
 	m.textState.conversations = msg.conversations

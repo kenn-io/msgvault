@@ -50,7 +50,8 @@ func (m Model) handleTextListKeys(
 ) (tea.Model, tea.Cmd) {
 	// Handle list navigation (text-specific: operates on textState)
 	if m.navigateTextList(msg.String(), m.textRowCount()) {
-		return m, nil
+		cmd := m.maybeLoadMoreTextConversations()
+		return m, cmd
 	}
 
 	switch msg.String() {

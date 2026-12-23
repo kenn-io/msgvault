@@ -59,11 +59,15 @@ const (
 
 // textState holds all state for the Texts mode TUI.
 type textState struct {
-	sourceID             *int64 // Account selector; independent of Email and navigation snapshots.
-	viewType             query.TextViewType
-	level                textViewLevel
-	conversations        []query.ConversationRow
-	aggregateRows        []query.AggregateRow
+	sourceID      *int64 // Account selector; independent of Email and navigation snapshots.
+	viewType      query.TextViewType
+	level         textViewLevel
+	conversations []query.ConversationRow
+	aggregateRows []query.AggregateRow
+
+	conversationsLoadingMore bool // A next page is in flight
+	conversationsComplete    bool // The loaded list has no further page
+
 	messages             []query.MessageSummary
 	cursor               int
 	scrollOffset         int

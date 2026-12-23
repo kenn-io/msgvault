@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -378,4 +379,53 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	assert.NotContains(sender, "Garden club")
 	assert.Contains(sender, "2026-08-20 12:30")
 	assert.Equal(1, strings.Count(view, "Garden club"), "only the conversation heading names the group")
+}
+
+type pagedConversationTextEngine struct {
+	meetingModeTextEngine
+
+	total int
+}
+
+func (e pagedConversationTextEngine) ListConversations(
+	_ context.Context, filter query.TextFilter,
+) ([]query.ConversationRow, error) {
+	var rows []query.ConversationRow
+	end := min(e.total, filter.Pagination.Offset+filter.Pagination.Limit)
+	for i := filter.Pagination.Offset; i < end; i++ {
+		rows = append(rows, query.ConversationRow{ConversationID: int64(i + 1)})
+	}
+	return rows, nil
+}
+
+func TestTextConversationsLoadMoreAtEndOfList(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	total := 2*messageListPageSize + 21
+	model := New(&querytest.MockEngine{}, Options{TextEngine: pagedConversationTextEngine{total: total}})
+	model.mode = modeTexts
+	model.width, model.height, model.pageSize = 100, 24, 10
+	model = sendMsg(t, model, model.loadTextConversations()())
+	require.Len(model.textState.conversations, messageListPageSize)
+
+	end := tea.KeyPressMsg{Code: tea.KeyEnd}
+	for _, want := range []int{2 * messageListPageSize, total} {
+		var cmd, again tea.Cmd
+		model, cmd = sendKey(t, model, end)
+		require.NotNil(cmd)
+		model, again = sendKey(t, model, end)
+		assert.Nil(again, "one page loads at a time")
+		model = sendMsg(t, model, cmd())
+		require.Len(model.textState.conversations, want)
+		assert.Equal(int64(want), model.textState.conversations[want-1].ConversationID)
+	}
+	model, cmd := sendKey(t, model, end)
+	assert.Nil(cmd, "the last page is short, so nothing follows")
+
+	model, _ = sendKey(t, model, keyEnter())
+	model, cmd = sendKey(t, model, keyEsc())
+	require.NotNil(cmd)
+	model = sendMsg(t, model, cmd())
+	assert.Len(model.textState.conversations, total)
+	assert.Equal(total-1, model.textState.cursor, "back returns to the opened row")
 }

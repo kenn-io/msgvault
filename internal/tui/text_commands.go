@@ -17,6 +17,8 @@ type textConversationsLoadedMsg struct {
 	requestID              uint64
 	presentationGeneration uint64
 	retry                  tea.Cmd
+	append                 bool // True when conversations extend the loaded list
+	complete               bool // True when no conversations follow these
 }
 
 // textAggregateLoadedMsg is sent when text aggregate data is loaded.
@@ -67,38 +69,80 @@ type textStatsLoadedMsg struct {
 
 // loadTextConversations fetches text conversations matching the current filter.
 func (m *Model) nextTextRequestID() uint64 {
+	// A newer request drops the response of a load-more in flight.
+	m.textState.conversationsLoadingMore = false
 	m.textRequestID++
 	return m.textRequestID
 }
 
+// The list is read from the top through the cursor's page, so returning to a
+// row past the first page finds it loaded.
 func (m *Model) loadTextConversations() tea.Cmd {
+	through := (m.textState.cursor/messageListPageSize + 1) * messageListPageSize
+	return m.loadTextConversationPages(0, through)
+}
+
+// maybeLoadMoreTextConversations loads the next page when the cursor nears the
+// end of the loaded conversations.
+func (m *Model) maybeLoadMoreTextConversations() tea.Cmd {
+	level := m.textState.level
+	if level != textLevelConversations && level != textLevelDrillConversations {
+		return nil
+	}
+	loaded := len(m.textState.conversations)
+	if loaded == 0 || m.loading || m.textState.conversationsLoadingMore ||
+		m.textState.conversationsComplete || m.textState.cursor < loaded-20 {
+		return nil
+	}
+	cmd := m.loadTextConversationPages(loaded, loaded+messageListPageSize)
+	m.textState.conversationsLoadingMore = true
+	return cmd
+}
+
+// loadTextConversationPages reads pages from offset until the list holds
+// through conversations or runs out. A non-zero offset extends the list.
+func (m *Model) loadTextConversationPages(offset, through int) tea.Cmd {
 	te := m.textEngine
 	filter := m.textState.filter
 	filter.SourceID = m.textState.sourceID
+	filter.Pagination.Limit = messageListPageSize
 	requestID := m.nextTextRequestID()
 	presentationGeneration := m.presentationGeneration
+	appendPage := offset > 0
 	var load tea.Cmd
 	load = safeCmdWithPanic(
 		func() tea.Msg {
 			ctx := context.Background()
-			convs, err := te.ListConversations(ctx, filter)
-			if err != nil {
-				return textConversationsLoadedMsg{
-					retry: load,
-					err:   err, requestID: requestID, presentationGeneration: presentationGeneration,
+			var convs []query.ConversationRow
+			complete := false
+			for !complete && offset+len(convs) < through {
+				pageFilter := filter
+				pageFilter.Pagination.Offset = offset + len(convs)
+				page, err := te.ListConversations(ctx, pageFilter)
+				if err != nil {
+					return textConversationsLoadedMsg{
+						retry: load, append: appendPage,
+						err: err, requestID: requestID, presentationGeneration: presentationGeneration,
+					}
 				}
+				convs = append(convs, page...)
+				complete = len(page) < messageListPageSize
 			}
-			stats, _ := te.GetTextStats(ctx, query.TextStatsOptions{
-				SourceID: filter.SourceID,
-			})
+			var stats *query.TotalStats
+			if !appendPage {
+				stats, _ = te.GetTextStats(ctx, query.TextStatsOptions{
+					SourceID: filter.SourceID,
+				})
+			}
 			return textConversationsLoadedMsg{
-				conversations: convs, stats: stats,
+				conversations: convs, stats: stats, append: appendPage, complete: complete,
 				requestID: requestID, presentationGeneration: presentationGeneration,
 			}
 		},
 		func(r any) tea.Msg {
 			return textConversationsLoadedMsg{
 				retry:                  load,
+				append:                 appendPage,
 				err:                    fmt.Errorf("text conversations panic: %v", r),
 				requestID:              requestID,
 				presentationGeneration: presentationGeneration,
