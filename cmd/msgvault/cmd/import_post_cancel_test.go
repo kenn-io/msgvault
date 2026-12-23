@@ -97,7 +97,7 @@ func TestImportIMazingCSVCancelAtSyncCompletionFinishesMigrations(t *testing.T) 
 	ctx, canceled := cancelWhenSyncCompletes(testCtx, t, testCfg.DatabaseDSN())
 	cmd := &cobra.Command{Use: "import-imazing-csv"}
 	cmd.SetContext(ctx)
-	runErr := runImportIMazingCSV(cmd, exportDir, imazingcsv.Options{Owner: "+15550000001", Timezone: "UTC"})
+	runErr := runImportIMazingCSV(cmd, exportDir, imazingcsv.Options{Owner: "+15550000001", Timezone: "UTC"}, false)
 	require.True(canceled(), "the cancel must land as the sync completes")
 	require.NoError(runErr)
 }

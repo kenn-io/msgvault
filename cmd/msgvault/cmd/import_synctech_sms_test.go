@@ -133,6 +133,10 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 	saved, err := config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
 	require.NoError(t, err)
 	require.Equal(t, phone, saved.GetSynctechSMSSource("pixel").OwnerPhone)
+	ids, err := st.ListAccountIdentities(source.ID)
+	require.NoError(t, err)
+	require.Len(t, ids, 1)
+	require.Equal(t, "+14155551234", ids[0].Address)
 }
 
 func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {

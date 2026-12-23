@@ -1,17 +1,20 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
 func newImportSynctechSMSCmd() *cobra.Command {
+	var noDefaultIdentity bool
 	opts := synctechsms.ImportOptions{
 		IncludeSMS:         true,
 		IncludeMMS:         true,
@@ -44,12 +47,18 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 				return fmt.Errorf("no SMS Backup & Restore backup found in %s", args[0])
 			}
 			opts.AttachmentsDir = cfg.AttachmentsDir()
+			opts.NoDefaultIdentity = noDefaultIdentity
 			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 			if err != nil {
 				return err
 			}
 			defer cleanup()
 			summary, err := synctechsms.NewImporter(st, opts).ImportPath(cmd.Context(), args[0])
+			if summary.SourceID != 0 && !noDefaultIdentity {
+				// Even after cancellation, match committed participants by normalized phone, not the legacy source key.
+				identityops.ConfirmDefaultIdentity(context.WithoutCancel(cmd.Context()), cmd.OutOrStdout(), st, summary.SourceID, opts.OwnerPhone, textimport.NormalizeAddress(opts.OwnerPhone).Value, "phone-e164", state.logger)
+			}
+			err = errors.Join(err, runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state))
 			if err != nil {
 				return err
 			}
@@ -62,6 +71,7 @@ SMS Backup & Restore by SyncTech Pty Ltd.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	cmd.Flags().StringVar(&opts.OwnerPhone, "owner-phone", "", "Owner phone number in E.164 format")
 	cmd.Flags().BoolVar(&opts.IncludeSMS, "sms", true, "Import SMS records")
 	cmd.Flags().BoolVar(&opts.IncludeMMS, "mms", true, "Import MMS records")

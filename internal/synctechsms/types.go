@@ -165,9 +165,12 @@ type ImportOptions struct {
 	IncludeCalls       bool
 	IncludeAttachments bool
 	NoResume           bool
+	// NoDefaultIdentity skips recording OwnerPhone as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 type ImportSummary struct {
+	SourceID            int64
 	FilesSeen           int
 	FilesImported       int
 	FilesSkipped        int

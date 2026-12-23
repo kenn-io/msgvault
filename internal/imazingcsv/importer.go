@@ -33,10 +33,13 @@ type Options struct {
 	ContactsPath       string
 	AttachmentsDir     string
 	MaxAttachmentBytes int64
+	// NoDefaultIdentity skips recording Owner as this source's own identity.
+	NoDefaultIdentity bool
 }
 
 // Summary reports imported physical records and derived relationships.
 type Summary struct {
+	SourceID           int64
 	Files              int
 	Conversations      int
 	Messages           int
@@ -129,7 +132,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	if err != nil {
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
 	}
-	if owner.Kind != identityOpaque {
+	if owner.Kind != identityOpaque && !importer.opts.NoDefaultIdentity {
 		signal := "account-identifier"
 		if owner.Kind == identityPhone {
 			signal = "phone-e164"
@@ -166,6 +169,8 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		return Summary{}, err
 	}
 	retainedConversations := retainedArchivedConversations(plans, existingMessages)
+	// Partial writes survive an error, even when the counts are discarded.
+	defer func() { summary.SourceID = source.ID }()
 	messagesAdded, messagesUpdated, err := persistMessages(
 		ctx, syncStore, source.ID, plans, existingMessages,
 		retainedConversations,

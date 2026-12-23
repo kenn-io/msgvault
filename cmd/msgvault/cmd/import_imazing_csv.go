@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +48,7 @@ func ResolveLocalTimezone() (string, error) {
 }
 
 func newImportIMazingCSVCmd() *cobra.Command {
+	var noDefaultIdentity bool
 	var opts imazingcsv.Options
 	command := &cobra.Command{
 		Use:   "import-imazing-csv <export-dir>",
@@ -77,9 +77,10 @@ there.`,
 				// inputs; a configured remote daemon cannot read them.
 				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
-			return runImportIMazingCSV(cmd, args[0], opts)
+			return runImportIMazingCSV(cmd, args[0], opts, noDefaultIdentity)
 		},
 	}
+	command.Flags().BoolVar(&noDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	command.Flags().StringVar(&opts.Owner, "me", "", "your phone number or email address")
 	command.Flags().StringVar(&opts.ContactsPath, "contacts", "", "vCard file used to fill empty participant names")
 	command.Flags().StringVar(&opts.Timezone, "timezone", "",
@@ -88,7 +89,7 @@ there.`,
 	return command
 }
 
-func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.Options) error {
+func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.Options, noDefaultIdentity bool) error {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -108,22 +109,12 @@ func runImportIMazingCSV(cmd *cobra.Command, exportDir string, opts imazingcsv.O
 	}
 	defer cleanup()
 	opts.AttachmentsDir = cfg.AttachmentsDir()
+	opts.NoDefaultIdentity = noDefaultIdentity
 	summary, err := imazingcsv.NewImporter(st, opts).ImportPath(cmd.Context(), exportDir)
+	err = errors.Join(err, runExportPostImportMigrations(cmd.Context(), cmd.OutOrStdout(), st, summary.SourceID, noDefaultIdentity, state))
 	if err != nil {
-		// Messages commit one by one; committed rows must still reach the
-		// analytics cache even though the import as a whole failed.
-		return errors.Join(
-			fmt.Errorf("import iMazing CSV: %w", err),
-			rebuildCacheAfterWrite(cmd.Context(), dbPath, state),
-		)
-	}
-	// The import committed. A stop request that lands now must not skip the
-	// migration that follows.
-	if err := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(cmd.Context()), st, state); err != nil {
-		return errors.Join(
-			fmt.Errorf("post-source-create migrations: %w", err),
-			rebuildCacheAfterWrite(cmd.Context(), dbPath, state),
-		)
+		// Messages commit one by one, even when a later row fails.
+		return errors.Join(fmt.Errorf("import iMazing CSV: %w", err), rebuildCacheAfterWrite(cmd.Context(), dbPath, state))
 	}
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Import complete")
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Files:               %d\n", summary.Files)

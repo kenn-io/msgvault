@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,11 +11,12 @@ import (
 )
 
 var (
-	importMessengerMe              string
-	importMessengerFormat          string
-	importMessengerLimit           int
-	importMessengerNoResume        bool
-	importMessengerCheckpointEvery int
+	importMessengerNoDefaultIdentity bool
+	importMessengerMe                string
+	importMessengerFormat            string
+	importMessengerLimit             int
+	importMessengerNoResume          bool
+	importMessengerCheckpointEvery   int
 )
 
 var importMessengerCmd = &cobra.Command{
@@ -80,14 +80,15 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	defer stop()
 
 	opts := fbmessenger.ImportOptions{
-		Me:              importMessengerMe,
-		RootDir:         rootDir,
-		Format:          importMessengerFormat,
-		AttachmentsDir:  cfg.AttachmentsDir(),
-		Limit:           importMessengerLimit,
-		NoResume:        importMessengerNoResume,
-		CheckpointEvery: importMessengerCheckpointEvery,
-		Logger:          logger,
+		NoDefaultIdentity: importMessengerNoDefaultIdentity,
+		Me:                importMessengerMe,
+		RootDir:           rootDir,
+		Format:            importMessengerFormat,
+		AttachmentsDir:    cfg.AttachmentsDir(),
+		Limit:             importMessengerLimit,
+		NoResume:          importMessengerNoResume,
+		CheckpointEvery:   importMessengerCheckpointEvery,
+		Logger:            logger,
 	}
 
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Importing Facebook Messenger DYI from %s\n", rootDir)
@@ -95,18 +96,16 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
 
 	summary, err := fbmessenger.ImportDYI(ctx, s, opts)
+	var postErr error
+	if summary != nil {
+		postErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), s, summary.SourceID, importMessengerNoDefaultIdentity, state)
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run to continue.")
-			return rebuildCacheAfterWrite(ctx, dbPath, state)
+			return errors.Join(postErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 		}
-		return fmt.Errorf("import failed: %w", err)
-	}
-
-	// The import committed. A stop request that lands now must not skip the
-	// migration that follows.
-	if err := runPostSourceCreateMigrationsForInvocation(context.WithoutCancel(ctx), s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
+		return errors.Join(fmt.Errorf("import failed: %w", err), postErr)
 	}
 
 	_, _ = fmt.Fprintln(cmd.OutOrStdout())
@@ -139,10 +138,11 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 			importMessengerMe, fbmessenger.Slug(fbmessenger.StripDomain(importMessengerMe)))
 	}
 
-	return rebuildCacheAfterWrite(ctx, dbPath, state)
+	return errors.Join(postErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 }
 
 func init() {
+	importMessengerCmd.Flags().BoolVar(&importMessengerNoDefaultIdentity, "no-default-identity", false, noDefaultIdentityHelp)
 	importMessengerCmd.Flags().StringVar(&importMessengerMe, "me", "", "your <slug>@facebook.messenger identifier (required)")
 	importMessengerCmd.Flags().StringVar(&importMessengerFormat, "format", "auto", "format to import: auto|json|html|both")
 	importMessengerCmd.Flags().IntVar(&importMessengerLimit, "limit", 0, "limit number of messages (for testing)")
