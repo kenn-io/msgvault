@@ -1454,12 +1454,8 @@ func (m Model) applyFilters() (tea.Model, tea.Cmd) {
 	}
 	m.loading = true
 
-	// Keep drillFilter in sync with global toggles so drill-down
-	// and sub-aggregate results reflect the latest filter state.
 	if m.level == levelMessageList || m.level == levelDrillDown {
-		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
-		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
-		m.contextStats = nil // The reload counts again.
+		m.syncDrillCheckboxes()
 	}
 
 	if m.level == levelMessageList {
@@ -1480,6 +1476,20 @@ func (m Model) applyFilters() (tea.Model, tea.Cmd) {
 	m.aggregateRequestID++
 	statsCmd := m.refreshStats()
 	return m, tea.Batch(m.loadData(), statsCmd)
+}
+
+// syncDrillCheckboxes keeps drillFilter in step with the global checkboxes so
+// drill-down and sub-aggregate reloads use them. Rows and picks made under other
+// values are dropped, so a failed reload leaves nothing to stage.
+func (m *Model) syncDrillCheckboxes() {
+	if m.drillFilter.WithAttachmentsOnly != m.filters.attachmentsOnly ||
+		m.drillFilter.HideDeletedFromSource != m.filters.hideDeletedFromSource {
+		m.rows, m.messages = nil, nil
+		m.clearAllSelections()
+	}
+	m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
+	m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+	m.contextStats = nil // The reload counts again.
 }
 
 func (m Model) handleExportAttachmentsKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

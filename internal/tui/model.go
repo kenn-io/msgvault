@@ -2058,7 +2058,7 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		} else {
 			m.messages = msg.messages
-			if msg.stats != nil {
+			if msg.stats != nil && m.level == levelMessageList {
 				m.contextStats = msg.stats
 			}
 			m.msgListComplete = false // Reset on fresh load

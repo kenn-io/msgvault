@@ -277,6 +277,7 @@ func attachmentFilterModel(t *testing.T) (Model, *querytest.MockEngine) {
 	t.Helper()
 	model := NewBuilder().
 		WithRows(query.AggregateRow{Key: "alice@example.com", Count: 4}).
+		WithGmailIDs("g1").
 		WithViewType(query.ViewSenders).Build()
 	engine := newMockEngine(MockConfig{
 		Rows:     model.rows,
@@ -300,6 +301,13 @@ func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
 		m = sendMsg(t, m, msg)
 	}
 	return m
+}
+
+// failingSubAggregate fails the reload of a grouped view inside a drill-down.
+type failingSubAggregate struct{ *querytest.MockEngine }
+
+func (failingSubAggregate) SubAggregate(context.Context, query.MessageFilter, query.ViewType, query.AggregateOptions) ([]query.AggregateRow, error) {
+	return nil, errors.New("aggregate failed")
 }
 
 // toggleAttachmentsOnly flips the attachments checkbox and returns the reload.
@@ -421,6 +429,50 @@ func TestFilterChangeInsideGroupUpdatesCounts(t *testing.T) {
 		m = deliver(t, m, cmd)
 		assert.False(t, m.loading)
 		checkEmpty(m)
+	})
+
+	t.Run("failed reload inside the group", func(t *testing.T) {
+		for name, group := range map[string]bool{"list": false, "grouped": true} {
+			t.Run(name, func(t *testing.T) {
+				assert := assert.New(t)
+				m, engine := attachmentFilterModel(t)
+				if group {
+					var cmd tea.Cmd
+					m, cmd = sendKey(t, m, key('g'))
+					m = deliver(t, m, cmd)
+				}
+				m.accounts = []query.AccountInfo{{ID: 1, SourceType: "gmail", Identifier: "me@example.com"}}
+				if !group {
+					m.messages[0].SourceID, m.messages[0].SourceMessageID = 1, "g1"
+				}
+				m, _ = sendKey(t, m, key(' '))
+				engine.ListMessagesFunc = func(context.Context, query.MessageFilter) ([]query.MessageSummary, error) {
+					return nil, errors.New("list failed")
+				}
+				m.engine = failingSubAggregate{engine}
+
+				m, cmd := toggleAttachmentsOnly(t, m)
+				m = deliver(t, m, cmd)
+				assertModal(t, m, modalError)
+				m, _ = applyModalKey(t, m, keyEnter())
+
+				assert.False(m.hasSelection())
+				m, _ = sendKey(t, m, key('d'))
+				assert.Nil(m.pendingManifest)
+			})
+		}
+	})
+
+	t.Run("late list reply inside a sub-group", func(t *testing.T) {
+		m, _ := attachmentFilterModel(t)
+		m, listCmd := toggleAttachmentsOnly(t, m)
+		m, cmd := sendKey(t, m, key('g'))
+		m = deliver(t, m, cmd)
+		m, cmd = toggleAttachmentsOnly(t, m)
+		m = deliver(t, m, cmd)
+		m = deliver(t, m, listCmd)
+
+		assert.Contains(t, m.buildStatsString(), "4 msgs")
 	})
 
 	t.Run("late reply from the child", func(t *testing.T) {
