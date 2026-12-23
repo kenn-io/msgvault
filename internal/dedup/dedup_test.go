@@ -1965,3 +1965,20 @@ func checkThread(t *testing.T, tc threadCase) {
 	assert.Equal(t, 2, messages)
 	assert.Equal(t, 1, conversations)
 }
+
+func TestEngine_ContentHashSkipsGoogleVoiceExchange(t *testing.T) {
+	f := storetest.New(t)
+	source, err := f.Store.GetOrCreateSource("gvoice", "voice@example.com")
+	require.NoError(t, err)
+	texts := []string{"lunch tomorrow?", "sure, where", "the corner cafe", "yes, noon"}
+	raw := []byte("<q>" + strings.Join(texts, "</q><q>") + "</q>")
+	for i := range texts {
+		id := addMessage(t, f.Store, source, fmt.Sprintf("sms-%d", i), "", false)
+		require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(t.Context(), id, raw, "gvoice_html"))
+	}
+
+	engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{source.ID}, ContentHashFallback: true}, nil)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, report.DuplicateGroups)
+}

@@ -5645,7 +5645,7 @@ opt in to cross-source deduplication.
 | `--dry-run` | Scan and report only; do not hide duplicates |
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
-| `--content-hash` | Also detect duplicates by normalized raw MIME content |
+| `--content-hash` | Compare normalized raw MIME content for email only |
 | `--across-conversations` | Preview or hide reviewed archive-only Beeper chat duplicates within one account |
 | `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
