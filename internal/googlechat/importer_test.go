@@ -397,6 +397,8 @@ func TestGoogleChatDirectUpgrade(t *testing.T) {
 	write(t, root, "Groups/DM verified/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
 	incoming := strings.ReplaceAll(fixtureMessages(t), "owner@example.com", "peer@example.com")
 	write(t, root, "Groups/DM verified/messages.json", incoming)
+	write(t, root, "Groups/DM outgoing/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
+	write(t, root, "Groups/DM outgoing/messages.json", strings.ReplaceAll(fixtureMessages(t), "group/topic/message", "outgoing"))
 	write(t, root, "Groups/DM sparse/messages.json", strings.ReplaceAll(incoming, "group/topic/message", "other"))
 	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
 	_, err := Import(ctx, st, opts)
@@ -414,10 +416,12 @@ func TestGoogleChatDirectUpgrade(t *testing.T) {
 	require.NoError(t, st.InitSchemaContext(ctx))
 	check := func() {
 		t.Helper()
-		var verified, sparse string
+		var verified, outgoing, sparse string
 		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM verified'`).Scan(&verified))
 		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM sparse'`).Scan(&sparse))
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM outgoing'`).Scan(&outgoing))
 		assert.Equal(t, "direct_chat", verified)
+		assert.Equal(t, "direct_chat", outgoing)
 		assert.Equal(t, "chat", sparse)
 	}
 	check()
@@ -920,7 +924,7 @@ func cancelAfterCommittedMessage(t *testing.T, st *store.Store, opts ImportOptio
 	return Import(ctx, st, opts)
 }
 
-func TestImportGoogleChatRosterDoesNotProveDelivery(t *testing.T) {
+func TestImportGoogleChatDirectRecipientSurvivesReplayWithoutRoster(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -943,10 +947,11 @@ func TestImportGoogleChatRosterDoesNotProveDelivery(t *testing.T) {
 	provenance, err := st.PersonProvenanceForMessages(t.Context(), []int64{messageID}, scope)
 	require.NoError(err)
 	require.NotNil(provenance[messageID])
-	assert.Equal([]personscope.Role{personscope.RoleConversationMember}, provenance[messageID].Roles)
+	assert.Equal([]personscope.Role{personscope.RoleTo}, provenance[messageID].Roles)
 	rows, err := st.FilenameSuggestionRowsContext(t.Context(), []int64{attachmentID}, store.FilenameSuggestionScope{Person: &scope})
 	require.NoError(err)
-	assert.Empty(rows)
+	require.Len(rows, 1)
+	assert.Equal(attachmentID, rows[0].File.ID)
 }
 
 func TestImportGoogleChatTwoPersonReceivedDMPopulatesOwnerRecipient(t *testing.T) {

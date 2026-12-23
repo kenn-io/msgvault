@@ -3207,16 +3207,23 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	}
 
 	// The old importer recorded a To recipient only for an incoming message
-	// from a verified peer in a two-member DM. Two senders alone aren't proof.
+	// from a verified peer. For outgoing-only DMs, use the saved membership.
 	if err := s.runOnceMigration(ctx, migrationGoogleChatDirect, 1, false, func(ctx context.Context) error {
 		_, err := s.db.ExecContext(ctx, `UPDATE conversations SET conversation_type = 'direct_chat'
 			WHERE conversation_type = 'chat' AND source_conversation_id LIKE 'DM %'
 			  AND source_id IN (SELECT id FROM sources WHERE source_type = 'google_chat')
-			  AND EXISTS (
+			  AND (EXISTS (
 				SELECT 1 FROM messages m
 				JOIN message_recipients r ON r.message_id = m.id
 				WHERE m.conversation_id = conversations.id AND r.recipient_type = 'to'
-			  )`)
+			  ) OR EXISTS (
+				SELECT 1 FROM conversation_participants cp
+				JOIN participants p ON p.id = cp.participant_id
+				JOIN sources s ON s.id = conversations.source_id
+				WHERE cp.conversation_id = conversations.id
+				GROUP BY cp.conversation_id
+				HAVING COUNT(*) = 2 AND SUM(CASE WHEN LOWER(p.email_address) = LOWER(s.identifier) THEN 1 ELSE 0 END) = 1
+			  ))`)
 		return err
 	}); err != nil {
 		return fmt.Errorf("classify Google Chat direct messages: %w", err)
