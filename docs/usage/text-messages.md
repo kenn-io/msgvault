@@ -228,6 +228,8 @@ under `--phone`.
 - **Reactions:** emoji reactions with who reacted.
 - **Attachments:** files from the backup directory, with captions added to the
   message text. Stickers are marked as stickers.
+- **Contact cards:** the name, organization, phone numbers, and email addresses
+  on a shared card, added to the message text.
 
 Contacts whose number Signal knows are matched by number, so they join the same
 person as their WhatsApp or SMS messages. Contacts Signal knows only by their
