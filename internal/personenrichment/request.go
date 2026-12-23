@@ -23,8 +23,8 @@ type RequestInput struct {
 	Phones            []IdentityCandidate
 	CurrentCompanies  []IdentityCandidate
 	PublicProfileURLs []IdentityCandidate
-	// PersonUIDs holds msgvault's permanent ID for this person and for everyone
-	// merged into them. They are checked for an opt-out and never disclosed.
+	// PersonUIDs holds msgvault's permanent ID for this person and every ID that
+	// a merge or split retired. They are checked for an opt-out and never disclosed.
 	PersonUIDs []string
 	Catalog    personfacts.Catalog
 	Trigger    Trigger
