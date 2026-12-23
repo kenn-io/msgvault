@@ -37,10 +37,12 @@ func newFakeMediaServer(messages ...tg.MessageClass) *fakeHistoryServer {
 }
 
 func (f *fakeHistoryServer) client(t *testing.T) *tg.Client {
+	t.Helper()
 	return tg.NewClient(chain(f.invoker(t), readOnly(syncReadOnlyMethods)))
 }
 
 func (f *fakeHistoryServer) getFile(t *testing.T, req *tg.UploadGetFileRequest) (bin.Encoder, error) {
+	t.Helper()
 	f.getFiles++
 	var id int64
 	switch loc := req.Location.(type) {
@@ -238,7 +240,9 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	require.Equal(t, attachmentpolicy.StateFailed, failed.State)
 
 	refreshed := documentMedia(5)
-	refreshed.Document.(*tg.Document).FileReference = []byte{3}
+	doc, ok := refreshed.Document.(*tg.Document)
+	require.True(t, ok)
+	doc.FileReference = []byte{3}
 	server = newFakeMediaServer(mediaMessage(1, refreshed), mediaMessage(2, documentMedia(5)))
 	server.files[documentID] = []byte("%PDF-")
 	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
@@ -278,7 +282,9 @@ func TestSyncIgnoresReplacedDocumentOnResume(t *testing.T) {
 	pending := slotOfMessage(t, st, sourceID, "user11:1")
 
 	replacement := documentMedia(5)
-	replacement.Document.(*tg.Document).ID = documentID + 1
+	doc, ok := replacement.Document.(*tg.Document)
+	require.True(t, ok)
+	doc.ID = documentID + 1
 	server = newFakeMediaServer(mediaMessage(1, replacement))
 	server.files[documentID+1] = []byte("other")
 	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
