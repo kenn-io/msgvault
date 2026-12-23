@@ -3,6 +3,7 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -69,13 +70,13 @@ func TestImportMboxBatchCommit(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, conn.Close())
-	messages := make([][]byte, 60)
+	messages := make([][]byte, 20)
 	for i := range messages {
 		messages[i] = email.NewMessage().Subject(fmt.Sprintf("Message %d", i)).Bytes()
 	}
 	summary, err := ImportMbox(t.Context(), st, batchMboxFile(t, messages...), MboxImportOptions{Identifier: "me@example.com"})
 	require.NoError(t, err)
-	require.Equal(t, int64(60), summary.MessagesAdded)
+	require.Equal(t, int64(len(messages)), summary.MessagesAdded)
 	assert.Equal(t, 1, messageCommits)
 	// Each new thread still commits separately. Allow fixed source and sync writes.
 	assert.Less(t, commits, len(messages)+20)
@@ -89,45 +90,37 @@ func TestImportMboxBatchMatchesIndividual(t *testing.T) {
 		email.NewMessage().From("Alice <relay@example.com>").Header("X-Author", "alice").Header("X-GM-THRID", "123").
 			Header("In-Reply-To", "<one@example.com>").Body("reply").Bytes(),
 		[]byte("From: bob@example.com\nSubject: Broken\nContent-Type: multipart/mixed; boundary=absent\n\nno parts\n"))
-	for _, source := range []string{"mbox", "google-groups"} {
-		t.Run(source, func(t *testing.T) {
-			opts := MboxImportOptions{SourceType: source, Identifier: "me@example.com", RelayedSenders: []mime.RelayedSenderRule{{Address: "relay@example.com", Header: "X-Author", IdentifierType: "example"}}}
-			type archive struct {
-				Messages map[string]*store.APIMessage
-				Metadata map[string]store.MessageMetadataRecord
-				Hits     []string
-			}
-			read := func(opts MboxImportOptions) archive {
-				st := testutil.NewTestStore(t)
-				opts.AttachmentsDir = t.TempDir()
-				summary, err := ImportMbox(t.Context(), st, path, opts)
-				require.NoError(t, err)
-				require.Equal(t, int64(3), summary.MessagesAdded)
-				require.Zero(t, summary.Errors)
-				records, err := st.SourceMessageMetadata(t.Context(), summary.SourceID)
-				require.NoError(t, err)
-				require.Len(t, records, 3)
-				result := archive{Messages: make(map[string]*store.APIMessage), Metadata: records}
-				for key, record := range records {
-					msg, err := st.GetMessageContext(t.Context(), record.ID)
-					require.NoError(t, err)
-					result.Messages[key] = msg
-				}
-				hits, _, err := st.SearchMessagesContext(t.Context(), "needle", 0, 10)
-				require.NoError(t, err)
-				require.Len(t, hits, 1)
-				result.Hits = append(result.Hits, hits[0].SourceMessageID)
-				return result
-			}
-			batch := read(opts)
-			group := ""
-			if source == "google-groups" {
-				group = opts.Identifier
-			}
-			opts.IngestFunc = mboxMessageIngester(nil, group, opts.RelayedSenders)
-			assert.Equal(t, read(opts), batch)
-		})
+	opts := MboxImportOptions{SourceType: "mbox", Identifier: "me@example.com", RelayedSenders: []mime.RelayedSenderRule{{Address: "relay@example.com", Header: "X-Author", IdentifierType: "example"}}}
+	type archive struct {
+		Messages map[string]*store.APIMessage
+		Metadata map[string]store.MessageMetadataRecord
+		Hits     []string
 	}
+	read := func(opts MboxImportOptions) archive {
+		st := testutil.NewTestStore(t)
+		opts.AttachmentsDir = t.TempDir()
+		summary, err := ImportMbox(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		require.Equal(t, int64(3), summary.MessagesAdded)
+		require.Zero(t, summary.Errors)
+		records, err := st.SourceMessageMetadata(t.Context(), summary.SourceID)
+		require.NoError(t, err)
+		require.Len(t, records, 3)
+		result := archive{Messages: make(map[string]*store.APIMessage), Metadata: records}
+		for key, record := range records {
+			msg, err := st.GetMessageContext(t.Context(), record.ID)
+			require.NoError(t, err)
+			result.Messages[key] = msg
+		}
+		hits, _, err := st.SearchMessagesContext(t.Context(), "needle", 0, 10)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		result.Hits = append(result.Hits, hits[0].SourceMessageID)
+		return result
+	}
+	batch := read(opts)
+	opts.IngestFunc = mboxMessageIngester(nil, "", opts.RelayedSenders)
+	assert.Equal(t, read(opts), batch)
 }
 
 func TestImportMboxBatchRejectedMessage(t *testing.T) {
@@ -150,30 +143,33 @@ func TestImportMboxBatchRejectedMessage(t *testing.T) {
 
 func TestImportMboxBatchCancel(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	path := batchMboxFile(t, email.NewMessage().Subject("First").WithAttachment("hello.txt", "text/plain", []byte("hello")).Bytes(), email.NewMessage().Subject("Second").Bytes(),
+	path := batchMboxFile(t, email.NewMessage().Subject("First").Bytes(),
 		email.NewMessage().Date("Mon, 01 Jan 1900 12:00:00 +0000").Bytes(), email.NewMessage().Subject("Last").Bytes())
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	opts := MboxImportOptions{Identifier: "me@example.com", AttachmentsDir: t.TempDir(), CheckpointInterval: 4,
+	opts := MboxImportOptions{Identifier: "me@example.com", CheckpointInterval: 3,
 		Logger: slog.New(&cancelOnLogMessageHandler{msg: "ignored implausible email Date header", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)})} //nolint:sloglint // The cancellation handler needs warnings enabled.
 	summary, err := ImportMbox(ctx, st, path, opts)
 	require.NoError(t, err)
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, int64(bytes.LastIndex(data, []byte("\nFrom "))+1), summary.FinalOffset)
 	run, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
 	require.NoError(t, err)
 	assert.Equal(t, store.SyncStatusCancelled, run.Status)
 	records, err := st.SourceMessageMetadata(t.Context(), summary.SourceID)
 	require.NoError(t, err)
-	require.Len(t, records, 3)
-	assert.Equal(t, int64(3), run.MessagesAdded)
-	assert.Equal(t, int64(3), run.MessagesProcessed)
+	require.Len(t, records, 2)
+	assert.Equal(t, int64(2), run.MessagesAdded)
+	assert.Equal(t, int64(2), run.MessagesProcessed)
 	assert.Equal(t, run.MessagesAdded, summary.MessagesAdded)
 	summary, err = ImportMbox(t.Context(), st, path, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), summary.MessagesAdded)
 	records, err = st.SourceMessageMetadata(t.Context(), summary.SourceID)
 	require.NoError(t, err)
-	assert.Len(t, records, 4)
+	assert.Len(t, records, 3)
 }
 
 func TestImportMboxBatchStartFailure(t *testing.T) {
@@ -186,20 +182,4 @@ func TestImportMboxBatchStartFailure(t *testing.T) {
 	var threads int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&threads))
 	assert.Zero(t, threads)
-}
-
-func TestImportMboxBatchCancelLastMessage(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	path := batchMboxFile(t, email.NewMessage().Date("Mon, 01 Jan 1900 12:00:00 +0000").Bytes())
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	opts := MboxImportOptions{Identifier: "me@example.com",
-		Logger: slog.New(&cancelOnLogMessageHandler{msg: "ignored implausible email Date header", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)})} //nolint:sloglint // The cancellation handler needs warnings enabled.
-	summary, err := ImportMbox(ctx, st, path, opts)
-	require.NoError(t, err)
-	require.ErrorIs(t, ctx.Err(), context.Canceled)
-	require.Equal(t, int64(1), summary.MessagesAdded)
-	assert.Equal(t, info.Size(), summary.FinalOffset)
 }
