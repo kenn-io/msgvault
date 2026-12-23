@@ -3021,7 +3021,7 @@ Control how msgvault normalizes message text before embedding.
 | Key | Default | Description |
 |---|---|---|
 | `strip_quotes` | `true` | Drop quoted reply blocks (`> ...` lines, reply preambles) before embedding. |
-| `strip_signatures` | `true` | Drop trailing signature blocks (content after `-- `). |
+| `strip_signatures` | `true` | Drop trailing signature blocks (content after `-- `). A Gmail, Apple Mail, or Thunderbird forward below the signature is kept. |
 | `strip_html` | `true` | Convert HTML-only bodies to text and remove HTML markup before embedding. |
 | `strip_base64` | `true` | Remove base64/data blobs before HTML stripping so encoded data does not crowd out prose. |
 | `strip_url_tracking` | `true` | Remove common tracking parameters such as `utm_*`, `fbclid`, and `gclid` from URLs. |
