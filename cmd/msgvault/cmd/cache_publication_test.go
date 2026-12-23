@@ -140,7 +140,7 @@ func TestDerivedPublicationReplacesMeetingGroups(t *testing.T) {
 }
 
 func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
-	f := newUnsentCacheFixture(t)
+	f := newUnsentSourceFixture(t)
 	dbPath, analyticsDir := f.dbPath, f.analytics
 	db := f.store.DB()
 	oldID, err := f.store.EnsureParticipant("old@old.example", "Old", "old.example")

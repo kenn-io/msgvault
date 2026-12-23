@@ -305,6 +305,10 @@ consent to a provider. You also need to track a person before the sweep
 maintains their facts. [Conversation briefs](usage/people-briefs.md) share this
 provider and schedule, with separate enrollment and interval controls.
 
+If a scheduled sweep would start more than an hour late, for example because the
+computer was asleep, msgvault skips it. Pending work waits for the next scheduled
+sweep. Manual runs are unaffected.
+
 | Key                      | Default      | Description                                                                                                                                                                                        |
 | ------------------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                | `false`      | Run the scheduled people sweep with the selected provider.                                                                                                                                         |
@@ -1850,6 +1854,8 @@ schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
 channels = false    # with empty chats, also sync broadcast channels
+media = false       # true downloads photos, files, and voice notes
+max_media_mb = 8    # largest file to download, in MiB
 ```
 
 | Key | Default | Description |
@@ -1859,6 +1865,8 @@ channels = false    # with empty chats, also sync broadcast channels
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
+| `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
+| `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
 Telegram** in the Web UI edits the same keys and lists the chats to choose.
@@ -2922,12 +2930,10 @@ downloads), run `msgvault setup providers --local-embeddings`. When msgvault
 has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
-or its model changes, and displays the server in **Settings**. The
-[Nemotron preset](usage/vector-search.md#use-nemotron-for-message-search)
-requires an explicit server selection. A configured provider takes precedence. Local requests
-ignore saved and environment API keys. Local and self-hosted endpoints keep
-text on your machine or network, whereas hosted endpoints receive the text
-being embedded.
+or its model changes, and displays the server in **Settings**. A configured
+provider takes precedence. Local requests ignore saved and environment API
+keys. Local and self-hosted endpoints keep text on your machine or network,
+whereas hosted endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|

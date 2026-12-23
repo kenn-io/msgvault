@@ -107,6 +107,8 @@ type Importer struct {
 	api      API
 	pageSize int
 	now      func() time.Time
+	// channelNames holds the current run's guild channel names by ID.
+	channelNames map[string]string
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -279,6 +281,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
+	imp.channelNames = catalog.channelNames
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -660,7 +663,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	// malformed or absent metadata is included only when filters cannot depend
 	// on the unknown parent or explicitly name the container itself.
 	for _, containerID := range storedIDs {
-		if !storedContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
+		if !StoredContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
 			continue
 		}
 		needsImport, err := storedContainerNeedsImport(
@@ -723,7 +726,10 @@ func storedContainerNeedsImport(
 	return snowflakeAfter(state.HighWater, repairLower)
 }
 
-func storedContainerIncluded(
+// StoredContainerIncluded reports whether an archived channel, thread, or forum
+// post passes a guild's filters. A thread's parent comes from its archived
+// metadata; when filters depend on a parent that is unknown, it is left out.
+func StoredContainerIncluded(
 	guildConfig config.DiscordGuildConfig, containerID string, metadata sql.NullString,
 ) bool {
 	if slices.Contains(guildConfig.Exclude, containerID) {
@@ -1764,7 +1770,7 @@ func (imp *Importer) persistPage(
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
-		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID, imp.channelNames)
 		if err != nil {
 			return err
 		}

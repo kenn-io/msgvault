@@ -120,6 +120,12 @@ func runImportMessenger(cmd *cobra.Command, rootDir string) error {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Files skipped:  %d (unrecognized siblings)\n", summary.FilesSkipped)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Messages:       %d processed, %d added, %d skipped\n",
 		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
+	if summary.MessagesSkipped > 0 || summary.HardErrors {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "  To retry failed threads and skipped messages, run the import again.")
+	}
+	if summary.UnreadDates > 0 {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Unread dates:   %d %s skipped, for example %q\n", summary.UnreadDates, plural(int64(summary.UnreadDates), "message", "messages"), summary.UnreadDateExample)
+	}
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Participants:   %d\n", summary.ParticipantsResolved)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:    %d found, %d stored\n", summary.AttachmentsFound, summary.AttachmentsStored)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Reactions:      %d\n", summary.ReactionsAdded)

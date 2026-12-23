@@ -6,6 +6,8 @@ import type { EntryRowReadState } from "./entryRowReadState";
 import type { MatchSummary } from "./matchSummary";
 
 export interface EntryRow {
+  /** Calendar start date (YYYY-MM-DD) for an all-day event. */
+  all_day_date?: string;
   anchor_message_id?: number;
   attachment_count: number;
   attachment_size: number;

@@ -2046,7 +2046,8 @@ msgvault backfill-discord-media 123456789012345678 --only-incomplete
 By default, the command scans every archived Discord message with attachments
 and skips downloads for messages that are already complete. If you omit the
 selector, guilds run sequentially with the same aggregate-failure behavior as
-`sync-discord`.
+`sync-discord`. Channels left out by the guild's `include` and `exclude`
+settings are not scanned.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -2901,7 +2902,7 @@ permissions. You can pass `primary`, a calendar ID, or an alias from
 | `calendar move` | Move an event to another calendar |
 | `calendar respond` | Set your RSVP for an event |
 | `calendar freebusy` | Show busy time ranges for calendars |
-| `calendar conflicts` | Find overlapping events in a time range |
+| `calendar conflicts` | Find overlapping busy times between two or more calendars |
 
 ```bash
 msgvault calendar create <calendar-id> --account <name|email> --summary <title> --from <start> --to <end>
@@ -2932,7 +2933,7 @@ msgvault calendar conflicts <calendar-id> --account <name|email> --from <start> 
 | `--original-start` | Update/delete/respond | Original occurrence start, RFC3339 or all-day date; required for single on a series ID and future edits |
 | `--destination` | Move | Required calendar ID or configured alias; standalone events only |
 | `--status` | Respond | Required self RSVP: `accepted`, `declined`, or `tentative` |
-| `--calendars` | Availability | Selected IDs or aliases; default is the positional calendar; at most 50 |
+| `--calendars` | Availability | IDs or aliases, at most 50 calendars. `freebusy` checks only these, or the positional calendar by default; `conflicts` compares them with the positional calendar and needs at least two different calendars |
 
 Commands return completed Google writes along with their archive message IDs. If
 a remote write partly fails or archiving fails, the command prints the receipts
@@ -3036,6 +3037,8 @@ containing one or more `.mbox` or `.mbx` files.
 
 Resuming rereads the entire MBOX or every ZIP member and skips mail already archived.
 If an earlier version's interrupted ZIP import is followed by a changed ZIP, rerun once with `--no-resume`.
+
+`import-mbox` does not import mail you deleted in Thunderbird or the old copies of mail you moved, except mail downloaded over POP. The summary counts any messages left out. See [Mail deleted in Thunderbird](usage/importing.md#mail-deleted-in-thunderbird).
 
 | Flag | Default | Description |
 |---|---|---|
@@ -3473,14 +3476,16 @@ for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
 
 ## sync-telegram
 
-Download new text messages from every
-Telegram account added with `add-telegram`. To sync on a schedule, set
+Download new messages from every Telegram account added with
+`add-telegram`. Media download (`[telegram] media`) is not in the latest
+release yet. To sync on a schedule, set
 [`[telegram]`](configuration.md#telegram) `enabled` and `schedule`.
 
 ```bash
 msgvault sync-telegram
 msgvault sync-telegram --after 2026-11-01
 msgvault sync-telegram --account user123456 --limit 1000
+msgvault sync-telegram --no-media
 ```
 
 | Flag | Default | Description |
@@ -3488,10 +3493,13 @@ msgvault sync-telegram --account user123456 --limit 1000
 | `--account` | all accounts | Sync only this account (`user<id>`) |
 | `--after` | whole history | For chats with no stored messages, start after this time (`YYYY-MM-DD` or RFC3339) |
 | `--limit` | `0` | Store at most this many new messages per account, then pause; `0` means no limit |
+| `--no-media` | `false` | Do not download media of the new messages in this run |
 
 Later runs continue from the last stored message of each chat. Chat selection
-comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
-interrupted runs and skipped chats.
+comes from `[telegram]`. With `[telegram] media = true`, each run also
+downloads the media of new messages; `max_media_mb` caps the size. See
+[Telegram](usage/telegram.md#sync-messages) for interrupted runs and skipped
+chats.
 
 ---
 
@@ -3608,8 +3616,8 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ## import instagram
 
-Import retained personal Instagram inbox JSON and available media from an
-extracted Meta account download.
+Import retained personal Instagram inbox and message request JSON and available
+media from an extracted Meta account download.
 
 ```bash
 msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
@@ -3623,8 +3631,9 @@ msgvault import instagram --account <handle> --self-name "<export display name>"
 
 Each run rereads the export with content-derived message keys, adding missing
 messages and media without deleting archived rows or stored blobs. Only
-numbered JSON inbox shards under `your_instagram_activity/messages/inbox` are
-supported; HTML, ZIP, and other layouts are ignored or rejected. See
+numbered JSON shards in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported; HTML, ZIP, and other layouts
+are ignored or rejected. See
 [Instagram imports](usage/text-messages.md#import-instagram) for coverage and
 identity limits. Run local file imports on the daemon host.
 
@@ -3968,6 +3977,7 @@ msgvault search <query> [flags]
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
+| `--source-id N` | Limit results to one source ID from `msgvault account list`; cannot be combined with `--account` or `--collection` (newer `main` builds) |
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
 | `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
@@ -4631,6 +4641,10 @@ database size. The message total includes both active and source-deleted
 messages; when source-deleted messages exist, their count appears separately.
 The analytics cache also keeps source-deleted messages.
 
+On newer `main` builds, `msgvault stats --source-id 3` counts only source 3. Get
+the ID from `msgvault account list`. You can't combine `--source-id` with
+`--account` or `--collection`.
+
 Text output is the default. Pass `--json` to print one JSON object:
 
 ```bash
@@ -5152,8 +5166,9 @@ accepts only `--json` and `--if-exists`. A login that already has a person is
 refused, or returned unchanged with `--if-exists return`. Organization accounts
 are refused. A value that does not validate is left out. An email another
 person's card or an unlinked participant holds is left out and reported. An
-email already linked to the new person's own participants is kept. A company
-that matches several organizations is left out. Add it with
+email already linked to the new person's own participants is kept. If several
+organizations match the company and `--org` could not pick one, the company is
+left out. Add it with
 `msgvault employment add --person <id> --organization <id>`. A blog that is a
 bare domain gets `https://`. A blog with another scheme, or one that is not a
 valid address, is left out. A profile with no name uses an observed name
@@ -5191,7 +5206,10 @@ not wait for a running sync or import.
 it, and records a reversible merge packet. Profiles with active CardDAV
 publication are rejected. `split` creates a new person and UID; repeat
 `--participant` to move multiple absorbed lineages, or omit it when the absorbed
-profile had no participants.
+profile had no participants. `merge-show` lists each review candidate's ID,
+field, state, and both values.
+Recorded values appear in quotes, including `""` for an empty string.
+If snapshot verification fails, both values appear as `(unavailable)`. `merge-candidate` takes that ID.
 
 | Merge flag | Applies to | Description |
 |---|---|---|
@@ -5367,9 +5385,11 @@ candidates first.
 
 Human-readable output prints `ID`, `DISPLAY NAME`, `LIST`, `LAST CONTACT`,
 `DUE`, and `STATUS` in daemon order. The `LIST` column shows a preset letter or
-a custom day interval. Timestamps print in UTC RFC3339 at whole-second
-precision, while JSON keeps fractional seconds. Missing display names and
-timestamps print as `-`. When more results exist, the output prints
+a custom day interval. `STATUS` shows `ok` until the due date passes, then
+`overdue`. People without a contact list show `no_list`, and people with a list
+but no due date yet show `unknown`. Timestamps print in UTC RFC3339 at
+whole-second precision, while JSON keeps fractional seconds. Missing display
+names and timestamps print as `-`. When more results exist, the output prints
 `Next cursor`; pass that value unchanged to `--cursor` with the same query,
 address, bounds, and sort to read the next page.
 
@@ -6636,7 +6656,7 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-The [Nemotron message preset](usage/vector-search.md#use-nemotron-for-message-search) needs an explicit server and defaults to 4,096 dimensions on SQLite. It changes only message search and keeps the old index available during backfill.
+The [Nemotron message preset](usage/vector-search.md#use-nemotron-for-message-search) needs `--embedding-server` in this command and defaults to 4,096 dimensions on SQLite. It changes only message search. Switching with this command keeps the old index available during backfill.
 
 For other models, pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
 
@@ -7014,6 +7034,11 @@ The account argument accepts an identifier or a unique display name.
 `remove-account` refuses any source that participated in a merge, including the
 live destination, before asking for confirmation. The source records preserve
 merge provenance and prevent later imports from recreating a retired account.
+
+It also refuses if `deduplicate` hid a copy of this account's mail in another
+account, even if that account still shows a copy. The error gives one
+`msgvault deduplicate --undo` command covering every dedup run involved. Run it,
+then remove the account again.
 
 Attachment files are removed only when no other account references the same
 content hash. A Discord bot token stays stored while another registered guild
@@ -7518,7 +7543,10 @@ msgvault repair-encoding
 Report email messages whose canonical `sent_at` is missing, earlier than 1990,
 or more than 30 days in the future. Replacements are chosen in order from a
 plausible `Date` header, the oldest plausible `Received` timestamp, or stored
-source metadata.
+source metadata. Outlook PST messages imported by v0.28.0 or earlier have an
+`internal_date` thousands of years in the future. They get their real date back,
+even when their `sent_at` is right. The archived raw message does not change,
+so its `Date` header can still show the wrong year.
 
 By default, this runs as a read-only report. Pass `--apply` to write repaired
 dates to the archive and record a JSON audit ledger under your data directory.
@@ -7945,7 +7973,7 @@ msgvault import weechat <log-dir> --me <nick>
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--me` | Required | Your IRC nick; repeat for each nick you have used |
-| `--timezone` | Local zone on Unix | IANA timezone the logs were written in; required on Windows |
+| `--timezone` | Local zone on Unix | IANA timezone of local log times; UTC times ignore it; required on Windows |
 | `--settled` | `false` | WeeChat is not writing the logs: also import the last message of a log changed in the last three minutes |
 
 Re-imports add only the lines the archive lacks. The log directory must sit on

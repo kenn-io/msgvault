@@ -19,7 +19,7 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", csv)
+			setPairedCacheSnapshotMode(t, csv != "")
 			root := t.TempDir()
 			path := filepath.Join(root, "archive.db")
 			st, err := store.Open(path)
@@ -58,11 +58,11 @@ func TestBuildCacheProviderMailboxRepair(t *testing.T) {
 			analytics := filepath.Join(root, "analytics")
 			_, err = buildCache(t.Context(), path, analytics, true)
 			requirements.NoError(err)
+			engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+			requirements.NoError(err)
+			t.Cleanup(func() { assertions.NoError(engine.Close()) })
 			check := func(want int64) {
 				t.Helper()
-				engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
-				requirements.NoError(err)
-				defer func() { _ = engine.Close() }()
 				page, err := engine.Explore(t.Context(), query.ExploreRequest{Context: query.Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}}})
 				requirements.NoError(err)
 				assertions.Equal(want, page.TotalCount)
@@ -185,7 +185,7 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 		t.Run(map[string]string{"": "scanner", "1": "csv"}[csv], func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", csv)
+			setPairedCacheSnapshotMode(t, csv != "")
 			root := t.TempDir()
 			path := filepath.Join(root, "archive.db")
 			st, err := store.Open(path)
@@ -210,11 +210,15 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 				requirements.NoError(err)
 				return id
 			}
+			analytics := filepath.Join(root, "analytics")
+			first := addUnread("mail-1", 1)
+			_, err = buildCache(t.Context(), path, analytics, true)
+			requirements.NoError(err)
+			engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+			requirements.NoError(err)
+			t.Cleanup(func() { assertions.NoError(engine.Close()) })
 			inboxUnread := func() []int64 {
 				t.Helper()
-				engine, err := query.NewDuckDBEngine(t.Context(), filepath.Join(root, "analytics"), path, st.DB())
-				requirements.NoError(err)
-				defer func() { _ = engine.Close() }()
 				page, err := engine.Explore(t.Context(), query.ExploreRequest{Context: query.Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}}})
 				requirements.NoError(err)
 				var ids []int64
@@ -224,10 +228,6 @@ func TestBuildCacheReplacesMailboxStateWithNewMessages(t *testing.T) {
 				}
 				return ids
 			}
-			analytics := filepath.Join(root, "analytics")
-			first := addUnread("mail-1", 1)
-			_, err = buildCache(t.Context(), path, analytics, true)
-			requirements.NoError(err)
 			assertions.ElementsMatch([]int64{first}, inboxUnread())
 
 			second := addUnread("mail-2", 2)

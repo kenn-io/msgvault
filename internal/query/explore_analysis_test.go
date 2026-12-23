@@ -83,7 +83,7 @@ func TestExploreGroupTimezoneValidationAndCalendarBuckets(t *testing.T) {
 
 func TestEmailInvitesAppearInExploreButNotActivity(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "gmail")
 	organizer := b.AddParticipant("organizer@example.test", "example.test", "Organizer")
 	attendee := b.AddParticipant("guest@other.test", "other.test", "Guest")
@@ -149,7 +149,7 @@ func TestPersonGroupLabelAvoidsParticipantPageProduct(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("owner@example.test", "gmail")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 			b.AddOwnerParticipant(source, owner)
@@ -341,7 +341,7 @@ func TestExploreGroupsGroupKeyReturnsExactGroupRegardlessOfRank(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	bob := b.AddParticipant("bob@example.net", "example.net", "Bob Example")
@@ -368,7 +368,7 @@ func TestExploreGroupsGroupKeyWithoutMatchReturnsZeroRows(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	b.AddSource("archive@example.com")
 	b.AddMessage(MessageOpt{Subject: "One"})
 
@@ -386,7 +386,7 @@ func TestExploreGroupsGroupKeyComposesWithContextFilters(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	first := b.AddSource("archive-a@example.com")
 	second := b.AddSource("archive-b@example.com")
 	bob := b.AddParticipant("bob@example.net", "example.net", "Bob Example")
@@ -427,7 +427,7 @@ func TestExploreGroupsParticipantLabelsUseDurableIdentityPrecedence(t *testing.T
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	phone := b.AddPhoneParticipant("+15551234567", "")
@@ -466,7 +466,7 @@ func TestExploreGroupsParticipantLabelsUseDurableIdentityPrecedence(t *testing.T
 // and one entry involves only the unlinked bob.
 func linkedParticipantExploreFixture(t *testing.T) (b *TestDataBuilder, alice, alias int64) {
 	t.Helper()
-	b = NewTestDataBuilder(t)
+	b = NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice = b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	alias = b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
@@ -521,7 +521,7 @@ func TestExploreGroupsDraftOnlyClusterUsesCanonicalLabelPolicy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("owner@example.test", "gmail")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 			b.AddOwnerParticipant(source, owner)
@@ -563,7 +563,7 @@ func TestExploreGroupsDraftOnlyClusterUsesCanonicalLabelPolicy(t *testing.T) {
 
 func TestExploreGroupsPreservesFilteredChatAndRosterMembership(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	b.AddSource("archive@example.test")
 	alice := b.AddParticipant("alice@alpha.example.test", "alpha.example.test", "Alice")
 	alias := b.AddParticipant("alice@beta.example.test", "beta.example.test", "Alice alias")
@@ -851,7 +851,7 @@ func TestExploreMatchCountsBatchesExactLogicalRowCounts(t *testing.T) {
 func TestExploreDayGroupsCountSentMessagesBeforeChatCollapse(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "slack")
 	alice := b.AddParticipant("alice@example.net", "example.net", "Alice Example")
 	bob := b.AddParticipant("bob@example.net", "example.net", "Bob Example")
@@ -890,7 +890,7 @@ func TestExploreDayGroupsCountSentMessagesBeforeChatCollapse(t *testing.T) {
 func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "gmail")
 	other := b.AddSourceWithType("other@example.org", "gmail")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
@@ -982,7 +982,7 @@ func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
 }
 
 func TestExploreDomainOverviewMatchesUnrestrictedPopulation(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.test")
 	alpha := b.AddParticipant("alpha@alpha.test", "alpha.test", "Alpha")
 	beta := b.AddParticipant("beta@beta.test", "beta.test", "Beta")
@@ -1009,7 +1009,7 @@ func TestExploreDomainOverviewMatchesUnrestrictedPopulation(t *testing.T) {
 }
 
 func TestExploreCivilDayMidnightRollback(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	for _, instant := range []string{"2010-11-07T02:29:59Z", "2010-11-07T02:30:00Z", "2010-11-07T03:00:00Z", "2010-11-08T03:29:59Z", "2010-11-08T03:30:00Z"} {
 		at, err := time.Parse(time.RFC3339, instant)
@@ -1053,7 +1053,7 @@ func TestExploreCivilDayMidnightRollback(t *testing.T) {
 }
 
 func TestExploreCivilDayRollbackAcrossMonth(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	for _, instant := range []string{"2009-11-01T02:29:59Z", "2009-11-01T02:30:00Z", "2009-11-01T03:00:00Z"} {
 		at, err := time.Parse(time.RFC3339, instant)

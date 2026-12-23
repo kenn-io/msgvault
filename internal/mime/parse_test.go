@@ -647,6 +647,7 @@ func TestStripHTML(t *testing.T) {
 		{"paragraph", "<p>Hello</p>", "Hello"},
 		{"nested_span", "<div><span>Nested</span></div>", "Nested"},
 		{"no_tags", "No tags", "No tags"},
+		{"comparisons", "<p>x<5 and y>3</p><div>a <= b > c</div>", "x<5 and y>3\n\na <= b > c"},
 		{"inline_tags", "<b>Bold</b> and <i>italic</i>", "Bold and italic"},
 		{"empty", "", ""},
 
@@ -966,4 +967,61 @@ func TestParseNamedSinglePartBody(t *testing.T) {
 			assert.Empty(t, msg.Attachments)
 		})
 	}
+}
+
+func TestParse_ExtendedAttachmentName(t *testing.T) {
+	for _, tc := range []struct{ contentType, disposition, want string }{
+		{"application/pdf", "attachment; filename*=UTF-8''caf%C3%A9.pdf; filename*=ISO-8859-1''Fa%E7ade.pdf", "café.pdf"},
+		{"application/pdf", "attachment; filename*=ISO-8859-1''Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*=windows-1252'en'%80.pdf", "attachment", "€.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*0*=gb2312''%D6; filename*1*=%D0.pdf", "中.pdf"},
+		{"application/pdf; name*0*=koi8-r''%D1; name*1=.pdf", "attachment", "я.pdf"},
+		{"application/pdf", "attachment; filename*0*=iso-2022-jp''%1B%24B; filename*1*=%24%22%1B%28B.pdf", "あ.pdf"},
+		{"application/pdf", "attachment; filename*=cp850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename*=cp-850''a%3DFa%87ade.pdf", "a=Façade.pdf"},
+		{"application/pdf", "attachment; filename*=ibm850''Fa%87ade.pdf", "Façade.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-kr''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=iso-2022-cn''abc.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=hz-gb-2312''~%7BVP~%7D.pdf", "中.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*=UTF-16BE''bad%ZZ.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="=?UTF-8?B?Y2Fmw6kucGRm?="; filename*=ISO-8859-1''bad%ZZ.pdf`, "café.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=gb2312''%D6.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*=gb2312''%D6.pdf", "\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename=fallback.pdf; filename*=unknown''%E7.pdf", "fallback.pdf"},
+		{"application/pdf", "attachment; filename*0*=ISO-8859-1''; filename*1*=Fa%E7ade.pdf", "Façade.pdf"},
+		{"application/pdf; name*0*=ISO-8859-1''; name*1*=Fa%E7ade.pdf", "attachment", "Façade.pdf"},
+		{"application/pdf", `attachment; filename="~{VP~}.pdf"; filename*=hz-gb-2312''~%7BVP~%7D.pdf`, "中.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf", "中\uFFFD.pdf"},
+		{"application/pdf", "attachment; filename*0*=gb2312''%D6%D0; filename*1*=%D6.pdf; filename=report.pdf", "report.pdf"},
+		{"application/pdf", "attachment; filename=report.pdf; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", "report.pdf"},
+		{"application/pdf", `attachment; filename="a; filename*1=b.pdf"; filename*0*=unknown-8bit''%E7; filename*1=".pdf"`, "a; filename*1=b.pdf"},
+		{"application/pdf", "attachment; filename*0*=unknown-8bit''%E7; filename*1*=.pdf", ".pdf"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			raw := "From: sender@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+				"--b\r\nContent-Type: " + tc.contentType + "\r\nContent-Disposition: " + tc.disposition + "\r\n\r\nPDF\r\n--b--\r\n"
+			msg, err := Parse([]byte(raw))
+			require.NoError(t, err)
+			require.Len(t, msg.Attachments, 1)
+			assert.Equal(t, tc.want, msg.Attachments[0].Filename)
+		})
+	}
+}
+
+func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
+	const returned = "From: me@example.com\r\nSubject: Signed lease\r\n\r\nHere is the lease."
+	msg := mustParse(t, []byte("MIME-Version: 1.0\r\n"+
+		"Content-Type: multipart/report; report-type=delivery-status; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nDelivery failed.\r\n"+
+		"--b\r\nContent-Type: message/delivery-status\r\n\r\nAction: failed\r\n"+
+		"--b\r\nContent-Type: message/rfc822\r\n\r\n"+returned+"\r\n--b--\r\n"))
+
+	assert.Equal(t, "Delivery failed.", msg.BodyText)
+	require.Len(t, msg.Attachments, 1)
+	file := msg.Attachments[0]
+	assert.Equal(t, "attached-message.eml", file.Filename)
+	assert.Equal(t, "message/rfc822", file.ContentType)
+	assert.Equal(t, []byte(returned), file.Content)
+	assert.Empty(t, file.Disposition)
+	assert.False(t, file.IsInline)
 }
