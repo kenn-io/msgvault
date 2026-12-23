@@ -7233,6 +7233,11 @@ recalculated value, whereas a nonempty recalculated value makes `NULL`
 directly. Missing legacy recipient addresses or attachment part keys can also
 produce `inconclusive` results without identifying why evidence is missing.
 
+HTML-only mail archived before msgvault changed how it turns HTML into text can
+report `body_text=mismatch` without being damaged. Run
+[`msgvault repair-derived`](#repair-derived) to refresh the stored text before
+you audit.
+
 Both human-readable and `--json` output follow these rules. JSON fields and
 status values stay the same, though consumers can receive additional
 `inconclusive` rows. Count `mismatch` and `inconclusive` separately instead of
