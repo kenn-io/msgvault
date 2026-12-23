@@ -6887,6 +6887,23 @@ func (e *drillRecordingTextEngine) GetTextStats(
 	return &query.TotalStats{}, nil
 }
 
+func TestTextEndpointsRejectInvalidTimePeriod(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, &contextErrorTextEngine{MockEngine: &querytest.MockEngine{}, err: context.Canceled})
+	for _, path := range []string{
+		"/api/v1/text/conversations?time_period=2026-02-30",
+		"/api/v1/text/aggregates?view_type=contacts&time_period=week",
+		"/api/v1/text/stats?time_period=2026-13",
+	} {
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusBadRequest, response.Code, path)
+		var errResp ErrorResponse
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&errResp))
+		assert.Equal(t, "invalid_time_period", errResp.Error, path)
+	}
+}
+
 func TestTextAggregatesAndStatsForwardDrill(t *testing.T) {
 	t.Parallel()
 	engine := &drillRecordingTextEngine{MockEngine: &querytest.MockEngine{}}

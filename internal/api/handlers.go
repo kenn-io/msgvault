@@ -3457,13 +3457,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	filter.ListID = r.URL.Query().Get("list_id")
 	filter.MessageType = r.URL.Query().Get("message_type")
 
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
-			return filter, newParamError("time_period",
-				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
-		}
-		filter.TimeRange.Period = v
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return filter, err
 	}
+	filter.TimeRange.Period = period
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
@@ -3558,7 +3556,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 }
 
 func parseTextFilter(r *http.Request) (query.TextFilter, error) {
-	filter := parseTextDrill(r).Filter()
+	drill, err := parseTextDrill(r)
+	if err != nil {
+		return query.TextFilter{}, err
+	}
+	filter := drill.Filter()
 
 	if id, ok, err := queryInt64(r, "source_id"); err != nil {
 		return filter, err
@@ -3673,20 +3675,35 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 	} else if ok {
 		opts.Before = &before
 	}
-	opts.Drill = parseTextDrill(r)
-
-	return opts, nil
+	var err error
+	opts.Drill, err = parseTextDrill(r)
+	return opts, err
 }
 
-func parseTextDrill(r *http.Request) query.TextDrill {
+func queryTimePeriod(r *http.Request) (string, error) {
+	if v := r.URL.Query().Get("time_period"); v != "" {
+		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
+			return "", newParamError("time_period",
+				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
+		}
+		return v, nil
+	}
+	return "", nil
+}
+
+func parseTextDrill(r *http.Request) (query.TextDrill, error) {
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return query.TextDrill{}, err
+	}
 	q := r.URL.Query()
 	return query.TextDrill{
 		ContactPhone: q.Get("contact_phone"),
 		ContactName:  q.Get("contact_name"),
 		SourceType:   q.Get("source_type"),
 		Label:        q.Get("label"),
-		TimePeriod:   q.Get("time_period"),
-	}
+		TimePeriod:   period,
+	}, nil
 }
 
 // toAggregateRowJSON converts query.AggregateRow to JSON format.
@@ -5475,7 +5492,12 @@ func (s *Server) handleTextStats(w http.ResponseWriter, r *http.Request) {
 		opts.SourceID = &id
 	}
 	opts.SearchQuery = r.URL.Query().Get("search_query")
-	opts.Drill = parseTextDrill(r)
+	var err error
+	opts.Drill, err = parseTextDrill(r)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
 
 	stats, err := textEngine.GetTextStats(r.Context(), opts)
 	if err != nil {

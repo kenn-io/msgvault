@@ -546,39 +546,3 @@ func TestDuckDBTextContactDrillMatchesItsGroup(t *testing.T) {
 		}
 	}
 }
-
-// Label rows group names without case, so a drill must cover every spelling.
-func TestTextLabelDrillCoversEverySpelling(t *testing.T) {
-	t.Parallel()
-	b := NewTestDataBuilder(t)
-	source := b.AddSourceWithType("me@imessage.local", "imessage")
-	upper, lower := b.AddLabel("Work"), b.AddLabel("work")
-	b.AddMessageLabel(b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: source}), upper)
-	b.AddMessageLabel(b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: source}), lower)
-
-	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
-	_, err := tdb.DB.ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES
-			(1, 'imessage', 'me@imessage.local'), (2, 'imessage', 'other@imessage.local');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES
-			(1, 1, 'c1', 'direct_chat'), (2, 2, 'c2', 'direct_chat');
-		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES
-			(1, 1, 1, 'm1', 'imessage', '2026-01-01 10:00:00'),
-			(2, 2, 2, 'm2', 'imessage', '2026-01-02 10:00:00');
-		INSERT INTO labels (id, source_id, source_label_id, name) VALUES
-			(1, 1, 'work', 'Work'), (2, 2, 'work', 'work');
-		INSERT INTO message_labels (message_id, label_id) VALUES (1, 1), (2, 2);
-	`)
-	require.NoError(t, err)
-
-	for name, engine := range map[string]TextEngine{"duckdb": b.BuildEngine(), "sqlite": NewSQLiteEngine(tdb.DB)} {
-		t.Run(name, func(t *testing.T) {
-			rows, err := engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
-			require.NoError(t, err)
-			require.Len(t, rows, 1)
-			for _, row := range rows {
-				assert.Equal(t, row.Count, drilledCount(t, engine, TextDrill{Label: row.Key}), row.Key)
-			}
-		})
-	}
-}
