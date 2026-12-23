@@ -158,10 +158,12 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 	thread.LatestMine = facts.LatestMine
 	thread.CcOnly = facts.OnCc && !facts.OnTo
 	thread.NotAddressed = facts.Group && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
-	if facts.MissingThread {
-		thread.Partial = "the thread this message belongs to"
-	} else if facts.MissingLatest {
-		thread.Partial = newest
+	if thread.Partial == "" {
+		if facts.MissingThread {
+			thread.Partial = "the thread this message belongs to"
+		} else if facts.MissingLatest {
+			thread.Partial = newest
+		}
 	}
 	if facts.MissingIdentity {
 		if thread.Partial != "" {

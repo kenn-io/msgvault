@@ -875,6 +875,67 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 	}
 }
 
+func TestDraftThreadRestrictedGrantHidesArchivedLinkedParent(t *testing.T) {
+	for _, tc := range []struct{ provider, account, owner, peer, hidden string }{
+		{"slack", "T1:U1", "T1:U1", "T1:U2", "T1:U3"},
+		{"teams", "owner@example.test", "owner-id", "peer-id", "hidden-id"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource(tc.provider, tc.account)
+			require.NoError(t, err)
+			conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+			require.NoError(t, err)
+			me, err := st.EnsureParticipantByIdentifier(tc.provider, tc.owner, "Owner")
+			require.NoError(t, err)
+			require.NoError(t, st.AddAccountIdentity(src.ID, tc.owner, "manual"))
+			peer, err := st.EnsureParticipantByIdentifier(tc.provider, tc.peer, "Peer")
+			require.NoError(t, err)
+			hidden, err := st.EnsureParticipantByIdentifier(tc.provider, tc.hidden, "Hidden")
+			require.NoError(t, err)
+			sent := time.Now().UTC()
+			target, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
+				Message: &store.Message{
+					SourceID: src.ID, ConversationID: conv, SourceMessageID: "reply", MessageType: tc.provider,
+					SenderID: sql.NullInt64{Int64: peer, Valid: true}, SentAt: sql.NullTime{Time: sent, Valid: true},
+				},
+				Recipients: []store.RecipientSet{
+					{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}},
+					{Type: "mention", ParticipantIDs: []int64{me}},
+				},
+			})
+			require.NoError(t, err)
+			a := &storeAPIAdapter{store: st}
+			grant := &agentgrant.Grant{
+				Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
+				Sources:     []agentgrant.SourceRef{{Type: tc.provider, Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}},
+			}
+			args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
+				"--body", "Thanks", "--validate-only", "--json"}
+			before, err := lintRun(t, a, grant, args...)
+			require.NoError(t, err)
+			require.Len(t, before, 1)
+			assert.Contains(t, before[0].Data, "the newest message in the thread")
+
+			_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
+				Message: &store.Message{
+					SourceID: src.ID, ConversationID: conv, SourceMessageID: "hidden-root", MessageType: tc.provider,
+					SenderID: sql.NullInt64{Int64: hidden, Valid: true}, SentAt: sql.NullTime{Time: sent.Add(-time.Minute), Valid: true},
+				},
+				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{hidden}, EmailAddresses: []string{"hidden@example.test"}}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, st.SetReplyToContext(ctx, src.ID, "reply", "hidden-root"))
+
+			after, err := lintRun(t, a, grant, args...)
+			require.NoError(t, err)
+			require.Len(t, after, 1)
+			assert.Equal(t, before[0].Data, after[0].Data)
+		})
+	}
+}
+
 func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("discord", "guild")
@@ -923,7 +984,9 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	before := refuse(nil)
 	assert.JSONEq(t, `{"status":"refused","error":"draft_lint_failed","warnings":[{"code":"thread_check_partial","severity":"error",
 		"message":"The thread check was partial. Could not verify the thread this message belongs to."}]}`, before)
-	assert.Equal(t, before, refuse(grant))
+	grantBefore := refuse(grant)
+	assert.JSONEq(t, `{"status":"refused","error":"draft_lint_failed","warnings":[{"code":"thread_check_partial","severity":"error",
+		"message":"The thread check was partial. Could not verify the newest message in the thread."}]}`, grantBefore)
 	assertDraftRows(t, st)
 
 	sent.Time = sent.Time.Add(-time.Hour)
@@ -931,10 +994,10 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 		Snippet: sql.NullString{String: "hidden text", Valid: true}})
 	require.NoError(t, err)
 	require.NoError(t, st.ResolveDeferredMessageRepliesContext(t.Context(), src.ID, "discord", 10))
-	assert.Equal(t, before, refuse(grant))
+	assert.Equal(t, grantBefore, refuse(grant))
 	// The stored link alone also declares a parent on older messages.
 	require.NoError(t, st.SetMessageMetadataContext(t.Context(), parent, sql.NullString{}))
-	assert.Equal(t, before, refuse(grant))
+	assert.Equal(t, grantBefore, refuse(grant))
 
 	// Confirm resolution connected the sibling for an unrestricted reader.
 	events, err := lintRun(t, a, nil, append(strict, "--validate-only")...)
