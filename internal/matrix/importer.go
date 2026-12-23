@@ -768,10 +768,58 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 	return nil
 }
 
-// parseContent parses evt's content once and reports whether it is usable.
-// Unsupported or malformed payloads are skipped so one bad event cannot stop
-// every later sync.
+type pollText struct {
+	event.MSC1767Message
+	Poll event.PollStart `json:"org.matrix.msc3381.poll.start"`
+}
+
+func (p *pollText) message() *event.MessageEventContent {
+	body := p.GetText()
+	if strings.TrimSpace(body) == "" {
+		lines := []string{p.Poll.Question.GetText()}
+		for _, answer := range p.Poll.Answers {
+			lines = append(lines, answer.GetText())
+		}
+		body = strings.Join(lines, "\n")
+	}
+	return &event.MessageEventContent{MsgType: event.MsgText, Body: strings.TrimSpace(body)}
+}
+
+// Render polls without changing Content.Parsed: mautrix merges parsed
+// fields into the original JSON when archiving or deferring an event.
+func messageContent(evt *event.Event) *event.MessageEventContent {
+	if evt.Type != event.EventUnstablePollStart {
+		return evt.Content.AsMessage()
+	}
+	var poll struct {
+		pollText
+		RelatesTo  *event.RelatesTo `json:"m.relates_to"`
+		NewContent *pollText        `json:"m.new_content"`
+	}
+	if json.Unmarshal(evt.Content.VeryRaw, &poll) != nil {
+		return nil
+	}
+	msg := poll.message()
+	msg.RelatesTo = poll.RelatesTo
+	if msg.RelatesTo != nil && msg.RelatesTo.Type == event.RelReplace {
+		if msg.RelatesTo.EventID == "" || poll.NewContent == nil {
+			return nil
+		}
+		msg.NewContent = poll.NewContent.message()
+		if msg.NewContent.Body == "" {
+			return nil
+		}
+	} else if msg.Body == "" {
+		return nil
+	}
+	return msg
+}
+
+// Skip unsupported or malformed payloads without stopping the sync.
 func parseContent(evt *event.Event) bool {
+	if evt.Type == event.EventUnstablePollStart {
+		return messageContent(evt) != nil
+	}
 	if evt.Content.Parsed != nil {
 		return true
 	}
@@ -790,11 +838,11 @@ func shouldDeferRelation(evt *event.Event) bool {
 	switch evt.Type {
 	case event.EventReaction, event.EventRedaction:
 		return true
-	case event.EventMessage, event.EventSticker:
+	case event.EventMessage, event.EventSticker, event.EventUnstablePollStart:
 		if !parseContent(evt) {
 			return false
 		}
-		return evt.Content.AsMessage().RelatesTo.GetReplaceID() != ""
+		return messageContent(evt).RelatesTo.GetReplaceID() != ""
 	default:
 		return false
 	}
@@ -939,9 +987,7 @@ func (imp *Importer) persistEvent(ctx context.Context, sourceID, convID int64, e
 			// Redacting a redaction does not undo it; apply the original target.
 			redaction := *evt
 			redaction.Unsigned.RedactedBecause = nil
-			if redaction.Content.Parsed == nil {
-				_ = redaction.Content.ParseRaw(redaction.Type)
-			}
+			parseContent(&redaction)
 			target = redaction.Redacts
 			if target == "" {
 				target = redaction.Content.AsRedaction().Redacts
@@ -969,7 +1015,7 @@ func (imp *Importer) persistEvent(ctx context.Context, sourceID, convID int64, e
 
 func (imp *Importer) persistPlainEvent(ctx context.Context, sourceID, convID int64, evt *event.Event, raw []byte, conversation attachmentpolicy.Conversation, opts ImportOptions, sum *ImportSummary) error {
 	switch evt.Type {
-	case event.EventMessage, event.EventSticker:
+	case event.EventMessage, event.EventSticker, event.EventUnstablePollStart:
 		content := mediaContent(evt)
 		if target := content.RelatesTo.GetReplaceID(); target != "" {
 			if content.NewContent == nil {
@@ -977,7 +1023,7 @@ func (imp *Importer) persistPlainEvent(ctx context.Context, sourceID, convID int
 			}
 			return imp.persistEdit(ctx, sourceID, convID, evt, target, content.NewContent, conversation, opts, sum)
 		}
-		return imp.persistMessage(ctx, sourceID, convID, evt, raw, messageBody(evt.Content.AsMessage()), content, conversation, opts, sum)
+		return imp.persistMessage(ctx, sourceID, convID, evt, raw, messageBody(messageContent(evt)), content, conversation, opts, sum)
 	case event.EventRedaction:
 		target := evt.Redacts
 		if target == "" {
@@ -1221,7 +1267,7 @@ func (imp *Importer) persistEdit(ctx context.Context, sourceID, convID int64, ev
 	if err != nil || !current.olderThan(evt) {
 		return err
 	}
-	return imp.applyEdit(ctx, messageID, editedBody(original, evt.Content.AsMessage().NewContent), content, original.Type, appliedEdit{EventID: evt.ID.String(), TS: evt.Timestamp}, conversation, opts, sum)
+	return imp.applyEdit(ctx, messageID, editedBody(original, messageContent(evt).NewContent), content, original.Type, appliedEdit{EventID: evt.ID.String(), TS: evt.Timestamp}, conversation, opts, sum)
 }
 
 func (imp *Importer) editTarget(ctx context.Context, sourceID, convID int64, target id.EventID) (int64, *event.Event, error) {
@@ -1262,14 +1308,14 @@ func validReplacement(original, edit *event.Event) bool {
 	if original.Sender != edit.Sender || original.Type != edit.Type || original.StateKey != nil || edit.StateKey != nil {
 		return false
 	}
-	return original.Content.AsMessage().RelatesTo.GetReplaceID() == ""
+	return messageContent(original).RelatesTo.GetReplaceID() == ""
 }
 
 // editedBody renders an edit's new content with the original's relation,
 // which Matrix keeps for replacements, so a reply's quoted fallback stays out.
 func editedBody(original *event.Event, content *event.MessageEventContent) string {
 	withRelation := *content
-	withRelation.RelatesTo = original.Content.AsMessage().RelatesTo
+	withRelation.RelatesTo = messageContent(original).RelatesTo
 	return messageBody(&withRelation)
 }
 
@@ -1292,10 +1338,8 @@ func (imp *Importer) archivedEvent(ctx context.Context, messageID int64) (*event
 	if err != nil {
 		return nil, fmt.Errorf("decode archived Matrix event %d: %w", messageID, err)
 	}
-	if original.Content.Parsed == nil {
-		if err := original.Content.ParseRaw(original.Type); err != nil && !errors.Is(err, event.ErrUnsupportedContentType) {
-			return nil, fmt.Errorf("parse archived Matrix event %s: %w", original.ID, err)
-		}
+	if _, supported := event.TypeMap[original.Type]; supported && !parseContent(original) {
+		return nil, fmt.Errorf("parse archived Matrix event %s: invalid content", original.ID)
 	}
 	return original, nil
 }
@@ -1390,7 +1434,7 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 				ciphertext, _ = rollbackCiphertextKey(edit)
 				edit = plain
 			}
-			if edit.Content.Parsed == nil && edit.Content.ParseRaw(edit.Type) != nil {
+			if !parseContent(edit) {
 				continue
 			}
 			content := mediaContent(edit)
@@ -1438,13 +1482,13 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 		from = page.NextBatch
 	}
 	if newest != nil {
-		return imp.applyEdit(ctx, messageID, editedBody(original, newest.Content.AsMessage().NewContent), newestContent, original.Type, appliedEdit{EventID: newest.ID.String(), TS: newest.Timestamp}, conversation, opts, sum)
+		return imp.applyEdit(ctx, messageID, editedBody(original, messageContent(newest).NewContent), newestContent, original.Type, appliedEdit{EventID: newest.ID.String(), TS: newest.Timestamp}, conversation, opts, sum)
 	}
 	metadata, err := imp.mergedMetadata(ctx, messageID, map[string]any{editEventKey: nil, editTSKey: nil, "matrix_media_content": nil, "matrix_media_content_version": nil})
 	if err != nil {
 		return err
 	}
-	return imp.selectMediaVersion(ctx, messageID, messageBody(original.Content.AsMessage()), mediaContent(original), original.Type, metadata, false, conversation, opts, sum)
+	return imp.selectMediaVersion(ctx, messageID, messageBody(messageContent(original)), mediaContent(original), original.Type, metadata, false, conversation, opts, sum)
 }
 
 func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64, evt *event.Event) error {

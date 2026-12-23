@@ -1853,6 +1853,16 @@ func TestImporterRoomAliasAndMemberLimit(t *testing.T) {
 	}
 }
 
+func TestImporterPollStart(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?\n1. Friday\n2. Saturday"}}`)}
+	f.timeline = append(f.timeline, matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$structured","sender":"@member:example.org","origin_server_ts":20,"content":{"org.matrix.msc3381.poll.start":{"question":{"org.matrix.msc1767.text":"Which day?"},"answers":[{"org.matrix.msc1767.text":"Friday"},{"org.matrix.msc1767.text":"Saturday"}]}}}`))
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Which day?\nFriday\nSaturday", f.body(t, "$structured"))
+	assert.Equal(t, "Friday or Saturday?\n1. Friday\n2. Saturday", f.body(t, "$poll"))
+}
+
 func TestImporterAliasChangeKeepsCurrentName(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
@@ -1907,6 +1917,17 @@ func TestImporterFormerMemberNamesOnReplay(t *testing.T) {
 	}
 }
 
+func TestImporterPollEdit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"m.relates_to":{"rel_type":"m.replace","event_id":"$poll"},"m.new_content":{"org.matrix.msc1767.text":"Saturday or Sunday?"}}}`),
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?"}}`),
+	}
+	_, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, "Saturday or Sunday?", f.body(t, "$poll"))
+}
+
 func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
 	f := newRecoveryFixture(t)
 	msg := f.message(t, "$old", "hello", 10)
@@ -1920,4 +1941,30 @@ func TestImporterLaterMembershipNamesArchivedSender(t *testing.T) {
 	var name string
 	require.NoError(t, f.store.DB().QueryRowContext(t.Context(), `SELECT COALESCE(p.display_name, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.source_message_id = '$old'`).Scan(&name))
 	assert.Equal(t, "Ann", name)
+}
+
+func TestImporterPreservesRawPoll(t *testing.T) {
+	f := newRecoveryFixture(t)
+	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$poll","sender":"@member:example.org","origin_server_ts":10,"content":{"org.matrix.msc1767.text":"Friday or Saturday?"}}`)
+	f.timeline = []*event.Event{poll}
+	want, err := json.Marshal(poll)
+	require.NoError(t, err)
+	_, err = f.run(t, false, false)
+	require.NoError(t, err)
+	found, err := f.store.MessageExistsBatch(f.sourceID, []string{"$poll"})
+	require.NoError(t, err)
+	raw, err := f.store.GetMessageRawContext(t.Context(), found["$poll"])
+	require.NoError(t, err)
+	assert.JSONEq(t, string(want), string(raw))
+}
+
+func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{
+		matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","event_id":"$edit","sender":"@member:example.org","origin_server_ts":20,"content":{"org.matrix.msc1767.text":"* Saturday or Sunday?","m.relates_to":{"rel_type":"m.replace"},"m.new_content":{"org.matrix.msc1767.text":"Saturday or Sunday?"}}}`),
+	}
+	sum, err := f.run(t, false, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), sum.EventsSkipped)
+	assert.Zero(t, sum.MessagesAdded)
 }
