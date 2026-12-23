@@ -1886,6 +1886,8 @@ func TestEngine_KeepQuestionWithReply(t *testing.T) {
 }
 
 func checkThread(t *testing.T, tc threadCase) {
+	t.Helper()
+
 	const me = "me@example.com"
 	const oldAddress = "old-backup@example.com"
 	const alex = "alex@example.com"
