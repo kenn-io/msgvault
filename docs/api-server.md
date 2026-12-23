@@ -1505,7 +1505,7 @@ wait.
       "id": 3,
       "model": "nomic-embed-text-v1.5",
       "dimension": 768,
-      "fingerprint": "nomic-embed-text-v1.5:768:p1-111111:c32768:e1",
+      "fingerprint": "nomic-embed-text-v1.5:768:p2-111111:c32768:e1",
       "state": "active",
       "activated_at": "2026-04-18T15:12:33Z",
       "message_count": 142820
@@ -2860,7 +2860,7 @@ query string can also carry `message_type:` / `message_type=` operators inside
       "id": 3,
       "model": "nomic-embed-text-v1.5",
       "dimension": 768,
-      "fingerprint": "nomic-embed-text-v1.5:768:p1-111111:c32768:e1",
+      "fingerprint": "nomic-embed-text-v1.5:768:p2-111111:c32768:e1",
       "state": "active"
     },
   "took_ms": 84,
