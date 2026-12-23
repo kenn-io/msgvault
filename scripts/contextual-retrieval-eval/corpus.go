@@ -289,7 +289,5 @@ func generateDistractors(count int) []SourceDocument {
 }
 
 func productionPreprocessConfig() embed.PreprocessConfig {
-	settings := embed.PreprocessConfigFor(vector.Config{})
-	settings.MaxBodyRunes = 0
-	return settings
+	return embed.PreprocessConfigFor(vector.Config{})
 }
