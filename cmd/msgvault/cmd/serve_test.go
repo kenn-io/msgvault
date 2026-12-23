@@ -931,7 +931,6 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				}()
 				<-started
 				var sched serveRuntimeScheduler
-				wantErr := context.DeadlineExceeded
 				if tc.scheduled {
 					unlock, ok := gate.BeginWork()
 					require.True(t, ok)
@@ -944,7 +943,6 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 						unlock()
 						finish()
 					}()
-					wantErr = context.Canceled
 				}
 				shutdownDone := make(chan error, 1)
 				go func() {
@@ -964,7 +962,7 @@ func TestShutdownSlowHTTPRequest(t *testing.T) {
 				} else {
 					select {
 					case err := <-shutdownDone:
-						require.ErrorIs(t, err, wantErr)
+						require.ErrorIs(t, err, context.DeadlineExceeded)
 					default:
 						assert.Fail(t, "stop did not time out")
 					}

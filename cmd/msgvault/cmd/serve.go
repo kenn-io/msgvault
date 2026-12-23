@@ -1898,7 +1898,7 @@ func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (cont
 
 	// Close the listener now, but give the active operation's HTTP
 	// handler time to send its response after it releases the gate.
-	stopCtx, cancel := context.WithCancel(ctx)
+	stopCtx, cancel := context.WithCancelCause(ctx)
 	go func() {
 		if gate.Wait(stopCtx) != nil {
 			return
@@ -1906,10 +1906,10 @@ func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (cont
 		select {
 		case <-stopCtx.Done():
 		case <-time.After(max(time.Until(deadline), time.Second)):
-			cancel()
+			cancel(context.DeadlineExceeded)
 		}
 	}()
-	return stopCtx, cancel
+	return stopCtx, func() { cancel(nil) }
 }
 
 func shutdownServeRuntime(
@@ -1966,7 +1966,7 @@ func shutdownServeRuntime(
 	}
 	_, _ = fmt.Fprintln(out, "Shutdown complete.")
 	if shutdownErr != nil {
-		return fmt.Errorf("API server shutdown: %w", shutdownErr)
+		return fmt.Errorf("API server shutdown: %w", cmp.Or(context.Cause(shutdownCtx), shutdownErr))
 	}
 	return nil
 }
