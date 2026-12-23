@@ -698,10 +698,21 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 		}
 		defer s.sqliteOptimizeMu.Unlock()
 	}
-	// Hold every pool slot to reload each connection's in-memory statistics.
-	// Connections opened later load the persistent statistics with the schema.
-	poolSize := max(1, s.db.Stats().MaxOpenConnections)
-	connections := make([]*sql.Conn, 0, poolSize)
+	// Reload the in-memory statistics of every open connection. A connection
+	// opened later loads the persistent statistics with the schema, so do not
+	// open any for this. The pool hands out idle connections first. It opens
+	// more only while a caller holds one, and at its limit waits for that caller.
+	var connections []*sql.Conn
+	reserve := func(ctx context.Context) (*sql.Conn, error) {
+		if len(connections) >= max(1, s.db.Stats().OpenConnections) {
+			return nil, nil
+		}
+		conn, err := s.db.Conn(ctx)
+		if err == nil {
+			connections = append(connections, conn)
+		}
+		return conn, err
+	}
 	defer func() {
 		for _, conn := range connections {
 			_ = conn.Close()
@@ -721,15 +732,17 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for len(connections) < poolSize {
-		conn, err := s.db.Conn(ctx)
+	for {
+		conn, err := reserve(ctx)
 		if err != nil {
 			if reloadOnly {
 				return err
 			}
 			return errors.Join(result, fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err))
 		}
-		connections = append(connections, conn)
+		if conn == nil {
+			break
+		}
 		if reloadOnly {
 			logSQLiteOptimizeError("child exit", reloadSQLiteConnection(ctx, conn))
 		}
@@ -747,6 +760,17 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
 		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
+	}
+	// A connection opened since the first reservation may hold the old statistics.
+	for {
+		conn, err := reserve(ctx)
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
+			break
+		}
+		if conn == nil {
+			break
+		}
 	}
 	for _, conn := range connections {
 		if err := reloadSQLiteConnection(ctx, conn); err != nil {
