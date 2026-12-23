@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -97,7 +98,7 @@ func newRelationshipIndexHTTPFixture(t *testing.T) relationshipIndexHTTPFixture 
 	requirementsForTest.NoError(err)
 
 	analyticsDir := filepath.Join(root, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	result, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	requirementsForTest.NoError(err)
 	requirementsForTest.False(result.Skipped)
 

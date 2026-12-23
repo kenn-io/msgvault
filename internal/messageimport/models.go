@@ -144,6 +144,10 @@ func normalizeSource(source MessageImportSource) (MessageImportSource, error) {
 }
 
 func normalizeMessage(message ImportedMessage) (NormalizedRequest, error) {
+	return normalizeMessageWithOptions(message, false)
+}
+
+func normalizeMessageWithOptions(message ImportedMessage, allowMissingSentAt bool) (NormalizedRequest, error) {
 	var out NormalizedRequest
 	if err := apiimport.ValidateMetadataText("message.metadata", message.Metadata); err != nil {
 		return out, err
@@ -189,10 +193,12 @@ func normalizeMessage(message ImportedMessage) (NormalizedRequest, error) {
 	if normalized.URL, err = normalizeURL("message.url", message.URL); err != nil {
 		return out, err
 	}
-	if out.SentAt, err = apiimport.ParseTimestamp("message.sent_at", message.SentAt); err != nil {
-		return out, err
+	if !allowMissingSentAt || message.SentAt != "" {
+		if out.SentAt, err = apiimport.ParseTimestamp("message.sent_at", message.SentAt); err != nil {
+			return out, err
+		}
+		normalized.SentAt = out.SentAt.Format(time.RFC3339Nano)
 	}
-	normalized.SentAt = out.SentAt.Format(time.RFC3339Nano)
 
 	bodies := []struct {
 		field  string

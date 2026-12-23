@@ -106,6 +106,15 @@ func TestExploreOldestFirstPagesAndBindsCursorToDirection(t *testing.T) {
 	var page ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	requirements.NotEmpty(page.NextCursor)
+	bulk := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":5000,"cursor":"`+page.NextCursor+`"}`)
+	requirements.Equal(http.StatusOK, bulk.Code, bulk.Body.String())
+	var rest ExploreHTTPResponse
+	requirements.NoError(json.Unmarshal(bulk.Body.Bytes(), &rest))
+	assertions.Equal(newest, append(page.Rows, rest.Rows...))
+	assertions.Empty(rest.NextCursor)
+	oversized := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":5001}`)
+	assertions.Equal(http.StatusBadRequest, oversized.Code)
+
 	flipped := postExploreJSON(t, srv, "/api/v1/explore",
 		`{"limit":1,"sort":[{"field":"occurred_at","direction":"asc"}],"cursor":"`+page.NextCursor+`"}`)
 	assertions.Equal(http.StatusBadRequest, flipped.Code, flipped.Body.String())

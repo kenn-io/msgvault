@@ -65,14 +65,18 @@ func NormalizeOwner(value string) (string, error) {
 
 func parseDate(value string) time.Time {
 	value = strings.ReplaceAll(strings.ReplaceAll(value, "\u202f", " "), "\u00a0", " ")
-	// Only the observed English UTC representation is interpreted. Other zone
+	// Only English UTC dates are interpreted. Other zone
 	// names have no trustworthy offset and remain available in the raw record.
 	if !strings.HasSuffix(value, " UTC") {
 		return time.Time{}
 	}
-	parsed, err := time.Parse("Monday, January 2, 2006 at 3:04:05 PM MST", value)
-	if err != nil {
-		return time.Time{}
+	for _, layout := range []string{
+		"Monday, January 2, 2006 at 3:04:05 PM MST",
+		"Monday, 2 January 2006 at 15:04:05 MST",
+	} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC()
+		}
 	}
-	return parsed.UTC()
+	return time.Time{}
 }

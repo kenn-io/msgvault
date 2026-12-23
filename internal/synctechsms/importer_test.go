@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -717,7 +718,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
 		layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 		require.NoError(t, err)
-		maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
+		maintainer, err := packstore.NewMaintainer(packcatalog.New(f.Store), layout, packstore.MaintainerOptions{})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
 		_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
@@ -738,7 +739,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Empty(t, summary.MessageIDs)
-		blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
+		blobs, err := attachmentstore.New(packcatalog.New(f.Store), attachmentsDir)
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 		reader, _, err := blobs.Open(t.Context(), hash)
