@@ -555,3 +555,25 @@ func decodeAll(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	}
 	return out
 }
+
+func TestCanceledStatementLogsAtDebug(t *testing.T) {
+	buf := captureSlog(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := openLoggedMem(t).ExecContext(ctx, "DELETE FROM t")
+	require.ErrorIs(t, err, context.Canceled)
+	records := decodeAll(t, buf)
+	require.Len(t, records, 1)
+	require.Equal(t, "DEBUG", records[0]["level"])
+}
+
+func TestFinishedRollbackDoesNotWarn(t *testing.T) {
+	st := openTestStore(t)
+	buf := captureSlog(t)
+	err := st.withTxContext(t.Context(), func(tx *loggedTx) error {
+		require.NoError(t, tx.Rollback())
+		return context.Canceled
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, buf.String(), "sql tx rollback failed")
+}

@@ -1123,7 +1123,7 @@ func (s *Store) withTxLockedContext(
 		if joined {
 			return err
 		}
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			slog.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
 				"fn_error", err.Error(),

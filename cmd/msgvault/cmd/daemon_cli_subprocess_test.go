@@ -86,18 +86,18 @@ func TestDaemonCLIImportCancellation(t *testing.T) {
 }
 
 func cancelMailImport(t *testing.T) (string, error) {
-	previous := daemonCLIExecutableResolver
-	daemonCLIExecutableResolver = os.Executable
-	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
+	t.Helper()
+	useTestCLIExecutable(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var stdout strings.Builder
 	err := runDaemonCLISubprocessStreamWithEnv(ctx, []string{"import-mbox"}, map[string]string{"GO_WANT_HELPER_PROCESS": "1", "GO_HELPER_MODE": "mail-checkpoint"}, "", func(stream, data string) error {
-		if stream == "stdout" {
-			stdout.WriteString(data)
-			if strings.Contains(stdout.String(), "ready") {
-				cancel()
-			}
+		if stream != "stdout" {
+			return nil
+		}
+		stdout.WriteString(data)
+		if strings.Contains(stdout.String(), "ready") {
+			cancel()
 		}
 		return nil
 	})
@@ -321,4 +321,11 @@ func TestStreamDaemonCLIPipeDrainsAfterEmitFailure(t *testing.T) {
 	assert.Zero(t, r1.Len())
 	assert.Zero(t, r2.Len())
 	assert.Zero(t, r3.Len())
+}
+
+func useTestCLIExecutable(t *testing.T) {
+	t.Helper()
+	previous := daemonCLIExecutableResolver
+	daemonCLIExecutableResolver = os.Executable
+	t.Cleanup(func() { daemonCLIExecutableResolver = previous })
 }
