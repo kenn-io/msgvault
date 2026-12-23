@@ -351,37 +351,21 @@ type EmailSpec struct {
 // MIME, and optional file attachment, and returns the message ID.
 func (f *Fixture) PersistEmail(spec EmailSpec) int64 {
 	f.T.Helper()
-	convID, from, to, bcc := f.resolveEmail(spec)
-	data := f.emailData(spec, convID, from, to, bcc)
-	id, err := f.Store.PersistMessageContext(f.T.Context(), data)
-	require.NoError(f.T, err, "PersistEmail: message")
-	if spec.FileName != "" {
-		_, err = f.Store.DB().ExecContext(f.T.Context(), f.Store.Rebind(`INSERT INTO attachments (message_id, filename, storage_path, attachment_role)
-			VALUES (?, ?, 'ab/file', 'standalone')`), id, spec.FileName)
-		require.NoError(f.T, err, "PersistEmail: attachment")
-	}
-	return id
-}
-
-func (f *Fixture) resolveEmail(spec EmailSpec) (convID, from int64, to, bcc []int64) {
-	f.T.Helper()
 	if spec.Thread == "" {
 		spec.Thread = "default-thread"
 	}
 	require.NoError(f.T, f.Store.AddAccountIdentity(f.Source.ID, OwnerAddress, "manual"), "PersistEmail: owner identity")
 	convID, err := f.Store.EnsureConversation(f.T.Context(), f.Source.ID, spec.Thread, spec.Subject)
 	require.NoError(f.T, err, "PersistEmail: conversation")
-	from = f.EnsureParticipant(spec.From, "", "example.com")
+	from := f.EnsureParticipant(spec.From, "", "example.com")
+	var to []int64
 	for _, address := range spec.To {
 		to = append(to, f.EnsureParticipant(address, "", "example.com"))
 	}
+	var bcc []int64
 	for _, address := range spec.Bcc {
 		bcc = append(bcc, f.EnsureParticipant(address, "", "example.com"))
 	}
-	return convID, from, to, bcc
-}
-
-func (f *Fixture) emailData(spec EmailSpec, convID, from int64, to, bcc []int64) *store.MessagePersistData {
 	data := &store.MessagePersistData{
 		Message: &store.Message{
 			SourceID: f.Source.ID, ConversationID: convID, MessageType: store.MessageTypeEmail,
@@ -406,5 +390,12 @@ func (f *Fixture) emailData(spec EmailSpec, convID, from int64, to, bcc []int64)
 	if spec.Raw != "" {
 		data.RawMIME = []byte(spec.Raw)
 	}
-	return data
+	id, err := f.Store.PersistMessageContext(f.T.Context(), data)
+	require.NoError(f.T, err, "PersistEmail: message")
+	if spec.FileName != "" {
+		_, err = f.Store.DB().ExecContext(f.T.Context(), f.Store.Rebind(`INSERT INTO attachments (message_id, filename, storage_path, attachment_role)
+			VALUES (?, ?, 'ab/file', 'standalone')`), id, spec.FileName)
+		require.NoError(f.T, err, "PersistEmail: attachment")
+	}
+	return id
 }
