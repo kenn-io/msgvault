@@ -838,3 +838,42 @@ func TestStageDeletionSemanticSearchNeedsIndexOnlyForExcludedWords(t *testing.T)
 		})
 	}
 }
+
+func TestStageDeletionIndexUseFollowsQueryAlternatives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query     string
+		wantIndex bool
+	}{
+		{"subject:receipt | subject:invoice", false},
+		{"subject:receipt | invoice", true},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			response := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"full_text"},"cache_revision":"revision"}}`,
+				tc.query))
+			if tc.wantIndex {
+				assert.Contains(t, response.Body.String(), "search_index_incomplete")
+			} else {
+				assert.NotContains(t, response.Body.String(), "search_index_incomplete")
+			}
+		})
+	}
+}
+
+func TestSearchIndexWatchNoticesRebuild(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	assert.False(t, srv.watchSearchIndex()(), "not verified yet")
+	srv.ftsIndexComplete.Store(true)
+	intact := srv.watchSearchIndex()
+	assert.True(t, intact())
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuild running")
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuilt while the search ran")
+	assert.True(t, srv.watchSearchIndex()(), "a search after the rebuild")
+}

@@ -341,9 +341,21 @@ func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Reque
 	if s.ensureCLISearchIndexAsync(bindCLIStoreContext(r.Context(), cliStore), true) == "" {
 		return true
 	}
+	writeIncompleteSearchIndex(w)
+	return false
+}
+
+func writeIncompleteSearchIndex(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, "search_index_incomplete",
 		"The full-text search index is still being checked or rebuilt, so this search could choose the wrong messages. Try again when it finishes.")
-	return false
+}
+
+// watchSearchIndex returns a function that reports whether the full-text index
+// was complete when the watch began and has not been rebuilt since.
+func (s *Server) watchSearchIndex() func() bool {
+	generation := s.ftsRebuildGen.Load()
+	complete := generation%2 == 0 && s.ftsIndexComplete.Load()
+	return func() bool { return complete && generation == s.ftsRebuildGen.Load() }
 }
 
 // resolveAuthorizedDeletionSelection validates the reviewed selection
@@ -385,7 +397,7 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 		predicate.request.CandidateSnapshotID = selection.CandidateSnapshotID
 	}
 	// Rows picked one by one do not depend on what the index is missing.
-	parsed := search.Parse(predicate.request.Query)
+	parsed := search.ParseWithOR(predicate.request.Query, predicate.request.SearchMode == exploreSearchModeFullText)
 	usesIndex := selection.Mode == "all_matching" && parsed.HasAnyTextTerms()
 	if predicate.request.SearchMode == exploreSearchModeSemantic {
 		// Ranking by meaning uses the index only to leave out excluded words.
@@ -395,8 +407,13 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 	if usesIndex && !s.requireCompleteSearchIndex(w, r) {
 		return nil, nil, 0, false
 	}
+	indexIntact := s.watchSearchIndex()
 	searchSpec, _, resolved := s.resolveExploreSearchWith(r.Context(), w, predicate.request, usesIndex)
 	if !resolved || !requireCompleteCandidatePool(w, searchSpec) {
+		return nil, nil, 0, false
+	}
+	if usesIndex && !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return nil, nil, 0, false
 	}
 	predicate.query.Search = searchSpec

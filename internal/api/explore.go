@@ -1697,7 +1697,7 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 func (s *Server) resolveExploreVectorSearch(
 	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
 ) (query.SearchSpec, string, bool) {
-	indexComplete := s.ftsIndexComplete.Load()
+	indexIntact := s.watchSearchIndex()
 	// Gate BEFORE the snapshot branch: a cached candidate snapshot would
 	// otherwise keep serving a wrongly-scoped index after scope drift
 	// without touching any fingerprint check at all.
@@ -1875,7 +1875,7 @@ func (s *Server) resolveExploreVectorSearch(
 	snapshotID := state.issueSnapshot(exploreCandidateSnapshot{
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs, Hits: snapshotHits,
 		Generation: int64(meta.Generation.ID), LexicalRevision: lexicalRevision, PoolSaturated: poolSaturated,
-		IndexComplete: indexComplete,
+		IndexComplete: indexIntact(),
 	})
 	generation := int64(meta.Generation.ID)
 	spec := query.SearchSpec{Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids, VectorGeneration: &generation, CandidatePoolSaturated: poolSaturated}
@@ -1926,7 +1926,8 @@ func (s *Server) resolveEmptyVectorCandidates(
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs,
 		Hits: make([]exploreCandidateHit, 0), Generation: generation,
 		LexicalRevision: lexicalRevision, PoolSaturated: lexicalSpec.CandidatePoolSaturated,
-		IndexComplete: s.ftsIndexComplete.Load(),
+		// No message matches these filters, so the index left nothing out.
+		IndexComplete: true,
 	})
 	spec := query.SearchSpec{
 		Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids,
