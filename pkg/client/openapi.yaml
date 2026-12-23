@@ -7291,6 +7291,7 @@ components:
           type: string
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9333,6 +9334,7 @@ components:
           type: string
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
           format: int64
           type: integer
@@ -9704,6 +9706,7 @@ components:
           type: string
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         sent_at:
           type: string
         size_bytes:

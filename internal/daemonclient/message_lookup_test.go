@@ -34,15 +34,11 @@ func TestMessageNotFoundThroughDaemon(t *testing.T) {
 		t.Run(map[bool]string{false: "store", true: "engine"}[withEngine], func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			opts := api.ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: slog.New(slog.DiscardHandler)}
+			var engine query.Engine
 			if withEngine {
-				opts.Engine = direct
+				engine = direct
 			}
-			server := httptest.NewServer(api.NewServerWithOptions(opts).Router())
-			t.Cleanup(server.Close)
-			client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
-			require.NoError(err)
-			t.Cleanup(func() { assert.NoError(client.Close()) })
+			client := newMessageClient(t, f.Store, engine)
 
 			stored, err := client.GetMessageContext(t.Context(), missingID)
 			require.ErrorIs(err, store.ErrMessageNotFound)
@@ -65,11 +61,7 @@ func TestMessageRecipientsThroughDaemon(t *testing.T) {
 	}
 	direct := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	t.Cleanup(func() { assert.NoError(t, direct.Close()) })
-	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: f.Store, Engine: direct, Logger: slog.New(slog.DiscardHandler)}).Router())
-	t.Cleanup(server.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	client := newMessageClient(t, f.Store, direct)
 	engine := daemonclient.NewEngineAdapter(client)
 	list, err := engine.ListMessages(t.Context(), query.MessageFilter{})
 	require.NoError(t, err)
@@ -83,4 +75,14 @@ func TestMessageRecipientsThroughDaemon(t *testing.T) {
 	for i, addresses := range [][]query.Address{detail.To, detail.Cc, detail.Bcc} {
 		assert.Equal(t, []query.Address{want[i]}, addresses)
 	}
+}
+
+func newMessageClient(t *testing.T, st api.MessageStore, engine query.Engine) *daemonclient.Client {
+	t.Helper()
+	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{}, Store: st, Engine: engine, Logger: slog.New(slog.DiscardHandler)}).Router())
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	return client
 }

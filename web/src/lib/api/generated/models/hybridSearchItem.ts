@@ -23,6 +23,7 @@ export interface HybridSearchItem {
   matches?: HybridSearchMatch[];
   matches_truncated?: boolean;
   message_type?: string;
+  /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
   recipients?: MessageRecipients;
   score?: ScoreBreakdown;
   sent_at: string;

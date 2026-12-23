@@ -394,7 +394,7 @@ type MessageRecipients struct {
 
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
-	Recipients *MessageRecipients `json:"recipients,omitempty"`
+	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
 
 	ID                int64    `json:"id"`
 	SourceID          int64    `json:"source_id,omitzero"`

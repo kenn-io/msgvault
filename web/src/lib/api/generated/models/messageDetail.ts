@@ -43,6 +43,7 @@ export interface MessageDetail {
   /** Visible messages explicitly linked from either side of an import */
   linked_message_ids?: number[];
   message_type?: string;
+  /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
   recipients?: MessageRecipients;
   related_message_id?: number;
   sender_auth?: SenderAuthVerdict;

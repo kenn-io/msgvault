@@ -18,6 +18,7 @@ export interface MessageSummary {
   id: number;
   labels: string[];
   message_type?: string;
+  /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
   recipients?: MessageRecipients;
   sent_at: string;
   size_bytes: number;
