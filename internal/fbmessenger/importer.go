@@ -134,6 +134,16 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: abs root: %w", err)
 	}
 
+	// Discover threads.
+	threads, err := Discover(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("fbmessenger: discover: %w", err)
+	}
+
+	if len(threads) == 0 {
+		return nil, fmt.Errorf("fbmessenger: no Messenger threads found in %s; pass the export root, the folder that contains your_facebook_activity, your_activity_across_facebook, or messages", absRoot)
+	}
+
 	// Create source and start sync run.
 	source, err := st.GetOrCreateSource("facebook_messenger", opts.Me)
 	if err != nil {
@@ -215,20 +225,13 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		labelIDs[pair.name] = lid
 	}
 
-	// Seed the self participant so even an empty import leaves a trace.
+	// Seed the self participant.
 	meAddr := mime.Address{Name: "", Email: opts.Me, Domain: Domain}
 	if _, err := st.EnsureParticipantsBatch(ctx, []mime.Address{meAddr}); err != nil {
 		syncErr = err
 		return nil, fmt.Errorf("fbmessenger: seed self participant: %w", err)
 	}
 	meLocal := StripDomain(opts.Me)
-
-	// Discover threads.
-	threads, err := Discover(absRoot)
-	if err != nil {
-		syncErr = err
-		return nil, fmt.Errorf("fbmessenger: discover: %w", err)
-	}
 
 	// Guard against a checkpoint that points past the current list
 	// (e.g. export shrunk); fall through to a full scan in that

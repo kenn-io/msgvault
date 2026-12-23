@@ -958,13 +958,24 @@ func TestImportDYI_LabelTaxonomy(t *testing.T) {
 	assert.Equal(1, n, "archived labels on zoe msgs")
 }
 
+func TestImportDYI_WrongRoot(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(writeMultiThreadFixture(t, 1), "your_activity_across_facebook", "messages")
+	_, err := ImportDYI(t.Context(), st, ImportOptions{Me: "test.user@facebook.messenger", RootDir: path})
+	require.ErrorContains(t, err, "no Messenger threads found in "+path)
+	sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
+	require.NoError(t, err)
+	assert.Empty(t, sources)
+}
+
 func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	tmp := t.TempDir()
-	// Empty DYI tree with just messages/inbox/.
-	require.NoError(os.MkdirAll(filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox"), 0755))
+	dir := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "ann_1")
+	require.NoError(os.MkdirAll(dir, 0755))
+	require.NoError(os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"messages":[]}`), 0600))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        tmp,
