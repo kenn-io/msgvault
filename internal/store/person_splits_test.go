@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -1150,7 +1151,50 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
 }
 
-func TestSplitPersonMerge_EarlierSplitKeepsAbsorbedAnchor(t *testing.T) {
+func TestSplitPersonMerge_ReverseMiddleMergeAfterManualLink(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	a := mustPromotedPerson(ctx, t, st, "split-chain-a@example.com", "A")
+	b := mustPromotedPerson(ctx, t, st, "split-chain-b@example.com", "B")
+	c := mustPromotedPerson(ctx, t, st, "split-chain-c@example.com", "C")
+	x := mustPromotedPerson(ctx, t, st, "split-chain-x@example.com", "X")
+	merge := func(survivorID, absorbedID int64) *store.PersonMergeResult {
+		survivor, err := st.GetPersonContext(ctx, survivorID)
+		require.NoError(err)
+		absorbed, err := st.GetPersonContext(ctx, absorbedID)
+		require.NoError(err)
+		result, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+			SurvivorID: survivorID, AbsorbedID: absorbedID,
+			ExpectedSurvivorRevision: survivor.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+			IdempotencyKey: fmt.Sprintf("chain-%d-%d", survivorID, absorbedID), Actor: "test",
+		})
+		require.NoError(err)
+		return result
+	}
+	merge(a.ID, b.ID)
+	middle := merge(a.ID, c.ID)
+	merge(x.ID, a.ID)
+	alias, err := st.EnsureParticipant("alias@example.com", "Alias", "example.com")
+	require.NoError(err)
+	_, err = st.LinkParticipants(a.ParticipantIDs[0], alias)
+	require.NoError(err)
+	current, err := st.GetPersonContext(ctx, x.ID)
+	require.NoError(err)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: x.ID, MergeID: middle.Merge.ID, ParticipantIDs: c.ParticipantIDs,
+		ExpectedSourceRevision: current.Revision, IdempotencyKey: "reverse-middle", Actor: "test",
+	})
+	require.NoError(err)
+	members, err := st.ClusterMembers(x.ParticipantIDs[0])
+	require.NoError(err)
+	assert.ElementsMatch([]int64{a.ParticipantIDs[0], b.ParticipantIDs[0], x.ParticipantIDs[0], alias}, members)
+	assert.ElementsMatch(members, split.SourcePerson.ParticipantIDs)
+}
+
+func TestSplitPersonMerge_EarlierSplitKeepsRemainingAddressesTogether(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	ctx := t.Context()
@@ -2674,6 +2718,9 @@ func TestSplitPersonMerge_Partial(t *testing.T) {
 	assert.Equal([]int64{f.absorbedParticipants[0]}, result.NewPerson.ParticipantIDs)
 	assert.ElementsMatch([]int64{f.survivorParticipant, f.absorbedParticipants[1]},
 		result.SourcePerson.ParticipantIDs)
+	members, err := f.store.ClusterMembers(f.survivorParticipant)
+	require.NoError(err)
+	assert.ElementsMatch(result.SourcePerson.ParticipantIDs, members)
 	assert.NotEmpty(result.AmbiguousRows)
 	sourceProfile, err := f.store.GetPersonProfileContext(ctx, result.SourcePerson.ID)
 	require.NoError(err)

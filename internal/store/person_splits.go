@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -210,7 +211,7 @@ func (s *Store) splitPersonMergeOnce(
 		}
 
 		if len(request.ParticipantIDs) > 0 {
-			if err := s.deletePersonSplitCrossingLinksTx(ctx, tx, request.ParticipantIDs); err != nil {
+			if err := s.cutPersonSplitLinksTx(ctx, tx, request.SourcePersonID, request.ParticipantIDs, lineage); err != nil {
 				return err
 			}
 			args := []any{newPersonID, request.SourcePersonID}
@@ -759,13 +760,19 @@ func absorbedPersonMergeSnapshotRoot(
 	return snapshot.Persons[1], nil
 }
 
-func (s *Store) deletePersonSplitCrossingLinksTx(
-	ctx context.Context, tx *loggedTx, selected []int64,
+// cutPersonSplitLinksTx separates the selected addresses, then reconnects
+// addresses of the source person that were joined only through them.
+func (s *Store) cutPersonSplitLinksTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, selected []int64, lineage []personSplitLineage,
 ) error {
 	if len(selected) == 0 {
 		return nil
 	}
 	if err := s.rejectAcceptedIdentityMatchesAcrossPersonSplitTx(ctx, tx, selected); err != nil {
+		return err
+	}
+	groups, err := s.personSplitNeighborsTx(ctx, tx, sourceID, selected)
+	if err != nil {
 		return err
 	}
 	args := append(personMergeSnapshotIDArgs(selected), personMergeSnapshotIDArgs(selected)...)
@@ -776,7 +783,61 @@ func (s *Store) deletePersonSplitCrossingLinksTx(
 		append(args, args...)...); err != nil {
 		return fmt.Errorf("cut split identity links: %w", err)
 	}
+	survivors := make(map[int64]bool)
+	for _, item := range lineage {
+		survivors[item.participantID] = item.originSide == personMergeOriginSurvivor
+	}
+	for _, group := range groups {
+		for i, a := range group {
+			for _, b := range group[i+1:] {
+				// Only this merge joined these two, so reversing it separates them.
+				if survivors[a] && survivors[b] {
+					continue
+				}
+				if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
+					return fmt.Errorf("reconnect split source participants: %w", err)
+				}
+			}
+		}
+	}
 	return nil
+}
+
+// personSplitNeighborsTx groups the source person's remaining addresses that
+// link directly to a selected one, by the component they share.
+func (s *Store) personSplitNeighborsTx(
+	ctx context.Context, tx *loggedTx, sourceID int64, selected []int64,
+) ([][]int64, error) {
+	kept, err := personMergeRowIDsTx(ctx, tx,
+		`SELECT participant_id FROM person_participants WHERE person_id = ? ORDER BY participant_id`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("load split source participants: %w", err)
+	}
+	kept = slices.DeleteFunc(kept, func(id int64) bool { return slices.Contains(selected, id) })
+	var groups [][]int64
+	seen := make(map[int64]struct{})
+	for _, id := range selected {
+		if _, done := seen[id]; done {
+			continue
+		}
+		edges, err := s.loadComponentEdgesTxContext(ctx, tx, id, id)
+		if err != nil {
+			return nil, err
+		}
+		component := componentOf(id, edges)
+		maps.Copy(seen, component)
+		neighbors := make(map[int64]bool)
+		for _, e := range edges {
+			if slices.Contains(selected, e.a) {
+				neighbors[e.b] = true
+			}
+			if slices.Contains(selected, e.b) {
+				neighbors[e.a] = true
+			}
+		}
+		groups = append(groups, slices.DeleteFunc(slices.Clone(kept), func(id int64) bool { return !neighbors[id] }))
+	}
+	return groups, nil
 }
 
 func (s *Store) restorePersonSplitRowsTx(

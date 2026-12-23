@@ -399,7 +399,7 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
-		if err := s.linkMergedParticipantsTx(ctx, tx, mergeID, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
 		projectionIDs := []int64{}
@@ -539,55 +539,29 @@ func (s *Store) mergePersonsOnce(
 	return result, nil
 }
 
-func anchorMergeParticipantsTx(ctx context.Context, tx *loggedTx, mergeID int64, origin personMergeOriginSide, ids []int64) ([]int64, error) {
-	// Anchor new links on an address that stays if an earlier merge is reversed.
-	if len(ids) > 1 {
-		var anchor int64
-		err := tx.QueryRowContext(ctx, `SELECT p.participant_id FROM person_merge_participants p
- JOIN person_merges m ON m.id = p.merge_id
- WHERE p.merge_id = ? AND p.origin_side = ?
- AND NOT EXISTS (SELECT 1 FROM person_merge_participants prior
- JOIN person_merges earlier ON earlier.id = prior.merge_id
- WHERE earlier.current_person_id IN (m.current_person_id, m.absorbed_person_id)
- AND prior.merge_id < p.merge_id AND prior.participant_id = p.participant_id
- AND prior.origin_side = ? AND prior.split_id IS NULL)
- ORDER BY p.participant_id LIMIT 1`, mergeID, origin, personMergeOriginAbsorbed).Scan(&anchor)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("choose merge link anchor: %w", err)
-		}
-		if i := slices.Index(ids, anchor); i > 0 {
-			ids = slices.Clone(ids)
-			ids[0], ids[i] = ids[i], ids[0]
-		}
-	}
-	return ids, nil
-}
-
-func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, mergeID int64, survivor, absorbed []int64) error {
-	survivor, err := anchorMergeParticipantsTx(ctx, tx, mergeID, personMergeOriginSurvivor, survivor)
-	if err != nil {
-		return err
-	}
-	absorbed, err = anchorMergeParticipantsTx(ctx, tx, mergeID, personMergeOriginAbsorbed, absorbed)
-	if err != nil {
-		return err
-	}
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
 	for _, a := range survivor {
 		for _, b := range absorbed {
-			edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
-			if err != nil {
-				return err
-			}
-			if _, connected := componentOf(a, edges)[b]; connected {
-				continue
-			}
-			lo, hi := normalizeEdge(a, b)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi); err != nil {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
 				return fmt.Errorf("link merged participants: %w", err)
 			}
 		}
 	}
 	return nil
+}
+
+// linkSeparateParticipantsTx keeps the links loop-free, so removing one always separates its two sides.
+func (s *Store) linkSeparateParticipantsTx(ctx context.Context, tx *loggedTx, a, b int64) error {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return err
+	}
+	if _, connected := componentOf(a, edges)[b]; connected {
+		return nil
+	}
+	lo, hi := normalizeEdge(a, b)
+	_, err = tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi)
+	return err
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(

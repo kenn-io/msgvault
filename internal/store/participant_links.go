@@ -612,7 +612,6 @@ func extendActivePersonMergeLineageTx(
 	}
 	defer func() { _ = rows.Close() }()
 	lineage := make(map[int64]map[int64]activePersonMergeLineageState)
-	absorbedAt := make(map[int64]int64)
 	for rows.Next() {
 		var mergeID, participantID int64
 		var state activePersonMergeLineageState
@@ -626,9 +625,6 @@ func extendActivePersonMergeLineageTx(
 			lineage[mergeID] = make(map[int64]activePersonMergeLineageState)
 		}
 		lineage[mergeID][participantID] = state
-		if state.origin == string(personMergeOriginAbsorbed) {
-			absorbedAt[participantID] = mergeID
-		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate active person merge lineage for link: %w", err)
@@ -643,12 +639,14 @@ func extendActivePersonMergeLineageTx(
 	slices.Sort(mergeIDs)
 	for _, mergeID := range mergeIDs {
 		mergeLineage := lineage[mergeID]
-		// Ignore bridges between the original profiles when inheriting lineage.
+		// This merge and later ones added links between two people. Lineage
+		// doesn't pass over those, so each merge stays reversible.
 		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
-			a, hasA := mergeLineage[e.a]
-			b, hasB := mergeLineage[e.b]
-			return hasA && hasB && a.origin != b.origin ||
-				(absorbedAt[e.a] > mergeID) != (absorbedAt[e.b] > mergeID)
+			return slices.ContainsFunc(mergeIDs, func(id int64) bool {
+				a, hasA := lineage[id][e.a]
+				b, hasB := lineage[id][e.b]
+				return id >= mergeID && hasA && hasB && a.origin != b.origin
+			})
 		})
 		left := sortedComponentMembers(lo, localEdges)
 		right := sortedComponentMembers(hi, localEdges)
