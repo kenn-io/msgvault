@@ -802,6 +802,8 @@ func TestAgentSearchDeadlineReleasesSnapshot(t *testing.T) {
 		path := route.path
 		for _, canceled := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s %s/canceled=%t", route.method, path, canceled), func(t *testing.T) {
+				// Half of these cases wait for the request budget to run out.
+				t.Parallel()
 				requirements := require.New(t)
 				st := testutil.NewTestStore(t)
 				source, err := st.GetOrCreateSource("test", "reader@example.test")
