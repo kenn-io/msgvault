@@ -74,6 +74,10 @@ func (e *APIError) Error() string {
 	}
 }
 
+// objectMissing reports Graph's "object missing" error, which is code 100 with
+// subcode 33 per Meta's error reference. Code 100 alone is any bad parameter.
+func (e *APIError) objectMissing() bool { return e.Code == 100 && e.Subcode == 33 }
+
 // APIErrorCode lets CLI diagnostics classify a refused provider read without
 // interpreting discarded response bodies or inferring cursor expiry.
 func (e *APIError) APIErrorCode() string { return "source_scope_unavailable" }

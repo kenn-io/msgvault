@@ -5485,7 +5485,7 @@ type ExploreHTTPRequest struct {
 	Cursor              *string                         `json:"cursor,omitzero"`
 	Filters             []ExploreFilter                 `json:"filters,omitempty"`
 	Grouping            []ExploreGroupDimension         `json:"grouping,omitempty"`
-	Limit               *int64                          `json:"limit,omitempty" validate:"omitempty,gte=0,lte=500"`
+	Limit               *int64                          `json:"limit,omitempty" validate:"omitempty,gte=0,lte=5000"`
 	Presentation        *ExploreHTTPRequestPresentation `json:"presentation,omitempty"`
 
 	// Query Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text
@@ -5513,7 +5513,7 @@ func (e ExploreHTTPRequest) Validate() error {
 		}
 	}
 	if e.Limit != nil {
-		if err := typesValidator.Var(e.Limit, "omitempty,gte=0,lte=500"); err != nil {
+		if err := typesValidator.Var(e.Limit, "omitempty,gte=0,lte=5000"); err != nil {
 			errors = errors.Append("Limit", err)
 		}
 	}

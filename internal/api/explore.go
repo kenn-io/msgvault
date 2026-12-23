@@ -33,6 +33,7 @@ const apiSortDirectionDesc = "desc"
 const (
 	exploreDefaultLimit       = 100
 	exploreMaxLimit           = 500
+	exploreEntryMaxLimit      = 5000
 	exploreSearchModeFullText = "full_text"
 	exploreSearchModeSemantic = "semantic"
 	exploreSearchModeHybrid   = "hybrid"
@@ -122,7 +123,7 @@ type ExploreHTTPRequest struct {
 	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files,conversations"`
 	Sort                []ExploreSort           `json:"sort,omitempty"`
 	Cursor              string                  `json:"cursor,omitempty"`
-	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
+	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"5000"`
 	CandidateSnapshotID string                  `json:"candidate_snapshot_id,omitempty"`
 }
 
@@ -906,8 +907,8 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 	if request.Limit == 0 {
 		request.Limit = exploreDefaultLimit
 	}
-	if request.Limit < 1 || request.Limit > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
+	if request.Limit < 1 || request.Limit > exploreEntryMaxLimit {
+		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreEntryMaxLimit))
 		return explorePrepared{}, false
 	}
 	if err := validateExploreSearchPair(request.Query, request.SearchMode); err != nil {
@@ -1023,6 +1024,7 @@ func (s *Server) writeExploreFilterError(w http.ResponseWriter, err error, fallb
 }
 
 func canonicalScopedExploreHash(request ExploreHTTPRequest, scope *ExploreFilter) string {
+	request.Limit = 0
 	if scope == nil {
 		return canonicalExploreHash(request)
 	}

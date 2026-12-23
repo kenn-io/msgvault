@@ -5911,7 +5911,7 @@ components:
           type: array
         limit:
           format: int64
-          maximum: 500
+          maximum: 5000
           minimum: 0
           type: integer
         presentation:
@@ -19591,7 +19591,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.122.0
+  version: 5.123.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

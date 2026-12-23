@@ -20,6 +20,7 @@ var ErrInvalidExploreRequest = errors.New("invalid exploration request")
 
 const defaultExploreLimit = 100
 const maxExploreLimit = 1000
+const maxExploreEntryLimit = 5000
 
 // Explore projects the committed analytical cache into modality-neutral row
 // units. It never consults the transactional database.
@@ -1116,7 +1117,7 @@ func validateExploreRequest(request ExploreRequest) (SearchProvenance, error) {
 	if err := search.ValidateAccountScopes(request.Context.AccountScopes); err != nil {
 		return SearchProvenance{}, fmt.Errorf("%w: %w", ErrInvalidExploreRequest, err)
 	}
-	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreLimit {
+	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreEntryLimit {
 		return SearchProvenance{}, fmt.Errorf("%w: page is outside the supported range", ErrInvalidExploreRequest)
 	}
 	if request.Context.Deletion != DeletionAny &&
