@@ -44,8 +44,31 @@ jobs:
               - 'web/src/lib/settings/cron-corpus.json'
               - 'web/tests/e2e/fixtures/operations-public.json'
               - 'web/tests/e2e/fixtures/operations-private-sentinels.json'
+              - 'web/src/lib/directory/*.test-fixture.json'
             frontend:
               - '!{docs/**,*.md}'
+
+  # Report only: every Go test still runs, and the jobs below compare their
+  # results with this choice. See docs/development.md#affected-tests.
+  affected:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    # A broken or slow report must not fail the pull request.
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      packages: ${{ steps.affected.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A pull request stacked on an older branch does not have this file yet.
+      - uses: kenn-io/actions/affected-tests@c239e3d074628aec8bf7396f82ca4e09c175270e
+        if: hashFiles('.github/affected-tests.json') != ''
+        id: affected
 
   release-linux-smoke:
     needs: changes
@@ -266,7 +289,7 @@ jobs:
     needs: changes
     if: *go-changed
     # golangci-lint runs out of memory on the 4-CPU profile, which has 8 GB.
-    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-latest' }}
     timeout-minutes: 37
     steps:
       - uses: actions/checkout@v7.0.1
@@ -327,9 +350,9 @@ jobs:
         uses: $/.github/actions/go-cache-save
 
   test:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed
-    runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 38
     steps:
       - uses: actions/checkout@v7.0.1
@@ -366,6 +389,16 @@ jobs:
         if: github.event_name == 'merge_group'
         run: go test -tags "fts5 sqlite_vec" -exec "env TMPDIR=/dev/shm" -run WithoutBirthTime -v ./internal/config
 
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: linux
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: linux
+
       - name: Check for test reruns
         if: always()
         id: check-unsharded-reruns
@@ -385,10 +418,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test build without vector backends
-        run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/vector-stub.json --rerun-fails=2 --rerun-fails-report gotestsum/vector-stub-reruns.txt
-          --packages ./cmd/msgvault/cmd --
-          -timeout 5m -tags fts5 -run '^TestDocumentVectorStubKeepsStatusAvailableAndBuildActionable$' -count=1
+        run: |
+          go tool gotestsum --format testname --format-icons text --jsonfile gotestsum/vector-stub.json --rerun-fails=2 --rerun-fails-report gotestsum/vector-stub-reruns.txt \
+            --packages ./cmd/msgvault/cmd -- \
+            -timeout 5m -tags fts5 -run '^Test(LocalEmbeddingsUnavailableWithoutVectorBackend|SetupVectorFeatures_EnabledWithoutTag|PrecheckVectorFeatures_Stub|RunEmbeddingsListRetiredOnlySucceedsWithoutSQLiteVec)$' -count=1
+          jq -es 'any(.[]; .Action == "run" and .Test != null) or error("No vector stub tests ran")' gotestsum/vector-stub.json > /dev/null
 
       - name: Check for test reruns
         if: always()
@@ -417,7 +451,7 @@ jobs:
   # binary — scripts/test-package-shards.sh, the Linux twin of the Windows
   # lane's script — on its own runner.
   test-sharded:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed
     name: test-sharded (${{ matrix.name }})
     strategy:
@@ -512,6 +546,16 @@ jobs:
         env:
           TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
+
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: linux
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: linux-${{ matrix.name }}
 
       - name: Upload test events
         if: failure() || github.run_attempt > 1
@@ -782,9 +826,9 @@ jobs:
   # Merge groups skip Windows, pgvector, and most PostgreSQL jobs. Every PR runs
   # them before it can be queued; see docs/development.md#ci-and-the-merge-queue.
   test-windows:
-    needs: changes
+    needs: [changes, affected]
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 47
     steps:
       - uses: actions/checkout@v7.0.1
@@ -921,6 +965,16 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: windows
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: windows
+
       - name: Print slowest tests
         if: always()
         shell: bash
@@ -941,7 +995,7 @@ jobs:
   lint-windows:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 64
     steps:
       - uses: actions/checkout@v7.0.1
@@ -989,9 +1043,9 @@ jobs:
         run: '& "$env:RUNNER_TEMP/custom-gcl.exe" run -v ./...'
 
   test-windows-slow-packages:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed-outside-queue
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 21
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1040,6 +1094,16 @@ jobs:
             fi
           done
 
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: windows
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: windows-slow
+
       - name: Upload test events
         if: failure() || github.run_attempt > 1 || steps.check-reruns.outputs.reruns == 'true'
         uses: actions/upload-artifact@v7.0.2
@@ -1050,7 +1114,7 @@ jobs:
           if-no-files-found: ignore
 
   test-windows-sharded:
-    needs: changes
+    needs: [changes, affected]
     if: *go-changed-outside-queue
     name: test-windows-sharded (${{ matrix.name }})
     strategy:
@@ -1075,7 +1139,7 @@ jobs:
             package: ./internal/vector/sqlitevec
             extra_packages: ./internal/query
             timeout: 9m
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: ${{ matrix.job_timeout }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1127,6 +1191,16 @@ jobs:
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-additional.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-additional-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-additional.json" `
             --packages "${{ matrix.extra_packages }}" -- -shuffle=on -timeout 20m -tags "fts5 sqlite_vec"
 
+      - name: Compare with affected tests
+        if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
+        continue-on-error: true
+        uses: kenn-io/actions/affected-tests/check@c239e3d074628aec8bf7396f82ca4e09c175270e
+        with:
+          variant: windows
+          packages: ${{ needs.affected.outputs.packages }}
+          reports: gotestsum/*.json
+          suite: windows-${{ matrix.name }}
+
       - name: Upload test events
         if: failure() || github.run_attempt > 1 || matrix.extra_packages
         uses: actions/upload-artifact@v7.0.2
@@ -1138,7 +1212,7 @@ jobs:
 
   test-windows-pack-restore:
     if: github.repository == 'kenn-io/msgvault' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1188,7 +1262,7 @@ jobs:
   test-pgvector:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 109
     env:
       # renovate: datasource=docker
@@ -1303,7 +1377,7 @@ jobs:
   test-postgres:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
       # renovate: datasource=docker

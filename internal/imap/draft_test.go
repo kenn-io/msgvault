@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"testing"
+	"time"
 
 	emersionimap "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
@@ -123,6 +124,7 @@ func TestAppendDraftConnectionFailureIsRejected(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	client := NewClient(&Config{Host: "127.0.0.1", Port: 1, Username: testutil.IMAPTestUsername}, testutil.IMAPTestPassword)
+	client.connectRetryInitialInterval = time.Nanosecond
 	result, err := client.AppendDraft(t.Context(), "Drafts", []byte("From: alice@example.com\r\n\r\nbody\r\n"))
 	requirements.Error(err)
 	assertions.Equal(DraftStateRejected, result.State)
