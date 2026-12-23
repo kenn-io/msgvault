@@ -201,7 +201,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 	to = appendVisible(to, parentTo)
 	cc = appendVisible(cc, parentCc)
 	if len(to) == 0 && len(cc) == 0 {
-		return nil, nil, errors.New("reply-all has no recipients outside the sending account")
+		return primary, nil, nil
 	}
 	return to, cc, nil
 }
