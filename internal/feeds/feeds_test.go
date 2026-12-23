@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -866,4 +867,21 @@ func TestSyncSkipsJSONLinkOnlyItemWithoutID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary.Added())
 	assert.Len(t, archivedItems(t, st), 1)
+}
+
+func TestUnreadableDateWarnsOnce(t *testing.T) {
+	server := newFeedServer(t, map[string]string{"/rss": `<rss version="2.0"><channel><title>News</title>
+ <item><title>Post</title><pubDate>05 septembre 2025</pubDate></item>
+ <item><title>Undated</title></item></channel></rss>`})
+	syncer := newTestSyncer(testutil.NewTestStore(t), time.Now())
+	var log strings.Builder
+	syncer.logger = slog.New(slog.NewTextHandler(&log, nil))
+	_, err := syncer.Follow(t.Context(), []string{server.url("/rss")})
+	require.NoError(t, err)
+	_, err = syncer.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(log.String(), "level=WARN"))
+	assert.Contains(t, log.String(), "05 septembre 2025")
+	assert.Contains(t, log.String(), "Post")
+	assert.Contains(t, log.String(), server.url("/rss"))
 }

@@ -378,6 +378,9 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 			return added, skipped, len(keys), fmt.Errorf("archive %s: %w", itemName(message), err)
 		}
 		if write.Created {
+			if date := item.Custom[customUnreadDate]; date != "" {
+				r.syncer.logger.WarnContext(ctx, "feed item date unreadable", "feed", feedURL, "item", itemName(message), "date", date)
+			}
 			added++
 			r.checkpoint.MessagesAdded++
 		}

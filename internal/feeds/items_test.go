@@ -37,3 +37,18 @@ Second &amp; last</media:description></media:group></entry>
 		assert.Equal(t, i != 2, plain)
 	}
 }
+
+func TestSeptemberDates(t *testing.T) {
+	const date = "Fri, 05 Sept 2025 12:00:00 +0200"
+	for _, doc := range []string{
+		`<rss version="2.0"><channel><item><title>Post</title><pubDate>` + date + `</pubDate></item></channel></rss>`,
+		`<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Post</title><published>` + date + `</published><updated>2025-10-01T00:00:00Z</updated></entry></feed>`,
+	} {
+		feed, err := parseFeed([]byte(doc))
+		require.NoError(t, err)
+		require.Len(t, feed.Items, 1)
+		item := feed.Items[0]
+		assert.Equal(t, date, item.Published)
+		assert.Equal(t, "2025-09-05T10:00:00Z", itemMessage("https://example.org", "", feed, item, time.Time{}).SentAt)
+	}
+}

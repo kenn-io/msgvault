@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"github.com/mmcdole/gofeed/rss"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/atom"
@@ -17,6 +20,7 @@ import (
 // each is HTML or plain text. parseFeed records plain text in the item's
 // Custom map under these keys, so plain text isn't stripped as HTML.
 const (
+	customUnreadDate        = "msgvault.unread_date"
 	customTitleIsHTML       = "msgvault.title_is_html"
 	customContentIsText     = "msgvault.content_is_text"
 	customDescriptionIsText = "msgvault.description_is_text"
@@ -32,8 +36,15 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	}
 	dropNUL(feed)
 	switch original := feed.OriginalFeed().(type) {
+	case *rss.Feed:
+		for i, entry := range original.Items {
+			if entry != nil && i < len(feed.Items) && feed.Items[i] != nil {
+				item := feed.Items[i]
+				checkDate(item, entry.PubDate, entry.PubDateParsed, &item.PublishedParsed)
+			}
+		}
 	case *atom.Feed:
-		markAtomTextContent(original, feed)
+		normalizeAtomItems(original, feed)
 		markAtomTextTypes(body, feed)
 	case *gofeedjson.Feed:
 		normalizeJSONItems(original, feed)
@@ -167,14 +178,20 @@ func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
 	}
 }
 
-// markAtomTextContent marks content whose type is text (RFC 4287 §4.1.3:
+// normalizeAtomItems marks content whose type is text (RFC 4287 §4.1.3:
 // the type defaults to text).
-func markAtomTextContent(source *atom.Feed, feed *gofeed.Feed) {
+func normalizeAtomItems(source *atom.Feed, feed *gofeed.Feed) {
 	if len(source.Entries) != len(feed.Items) {
 		return
 	}
 	for i, entry := range source.Entries {
-		if entry != nil && entry.Content != nil && atomTextType(entry.Content.Type) {
+		item := feed.Items[i]
+		if entry == nil || item == nil {
+			continue
+		}
+		checkDate(item, entry.Published, entry.PublishedParsed, &item.PublishedParsed)
+		checkDate(item, entry.Updated, entry.UpdatedParsed, &item.UpdatedParsed)
+		if entry.Content != nil && atomTextType(entry.Content.Type) {
 			markText(feed.Items[i], customContentIsText)
 		}
 	}
@@ -204,6 +221,8 @@ func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 		}
 		markText(feed.Items[i], customDescriptionIsText)
 		parsed := feed.Items[i]
+		checkDate(parsed, parsed.Published, parsed.PublishedParsed, &parsed.PublishedParsed)
+		checkDate(parsed, parsed.Updated, parsed.UpdatedParsed, &parsed.UpdatedParsed)
 		if strings.TrimSpace(parsed.Title) == "" {
 			if body, _ := itemBody(parsed); body == "" {
 				if strings.TrimSpace(parsed.GUID) == "" {
@@ -213,6 +232,31 @@ func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 				}
 			}
 		}
+	}
+}
+
+var september = regexp.MustCompile(`(?i)\bSept\b`)
+
+// Check the original date before gofeed's fallback to a different field.
+// Keep the raw strings intact because itemKey hashes them.
+func checkDate(item *gofeed.Item, raw string, parsed *time.Time, dest **time.Time) {
+	if parsed != nil || strings.TrimSpace(raw) == "" {
+		return
+	}
+	if september.MatchString(raw) {
+		// The JSON translator exposes gofeed's date parser without an XML round trip.
+		translator := gofeed.DefaultJSONTranslator{}
+		feed, err := translator.Translate(&gofeedjson.Feed{Items: []*gofeedjson.Item{{DatePublished: september.ReplaceAllString(raw, "Sep")}}})
+		if err == nil && feed.Items[0].PublishedParsed != nil {
+			*dest = feed.Items[0].PublishedParsed
+			return
+		}
+	}
+	if item.Custom == nil {
+		item.Custom = map[string]string{}
+	}
+	if item.Custom[customUnreadDate] == "" {
+		item.Custom[customUnreadDate] = raw
 	}
 }
 
