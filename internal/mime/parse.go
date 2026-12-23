@@ -13,8 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/inbucket/html2text"
 	"github.com/jhillyerd/enmime/v2"
+	"go.kenn.io/kit/htmltext"
+	xhtml "golang.org/x/net/html"
 )
 
 const (
@@ -29,6 +30,7 @@ const (
 const DecoderVersion = 2
 
 var envelopeParser = enmime.NewParser(
+	enmime.DisableTextConversion(true),
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
 )
 
@@ -145,6 +147,10 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 		ListUnsubscribe: len(env.GetHeaderValues("List-Unsubscribe")) > 0,
 		HasCalendarPart: hasCalendarPart(root),
 		HasReactionPart: hasReactionPart(root),
+	}
+
+	if msg.BodyText == "" && msg.BodyHTML != "" {
+		msg.BodyText = HTMLBodyText(msg.BodyHTML)
 	}
 
 	// Parse date
@@ -888,11 +894,29 @@ func StripHTMLFragment(rawHTML string, preformatted bool) string {
 	return text
 }
 
-// HTMLBodyText returns the text Parse and GetBodyText produce for a message
-// whose only body is rawHTML: enmime's html2text conversion, or StripHTML
-// when that conversion fails or yields nothing.
+// PreserveTextLines keeps typed line breaks in chat and card text mixed with markup.
+func PreserveTextLines(s string) string {
+	if !strings.Contains(s, "\n") {
+		return s
+	}
+	z := xhtml.NewTokenizer(strings.NewReader(strings.ReplaceAll(s, "\r\n", "\n")))
+	var out strings.Builder
+	for {
+		kind := z.Next()
+		raw := string(z.Raw())
+		if kind == xhtml.TextToken && (strings.TrimSpace(raw) != "" || strings.Trim(raw, "\r\n") == "") {
+			raw = strings.ReplaceAll(raw, "\n", "<br>")
+		}
+		out.WriteString(raw)
+		if kind == xhtml.ErrorToken {
+			return out.String()
+		}
+	}
+}
+
+// HTMLBodyText converts message HTML to searchable text, including link addresses.
 func HTMLBodyText(rawHTML string) string {
-	if text, err := html2text.FromString(rawHTML); err == nil && text != "" {
+	if text, err := htmltext.Convert(rawHTML, htmltext.Options{KeepLinks: true}); err == nil && text != "" {
 		return text
 	}
 	return StripHTML(rawHTML)
@@ -902,7 +926,7 @@ func HTMLBodyText(rawHTML string) string {
 // Prefers plain text; falls back to stripped HTML when the plain text is blank.
 func (m *Message) GetBodyText() string {
 	if strings.TrimSpace(m.BodyText) == "" && m.BodyHTML != "" {
-		return StripHTML(m.BodyHTML)
+		return HTMLBodyText(m.BodyHTML)
 	}
 	return m.BodyText
 }

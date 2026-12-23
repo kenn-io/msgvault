@@ -18,12 +18,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedclient"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
