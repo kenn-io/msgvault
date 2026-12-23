@@ -257,6 +257,12 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		switch r.URL.Path {
 		case "/health":
 			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+		case "/api/v1/messages/9999/tags":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"message_not_found","message":"not found"}`))
+		case "/api/v1/messages/7/tags":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"stale_identity","message":"stale"}`))
 		case "/api/v1/cli/message", "/api/v1/cli/attachment":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
@@ -323,6 +329,39 @@ func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
 		assert.Equal("message_not_found", env.Error.Code)
 		assert.Equal(4, env.Error.ExitCode)
 		assert.Contains(env.Error.Hint, "msgvault search")
+	})
+
+	for _, tc := range []struct {
+		args string
+		exit int
+		code string
+	}{
+		{"message tags 9999", 4, "message_not_found"},
+		{"message tags 7", 6, "stale_identity"},
+		{"message tags 0", 3, "validation"},
+		{"message tags 7 --dry-run", 2, "usage"},
+		{"sender list --limit 0", 2, "usage"},
+		{"domain list --after 2026-13-01", 3, "validation"},
+		{"label list --before 2026-13-01", 3, "validation"},
+		{"media search words --limit 0", 2, "usage"},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			aggLimit, aggAfter, aggBefore = 50, "", ""
+			stderr, err := run(strings.Fields(tc.args + " --json")...)
+			require.Error(err)
+			assert.Equal(tc.exit, ExitCode(err))
+			var env struct {
+				Error cliErrorRecord `json:"error"`
+			}
+			require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+			assert.Equal(tc.code, env.Error.Code)
+		})
+	}
+
+	t.Run("missing collection exits 4", func(t *testing.T) {
+		_, err := run("collection", "show", "nope")
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
 	})
 
 	t.Run("missing attachment exits 4 with hint", func(t *testing.T) {
