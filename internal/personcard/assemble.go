@@ -373,7 +373,7 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 		if action.MessageID <= 0 || (status != "" && status != "open" && status != "pending" && status != "in_progress") {
 			continue
 		}
-		text := cleanText(action.Text, 200)
+		text := textutil.TruncateRunes(cleanText(action.Text, 0), 1200)
 		if text == "" {
 			continue
 		}
@@ -400,6 +400,8 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 				date = when.Format(time.RFC3339)
 				dateRole = "due"
 				overdue = dueTS.UTC().Before(c.AsOf)
+			} else if hint := cleanText(dueRaw, 0); hint != "" {
+				text += " (due: " + textutil.TruncateRunes(hint, 200) + ")"
 			}
 		}
 		candidates = append(candidates, Item{

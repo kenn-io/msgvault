@@ -531,3 +531,18 @@ func TestChannelEnumsSlashKataPreCapMeetingsAndFactsTruncated(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingActionConditionAndDueText(t *testing.T) {
+	const ending = "send the documents by Friday"
+	text := strings.Repeat("x", 199-len(ending)) + " " + ending + " only after written approval from the owner"
+	for _, due := range []string{"next Friday", "before the launch meeting"} {
+		card := Assemble(Inputs{CollectedAt: time.Now(), Actions: []Action{{MessageID: 1, Status: "pending", Text: text, DueDate: due}}}, Options{})
+		require.Len(t, card.Items, 1)
+		assert.False(t, card.Items[0].Overdue)
+		assert.Contains(t, card.Items[0].UntrustedText.Text, text)
+		assert.Contains(t, card.Items[0].UntrustedText.Text, due)
+		md := RenderMarkdown(card)
+		assert.Contains(t, md, text)
+		assert.Contains(t, md, due)
+	}
+}
