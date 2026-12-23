@@ -79,7 +79,7 @@ jobs:
         # The merge queue builds one release binary. `include` cannot drop an
         # entry, so per-architecture settings are expressions below.
         goarch: &linux-smoke-architectures ${{ fromJSON(github.event_name == 'merge_group' && '["amd64"]' || '["amd64", "arm64"]') }}
-    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.goarch == 'arm64' && 'ubuntu-24.04-arm' || github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ matrix.goarch == 'arm64' && 13 || 27 }}
     env:
       # Build against the oldest runtime exercised below, matching the Dockerfile.
@@ -1034,8 +1034,8 @@ jobs:
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
         run: |
-          $version = (Select-String -Path .custom-gcl.yml -Pattern '^version: (\S+)').Matches[0].Groups[1].Value
-          bash -c 'kit-retry 3 5 go run "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$1" custom --destination "$2" --name custom-gcl' -- "$version" "$env:RUNNER_TEMP"
+          $version = (Select-String -Path Makefile -Pattern '^FASTGCL_VERSION := (\S+)').Matches[0].Groups[1].Value
+          bash -c 'kit-retry 3 5 go run "go.kenn.io/fastgcl@$1" -destination "$2" -name custom-gcl' -- "$version" "$env:RUNNER_TEMP"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Lint
