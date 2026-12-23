@@ -237,7 +237,7 @@ func normalizeICSParams(props ical.Props) error {
 	for name, values := range props {
 		for i, prop := range values {
 			switch name {
-			case "DTSTART", "DTEND", "RECURRENCE-ID", "DTSTAMP", "RDATE", "EXDATE":
+			case "DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE":
 				if prop.Params.Get("VALUE") == "" && icsDates.MatchString(prop.Value) {
 					prop.Params.Set("VALUE", "DATE")
 				}

@@ -10,6 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
+	raw := strings.Replace(icsExample, "METHOD:REQUEST", "METHOD:CANCEL", 1)
+	raw = strings.Replace(raw, "DTSTAMP:20270301T120000Z", "DTSTAMP:20270302", 1)
+	_, err := ParseICS([]byte(raw), "", "")
+	require.ErrorContains(t, err, "DTSTAMP")
+}
+
 func TestICSUTF8BOM(t *testing.T) {
 	raw := append([]byte{0xef, 0xbb, 0xbf}, []byte(icsExample)...)
 	components, err := ParseICS(raw, "", "")
