@@ -967,9 +967,12 @@ func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, op
 	if err != nil {
 		return nil, err
 	}
-	data.Metadata, err = store.EmailReplyMetadata(parsed.InReplyTo)
+	metadata, err := store.EmailReplyMetadata(parsed.InReplyTo)
 	if err != nil {
 		return nil, err
+	}
+	if metadata.Valid {
+		data.Metadata = &metadata
 	}
 	data.FTS = emailFTSDoc(parsed, data.Message.Subject.String, data.BodyText.String)
 	for i := range parsed.Attachments {

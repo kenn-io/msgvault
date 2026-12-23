@@ -44,7 +44,10 @@ func TestImportMboxBatchCommit(t *testing.T) {
 	require.NoError(t, err)
 	var commits, messageCommits int
 	require.NoError(t, conn.Raw(func(raw any) error {
-		c := raw.(*sqlite3.SQLiteConn)
+		c, ok := raw.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("expected SQLite connection, got %T", raw)
+		}
 		var changed, inserted bool
 		c.RegisterUpdateHook(func(op int, _, table string, _ int64) {
 			// The sync fence updates messages_processed to itself even on a lookup.
