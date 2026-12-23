@@ -108,14 +108,14 @@ func prepareNemotron(ctx context.Context, deps setupProvidersDeps, before config
 		return fmt.Errorf("plan Nemotron backfill: %w", err)
 	}
 	lane := &plan.Lanes[0]
-	active := estimate.active
-	if active != nil && !loaded.Vector.TextProviderConfigured() {
-		return errors.New("persist the active shared provider in [vector.embeddings] and enable [vector] before switching to Nemotron")
-	}
-	if marker == nil && loaded.Vector.Enabled && old == target && active != nil && active.Fingerprint == estimate.fingerprint {
+	matchingIndex := estimate.active != nil && estimate.active.Fingerprint == estimate.fingerprint
+	if marker == nil && matchingIndex && loaded.Vector.Enabled && old == target {
 		lane.Action, lane.Gate, lane.Reason = planActionKeep, "", "Nemotron message search is already active"
 		plan.migrateText = false
 		return nil
+	}
+	if !loaded.Vector.TextProviderConfigured() && estimate.active != nil && !matchingIndex {
+		return errors.New("persist the active shared provider in [vector.embeddings] and enable [vector] before switching to Nemotron")
 	}
 	if estimate.source == "" && marker != nil {
 		return errors.New("the archive for the pending Nemotron migration is missing")
@@ -167,7 +167,7 @@ func nemotronSource(ctx context.Context, st *store.Store, cfg *config.Config, ta
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{uid, cfg.DatabaseDSN(), cfg.Data.DataDir, sqliteVectorPath(cfg), target.GenerationFingerprint()}, "\x00")))), nil
 }
 
-const nemotronBackfillNotice = "New mail is keyword-only until activation, including while a failed build awaits retry."
+const nemotronBackfillNotice = "New mail (all mail, if the old index isn't serving searches) is keyword-only until activation, including while a failed build awaits retry."
 
 type nemotronBackfill struct {
 	description, source, fingerprint string
@@ -226,7 +226,7 @@ func nemotronEstimate(ctx context.Context, cfg *config.Config, v vector.Config) 
 	if err != nil {
 		return plan, err
 	}
-	plan.description += fmt.Sprintf(". The old index stays searchable. %s Its current %d chunks would use %d KiB at the new width. The new chunk count can differ", nemotronBackfillNotice, chunks, chunks*kib)
+	plan.description += fmt.Sprintf(". If the old index serves searches now, it keeps serving them. %s Its current %d chunks would use %d KiB at the new width. The new chunk count can differ", nemotronBackfillNotice, chunks, chunks*kib)
 	if active.MessageCount > 0 {
 		plan.description += fmt.Sprintf(" (current average %.2f chunks per indexed message)", float64(chunks)/float64(active.MessageCount))
 	}

@@ -24,6 +24,15 @@ const cliRunGateInspectionMaxBytes = 1 << 20
 // only so tests can shorten it.
 var operationGateWaitLimit = 10 * time.Second
 
+// SetOperationGateWaitLimitForTest shortens the gate wait for tests in other
+// packages that hold the gate on purpose. It returns a function that restores
+// the limit. The limit is shared, so such a test must not run in parallel.
+func SetOperationGateWaitLimitForTest(limit time.Duration) (restore func()) {
+	previous := operationGateWaitLimit
+	operationGateWaitLimit = limit
+	return func() { operationGateWaitLimit = previous }
+}
+
 var errCLIRunGateInspectionBodyTooLarge = errors.New("cli run request body is too large to inspect before routing")
 
 var errMutationGateBusy = errors.New("archive is busy or shutting down")

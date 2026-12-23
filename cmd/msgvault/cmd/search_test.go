@@ -159,6 +159,7 @@ func captureStderr(t *testing.T) func() string {
 }
 
 func resetSearchFlags() {
+	searchSourceID = 0
 	searchShowSnippet = false
 	searchSort = ""
 	searchAccount = ""
@@ -207,6 +208,26 @@ func TestSummaryFromDisplayFallsBackForPhoneMessages(t *testing.T) {
 			require.Equal(t, tt.want, got, "summaryFromDisplay()")
 		})
 	}
+}
+
+func TestSearchCmd_SourceIDWithoutQuery(t *testing.T) {
+	resetSearchFlags()
+	t.Cleanup(resetSearchFlags)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "42", r.URL.Query().Get("source_id"))
+		assert.Empty(t, r.URL.Query().Get("account"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[],"scope_source_count":1}`))
+	}))
+	defer srv.Close()
+	cfg := &config.Config{}
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	root.SetArgs([]string{"search", "--source-id", "42"})
+	require.NoError(t, root.Execute())
 }
 
 func TestSearchCmd_AccountFlagForwardsToRemoteHTTP(t *testing.T) {

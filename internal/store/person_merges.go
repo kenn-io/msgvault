@@ -137,6 +137,9 @@ type PersonMerge struct {
 // PersonMergeReviewCandidate retains both sides of a conflicting
 // single-cardinality attribute until a user accepts or rejects the candidate.
 type PersonMergeReviewCandidate struct {
+	FieldLabel        string     `json:"field_label,omitempty" doc:"Field name returned by merge detail and merge creation, omitted from candidate decisions."`
+	SurvivorValue     string     `json:"survivor_value,omitempty" doc:"Survivor value returned only by the merge detail read."`
+	AbsorbedValue     string     `json:"absorbed_value,omitempty" doc:"Absorbed value returned only by the merge detail read."`
 	ID                int64      `json:"id"`
 	MergeID           int64      `json:"merge_id"`
 	PersonID          int64      `json:"person_id"`
@@ -2341,10 +2344,12 @@ func listPersonMergeReviewCandidatesTx(
 	ctx context.Context, tx *loggedTx, mergeID int64,
 ) ([]PersonMergeReviewCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT
-		id, merge_id, survivor_person_id, definition_id,
-		survivor_value_id, absorbed_value_id, state, resolution_value_id,
-		reviewed_by, reviewed_at, created_at
-		FROM person_merge_review_candidates WHERE merge_id = ? ORDER BY id`, mergeID)
+		c.id, c.merge_id, c.survivor_person_id, c.definition_id,
+		c.survivor_value_id, c.absorbed_value_id, c.state, c.resolution_value_id,
+		c.reviewed_by, c.reviewed_at, c.created_at, d.label
+		FROM person_merge_review_candidates c
+		JOIN attribute_definitions d ON d.id = c.definition_id
+		WHERE c.merge_id = ? ORDER BY c.id`, mergeID)
 	if err != nil {
 		return nil, fmt.Errorf("list person merge review candidates: %w", err)
 	}
@@ -2361,7 +2366,7 @@ func listPersonMergeReviewCandidatesTx(
 			&candidate.ID, &candidate.MergeID, &candidate.PersonID,
 			&candidate.DefinitionID, &candidate.SurvivorValueID,
 			&candidate.AbsorbedValueID, &candidate.State, &resolution,
-			&reviewedBy, &reviewedAt, &candidate.CreatedAt,
+			&reviewedBy, &reviewedAt, &candidate.CreatedAt, &candidate.FieldLabel,
 		); err != nil {
 			return nil, fmt.Errorf("scan person merge review candidate: %w", err)
 		}

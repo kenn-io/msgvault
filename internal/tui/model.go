@@ -466,9 +466,6 @@ type Model struct {
 	// Pagination config
 	pageSize int // Rows visible per page
 
-	// Selection state
-	selection selectionState
-
 	// Modal state
 	modal            modalType
 	modalCursor      int                // Cursor position within modal (for selector modals)
@@ -634,6 +631,11 @@ func New(engine query.Engine, opts Options) Model {
 		sortDirection:      query.SortDesc,
 		msgSortField:       query.MessageSortByDate,
 		msgSortDirection:   query.SortDesc,
+		selection: selectionState{
+			aggregateKeys:     make(map[string]bool),
+			aggregateViewType: query.ViewSenders, // Match initial viewType
+			messageIDs:        make(map[int64]bool),
+		},
 		meetingState: meetingState{
 			searchInput:       meetingInput,
 			detailSearchInput: meetingDetailInput,
@@ -648,13 +650,8 @@ func New(engine query.Engine, opts Options) Model {
 		spinnerActive: true,
 		styles:        newStyles(false),
 		markdownCache: newMarkdownCache(false, noColorRequested()),
-		selection: selectionState{
-			aggregateKeys:     make(map[string]bool),
-			aggregateViewType: query.ViewSenders, // Match initial viewType
-			messageIDs:        make(map[int64]bool),
-		},
-		searchInput: ti,
-		searchMode:  searchModeFast,
+		searchInput:   ti,
+		searchMode:    searchModeFast,
 	}
 }
 
@@ -1676,6 +1673,8 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	loadedMore := m.textState.conversationsLoadingMore
+	m.textState.conversationsLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
 		return m, nil
@@ -1684,7 +1683,12 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
-	m.textState.conversations = msg.conversations
+	m.textState.conversationsComplete = msg.complete
+	if loadedMore {
+		m.textState.replaceConversationsKeepingSelection(msg.conversations)
+	} else {
+		m.textState.conversations = msg.conversations
+	}
 	m.textState.stats = msg.stats
 	// Clamp cursor/scrollOffset to new data bounds to prevent
 	// out-of-range panics after account change or filter.
@@ -2290,12 +2294,14 @@ func (m Model) handleSearchDebounce(msg searchDebounceMsg) (tea.Model, tea.Cmd) 
 		m.invalidateInlineSearchRequests()
 		if msg.query == "" {
 			// Empty query: reload unfiltered messages
+			m.clearAllSelections()
 			return m, tea.Batch(spinCmd, m.loadMessages())
 		}
 		m.prepareSearchReplacement()
 		return m, tea.Batch(spinCmd, m.loadSearch(msg.query))
 	}
 	// Aggregate views: reload aggregates with search filter
+	m.clearAllSelections()
 	m.aggregateRequestID++
 	return m, tea.Batch(spinCmd, m.loadData())
 }

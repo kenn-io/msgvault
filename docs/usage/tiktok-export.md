@@ -69,7 +69,7 @@ wrappers:
 
 | Section | Accepted names and records |
 |---|---|
-| Profile | `Profile`, `Profile and Settings`, `Profile Information`, `ProfileMap`; fields `Username`/`userName`, optional `Nickname`/`nickName` |
+| Profile | `Profile`, `Profile and Settings`, `Profile Information`, `Profile Info`, `ProfileMap`; fields `Username`/`userName`, optional `Nickname`/`nickName` |
 | DMs | `Direct Message`, `Direct Messages`, `ChatHistory`/`Chat History`; maps keyed by `Chat History with <username>:` to arrays of `Date`, `From`, `Content` records |
 | Own comments | `Comment`, `Comments`, `CommentsList`, `CommentList`; arrays of `Date`, `Comment content`/`Comment`/`Content`, optional `Original post landing page link`/`Video Link`/`Link`/`URL` |
 | Activity containers | `Your Activity`, `Activity`, containing the named sections above |

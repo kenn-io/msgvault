@@ -266,6 +266,13 @@ func (s *Scheduler) WithWorkTracker(tracker WorkTracker) *Scheduler {
 	return s
 }
 
+// WithYieldPollInterval sets how often a running job checks for waiters.
+// Tests outside this package use it to avoid the real five-second wait.
+func (s *Scheduler) WithYieldPollInterval(interval time.Duration) *Scheduler {
+	s.yieldPollInterval = interval
+	return s
+}
+
 // WithAccountPreemptionPolicy reports whether an account sync can safely
 // yield to other scheduled work. When unset, account syncs remain preemptible.
 func (s *Scheduler) WithAccountPreemptionPolicy(policy func(string) bool) *Scheduler {
