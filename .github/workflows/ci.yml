@@ -418,10 +418,11 @@ jobs:
           if-no-files-found: ignore
 
       - name: Test build without vector backends
-        run: >-
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/vector-stub.json --rerun-fails=2 --rerun-fails-report gotestsum/vector-stub-reruns.txt
-          --packages ./cmd/msgvault/cmd --
-          -timeout 5m -tags fts5 -run '^TestDocumentVectorStubKeepsStatusAvailableAndBuildActionable$' -count=1
+        run: |
+          go tool gotestsum --format testname --format-icons text --jsonfile gotestsum/vector-stub.json --rerun-fails=2 --rerun-fails-report gotestsum/vector-stub-reruns.txt \
+            --packages ./cmd/msgvault/cmd -- \
+            -timeout 5m -tags fts5 -run '^Test(LocalEmbeddingsUnavailableWithoutVectorBackend|SetupVectorFeatures_EnabledWithoutTag|PrecheckVectorFeatures_Stub|RunEmbeddingsListRetiredOnlySucceedsWithoutSQLiteVec)$' -count=1
+          jq -es 'any(.[]; .Action == "run" and .Test != null) or error("No vector stub tests ran")' gotestsum/vector-stub.json > /dev/null
 
       - name: Check for test reruns
         if: always()
