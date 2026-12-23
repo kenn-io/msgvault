@@ -133,7 +133,7 @@ func TestSearchOperatorsRecipientPlan(t *testing.T) {
 	exec(`INSERT INTO sources (source_type, identifier) VALUES ('gmail','owner@example.org')`)
 	exec(`INSERT INTO conversations (source_id, source_conversation_id, conversation_type) SELECT id,'c','email_thread' FROM sources LIMIT 1`)
 	exec(`INSERT INTO participants (email_address) SELECT 'p'||i||'@example.org' FROM generate_series(1,200) i`)
-	exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT c.source_id, c.id, 'm'||i, 'email', now() FROM conversations c, generate_series(1,2000) i`)
+	exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT c.source_id, c.id, 'm'||i, 'email', now() FROM conversations c, generate_series(1,800) i`)
 	exec(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address) SELECT m.id, p.id, 'to', p.email_address FROM messages m JOIN participants p ON p.email_address='p'||(1+m.id%200)||'@example.org'`)
 	exec(`ANALYZE messages, participants, message_recipients`)
 	plan := s.buildMessageSearchSQL(t.Context(), search.Parse("to:p7@example.org"), true)
