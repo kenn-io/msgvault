@@ -197,7 +197,41 @@ func TestPayloadTextExtraction(t *testing.T) {
 			]}]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "See <@U123> report\nRollback\nhttps://example.org/status", payloadText(&m, lookup))
+		assert.Equal(t, "See <@U123> report (https://example.org)\nRollback\nhttps://example.org/status", payloadText(&m, lookup))
+	})
+
+	t.Run("attachment rich text keeps mentions, emoji, and dates", func(t *testing.T) {
+		const blob = `{"bot_id":"B1","attachments":[{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+			{"type":"user","user_id":"U123"},{"type":"text","text":" in "},{"type":"channel","channel_id":"C1"},
+			{"type":"text","text":" "},{"type":"broadcast","range":"here"},
+			{"type":"text","text":" "},{"type":"usergroup","usergroup_id":"S1"},
+			{"type":"text","text":" "},{"type":"emoji","name":"fire"},
+			{"type":"text","text":" "},{"type":"date","timestamp":1720710212,"format":"{date}","fallback":"July 11 <UTC>"},
+			{"type":"text","text":" <@U999> &amp; "},{"type":"link","text":"<@U998>","url":"https://example.org/?a=1&b=2"}
+		]}]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "@Bob in #C1 @here @subteam^S1 :fire: July 11 <UTC> <@U999> &amp; <@U998> (https://example.org/?a=1&b=2)",
+			payloadText(&m, func(string) string { return "Bob" }))
+		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
+	})
+
+	t.Run("fallback covers the block text it states", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"Deploy failed. Migration timed out","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},
+			{"type":"section","text":{"type":"mrkdwn","text":"Migration timed out"}},
+			{"type":"context","elements":[{"type":"mrkdwn","text":"Rollback started"}]}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Rollback started\nDeploy failed. Migration timed out", payloadText(&m, lookup))
+	})
+
+	t.Run("empty fields leave the placeholder", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","fields":[{"title":"","value":""}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "[no preview available]", payloadText(&m, lookup))
 	})
 
 	t.Run("fallback wins per attachment", func(t *testing.T) {

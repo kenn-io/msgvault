@@ -169,26 +169,33 @@ func (t *BlockText) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*object)(t))
 }
 
-// BlockElement holds inline text, links, or nested rich text.
+// BlockElement holds inline rich text (text, links, mentions, emoji, dates) or
+// nested elements.
 type BlockElement struct {
-	Type     string
-	Text     string
-	URL      string
-	Elements []BlockElement
+	Type        string         `json:"type"`
+	Text        string         `json:"-"`
+	URL         string         `json:"url"`
+	Elements    []BlockElement `json:"elements"`
+	UserID      string         `json:"user_id"`
+	ChannelID   string         `json:"channel_id"`
+	UsergroupID string         `json:"usergroup_id"`
+	Range       string         `json:"range"`    // broadcast
+	Name        string         `json:"name"`     // emoji
+	Fallback    string         `json:"fallback"` // date
 }
 
 // UnmarshalJSON accepts strings, button text objects, and elements without text.
 func (e *BlockElement) UnmarshalJSON(b []byte) error {
+	type alias BlockElement // avoid recursion into this method
 	var probe struct {
-		Type     string         `json:"type"`
-		Text     jsontext.Value `json:"text"`
-		URL      string         `json:"url"`
-		Elements []BlockElement `json:"elements"`
+		alias
+
+		Text jsontext.Value `json:"text"`
 	}
 	if err := json.Unmarshal(b, &probe); err != nil {
 		return err
 	}
-	*e = BlockElement{Type: probe.Type, URL: probe.URL, Elements: probe.Elements}
+	*e = BlockElement(probe.alias)
 	var bt BlockText
 	if len(probe.Text) != 0 && json.Unmarshal(probe.Text, &bt) == nil {
 		e.Text = bt.Text

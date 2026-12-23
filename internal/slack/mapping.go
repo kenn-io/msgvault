@@ -121,8 +121,8 @@ func placeholderBody(m *Message) string {
 
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
-// while the message text stays empty. An attachment field is left out when the
-// attachment's fallback summary already states it.
+// while the message text stays empty. Attachment block and field text is left
+// out when the attachment's fallback summary already states it.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
 	for _, src := range payloadSources(m) {
@@ -145,8 +145,8 @@ func payloadText(m *Message, lookupName func(string) string) string {
 }
 
 // payloadSource is one raw text of a message's payload with its Slack text
-// type. Attachment fields also carry their title as a literal label, and the
-// fallback summary that may already state them.
+// type. Attachment blocks and fields carry the fallback summary that may already
+// state them, and fields carry their title as a literal label.
 type payloadSource struct {
 	BlockText
 
@@ -154,7 +154,8 @@ type payloadSource struct {
 	fallback string
 }
 
-// richTextLines joins inline runs and keeps sections and list items separate.
+// richTextLines converts rich text to mrkdwn, keeping sections and list items
+// on separate lines.
 func richTextLines(elements []BlockElement) string {
 	var lines []string
 	var line strings.Builder
@@ -165,98 +166,145 @@ func richTextLines(elements []BlockElement) string {
 		}
 	}
 	for _, e := range elements {
-		switch e.Type {
-		case "text":
-			line.WriteString(e.Text)
-		case "link":
-			if e.Text != "" {
-				line.WriteString(e.Text)
-			} else {
-				line.WriteString(e.URL)
-			}
-		default:
-			if len(e.Elements) > 0 {
-				flush()
-				lines = append(lines, richTextLines(e.Elements))
-			}
+		if len(e.Elements) > 0 {
+			flush()
+			lines = append(lines, richTextLines(e.Elements))
+			continue
 		}
+		line.WriteString(richTextInline(&e))
 	}
 	flush()
 	return strings.Join(lines, "\n")
+}
+
+// mrkdwnEscaper keeps literal text from being read as Slack tokens.
+var mrkdwnEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// richTextInline converts one inline rich text element to mrkdwn.
+func richTextInline(e *BlockElement) string {
+	switch e.Type {
+	case "text":
+		return mrkdwnEscaper.Replace(e.Text)
+	case "link":
+		url := mrkdwnEscaper.Replace(e.URL)
+		if e.Text == "" {
+			return url
+		}
+		// A bare "|" would end the URL part of the token.
+		return "<" + strings.ReplaceAll(url, "|", "%7C") + "|" + mrkdwnEscaper.Replace(e.Text) + ">"
+	case "user":
+		return "<@" + e.UserID + ">"
+	case "channel":
+		return "<#" + e.ChannelID + ">"
+	case "broadcast":
+		return "<!" + e.Range + ">"
+	case "usergroup":
+		return "<!subteam^" + e.UsergroupID + ">"
+	case "emoji":
+		return ":" + e.Name + ":"
+	case "date":
+		return mrkdwnEscaper.Replace(e.Fallback)
+	default:
+		return ""
+	}
 }
 
 // payloadSources keeps attachment summaries alongside blocks. Top-level
 // rich text duplicates the message body, but attachment rich text can be unique.
 func payloadSources(m *Message) []payloadSource {
 	var src []payloadSource
-	add := func(textType, text string) {
-		if strings.TrimSpace(text) != "" {
-			src = append(src, payloadSource{Type: textType, Text: text})
-		}
+	for i := range m.Attachments {
+		src = append(src, attachmentSources(&m.Attachments[i])...)
 	}
-	addBlocks := func(blocks []Block, attachment bool) {
-		for i := range blocks {
-			b := &blocks[i]
-			switch b.Type {
-			case "rich_text":
-				if attachment {
-					add("plain_text", richTextLines(b.Elements))
-				}
-			case "markdown":
-				if attachment && b.Text != nil {
-					add("plain_text", b.Text.Text)
-				}
-			case "section", "header":
-				if b.Text != nil {
-					add(b.Text.Type, b.Text.Text)
-				}
-				for _, f := range b.Fields {
-					add(f.Type, f.Text)
-				}
-			case "context":
-				for _, e := range b.Elements {
-					add(e.Type, e.Text)
-				}
+	return append(src, blockSources(m.Blocks, false)...)
+}
+
+// attachmentSources returns one attachment's blocks, summary, and fields.
+// Block and field text that the summary already states is marked with it.
+func attachmentSources(a *LegacyAttachment) []payloadSource {
+	src := blockSources(a.Blocks, true)
+	add := func(textType, text string) {
+		src = appendSource(src, textType, text)
+	}
+	fallback := a.Fallback
+	placeholder := fallback == "[no preview available]"
+	if placeholder {
+		fallback = ""
+	}
+	for i := range src {
+		src[i].fallback = fallback
+	}
+	if fallback == "" {
+		add("mrkdwn", a.Pretext)
+		add("mrkdwn", a.Title)
+		add("mrkdwn", a.Text)
+	} else {
+		add("plain_text", fallback)
+	}
+	valueType := "plain_text"
+	if slices.Contains(a.MrkdwnIn, "fields") {
+		valueType = "mrkdwn"
+	}
+	for _, f := range a.Fields {
+		if strings.TrimSpace(f.Title) == "" && strings.TrimSpace(f.Value) == "" {
+			continue
+		}
+		src = append(src, payloadSource{
+			Type:     valueType,
+			Text:     f.Value,
+			label:    f.Title,
+			fallback: fallback,
+		})
+	}
+	if fallback == "" {
+		add("mrkdwn", a.Footer)
+	}
+	if placeholder && len(src) == 0 {
+		add("plain_text", a.Fallback)
+	}
+	return src
+}
+
+// blockSources returns the texts of Block Kit blocks. Rich text and markdown
+// blocks are read only inside attachments.
+func blockSources(blocks []Block, attachment bool) []payloadSource {
+	var src []payloadSource
+	add := func(textType, text string) {
+		src = appendSource(src, textType, text)
+	}
+	for i := range blocks {
+		b := &blocks[i]
+		switch b.Type {
+		case "rich_text":
+			if attachment {
+				add("mrkdwn", richTextLines(b.Elements))
+			}
+		case "markdown":
+			if attachment && b.Text != nil {
+				add("plain_text", b.Text.Text)
+			}
+		case "section", "header":
+			if b.Text != nil {
+				add(b.Text.Type, b.Text.Text)
+			}
+			for _, f := range b.Fields {
+				add(f.Type, f.Text)
+			}
+		case "context":
+			for _, e := range b.Elements {
+				add(e.Type, e.Text)
 			}
 		}
 	}
-	for i := range m.Attachments {
-		a := &m.Attachments[i]
-		start := len(src)
-		addBlocks(a.Blocks, true)
-		fallback := a.Fallback
-		placeholder := fallback == "[no preview available]"
-		if placeholder {
-			fallback = ""
-		}
-		if fallback == "" {
-			add("mrkdwn", a.Pretext)
-			add("mrkdwn", a.Title)
-			add("mrkdwn", a.Text)
-		} else {
-			add("plain_text", fallback)
-		}
-		valueType := "plain_text"
-		if slices.Contains(a.MrkdwnIn, "fields") {
-			valueType = "mrkdwn"
-		}
-		for _, f := range a.Fields {
-			src = append(src, payloadSource{
-				Type:     valueType,
-				Text:     f.Value,
-				label:    f.Title,
-				fallback: fallback,
-			})
-		}
-		if fallback == "" {
-			add("mrkdwn", a.Footer)
-		}
-		if placeholder && len(src) == start {
-			add("plain_text", a.Fallback)
-		}
-	}
-	addBlocks(m.Blocks, false)
 	return src
+}
+
+// appendSource adds a text to src unless it is blank.
+func appendSource(src []payloadSource, textType, text string) []payloadSource {
+	if strings.TrimSpace(text) == "" {
+		return src
+	}
+	return append(src, payloadSource{Type: textType, Text: text})
 }
 
 // containsWords reports whether text contains the non-blank phrase as a run of
