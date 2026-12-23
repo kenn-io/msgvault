@@ -124,11 +124,18 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	var ids []string
 	var existing map[string]store.StoredMessage
 	knownEmails := map[string]bool{}
-	for _, member := range info.Members {
-		if email, err := NormalizeOwner(member.Email); err == nil {
-			knownEmails[email] = true
+	var peerEmail string
+	for i := range info.Members {
+		member := &info.Members[i]
+		member.Email, _ = NormalizeOwner(member.Email)
+		if member.Email != "" {
+			knownEmails[member.Email] = true
+			if member.Email != owner {
+				peerEmail = member.Email
+			}
 		}
 	}
+	hasPair := len(info.Members) == 2 && knownEmails[owner] && peerEmail != ""
 	if raw != nil {
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			return false, fmt.Errorf("googlechat: messages JSON: %w", err)
@@ -164,17 +171,15 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	kind := conversationKind(group, len(info.Members))
 	var emailGroups map[string]string
+	var dmPeerRoot string
 	if kind == "chat" {
 		kind, emailGroups, err = classifyDMParticipants(ctx, st, sourceID, group, knownEmails)
 		if err != nil {
 			return false, err
 		}
-		if kind == "chat" && len(info.Members) == 2 {
-			a, _ := NormalizeOwner(info.Members[0].Email)
-			b, _ := NormalizeOwner(info.Members[1].Email)
-			if (a == owner || b == owner) && a != "" && b != "" && emailGroups[a] != emailGroups[b] {
-				kind = "direct_chat"
-			}
+		if kind != "group_chat" && hasPair && emailGroups[peerEmail] != emailGroups[owner] {
+			kind = "direct_chat"
+			dmPeerRoot = emailGroups[peerEmail]
 		}
 	}
 	conversationID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, group, kind, info.Name)
@@ -183,9 +188,8 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	summary.Conversations++
 	var (
-		ownerID    int64
-		ownerName  string
-		dmPeerRoot string
+		ownerID   int64
+		ownerName string
 	)
 	for _, member := range info.Members {
 		id, err := resolve(member)
@@ -199,17 +203,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if err := st.EnsureConversationParticipantContext(ctx, conversationID, id, "member"); err != nil {
 			return false, err
 		}
-		if kind == "direct_chat" && len(info.Members) == 2 {
-			memberEmail, _ := NormalizeOwner(member.Email)
-			if memberEmail == owner {
-				ownerID, ownerName = id, member.Name
-			} else if memberEmail != "" {
-				dmPeerRoot = emailGroups[memberEmail]
-			}
+		if dmPeerRoot != "" && member.Email == owner {
+			ownerID, ownerName = id, member.Name
 		}
-	}
-	if dmPeerRoot != "" && dmPeerRoot == emailGroups[owner] {
-		dmPeerRoot = ""
 	}
 	if raw == nil {
 		return false, nil
