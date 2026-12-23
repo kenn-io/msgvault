@@ -568,7 +568,7 @@ func TestImportApplePushNameErrors(t *testing.T) {
 		check := assert.New(t)
 		need := require.New(t)
 		chatDBPath := createAppleChatFixture(t)
-		db, err := sql.Open("sqlite3", chatDBPath)
+		db, err := sql.Open("sqlite3", chatDBPath+"?_synchronous=OFF")
 		need.NoError(err)
 		_, err = db.ExecContext(t.Context(), `
 			CREATE TABLE ZWAPROFILEPUSHNAME (

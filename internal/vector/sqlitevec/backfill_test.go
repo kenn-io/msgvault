@@ -50,7 +50,7 @@ VALUES (1, 1, 1, 'm1', 'email');
 `)
 	require.NoError(t, err, "seed message")
 
-	rw, err := openFixtureBackend(ctx, Options{
+	rw, err := Open(ctx, Options{
 		Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(t, err, "rw backend Open")
@@ -110,7 +110,7 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	require.NoError(
 		err, "install fault trigger")
 
-	b, err := openFixtureBackend(ctx, Options{
+	b, err := Open(ctx, Options{
 		Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	// Open runs the backfill; the injected mark failure must surface as an
@@ -140,7 +140,7 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	require.NoError(
 		err, "drop fault trigger")
 
-	b2, err := openFixtureBackend(ctx, Options{
+	b2, err := Open(ctx, Options{
 		Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(
@@ -176,7 +176,7 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_BothPresentOnSuccess(t *testing.T) 
 
 	defer func() { _ = s.Close() }()
 
-	b, err := openFixtureBackend(ctx, Options{
+	b, err := Open(ctx, Options{
 		Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(
@@ -210,7 +210,7 @@ func TestBackfillEmbedGenPreservesLegacyCurrentVector(t *testing.T) {
 	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, embedGenBackfillMigration)
 	require.NoError(err)
 
-	b, err := openFixtureBackend(ctx, Options{
+	b, err := Open(ctx, Options{
 		PolicyStore: s, Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(err)
@@ -291,7 +291,7 @@ VALUES (1, 1, 1, 'm1', 'email'), (2, 1, 1, 'm2', 'email');
 	require.NoError(
 		err, "seed messages")
 
-	rw, err := openFixtureBackend(ctx, Options{
+	rw, err := Open(ctx, Options{
 		Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(
@@ -342,7 +342,7 @@ VALUES (1, 1, 1, 'm1', 'email'), (2, 1, 1, 'm2', 'email');
 
 	// Writable Open runs the backfill (which consults pending) then drops the
 	// table.
-	b, err := openFixtureBackend(ctx, Options{
+	b, err := Open(ctx, Options{
 		PolicyStore: s, Path: vecPath, MainPath: mainPath, Dimension: 4, MainDB: s.DB(),
 	})
 	require.NoError(
