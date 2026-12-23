@@ -647,18 +647,22 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 	case detection.server != nil:
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
 		lane.Reason = "the embedding server named in the shared choice"
-		if lane.Model == embedlocal.Nemotron35Embed8BModel {
-			lane.Action, lane.Reason = planActionSkip, "select Nemotron explicitly with msgvault setup providers --embedding-server URL --embedding-model "+lane.Model
-			return lane
-		}
 		doc, query := serverTextPrefixes(detection.server.Model)
+		values := map[string]any{
+			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
+			"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
+			"document_prefix": doc, "query_prefix": query,
+		}
+		if lane.Model == embedlocal.Nemotron35Embed8BModel {
+			recipe := nemotronRecipe(embeddings, detection.server.URL)
+			values["max_input_chars"] = recipe.MaxInputChars
+			if !detection.configKeys.IsDefined("vector", "embeddings", "batch_size") {
+				values["batch_size"] = recipe.BatchSize
+			}
+		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, tomlTableEmbeddings},
-			Values: map[string]any{
-				"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
-				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
-				"document_prefix": doc, "query_prefix": query,
-			},
+			Path:   []string{tomlTableVector, tomlTableEmbeddings},
+			Values: values,
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
 		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {

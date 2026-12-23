@@ -30,7 +30,7 @@ jobs:
             command: scripts/test-package-shards.sh ./internal/store 4 "fts5 sqlite_vec" 100m race-store
           - name: api
             command: scripts/test-package-shards.sh ./internal/api 4 "fts5 sqlite_vec" 100m race-api
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       # The API contract test compares against main's history.

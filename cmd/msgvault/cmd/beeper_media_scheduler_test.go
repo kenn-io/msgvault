@@ -278,7 +278,7 @@ func TestBeeperMediaScheduledRoute(t *testing.T) {
 	t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
 	server, httpServer := newRetentionServer(t)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "media"))
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "media")).WithYieldPollInterval(10 * time.Millisecond)
 	defer func() { <-sched.Stop().Done() }()
 	cfg := config.DocbankIntegrationConfig{Enabled: true, URL: httpServer.URL,
 		APIKeyEnv: beeperMediaTestKeyEnv, AllSourcesUploadConsent: true}
