@@ -647,7 +647,8 @@ func extendActivePersonMergeLineageTx(
 		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
 			a, hasA := mergeLineage[e.a]
 			b, hasB := mergeLineage[e.b]
-			return hasA && hasB && a.origin != b.origin
+			return hasA && hasB && a.origin != b.origin ||
+				(absorbedAt[e.a] > mergeID) != (absorbedAt[e.b] > mergeID)
 		})
 		left := sortedComponentMembers(lo, localEdges)
 		right := sortedComponentMembers(hi, localEdges)
@@ -688,10 +689,6 @@ func extendActivePersonMergeLineageTx(
 		}
 		slices.Sort(participantIDs)
 		for _, participantID := range participantIDs {
-			// A later merge must be able to take its addresses back.
-			if absorbedAt[participantID] > mergeID {
-				continue
-			}
 			state := assignments[participantID]
 			if _, err := tx.ExecContext(ctx, `INSERT INTO person_merge_participants
 				(merge_id, participant_id, origin_side, split_id)

@@ -1150,6 +1150,81 @@ func TestSplitPersonMerge_ReverseLaterMergeAfterManualLink(t *testing.T) {
 	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0], d}, split.SourcePerson.ParticipantIDs)
 }
 
+func TestSplitPersonMerge_EarlierSplitKeepsAbsorbedAnchor(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: first.ID, AbsorbedID: second.ID,
+		ExpectedSurvivorRevision: first.Revision,
+		ExpectedAbsorbedRevision: second.Revision,
+		IdempotencyKey:           "split-nested-first-merge", Actor: "test",
+	})
+	require.NoError(err)
+	third, err = st.GetPersonContext(ctx, third.ID)
+	require.NoError(err)
+	secondMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: third.ID, AbsorbedID: firstMerge.Person.ID,
+		ExpectedSurvivorRevision: third.Revision,
+		ExpectedAbsorbedRevision: firstMerge.Person.Revision,
+		IdempotencyKey:           "split-nested-second-merge", Actor: "test",
+	})
+	require.NoError(err)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: third.ID, MergeID: firstMerge.Merge.ID, ParticipantIDs: second.ParticipantIDs,
+		ExpectedSourceRevision: secondMerge.Person.Revision, IdempotencyKey: "reverse-first", Actor: "test",
+	})
+	require.NoError(err)
+	members, err := st.ClusterMembers(third.ParticipantIDs[0])
+	require.NoError(err)
+	assert.ElementsMatch(split.SourcePerson.ParticipantIDs, members)
+}
+
+func TestSplitPersonMerge_ReverseLaterMergeWithAbsorbedAlias(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	second := mustPromotedPerson(t.Context(), t, st, "split-nested-second@example.com", "Second")
+	first := mustPromotedPerson(t.Context(), t, st, "split-nested-first@example.com", "First")
+	third := mustPromotedPerson(t.Context(), t, st, "split-nested-third@example.com", "Third")
+	firstMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: first.ID, AbsorbedID: second.ID,
+		ExpectedSurvivorRevision: first.Revision,
+		ExpectedAbsorbedRevision: second.Revision,
+		IdempotencyKey:           "split-nested-first-merge", Actor: "test",
+	})
+	require.NoError(err)
+	third, err = st.GetPersonContext(ctx, third.ID)
+	require.NoError(err)
+	secondMerge, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: firstMerge.Person.ID, AbsorbedID: third.ID,
+		ExpectedSurvivorRevision: firstMerge.Person.Revision,
+		ExpectedAbsorbedRevision: third.Revision,
+		IdempotencyKey:           "split-nested-second-merge", Actor: "test",
+	})
+	require.NoError(err)
+
+	d, err := st.EnsureParticipant("alias@example.com", "Alias", "example.com")
+	require.NoError(err)
+	_, err = st.LinkParticipants(third.ParticipantIDs[0], d)
+	require.NoError(err)
+	current, err := st.GetPersonContext(ctx, first.ID)
+	require.NoError(err)
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: current.ID, MergeID: secondMerge.Merge.ID, ParticipantIDs: []int64{third.ParticipantIDs[0], d},
+		ExpectedSourceRevision: current.Revision, IdempotencyKey: "reverse-later", Actor: "test",
+	})
+	require.NoError(err)
+	assert.True(split.ExactReversal)
+	assert.ElementsMatch([]int64{first.ParticipantIDs[0], second.ParticipantIDs[0]}, split.SourcePerson.ParticipantIDs)
+}
+
 func TestSplitPersonMerge_LaterMergeIsPartialAfterEarlierSurvivorLineageSplit(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
