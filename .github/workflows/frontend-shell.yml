@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   windows-shell:
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
