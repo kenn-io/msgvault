@@ -370,7 +370,7 @@ func withoutUsedPropID(property vcard.Property, used map[string]struct{}) vcard.
 	return property
 }
 
-func (p projectedProperty) withCarriedParameters(property, original vcard.Property) vcard.Property {
+func (p *projectedProperty) withCarriedParameters(property, original vcard.Property) vcard.Property {
 	for _, name := range p.CarriedParameters {
 		if len(property.ParametersNamed(name)) > 0 {
 			continue
@@ -380,7 +380,7 @@ func (p projectedProperty) withCarriedParameters(property, original vcard.Proper
 	return p.preservePhoneText(property, original)
 }
 
-func (p projectedProperty) preservePhoneText(property, original vcard.Property) vcard.Property {
+func (p *projectedProperty) preservePhoneText(property, original vcard.Property) vcard.Property {
 	if p.ImportedPhoneText == "" {
 		return property
 	}
