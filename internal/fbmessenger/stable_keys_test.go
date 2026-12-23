@@ -217,3 +217,67 @@ func TestImportDYI_AnsweredCallReimportUpdatesInPlace(t *testing.T) {
 		})
 	}
 }
+
+func TestImportDYI_ChatChangesFolder(t *testing.T) {
+	for _, positional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("positional=%t", positional), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			opts := ImportOptions{Me: Address("Bob").Email, AttachmentsDir: t.TempDir(), NoResume: true}
+			for i, section := range []string{"inbox", "archived_threads", "inbox"} {
+				opts.RootDir = t.TempDir()
+				path := "your_activity_across_facebook/messages/" + section + "/alice_TEST"
+				dir := filepath.Join(opts.RootDir, path)
+				require.NoError(t, os.MkdirAll(dir, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.jpg"), []byte("photo"), 0600))
+				writeMessengerFile(t, dir, messengerJSON(fmt.Sprintf(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"},{"sender_name":"Bob","timestamp_ms":1600000001000,"photos":[{"uri":"%s/a.jpg"}]}`, path)))
+				summary, err := ImportDYI(t.Context(), st, opts)
+				require.NoError(t, err)
+				require.False(t, summary.HardErrors)
+				counts := snapshotRowCounts(t, st)
+				assert.Equal(t, 1, counts["conversations"])
+				assert.Equal(t, 2, counts["messages"])
+				assert.Equal(t, 1, counts["attachments"])
+				var total, current int
+				err = st.DB().QueryRowContext(t.Context(), st.Rebind(`
+					SELECT COUNT(*), COUNT(CASE WHEN l.name = ? THEN 1 END)
+					FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+					WHERE l.name LIKE 'Messenger / %'`), sectionLabelName(section)).Scan(&total, &current)
+				require.NoError(t, err)
+				assert.Equal(t, 2, total)
+				assert.Equal(t, 2, current)
+				if i == 0 && positional {
+					usePositionalKeys(t, st)
+				}
+			}
+		})
+	}
+}
+
+func TestImportDYI_SameNameSeparateThreads(t *testing.T) {
+	for _, name := range []string{"two folders", "flat encrypted file"} {
+		t.Run(name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			root, dir := messengerThreadDir(t)
+			opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+			body := messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`)
+			messages := filepath.Dir(filepath.Dir(dir))
+			if name == "two folders" {
+				other := filepath.Join(messages, "archived_threads", filepath.Base(dir))
+				require.NoError(t, os.MkdirAll(other, 0755))
+				writeMessengerFile(t, other, body)
+			} else {
+				data, err := os.ReadFile("testdata/e2ee_simple/your_activity_across_facebook/messages/alice_1.json")
+				require.NoError(t, err)
+				file := filepath.Join(messages, filepath.Base(dir)+".json")
+				require.NoError(t, os.WriteFile(file, data, 0600))
+				_, err = ImportDYI(t.Context(), st, opts)
+				require.NoError(t, err)
+				require.NoError(t, os.Remove(file))
+			}
+			writeMessengerFile(t, dir, body)
+			_, err := ImportDYI(t.Context(), st, opts)
+			require.NoError(t, err)
+			assert.Equal(t, 2, snapshotRowCounts(t, st)["conversations"])
+		})
+	}
+}

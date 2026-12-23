@@ -254,6 +254,22 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 	}()
 
+	ids, err := st.ListSourceConversationIDsContext(ctx, source.ID)
+	if err != nil {
+		syncErr = err
+		return nil, err
+	}
+	stored := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		stored[id] = true
+	}
+	folders := make(map[string]int)
+	for _, td := range threads {
+		if td.FilePath == "" {
+			folders[td.Name]++
+		}
+	}
+
 	for threadIdx, td := range threads {
 		if threadIdx < startThreadIdx {
 			continue
@@ -289,7 +305,18 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		}
 
 		summary.ThreadsProcessed++
-		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
+		threadKey := td.Section + "/" + td.Name
+		if td.FilePath == "" && folders[td.Name] == 1 && !stored[threadKey] {
+			// Flat encrypted files also use e2ee_cutover IDs, so a
+			// match there doesn't establish that a folder moved.
+			for _, section := range knownSections {
+				if key := section + "/" + td.Name; section != "e2ee_cutover" && stored[key] {
+					threadKey = key
+					break
+				}
+			}
+		}
+		err := importThread(ctx, st, source.ID, td, threadKey, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, &cp)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				syncErr = err
@@ -354,7 +381,7 @@ func importThread(
 	st *store.Store,
 	sourceID int64,
 	td ThreadDir,
-	effective, requested string,
+	threadKey, effective, requested string,
 	opts ImportOptions,
 	labelIDs map[string]int64,
 	meLocal string,
@@ -448,7 +475,7 @@ func importThread(
 			summary.UnreadDateExample = buildSnippet(pair.thread.UnreadDateExample)
 		}
 		summary.UnreadDates += pair.thread.UnreadDates
-		if err := writeThreadToStore(ctx, st, sourceID, td, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
+		if err := writeThreadToStore(ctx, st, sourceID, td, threadKey, pair.thread, pair.prefix, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, threadIdx, cp); err != nil {
 			return err
 		}
 	}
@@ -460,6 +487,7 @@ func writeThreadToStore(
 	st *store.Store,
 	sourceID int64,
 	td ThreadDir,
+	threadKey string,
 	thread *Thread,
 	prefix string,
 	opts ImportOptions,
@@ -472,10 +500,6 @@ func writeThreadToStore(
 	threadIdx int,
 	cp *store.Checkpoint,
 ) error {
-	// Ensure conversation. Use section-qualified name so threads with
-	// the same basename in different sections (e.g. inbox vs archived)
-	// don't collide.
-	threadKey := td.Section + "/" + td.Name
 	convID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, threadKey, thread.ConvType, thread.Title)
 	if err != nil {
 		return fmt.Errorf("ensure conversation: %w", err)
@@ -511,6 +535,24 @@ func writeThreadToStore(
 	// Determine label IDs for this thread.
 	parentLabelID := labelIDs["Messenger"]
 	sectionLabelID := labelIDs[sectionLabelName(td.Section)]
+
+	var otherLabels []int64
+	for _, label := range sectionLabelNames() {
+		if label.section != td.Section {
+			otherLabels = append(otherLabels, labelIDs[label.name])
+		}
+	}
+
+	// Keep attachment identities stable across moves. AbsPath still
+	// points to the file in the current export.
+	if current := td.Section + "/" + td.Name; current != threadKey {
+		for _, message := range thread.Messages {
+			for i := range message.Attachments {
+				att := &message.Attachments[i]
+				att.URI = strings.Replace(att.URI, "/"+current+"/", "/"+threadKey+"/", 1)
+			}
+		}
+	}
 
 	// Raw bytes format tag.
 	rawFormat := "fbmessenger_" + thread.Format
@@ -697,6 +739,9 @@ func writeThreadToStore(
 		_ = st.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames)
 
 		// Labels.
+		if err := st.RemoveMessageLabels(ctx, messageID, otherLabels); err != nil {
+			return fmt.Errorf("remove previous Messenger section labels: %w", err)
+		}
 		if parentLabelID != 0 {
 			_ = st.LinkMessageLabel(ctx, messageID, parentLabelID)
 		}
