@@ -1006,3 +1006,107 @@ func TestSearchDropsHiddenGroupSelection(t *testing.T) {
 		assert.NotContains(t, model.selection.aggregateKeys, "dave@example.com")
 	})
 }
+
+// TestSelectionKeysWaitForReload covers "d", Space, and "S" while the rows on
+// screen are about to be replaced by a reload that leaving a search started.
+func TestSelectionKeysWaitForReload(t *testing.T) {
+	grouped := func(t *testing.T) Model {
+		model := NewBuilder().WithRows(makeRow("alice@example.com", 1)).Build()
+		model.actions = NewActionController(&querytest.MockEngine{}, t.TempDir(), nil)
+		model.searchQuery = "invoice"
+		return model
+	}
+	list := func(t *testing.T) Model {
+		model := deletionScopeModel(t, &querytest.MockEngine{}, deletionScopeMessages(2))
+		model.searchQuery = "invoice"
+		model.preSearchSnapshotInvalid = true
+		return model
+	}
+	reloads := map[string]func(t *testing.T) Model{
+		"Enter on a search in groups": func(t *testing.T) Model {
+			return searchFor(t, grouped(t), "receipt")
+		},
+		"Esc clears the group search": func(t *testing.T) Model {
+			model, _ := sendKey(t, grouped(t), keyEsc())
+			return model
+		},
+		"Esc clears the sub-group search": func(t *testing.T) Model {
+			model := grouped(t)
+			model.level = levelDrillDown
+			model, _ = sendKey(t, model, keyEsc())
+			return model
+		},
+		"cancelled search in groups": func(t *testing.T) Model {
+			model, _ := sendKey(t, grouped(t), key('/'))
+			model, _ = sendKey(t, model, keyEsc())
+			return model
+		},
+		"Esc clears the message search": func(t *testing.T) Model {
+			model, _ := sendKey(t, list(t), keyEsc())
+			return model
+		},
+		"cancelled search in messages": func(t *testing.T) Model {
+			model, _ := sendKey(t, list(t), key('/'))
+			model, _ = sendKey(t, model, keyEsc())
+			return model
+		},
+	}
+	for name, reload := range reloads {
+		for _, k := range []rune{'d', ' ', 'S'} {
+			t.Run(name+" "+string(k), func(t *testing.T) {
+				model, _ := sendKey(t, reload(t), key(k))
+				assert.Empty(t, model.selection.aggregateKeys)
+				assert.Empty(t, model.selection.messageIDs)
+				assert.Nil(t, model.pendingManifest)
+				assert.Equal(t, modalNone, model.modal)
+			})
+		}
+	}
+}
+
+// drilledIntoSender opens the message list of the only sender group.
+func drilledIntoSender(t *testing.T) Model {
+	t.Helper()
+	model := NewBuilder().WithRows(makeRow("alice@example.com", 2)).Build()
+	model, _ = sendKey(t, model, keyEnter())
+	return sendMsg(t, model, messagesLoadedMsg{messages: deletionScopeMessages(2), requestID: model.loadRequestID})
+}
+
+func TestPickedMessagesStayOutOfSubGroups(t *testing.T) {
+	for name, k := range map[string]tea.KeyPressMsg{"g": key('g'), "Tab": keyTab(), "l": key('l'), "t": key('t')} {
+		t.Run(name, func(t *testing.T) {
+			model, _ := sendKey(t, drilledIntoSender(t), key(' '))
+			model, _ = sendKey(t, model, k)
+			require.Equal(t, levelDrillDown, model.level)
+			assert.Empty(t, model.selection.messageIDs)
+			model, _ = sendKey(t, model, keyEsc())
+			assert.Equal(t, map[int64]bool{1: true}, model.selection.messageIDs)
+		})
+	}
+}
+
+func TestPickedSubGroupsStayOutOfMessageList(t *testing.T) {
+	model, _ := sendKey(t, drilledIntoSender(t), key('g'))
+	model = sendMsg(t, model, dataLoadedMsg{rows: []query.AggregateRow{makeRow("carol@example.com", 1)}, requestID: model.aggregateRequestID})
+	model, _ = sendKey(t, model, key(' '))
+	model, _ = sendKey(t, model, keyEnter())
+	require.Equal(t, levelMessageList, model.level)
+	assert.Empty(t, model.selection.aggregateKeys)
+	model, _ = sendKey(t, model, keyEsc())
+	assertSelected(t, model, "carol@example.com")
+}
+
+func TestUnchangedFilterDialogKeepsSearchPicks(t *testing.T) {
+	messages := deletionScopeMessages(2)
+	for name, closeKey := range map[string]tea.KeyPressMsg{"Enter": keyEnter(), "Esc": keyEsc()} {
+		t.Run(name, func(t *testing.T) {
+			model := searchFor(t, deletionScopeModel(t, &querytest.MockEngine{}, messages), "invoice")
+			model = applySearchResults(t, model, model.searchRequestID, messages, 2)
+			model, _ = sendKey(t, model, key(' '))
+			model, _ = sendKey(t, model, key('f'))
+			model, _ = sendKey(t, model, closeKey)
+			assert.Equal(t, modalNone, model.modal)
+			assert.Equal(t, map[int64]bool{1: true}, model.selection.messageIDs)
+		})
+	}
+}
