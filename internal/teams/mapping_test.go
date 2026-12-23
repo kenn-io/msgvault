@@ -190,7 +190,7 @@ func TestTeamsCardText(t *testing.T) {
 	for _, tc := range []struct{ kind, payload, want string }{
 		{"card.adaptive", `{"body":[{"type":"FactSet","facts":[{"title":"Status","value":"Blocked"}]},{"type":"RichTextBlock","inlines":["Ask ",{"type":"TextRun","text":"Priya & Jo"}]},{"type":"Table","rows":[{"cells":[{"items":[{"type":"TextBlock","text":"Friday"}]}]}]}]}`, "Status: Blocked\nAsk Priya & Jo\nFriday"},
 		{"card.adaptive", `{"body":[{"type":"TextBlock","text":"<b>literal</b>"},{"type":"Other","title":{}},{"type":"FactSet","facts":[{"value":3},{"title":"Owner","value":"Jo"}]}]}`, "<b>literal</b>\nOwner: Jo"},
-		{"card.adaptive", `{"body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","title":{},"text":"Keep"}]}]}`, "Keep"},
+		{"card.adaptive", `{"body":[{"type":"RichTextBlock","inlines":[{"type":"TextRun","title":{},"isVisible":"yes","text":"Keep"}]}]}`, "Keep"},
 		{"card.thumbnail", `{"title":"<b>Build</b>","text":"<b>A &amp; B</b>"}`, "<b>Build</b>\nA & B"},
 		{"card.hero", `{"text":"<i>Done</i>"}`, "Done"},
 		{"card.hero", `{"text":"CPU < 5% and memory > 90%"}`, "CPU < 5% and memory > 90%"},

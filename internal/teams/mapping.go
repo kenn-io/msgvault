@@ -2,9 +2,9 @@ package teams
 
 import (
 	"database/sql"
-	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"html"
 	"net/url"
 	"regexp"
@@ -111,6 +111,30 @@ func connectorText(content string) string {
 	}))
 }
 
+// unmarshalCard skips mistyped fields so the rest of the card stays readable.
+func unmarshalCard(data []byte, card *cardElement) error {
+	skipMistyped := json.UnmarshalFromFunc(func(dec *jsontext.Decoder, field any) error {
+		var want string
+		switch field.(type) {
+		case *string:
+			want = `"`
+		case **bool:
+			want = "tf"
+		case *cardElement, *cardFact:
+			want = "{"
+		case *[]cardElement, *[]cardFact, *[]jsontext.Value:
+			want = "["
+		default:
+			return errors.ErrUnsupported
+		}
+		if strings.ContainsRune(want, rune(dec.PeekKind())) {
+			return errors.ErrUnsupported
+		}
+		return dec.SkipValue()
+	})
+	return json.Unmarshal(data, card, json.WithUnmarshalers(skipMistyped), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+}
+
 // cardText extracts visible text from embedded Teams cards.
 func cardText(att Attachment) string {
 	const connector = "application/vnd.microsoft.teams.card.o365connector"
@@ -128,9 +152,9 @@ func cardText(att Attachment) string {
 		payload = []byte(s)
 	}
 	var card cardElement
-	// Validate syntax before decoding, but keep siblings of mistyped fields.
-	legacy := jsonv1.ReportErrorsWithLegacySemantics(true)
-	_ = json.Unmarshal(payload, &card, legacy)
+	if err := unmarshalCard(payload, &card); err != nil {
+		return ""
+	}
 	var lines []string
 	add := func(values ...string) {
 		for _, value := range values {
@@ -190,8 +214,7 @@ func cardText(att Attachment) string {
 						}
 					} else {
 						var run cardElement
-						_ = json.Unmarshal(inline, &run, legacy)
-						if run.Type == "TextRun" && (run.IsVisible == nil || *run.IsVisible) {
+						if unmarshalCard(inline, &run) == nil && run.Type == "TextRun" && (run.IsVisible == nil || *run.IsVisible) {
 							line.WriteString(run.Text)
 						}
 					}
