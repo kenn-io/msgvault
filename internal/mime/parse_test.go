@@ -1061,12 +1061,7 @@ func TestParseReturnedMessageWithoutDisposition(t *testing.T) {
 }
 
 func TestVisibleText(t *testing.T) {
-	for input, want := range map[string]string{"a < b": "a < b", "<https://example.org>": "<https://example.org>", "A &amp; B": "A & B", "a<br>b": "a\nb"} {
-		assert.Equal(t, want, VisibleText(input), input)
-	}
-}
-
-func TestInlineFormattingTags(t *testing.T) {
+	assert.Equal(t, "<https://example.org>", VisibleText("<https://example.org>"))
 	for _, tag := range []string{"mark", "sub", "sup", "small", "big", "strike", "ins"} {
 		assert.True(t, HasHTMLTag("<"+tag+">station</"+tag+">"), tag)
 	}

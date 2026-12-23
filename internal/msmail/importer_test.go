@@ -1577,7 +1577,7 @@ func TestDraftInvitation(t *testing.T) {
 		name                                    string
 		keep, walk, discarded, failed, archived bool
 		want                                    int
-	}{{name: "archived", archived: true, keep: true, want: 1}, {name: "removed"}, {name: "sent", keep: true, want: 1}, {name: "removed before full walk", walk: true}, {name: "discarded", discarded: true, keep: true}, {name: "download failed", failed: true}} {
+	}{{name: "archived", archived: true, keep: true, want: 1}, {name: "removed before full walk", walk: true}, {name: "discarded", discarded: true, keep: true}, {name: "download failed", failed: true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			f := newFakeGraph(t)

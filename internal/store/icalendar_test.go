@@ -535,85 +535,69 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 }
 
 func TestICalendarFirstGuest(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Tour"
-	_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
-	require.NoError(t, err)
-	ids := emailEvents(t, st, source)
-	require.Len(t, ids, 1)
-	props += "\r\nORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org"
-	_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
-	require.NoError(t, err)
-	assert.Equal(t, ids, emailEvents(t, st, source))
-	raw, err := st.GetMessageRawContext(t.Context(), ids[0])
-	require.NoError(t, err)
-	assert.Contains(t, string(raw), "guest@example.org")
-	other := strings.Replace(props, "host@", "other@", 1) + "\r\nSEQUENCE:2"
-	_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", other))
-	require.NoError(t, err)
-	assert.Len(t, emailEvents(t, st, source), 2)
+	t.Run("updated master", func(t *testing.T) {
+		st := newRFC822IDBackfillBackendStore(t)
+		source := icsSource(t, st)
+		props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Tour"
+		_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
+		require.NoError(t, err)
+		ids := emailEvents(t, st, source)
+		require.Len(t, ids, 1)
+		props += "\r\nORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org"
+		_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
+		require.NoError(t, err)
+		assert.Equal(t, ids, emailEvents(t, st, source))
+		raw, err := st.GetMessageRawContext(t.Context(), ids[0])
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "guest@example.org")
+		other := strings.Replace(props, "host@", "other@", 1) + "\r\nSEQUENCE:2"
+		_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", other))
+		require.NoError(t, err)
+		assert.Len(t, emailEvents(t, st, source), 2)
+	})
+	t.Run("two masters", func(t *testing.T) {
+		st := newRFC822IDBackfillBackendStore(t)
+		source := icsSource(t, st)
+		props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z"
+		raw := calendarDocument("REQUEST", props+"\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:family@example.com\r\n"+props+"\r\nORGANIZER:mailto:host@example.org")
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+		assert.Len(t, emailEvents(t, st, source), 2)
+	})
 }
 
 func TestICalendarSeriesFirstGuest(t *testing.T) {
-	for _, existing := range []bool{false, true} {
-		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+	raw := string(calendarFamilyDocument())
+	master := raw[:strings.LastIndex(raw, "BEGIN:VEVENT")] + "END:VCALENDAR\r\n"
+	organizer := "ORGANIZER:mailto:host@example.org\r\n"
+	guest := organizer + "ATTENDEE:mailto:guest@example.org\r\n"
+	withGuest := strings.Replace(raw, "RRULE:", guest+"RRULE:", 1)
+	cancelled := strings.Replace(raw, "RRULE:", organizer+"RRULE:", 1)
+	cancelled = strings.Replace(cancelled, "RECURRENCE-ID:", "SEQUENCE:2\r\nSTATUS:CANCELLED\r\nRECURRENCE-ID:", 1)
+	for _, tc := range []struct{ name, initial, update string }{
+		{"fresh", "", withGuest},
+		{"existing series", raw, withGuest},
+		{"cancelled occurrence", raw, cancelled},
+		{"new move", master, strings.ReplaceAll(raw, "DTSTAMP:", guest+"DTSTAMP:")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
 			source := icsSource(t, st)
-			raw := calendarFamilyDocument()
-			if existing {
-				_, err := importICalendarForTest(t, st, source, raw)
+			if tc.initial != "" {
+				_, err := importICalendarForTest(t, st, source, []byte(tc.initial))
 				require.NoError(t, err)
 			}
-			withGuest := strings.Replace(string(raw), "RRULE:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRRULE:", 1)
-			sum, err := importICalendarForTest(t, st, source, []byte(withGuest))
+			sum, err := importICalendarForTest(t, st, source, []byte(tc.update))
 			require.NoError(t, err)
-			assert.Equal(t, 2, sum.Changed)
+			if tc.update == withGuest {
+				assert.Equal(t, 2, sum.Changed)
+			}
 			var conversations, series int
 			require.NoError(t, st.db.QueryRowContext(t.Context(), `SELECT COUNT(DISTINCT m.conversation_id), COUNT(DISTINCT e.series_provider_id) FROM messages m JOIN calendar_events e ON e.message_id=m.id WHERE m.source_id=?`, source).Scan(&conversations, &series))
 			assert.Equal(t, 1, conversations)
 			assert.Equal(t, 1, series)
 		})
 	}
-}
-
-func TestICalendarTwoMasters(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z"
-	raw := calendarDocument("REQUEST", props+"\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:family@example.com\r\n"+props+"\r\nORGANIZER:mailto:host@example.org")
-	_, err := importICalendarForTest(t, st, source, raw)
-	require.NoError(t, err)
-	assert.Len(t, emailEvents(t, st, source), 2)
-}
-
-func TestICalendarCancellationLinksSeries(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	_, err := importICalendarForTest(t, st, source, calendarFamilyDocument())
-	require.NoError(t, err)
-	raw := strings.Replace(string(calendarFamilyDocument()), "RRULE:", "ORGANIZER:mailto:host@example.org\r\nRRULE:", 1)
-	raw = strings.Replace(raw, "RECURRENCE-ID:", "SEQUENCE:2\r\nSTATUS:CANCELLED\r\nRECURRENCE-ID:", 1)
-	_, err = importICalendarForTest(t, st, source, []byte(raw))
-	require.NoError(t, err)
-	var series int
-	require.NoError(t, st.db.QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT series_provider_id) FROM calendar_events").Scan(&series))
-	assert.Equal(t, 1, series)
-}
-
-func TestICalendarFirstGuestNewMove(t *testing.T) {
-	st := newRFC822IDBackfillBackendStore(t)
-	source := icsSource(t, st)
-	raw := string(calendarFamilyDocument())
-	master := raw[:strings.LastIndex(raw, "BEGIN:VEVENT")] + "END:VCALENDAR\r\n"
-	_, err := importICalendarForTest(t, st, source, []byte(master))
-	require.NoError(t, err)
-	raw = strings.ReplaceAll(raw, "DTSTAMP:", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nDTSTAMP:")
-	_, err = importICalendarForTest(t, st, source, []byte(raw))
-	require.NoError(t, err)
-	var conversations int
-	require.NoError(t, st.db.QueryRowContext(t.Context(), "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id=?", source).Scan(&conversations))
-	assert.Equal(t, 1, conversations)
 }
 
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
