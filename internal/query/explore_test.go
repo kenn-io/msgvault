@@ -1739,6 +1739,12 @@ func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
 	actual := make(map[int64]string)
 	for _, row := range fast.Rows {
 		actual[*row.AnchorMessageID] = row.SenderLabel
+		switch *row.AnchorMessageID {
+		case first, preferred, direct, chat, deleted:
+			assert.Equal(&alice, row.SenderParticipantID)
+		case unknown:
+			assert.Nil(row.SenderParticipantID)
+		}
 	}
 	assert.Equal(labels, actual)
 }
