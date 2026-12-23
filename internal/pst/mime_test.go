@@ -462,3 +462,13 @@ func TestPstRecoverableRecipients(t *testing.T) {
 		assert.Equal(t, "bob@example.test", parsed.To[1].Email)
 	}
 }
+
+func TestPstMixedRecipients(t *testing.T) {
+	raw, err := BuildRFC5322(&MessageEntry{DisplayTo: "Bob Lee; Park, Casey <casey@example.test>"}, nil)
+	require.NoError(t, err)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.To, 2)
+	assert.Equal(t, "Bob Lee", parsed.To[0].Name)
+	assert.Equal(t, "casey@example.test", parsed.To[1].Email)
+}

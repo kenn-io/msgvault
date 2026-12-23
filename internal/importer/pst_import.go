@@ -775,11 +775,8 @@ func importPstWithBatchSize(
 			}
 
 			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
-			attachmentKind := ""
-			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
-				attachmentKind = "pst_attachments_too_large"
-			} else if err != nil {
-				attachmentKind = "pst_attachments_unreadable"
+			attachmentKind := pstAttachmentFailure(err)
+			if attachmentKind != "" && attachmentKind != "pst_attachments_too_large" {
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
 			}
 
@@ -939,6 +936,19 @@ var readPstAttachments = pstreader.ReadAttachments
 // extractPstMessage lets tests fail message body extraction, which a sound PST fixture can't.
 var extractPstMessage = pstreader.ExtractMessage
 
+func pstAttachmentFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	if !errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
+		return "pst_attachments_unreadable"
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok && len(joined.Unwrap()) > 1 {
+		return "pst_attachments_mixed"
+	}
+	return "pst_attachments_too_large"
+}
+
 // pstOmissionReasons gives the reason the import summary shows for each omission kind.
 var pstOmissionReasons = map[string]string{
 	"pst_ingest":                  "couldn't save the message",
@@ -949,6 +959,7 @@ var pstOmissionReasons = map[string]string{
 	"pst_too_large":               "the message is over the size limit",
 	"pst_attachments_too_large":   "some attachments are over the size limit",
 	"pst_attachments_unreadable":  "couldn't read some attachments",
+	"pst_attachments_mixed":       "couldn't read some attachments; others are over the size limit",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
 	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",

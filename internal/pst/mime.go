@@ -342,14 +342,12 @@ func formatNamedParticipant(name string) string {
 }
 
 func formatUnparsedParticipant(name string) string {
-	if name == "" {
-		return ""
+	if _, err := mail.ParseAddressList(name); name == "" || err == nil {
+		return name
 	}
-	// Leave recoverable addresses for the MIME parser.
-	for word := range strings.FieldsSeq(name) {
-		if local, domain, ok := strings.Cut(word, "@"); ok && local != "" && domain != "" {
-			return mime.QEncoding.Encode("utf-8", name)
-		}
+	label, address, _ := strings.Cut(name, "<")
+	if addr, err := mail.ParseAddress("<" + address); err == nil {
+		return formatMailbox(strings.TrimSpace(label), addr.Address)
 	}
 	return formatMailbox(name, name+"@pst.invalid")
 }

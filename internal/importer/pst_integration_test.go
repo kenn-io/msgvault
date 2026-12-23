@@ -1332,3 +1332,22 @@ func TestImportPst_PartialAttachmentsExceedEncodedLimit(t *testing.T) {
 	assert.False(t, hasAttachments)
 	assert.NotEmpty(t, body)
 }
+
+func TestImportPst_MixedAttachmentFailures(t *testing.T) {
+	st := openIntegrationStore(t)
+	var logs bytes.Buffer
+	readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
+		if msg.Identifier != 2097540 {
+			return pstreader.ReadAttachments(msg, limit)
+		}
+		return nil, errors.Join(errors.New("bad file"), pstreader.ErrAttachmentsOverLimit)
+	}
+	t.Cleanup(func() { readPstAttachments = pstreader.ReadAttachments })
+	opts := PstImportOptions{Identifier: "owner@example.test", Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), opts)
+	require.NoError(t, err)
+	require.Len(t, summary.NotImported, 1)
+	assert.Contains(t, summary.NotImported[0], "couldn't read some attachments")
+	assert.Contains(t, summary.NotImported[0], "over the size limit")
+	assert.Contains(t, logs.String(), "bad file")
+}
