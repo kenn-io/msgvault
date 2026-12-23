@@ -194,7 +194,7 @@ func TestMatchCSVDirFiles(t *testing.T) {
 		{"long directory backslash", []string{stem + `\a.jpg`}, []string{prefix + stem + ".jpg"}, ""},
 		{"dated before exact", []string{"photo.jpg"}, []string{prefix + "photo.jpg", "photo.jpg"}, prefix + "photo.jpg"},
 		{"disputed falls back to exact", []string{"photo.jpg", "photo.jpg"}, []string{prefix + "photo.jpg", "photo.jpg"}, "photo.jpg"},
-		{"two candidates", []string{"photo.jpg"}, []string{prefix + "Holiday - photo.jpg", prefix + "photo.jpg"}, ""},
+		{"two candidates", []string{"photo.jpg"}, []string{"2024-06-01 12 00 00 - Alice A - photo.jpg", prefix + "photo.jpg"}, ""},
 		{"two claimants", []string{"shared.heic", "shared.jpg"}, []string{prefix + "shared.jpg"}, ""},
 		{"one second off", []string{"other.jpg"}, []string{"2024-06-01 12 00 01 - Alice - other.jpg"}, ""},
 	} {
@@ -211,6 +211,32 @@ func TestMatchCSVDirFiles(t *testing.T) {
 			}
 			for _, plan := range plans {
 				assert.Equal(t, tc.want, matches[plan])
+			}
+		})
+	}
+}
+
+func TestMatchCSVDirFilesChatLabel(t *testing.T) {
+	const date = "2024-06-01 12 00 00 - "
+	for _, tc := range []struct {
+		name, chat, otherChat, ref, file string
+		want                             bool
+	}{
+		{"label differs from chat session", "Alice", "Alice", "photo.jpg", date + "Alice A - photo.jpg", true},
+		{"file has a longer attachment name", "Alice", "Alice", "photo.jpg", date + "Alice - Holiday - photo.jpg", false},
+		{"reference contains the separator", "Alice", "Alice", "Holiday - photo.jpg", date + "Alice - Holiday - photo.jpg", true},
+		{"chat name contains the separator", "Alice - Work", "Alice - Work", "photo.jpg", date + "Alice - Work - photo.jpg", true},
+		{"own label among several chats", "Alice", "Bob", "photo.jpg", date + "Alice - photo.jpg", true},
+		{"another label among several chats", "Alice", "Bob", "photo.jpg", date + "Bob - photo.jpg", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := &plannedMessage{row: Row{ChatSession: tc.chat, MessageDate: "2024-06-01 12:00:00", Attachment: tc.ref}}
+			other := &plannedMessage{row: Row{ChatSession: tc.otherChat, MessageDate: "2024-06-01 12:05:00"}}
+			matches := matchCSVDirFiles([]string{tc.file}, []*plannedMessage{plan, other})
+			if tc.want {
+				assert.Equal(t, tc.file, matches[plan])
+			} else {
+				assert.Empty(t, matches)
 			}
 		})
 	}

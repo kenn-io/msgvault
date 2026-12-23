@@ -145,48 +145,57 @@ func convertedAttachmentName(name string) string {
 	return dir + textutil.PrefixRunes(stem, 40) + ext
 }
 
-const datedNameSeparator = " - "
-
-// datedNamePrefix starts the name iMazing gives a message's attachment when
-// it saves the file beside the CSV.
-func datedNamePrefix(row Row) string {
-	return strings.ReplaceAll(row.MessageDate, ":", " ") + datedNameSeparator
+// datedFiles returns the sorted files that carry the name iMazing gives a
+// row's attachment beside the CSV: "<message date> - <chat label> - <name>".
+//
+// The label can differ from Chat Session, and both the label and the name can
+// contain " - ". So any label without " - " fits when the CSV files hold one
+// chat, and every other label must equal Chat Session. A file that fails this
+// may belong to another chat or to a longer attachment name.
+func datedFiles(files []string, row Row, oneChat bool) []string {
+	const separator = " - "
+	prefix := strings.ReplaceAll(row.MessageDate, ":", " ") + separator
+	start, _ := slices.BinarySearch(files, prefix)
+	for _, name := range []string{row.Attachment, convertedAttachmentName(row.Attachment)} {
+		var matches []string
+		for _, file := range files[start:] {
+			rest, ok := strings.CutPrefix(file, prefix)
+			if !ok {
+				break
+			}
+			label, ok := strings.CutSuffix(rest, separator+name)
+			if ok && (label == row.ChatSession || oneChat && !strings.Contains(label, separator)) {
+				matches = append(matches, file)
+			}
+		}
+		if len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
 }
 
 func matchCSVDirFiles(files []string, plans []*plannedMessage) map[*plannedMessage]string {
 	matches := make(map[*plannedMessage]string)
 	claims := make(map[string]int)
+	oneChat := !slices.ContainsFunc(plans, func(plan *plannedMessage) bool {
+		return plan.row.ChatSession != plans[0].row.ChatSession
+	})
 	for _, plan := range plans {
-		ref := strings.TrimSpace(plan.row.Attachment)
-		if ref == "" {
+		if plan.row.Attachment == "" {
 			continue
 		}
-		prefix := datedNamePrefix(plan.row)
-		start, _ := slices.BinarySearch(files, prefix)
-		for _, suffix := range []string{ref, convertedAttachmentName(ref)} {
-			count, match := 0, ""
-			for _, name := range files[start:] {
-				rest, ok := strings.CutPrefix(name, prefix)
-				if !ok {
-					break
-				}
-				if strings.HasSuffix(rest, datedNameSeparator+suffix) {
-					claims[name]++
-					count++
-					match = name
-				}
-			}
-			if count == 1 {
-				matches[plan] = match
-			}
-			if count > 0 {
-				break
-			}
+		dated := datedFiles(files, plan.row, oneChat)
+		for _, name := range dated {
+			claims[name]++
+		}
+		if len(dated) == 1 {
+			matches[plan] = dated[0]
 		}
 	}
 	// Exact references may share a file. Timestamped names must identify one row.
 	for _, plan := range plans {
-		ref := strings.TrimSpace(plan.row.Attachment)
+		ref := plan.row.Attachment
 		if ref == "" || claims[matches[plan]] == 1 {
 			continue
 		}

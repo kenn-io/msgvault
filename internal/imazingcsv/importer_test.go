@@ -2380,11 +2380,17 @@ func TestImporterAttachmentLookupOrder(t *testing.T) {
 
 func TestImporterCSVWithoutMessageColumns(t *testing.T) {
 	for _, tc := range []struct {
-		name, file, wantErr string
+		name, file  string
+		link        bool
+		wantErr     string
+		wantMissing int
 	}{
-		{"attachment with its own name", "budget.csv", ""},
-		{"attachment with a dated name", "2024-06-01 12 00 00 - Alice - budget.csv", ""},
-		{"damaged chat", "Messages - Bob.csv", "Messages - Bob.csv"},
+		{"attachment with its own name", "budget.csv", false, "", 0},
+		{"attachment with a dated name", "2024-06-01 12 00 00 - Alice - budget.csv", false, "", 0},
+		{"damaged chat", "Messages - Bob.csv", false, "Messages - Bob.csv", 0},
+		{"damaged chat named like the message date", "2024-06-01 12 00 00 - Bob.csv", false, "2024-06-01 12 00 00 - Bob.csv", 0},
+		{"link instead of an attachment", "budget.csv", true, "", 1},
+		{"link to a damaged chat", "Messages - Bob.csv", true, "Messages - Bob.csv", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The first line is Latin-1, as spreadsheet programs can write it.
@@ -2394,7 +2400,13 @@ func TestImporterCSVWithoutMessageColumns(t *testing.T) {
 			writeTestCSV(t, filepath.Join(chat, "Messages - Alice.csv"), [][]string{
 				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "budget", "budget.csv", "text/csv"},
 			})
-			writeTestFile(t, filepath.Join(chat, tc.file), content)
+			if tc.link {
+				target := filepath.Join(t.TempDir(), "target.csv")
+				writeTestFile(t, target, content)
+				require.NoError(t, os.Symlink(target, filepath.Join(chat, tc.file)))
+			} else {
+				writeTestFile(t, filepath.Join(chat, tc.file), content)
+			}
 
 			st := testutil.NewTestStore(t)
 			dest := t.TempDir()
@@ -2407,6 +2419,10 @@ func TestImporterCSVWithoutMessageColumns(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, result.Files)
 			assert.Equal(t, 1, result.Messages)
+			assert.Equal(t, tc.wantMissing, result.AttachmentsMissing)
+			if tc.wantMissing > 0 {
+				return
+			}
 			data, err := os.ReadFile(filepath.Join(dest, singleImportedAttachment(t, st).storagePath))
 			require.NoError(t, err)
 			assert.Equal(t, content, string(data))

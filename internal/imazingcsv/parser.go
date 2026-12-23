@@ -65,18 +65,20 @@ func Discover(path string) (Layout, error) {
 	if len(files) == 0 {
 		return Layout{}, fmt.Errorf("no CSV files found in %s", csvDir)
 	}
-	// ParseFiles rejects a CSV without iMazing's columns unless a message
-	// could have it as an attachment.
-	var messageFiles, adjacent []string
+	// A CSV without iMazing's columns is an attachment or a damaged chat.
+	// ParseFiles tells them apart.
+	var messageFiles, otherCSVs, adjacent []string
 	for _, file := range files {
 		if _, err := detectDelimiter(file); err != nil {
-			adjacent = append(adjacent, filepath.Base(file))
+			otherCSVs = append(otherCSVs, filepath.Base(file))
 		} else {
 			messageFiles = append(messageFiles, file)
 		}
 	}
+	sort.Strings(otherCSVs)
 	for _, entry := range entries {
-		if entry.Type().IsRegular() && !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
+		if entry.Type().IsRegular() && (!strings.EqualFold(filepath.Ext(entry.Name()), ".csv") ||
+			slices.Contains(otherCSVs, entry.Name())) {
 			adjacent = append(adjacent, entry.Name())
 		}
 	}
@@ -86,6 +88,7 @@ func Discover(path string) (Layout, error) {
 		CSVDir:         csvDir,
 		AttachmentsDir: filepath.Join(root, "attachments"),
 		CSVFiles:       messageFiles,
+		OtherCSVs:      otherCSVs,
 		CSVDirFiles:    adjacent,
 	}, nil
 }
@@ -107,11 +110,23 @@ func ParseFiles(ctx context.Context, layout Layout, timezone string) ([]Row, err
 		}
 		rows = append(rows, parsed...)
 	}
-	// A CSV that no message could have as an attachment is a damaged chat.
-	for _, name := range layout.CSVDirFiles {
-		if !strings.EqualFold(filepath.Ext(name), ".csv") || slices.ContainsFunc(rows, func(row Row) bool {
-			return row.Attachment != "" && (name == row.Attachment || strings.HasPrefix(name, datedNamePrefix(row)))
-		}) {
+	if len(layout.OtherCSVs) == 0 {
+		return rows, nil
+	}
+	// A CSV that no message has as an attachment is a damaged chat.
+	attached := make(map[string]bool)
+	oneChat := !slices.ContainsFunc(rows, func(row Row) bool { return row.ChatSession != rows[0].ChatSession })
+	for _, row := range rows {
+		if row.Attachment == "" {
+			continue
+		}
+		attached[row.Attachment] = true
+		for _, name := range datedFiles(layout.OtherCSVs, row, oneChat) {
+			attached[name] = true
+		}
+	}
+	for _, name := range layout.OtherCSVs {
+		if attached[name] {
 			continue
 		}
 		if _, err := detectDelimiter(filepath.Join(layout.CSVDir, name)); err != nil {
