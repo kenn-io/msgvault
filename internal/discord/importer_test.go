@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2877,5 +2878,29 @@ func TestImporterArchivesDiscordVisibleText(t *testing.T) {
 		matches, _, err := st.SearchMessagesContext(t.Context(), query, 0, 50)
 		require.NoError(t, err)
 		assert.Len(t, matches, want, query)
+	}
+}
+
+func TestImporterStoresForwardedFileAcrossSyncs(t *testing.T) {
+	f := newMediaFixture(t)
+	var requests atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte("file"))
+	}))
+	t.Cleanup(cdn.Close)
+	archiver := newTestArchiver(t, f, nil, 1<<20, cdn)
+	importer := newTestImporter(f.store, newImporterFakeAPI())
+	var page []Message
+	require.NoError(t, json.Unmarshal([]byte(`[{"id":"501","channel_id":"301","timestamp":"2026-07-18T12:00:00Z","author":{"id":"101","username":"sam"},
+ "message_snapshots":[{"message":{"attachments":[{"id":"401","filename":"file.bin","size":4,"url":"`+cdn.URL+`/attachments/301/401/file.bin"}]}}]}]`), &page))
+	for range 2 {
+		summary := &ImportSummary{processedMessageIDs: map[string]struct{}{}}
+		require.NoError(t, importer.persistPage(t.Context(), f.sourceID, f.conversationID, page, summary, archiver))
+		assert.EqualValues(t, 1, requests.Load())
+		refs, err := f.store.MessageDiscordAttachments(f.messageID)
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		assert.NotEmpty(t, refs["discord:401"].ContentHash)
 	}
 }

@@ -190,6 +190,10 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*m = Message(decoded)
+	// All media paths use Attachments, including signed URL refreshes.
+	for _, snapshot := range m.MessageSnapshots {
+		m.Attachments = append(m.Attachments, snapshot.Message.Attachments...)
+	}
 	m.Raw = append(jsontext.Value(nil), data...)
 	return nil
 }
