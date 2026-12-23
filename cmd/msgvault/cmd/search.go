@@ -62,8 +62,8 @@ stored snippet, available match_snippet, and attachment names/counts.
 Use show-thread <message-id> to read a conversation chronologically.
 
 Supported operators:
-  from:        Sender name, address, or domain
-  to:          Recipient email address
+  from:        Sender name, address, or domain; from:me matches messages you sent
+  to:          Recipient email address; to:me matches your confirmed identities
   cc:          CC recipient
   bcc:         BCC recipient
   subject:     Subject text search

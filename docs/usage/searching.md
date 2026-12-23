@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-22"
 title: Searching
 description: Find archived messages by words, meaning, account, conversation, or message type.
 ---
@@ -116,6 +116,13 @@ Several confirmed addresses can deliver into one archive source, for example wor
 In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source.
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
+
+### Find messages you sent or received
+
+In newer `main` builds, `from:me` finds messages you sent, and `to:me` finds messages with any of your confirmed identities on the To line. `to:me` does not check Cc or Bcc.
+
+- If messages are missing, confirm your address or phone number with `msgvault identity add`. `to:me` checks identities from every account, while `from:me` recognizes an address only on the account where you confirmed it, plus messages the source marked as sent by you.
+- To find a sender named "Me", use their address or a longer part of their name.
 
 ### Domain search
 
