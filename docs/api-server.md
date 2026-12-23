@@ -172,7 +172,7 @@ multiple JSON objects, and caps the request body at 1 MiB.
 | `scope`, `original_start` | Recurring scope `single` (default), `all`, or `future` for update/delete; original occurrence start is RFC3339 or an all-day date |
 | `destination` | Required calendar ID or alias for move |
 | `response` | Required self RSVP: `accepted`, `declined`, or `tentative` |
-| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized |
+| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized; `conflicts` needs at least two different calendars |
 | `dry_run`, `read_only` | Verify and plan without writes; reject all event mutations |
 | `expected_plan_fingerprint` | Optional precondition from a prior dry run; return 409 `calendar_plan_changed` before writing if the current write plan, normalized OAuth account, or normalized notification mode differs |
 
@@ -233,9 +233,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.119.0**.
+it is separate from the binary release version. The current schema is **5.120.0**.
 
-Schema 5.119.0 adds `sender_class`, `sender_class_basis`, and, when available,
+Schema 5.120.0 adds `sender_class`, `sender_class_basis`, and, when available,
 `sender_relationship` and `sender_auth` to message lists, search results, threads,
 and conversation windows. See [sender class](configuration.md#sender-class).
 

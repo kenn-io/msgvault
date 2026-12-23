@@ -1409,10 +1409,10 @@ type CalendarRequest struct {
 	Action       CalendarRequestAction `json:"action" validate:"required"`
 	AddAttendees []string              `json:"add_attendees,omitempty"`
 
-	// CalendarID Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids.
+	// CalendarID Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids.
 	CalendarID *string `json:"calendar_id,omitzero"`
 
-	// CalendarIds Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted.
+	// CalendarIds Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars.
 	CalendarIds []string        `json:"calendar_ids,omitempty"`
 	Destination *string         `json:"destination,omitzero"`
 	DryRun      *bool           `json:"dry_run,omitempty"`
