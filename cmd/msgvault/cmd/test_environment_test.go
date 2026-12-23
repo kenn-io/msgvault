@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/inline"
@@ -38,6 +39,14 @@ func TestMain(m *testing.M) {
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token beeper.TokenFunc, qps float64) *beeper.Client {
 		return beeper.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)
+	}
+	// Fixture servers need no provider pacing.
+	newChatwootAPIClient = func(url string, accountID int64, token string) (*chatwoot.Client, error) {
+		client, err := chatwoot.NewClient(url, accountID, token)
+		if err != nil {
+			return nil, err
+		}
+		return client.WithoutRateLimit(), nil
 	}
 	// Tests that run serve must never launch a real daemon.
 	startServeBackgroundProcessForRun = func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {

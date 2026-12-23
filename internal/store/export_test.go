@@ -27,6 +27,16 @@ func SetPGTestStoreForTest(f func(*testing.T) *Store) {
 	pgTestStore = f
 }
 
+// sqliteTestStoreAt clones testutil's initialized SQLite template to a new
+// path and closes the store on cleanup. Replaying InitSchema per test costs
+// several times more; keep that for tests of InitSchema and migrations.
+var sqliteTestStoreAt func(t *testing.T, dbPath string) *Store
+
+// SetSQLiteTestStoreForTest is SetPGTestStoreForTest for SQLite fixtures.
+func SetSQLiteTestStoreForTest(f func(t *testing.T, dbPath string) *Store) {
+	sqliteTestStoreAt = f
+}
+
 // MessagesTableColumns returns the live column names of the messages table on
 // whichever backend the store uses. Test-only: it exists so
 // TestMessagesColumnClassificationIsExhaustive can compare the real table

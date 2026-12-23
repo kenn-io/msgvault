@@ -529,7 +529,7 @@ openapi: api-generate
 # API client checks remain runnable on systems without Bun.
 web-install: $(WEB_INSTALL_STAMP)
 
-$(WEB_INSTALL_STAMP): web/package.json web/bun.lock
+$(WEB_INSTALL_STAMP): web/package.json web/bun.lock $(wildcard web/patches/*.patch)
 	cd web && $(DOWNLOAD_RETRY) bun install --frozen-lockfile
 	@touch $(WEB_INSTALL_STAMP)
 

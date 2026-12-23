@@ -132,7 +132,7 @@ func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	}
 	t.Cleanup(func() { close(fixture.release) })
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "scheduled sync")).WithLogger(testDiscardLogger())
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "scheduled sync")).WithYieldPollInterval(10 * time.Millisecond).WithLogger(testDiscardLogger())
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	require.NoError(t, sched.AddJob(scheduler.Job{Name: "inline", Schedule: "55 * * * *", Preemptible: true, Run: func(ctx context.Context) error {
 		return runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)
