@@ -73,14 +73,15 @@ func TestImportMboxBatchCommit(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, conn.Close())
-	messages := make([][]byte, 20)
+	// Cross the 50-message transaction limit and flush the remainder at EOF.
+	messages := make([][]byte, 51)
 	for i := range messages {
 		messages[i] = email.NewMessage().Subject(fmt.Sprintf("Message %d", i)).Bytes()
 	}
 	summary, err := ImportMbox(t.Context(), st, batchMboxFile(t, messages...), MboxImportOptions{Identifier: "me@example.com"})
 	require.NoError(t, err)
 	require.Equal(t, int64(len(messages)), summary.MessagesAdded)
-	assert.Equal(t, 1, messageCommits)
+	assert.Equal(t, 2, messageCommits)
 	// Each new thread still commits separately. Allow fixed source and sync writes.
 	assert.Less(t, commits, len(messages)+20)
 }

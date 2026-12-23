@@ -335,7 +335,7 @@ func ImportMbox(
 	}
 
 	const (
-		existsCheckBatchSize  = 200
+		existsCheckBatchSize  = 50
 		existsCheckBatchBytes = 32 << 20 // 32 MiB
 	)
 
