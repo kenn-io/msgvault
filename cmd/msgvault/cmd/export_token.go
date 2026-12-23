@@ -240,7 +240,10 @@ func runExportTokenWithClient(cmd *cobra.Command, args []string, client *http.Cl
 	}
 	// Another server must not receive the configured remote's key.
 	otherServer := exportTokenTo != "" && cfg.Remote.URL != "" && !sameServer(exportTokenTo, cfg.Remote.URL)
-	if otherServer && exportTokenAPIKey == "" && os.Getenv("MSGVAULT_REMOTE_API_KEY") == "" && os.Getenv("MSGVAULT_REMOTE_API_KEY_FILE") == "" {
+	if otherServer && exportTokenAPIKey == "" && !cfg.Remote.KeyFromEnvironment() {
+		if state.options.remoteName != "" {
+			return errors.New("--to names a different server from the selected remote; pass its key with --api-key")
+		}
 		return errors.New("--to names a different server from [remote] url; pass its key with --api-key or MSGVAULT_REMOTE_API_KEY")
 	}
 	apiKey := exportTokenAPIKey
