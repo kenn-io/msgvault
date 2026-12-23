@@ -1053,4 +1053,7 @@ func TestImportGoogleChatReactions(t *testing.T) {
 	// Simulate an archive imported before reactions were supported.
 	require.NoError(t, st.ReplaceReactionsContext(ctx, id, nil))
 	assert.ElementsMatch(t, want, importReactions(both))
+	var timed int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(created_at) FROM reactions WHERE message_id = ?", id).Scan(&timed))
+	assert.Zero(t, timed)
 }

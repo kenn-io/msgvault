@@ -16,8 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// Import replays explicit parts, preserving first-imported snapshots and
-// repairing media and reactions from the original records. A failed run can be replayed in full.
+// Import preserves first-imported snapshots, repairs media from the original
+// records, and adds reactions from the incoming export. A failed run can be replayed in full.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
 	summary = &ImportSummary{}
 	start := time.Now()
