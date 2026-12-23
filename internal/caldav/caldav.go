@@ -336,10 +336,12 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	if err != nil {
 		return err
 	}
-	superseded := func(id string) bool {
+	metadata := func(id string) calevent.ICSMetadata {
 		var meta calevent.ICSMetadata
-		record, ok := archived[id]
-		return ok && json.Unmarshal([]byte(record.Metadata.String), &meta) == nil && meta.Superseded
+		if record, ok := archived[id]; ok {
+			_ = json.Unmarshal([]byte(record.Metadata.String), &meta)
+		}
+		return meta
 	}
 	changed, added := 0, 0
 	for _, r := range resources {
@@ -347,7 +349,8 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 		// so it overrides its occurrence again.
 		events := slices.DeleteFunc(slices.Clone(r.events), func(event store.PreparedICS) bool {
 			m, ok := stored[event.EventID()]
-			return ok && bytes.Equal(m.Raw, event.Raw()) && !superseded(event.EventID())
+			meta := metadata(event.EventID())
+			return ok && bytes.Equal(m.Raw, event.Raw()) && !meta.Superseded && meta.SeriesID == event.SeriesID()
 		})
 		if len(events) == 0 {
 			continue
@@ -373,7 +376,7 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	}
 	var removed int64
 	if skipped == 0 {
-		present, err := keepUndoneEdits(ctx, scoped, src.ID, account.TimeZone, archived, seen, current, superseded)
+		present, err := keepUndoneEdits(ctx, scoped, src.ID, account.TimeZone, archived, seen, current, metadata)
 		if err != nil {
 			return err
 		}
@@ -402,7 +405,7 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 // marked superseded, and overrides nothing. An edit whose occurrence the
 // series no longer generates was cancelled, and an edit whose series is gone
 // was deleted with it; both are left to be marked deleted.
-func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone string, archived map[string]store.MessageMetadataRecord, seen map[string]struct{}, current map[string]store.PreparedICS, superseded func(string) bool) (map[string]struct{}, error) {
+func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone string, archived map[string]store.MessageMetadataRecord, seen map[string]struct{}, current map[string]store.PreparedICS, metadata func(string) calevent.ICSMetadata) (map[string]struct{}, error) {
 	present := maps.Clone(seen)
 	var missing []string
 	for id := range archived {
@@ -422,11 +425,16 @@ func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone 
 		if err != nil || len(edit) != 1 {
 			continue
 		}
-		series, ok := current[edit[0].EditedSeries()]
+		meta := metadata(id)
+		seriesID := meta.SeriesID
+		if seriesID == "" {
+			seriesID = edit[0].EditedSeries()
+		}
+		series, ok := current[seriesID]
 		if !ok || !store.CalendarSeriesGenerates(ctx, series, edit[0]) {
 			continue
 		}
-		if !superseded(id) {
+		if !meta.Superseded {
 			if err := st.SupersedeICalendarEditContext(ctx, sourceID, id); err != nil {
 				return nil, err
 			}

@@ -534,6 +534,23 @@ func TestICalendarNominalDurationUnexpandable(t *testing.T) {
 	}
 }
 
+func TestICalendarFirstGuest(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	props := "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nSUMMARY:Tour"
+	_, err := importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
+	require.NoError(t, err)
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 1)
+	props += "\r\nORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org"
+	_, err = importICalendarForTest(t, st, source, calendarDocument("REQUEST", props))
+	require.NoError(t, err)
+	assert.Equal(t, ids, emailEvents(t, st, source))
+	raw, err := st.GetMessageRawContext(t.Context(), ids[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "guest@example.org")
+}
+
 func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)

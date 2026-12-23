@@ -41,6 +41,8 @@ var maxRetainedICSBytes = 256 << 20
 
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
+	// SeriesID links an exception whose organizer differs from its series.
+	SeriesID string    `json:"series_id,omitempty"`
 	Status   string    `json:"status,omitempty"`
 	AllDay   bool      `json:"all_day"`
 	Sequence int64     `json:"sequence"`
@@ -88,6 +90,9 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 		return Event{}, false, errors.New("stored ICS requires one VEVENT")
 	}
 	e := components[0].Event
+	if e.Original != nil && meta.SeriesID != "" {
+		e.SeriesProviderID = meta.SeriesID
+	}
 	e.ICalUID = components[0].UID
 	if meta.Status != "" {
 		e.Status = meta.Status

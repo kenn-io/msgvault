@@ -48,11 +48,17 @@ func (p PreparedICS) EventID() string { return p.component.Event.ProviderEventID
 // Raw is the iCalendar text retained for the event.
 func (p PreparedICS) Raw() []byte { return p.component.Raw }
 
+// SeriesID returns the explicit series link retained with the raw event.
+func (p PreparedICS) SeriesID() string { return p.meta.SeriesID }
+
 // EditedSeries is the series ID of an edit of one occurrence, or "" for any
 // other event.
 func (p PreparedICS) EditedSeries() string {
 	if p.component.Event.Kind != calendarExceptionKind {
 		return ""
+	}
+	if p.meta.SeriesID != "" {
+		return p.meta.SeriesID
 	}
 	return p.component.Event.SeriesProviderID
 }
@@ -186,6 +192,26 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 		}
 		out = append(out, PreparedICS{component: c, fromEmail: fromEmail, meta: calevent.ICSMetadata{Sequence: c.Sequence, Stamp: c.Stamp, Status: c.Event.Status, AllDay: c.Event.AllDay}})
 	}
+	// Only a complete file or server resource can establish a cross-organizer link.
+	if !fromEmail && len(out) > 1 {
+		masters := make(map[string]string)
+		for _, item := range out {
+			if item.component.Event.Kind == calendarExceptionKind {
+				continue
+			}
+			uid := item.component.UID
+			if _, seen := masters[uid]; seen {
+				masters[uid] = ""
+			} else {
+				masters[uid] = item.EventID()
+			}
+		}
+		for i, item := range out {
+			if master := masters[item.component.UID]; master != "" && item.EditedSeries() != "" && item.EditedSeries() != master {
+				out[i].meta.SeriesID = master
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -212,7 +238,21 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var id int64
 		var metadata sql.NullString
 		var format string
-		err := q.QueryRow(`SELECT m.id,m.metadata,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, e.ProviderEventID, e.ProviderEventID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
+		var sender sql.NullInt64
+		lookup := func(key string) error {
+			return q.QueryRow(`SELECT m.id,m.metadata,m.sender_id,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, key, key, key).Scan(&id, &metadata, &sender, &format, &sourceMessageID)
+		}
+		err := lookup(e.ProviderEventID)
+		firstGuest := false
+		if errors.Is(err, sql.ErrNoRows) && !item.fromEmail && !item.current && item.component.OrganizerEmail != "" {
+			occurrence := ""
+			if e.Original != nil {
+				occurrence = e.Original.Key()
+			}
+			err = lookup(calevent.ICSMessageID("", item.component.UID, occurrence))
+			firstGuest = err == nil && !sender.Valid
+		}
+
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read prior ICS identity: %w", err)
@@ -241,7 +281,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if err != nil {
 			return err
 		}
-		apply := !exists || item.current || icsRevisionNewer(item.component, old)
+		sameRevision := item.meta.Sequence == old.Sequence && item.meta.Stamp.Equal(old.Stamp)
+		apply := !exists || item.current || icsRevisionNewer(item.component, old) || (firstGuest && sameRevision && old.Status != SyncStatusCancelled)
 		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {

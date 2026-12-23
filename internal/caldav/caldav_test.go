@@ -418,3 +418,24 @@ func TestSyncReportsAFailedCalendarSeparately(t *testing.T) {
 	require.ErrorContains(t, sum.Err(), "read calendar")
 	assertions.Contains(f.occurrences(), "01-06 15:00 Review", "a failed read deletes nothing")
 }
+
+func TestSyncGuestOnMovedOccurrence(t *testing.T) {
+	f := newFixture(t)
+	f.server.set("standup.ics", strings.Replace(standup, "RECURRENCE-ID", "ORGANIZER:mailto:host@example.org\r\nATTENDEE:mailto:guest@example.org\r\nRECURRENCE-ID", 1))
+	f.sync()
+	check := func() {
+		got := f.occurrences()
+		assert.NotContains(t, got, "01-19 14:00 Standup")
+		assert.Contains(t, got, "01-19 16:00 Standup (moved)")
+		assert.Len(t, got, 5)
+	}
+	check()
+	_, err := f.st.DB().ExecContext(t.Context(), "UPDATE messages SET metadata='{}' WHERE subject='Standup (moved)'")
+	require.NoError(t, err)
+	f.sync()
+	check()
+	f.server.set("standup.ics", standupMaster(""))
+	f.sync()
+	assert.Contains(t, f.occurrences(), "01-19 14:00 Standup")
+	assert.False(t, f.movedEditDeleted())
+}
