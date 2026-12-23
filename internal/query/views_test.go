@@ -585,11 +585,8 @@ func TestRegisterViewsLabelCounts(t *testing.T) {
 	for _, name := range []string{"Work", "Work", "Receipts", "receipts"} {
 		b.AddMessageLabel(id, b.AddLabel(name))
 	}
-	dir, cleanup := b.Build()
-	defer cleanup()
 	engine := b.BuildEngine()
-	defer func() { _ = engine.Close() }()
-	require.NoError(t, RegisterViews(t.Context(), engine.db, dir))
+	require.NoError(t, RegisterViews(t.Context(), engine.db, engine.analyticsDir))
 	for _, name := range []string{"Work", "Receipts", "receipts"} {
 		var count, size int64
 		require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT message_count, total_size FROM v_labels WHERE name = ?", name).Scan(&count, &size))

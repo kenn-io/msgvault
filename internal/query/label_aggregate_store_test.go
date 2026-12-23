@@ -72,3 +72,42 @@ func TestLabelAggregateCaseVariants(t *testing.T) {
 		assert.Equal(t, int64(1), rows[0].Count)
 	}
 }
+
+func TestCachedLabelAggregateUnicodeDeletionTargets(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	cache := query.NewTestDataBuilder(t)
+	src := cache.AddSource("owner@example.com")
+	names := map[string]string{"a": "École", "b": "école"}
+	labels := f.EnsureLabels(names, "user")
+	cached := map[string]int64{"a": cache.AddLabel(names["a"]), "b": cache.AddLabel(names["b"])}
+	var ids []int64
+	for _, group := range []string{"a", "b", "ab"} {
+		id := f.NewMessage().WithSubject("Invoice").Create(t, f.Store)
+		ids = append(ids, id)
+		mail := cache.AddMessage(query.MessageOpt{SourceID: src, Subject: "Invoice"})
+		for _, key := range group {
+			cache.AddMessageLabel(mail, cached[string(key)])
+			require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels[string(key)]}))
+		}
+	}
+	rows, err := cache.BuildEngine().Aggregate(t.Context(), query.ViewLabels, query.DefaultAggregateOptions())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(3), rows[0].Count)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	messages, err := engine.ListMessages(t.Context(), query.MessageFilter{Label: rows[0].Key})
+	require.NoError(t, err)
+	assert.Len(t, messages, len(ids))
+	stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: "subject:Invoice"})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+	resolver := engine.(query.DeletionTargetAggregateSearchResolver)
+	targets, err := resolver.GetDeletionTargetsByAggregateSearch(t.Context(), "subject:Invoice", query.MessageFilter{}, query.ViewLabels, rows[0].Key)
+	require.NoError(t, err)
+	var got []int64
+	for _, target := range targets {
+		got = append(got, target.MessageID)
+	}
+	assert.ElementsMatch(t, ids, got)
+}

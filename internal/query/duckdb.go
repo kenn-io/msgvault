@@ -2139,7 +2139,7 @@ func (e *DuckDBEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	// Label count from joined tables
 	labelQuery := fmt.Sprintf(`
 		WITH %s
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT LOWER(lbl.name))
 		FROM msg
 		JOIN ml ON ml.message_id = msg.id
 		JOIN lbl ON lbl.id = ml.label_id
@@ -3535,7 +3535,7 @@ func (e *DuckDBEngine) computeSearchStats(ctx context.Context) *TotalStats {
 	// Label count — only ml/lbl Parquet tables needed.
 	labelStatsQuery := fmt.Sprintf(`
 		WITH %s
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT LOWER(lbl.name))
 		FROM %s sm
 		JOIN ml ON ml.message_id = sm.id
 		JOIN lbl ON lbl.id = ml.label_id

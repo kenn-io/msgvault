@@ -288,7 +288,7 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 	case ViewLabels:
 		return aggDimension{
 			keyExpr:   "MIN(l.name)",
-			groupExpr: "LOWER(l.name)",
+			groupExpr: d.UnicodeLowerExpression("l.name"),
 			joins: `JOIN message_labels ml ON ml.message_id = m.id
 				JOIN labels l ON l.id = ml.label_id`,
 			whereExpr: `NOT EXISTS (
@@ -296,7 +296,7 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 				JOIN labels other ON other.id = earlier.label_id
 				WHERE earlier.message_id = ml.message_id
 				  AND earlier.label_id < ml.label_id
-				  AND LOWER(other.name) = LOWER(l.name)
+				  AND ` + d.UnicodeLowerExpression("other.name") + " = " + d.UnicodeLowerExpression("l.name") + `
 			)`,
 		}, nil
 	case ViewLists:
@@ -658,7 +658,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			SELECT 1 FROM message_labels ml_filter
 			JOIN labels l_filter ON l_filter.id = ml_filter.label_id
 			WHERE ml_filter.message_id = m.id
-			  AND LOWER(l_filter.name) = LOWER(?)
+			  AND `+exactLabelCondition(e.dialect, "l_filter.name")+`
 		)`)
 		args = append(args, filter.Label)
 	} else if filter.MatchesEmpty(ViewLabels) {
@@ -694,6 +694,10 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	}
 
 	return "", conditions, args
+}
+
+func exactLabelCondition(d Dialect, column string) string {
+	return d.UnicodeLowerExpression(column) + " = " + d.UnicodeLowerExpression("?")
 }
 
 // appendExactListIDCondition compares List-Ids literally and without case,
@@ -1822,7 +1826,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml
 			JOIN labels l ON l.id = ml.label_id
-			WHERE ml.message_id = m.id AND LOWER(l.name) = LOWER(?)
+			WHERE ml.message_id = m.id AND `+exactLabelCondition(e.dialect, "l.name")+`
 		)`)
 		args = append(args, filter.Label)
 	}
@@ -2011,7 +2015,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	}
 	switch groupBy {
 	case ViewLabels:
-		conditions = append(conditions, "LOWER(l.name) = LOWER(?)")
+		conditions = append(conditions, exactLabelCondition(e.dialect, "l.name"))
 		args = append(args, key)
 	case ViewLists:
 		conditions, args = appendExactListIDCondition(e.dialect, conditions, args, "m.list_id", key)
@@ -2194,7 +2198,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 			SELECT 1 FROM message_labels ml_lbl
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
-			  AND LOWER(l_lbl.name) = LOWER(?)
+			  AND `+exactLabelCondition(e.dialect, "l_lbl.name")+`
 		)`)
 		args = append(args, label)
 	}
@@ -3166,7 +3170,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 	`, searchMatches)
 	labelStatsQuery := fmt.Sprintf(`
 		WITH search_matches AS (%s)
-		SELECT COUNT(DISTINCT l.name)
+		SELECT COUNT(DISTINCT `+e.dialect.UnicodeLowerExpression("l.name")+`)
 		FROM labels l
 		JOIN message_labels ml ON ml.label_id = l.id
 		JOIN search_matches sm ON sm.id = ml.message_id

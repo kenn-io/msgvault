@@ -618,7 +618,7 @@ func (e *DuckDBEngine) GetTextStats(
 	// Label count for text messages.
 	labelQuery := fmt.Sprintf(`
 		WITH %s
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT LOWER(lbl.name))
 		FROM msg
 		JOIN ml ON ml.message_id = msg.id
 		JOIN lbl ON lbl.id = ml.label_id

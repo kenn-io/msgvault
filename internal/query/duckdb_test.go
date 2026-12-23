@@ -4993,7 +4993,12 @@ func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 			}
 			b.AddMessageLabel(b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 200}), second)
 			engine := b.BuildEngine()
-			defer func() { _ = engine.Close() }()
+			stats, err := engine.GetTotalStats(t.Context(), StatsOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats.LabelCount)
+			stats, err = engine.GetTextStats(t.Context(), TextStatsOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats.LabelCount)
 			opts := DefaultAggregateOptions()
 			rows, err := engine.Aggregate(t.Context(), ViewLabels, opts)
 			require.NoError(t, err)

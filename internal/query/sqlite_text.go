@@ -543,7 +543,7 @@ func buildSQLiteTextFilterConditions(d Dialect, filter TextFilter) (string, []an
 			SELECT 1 FROM message_labels ml_lf
 			JOIN labels lbl_lf ON lbl_lf.id = ml_lf.label_id
 			WHERE ml_lf.message_id = m.id
-			  AND LOWER(lbl_lf.name) = LOWER(?)
+			  AND `+exactLabelCondition(d, "lbl_lf.name")+`
 		)`)
 		args = append(args, filter.Label)
 	}
@@ -943,7 +943,7 @@ func (e *SQLiteEngine) GetTextStats(
 	}
 
 	labelQuery := fmt.Sprintf(`
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT `+e.dialect.UnicodeLowerExpression("lbl.name")+`)
 		FROM messages m
 		JOIN message_labels ml ON ml.message_id = m.id
 		JOIN labels lbl ON lbl.id = ml.label_id
