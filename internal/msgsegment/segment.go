@@ -12,6 +12,21 @@ const (
 	MaxBodyBytes       = 1 << 20
 )
 
+// WithoutForwardedSeparators keeps the message text for list previews.
+func WithoutForwardedSeparators(body string) string {
+	if !strings.Contains(body, ForwardedSeparator) {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if line != ForwardedSeparator {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
 type Kind string
 
 const (

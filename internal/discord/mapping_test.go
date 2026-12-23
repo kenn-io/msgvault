@@ -438,6 +438,10 @@ func TestSnapshotUsesItsOwnMentions(t *testing.T) {
 	var message Message
 	require.NoError(t, json.Unmarshal([]byte(`{"content":"See below","message_snapshots":[{"message":{"content":"Hello <@401>","mentions":[{"id":"401","username":"casey"}]}}]}`), &message))
 	assert.Equal(t, "See below\n---------- Forwarded message ----------\nHello @casey", renderMessageBody(&message))
+	message.Content = ""
+	mapped, err := mapMessage(&message, 10, 20)
+	require.NoError(t, err)
+	assert.Equal(t, "Hello @casey", mapped.Message.Snippet.String)
 }
 
 func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
@@ -448,6 +452,7 @@ func TestForwardedVoiceFileKeepsOuterFlags(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"discord_message_type":0,"discord_message_flags":16384}`, string(mapped.Metadata))
 	assert.Equal(t, "---------- Forwarded message ----------", mapped.BodyText)
+	assert.False(t, mapped.Message.Snippet.Valid)
 	require.Len(t, mapped.Attachments, 1)
 	assert.Equal(t, "discord:401", mapped.Attachments[0].SourceAttachmentID)
 	assert.Equal(t, "audio/ogg", mapped.Attachments[0].MimeType)

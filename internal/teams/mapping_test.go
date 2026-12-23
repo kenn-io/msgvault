@@ -187,7 +187,8 @@ func TestMapMessageMediaForwardWithCard(t *testing.T) {
 		"body":{"contentType":"html","content":"<p>See below</p><attachment id=\"f2\"></attachment>"},
 		"attachments":[{"id":"f2","contentType":"forwardedMessageReference","content":{"originalMessageContent":"<p>Itinerary &amp; &lt;map&gt;</p>"}}]
 	}`), &commented))
-	_, text = mapMessage(&commented, 10, 20, "commented")
+	msg, text := mapMessage(&commented, 10, 20, "commented")
+	assert.Equal(t, "See below\nItinerary & <map>", msg.Snippet.String)
 	assert.Equal(t, "See below\n---------- Forwarded message ----------\nItinerary & <map>", text)
 	assert.Equal(t, `<p>See below</p><attachment id="f2"></attachment><p>---------- Forwarded message ----------<br>Itinerary &amp; &lt;map&gt;</p>`, bodyHTML(&commented).String)
 }
