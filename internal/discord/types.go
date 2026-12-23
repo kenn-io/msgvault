@@ -194,9 +194,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 	for i := range m.MessageSnapshots {
 		snapshot := &m.MessageSnapshots[i].Message
 		for _, attachment := range snapshot.Attachments {
-			if attachment.snapshotFlags == nil {
-				attachment.snapshotFlags = &snapshot.Flags
-			}
+			attachment.snapshotFlags = &snapshot.Flags
 			m.Attachments = append(m.Attachments, attachment)
 		}
 	}
@@ -227,7 +225,7 @@ type Attachment struct {
 	Waveform    string  `json:"waveform"`
 	Flags       int     `json:"flags"`
 
-	snapshotFlags *int // Keep the original message's flags across nested forwards.
+	snapshotFlags *int // The forwarded message's flags; nil for the message's own files.
 }
 
 type Embed struct {
