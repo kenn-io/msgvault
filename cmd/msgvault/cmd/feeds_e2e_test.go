@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,7 @@ func replaceEnvironment(environment []string) error {
 func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 	command, _, err := rootCmd.Find(args)
 	if err != nil {
-		return err
+		return fmt.Errorf("find command: %w", err)
 	}
 	homeFlag := rootCmd.PersistentFlags().Lookup("home")
 	previousHome, previousHomeChanged := homeFlag.Value.String(), homeFlag.Changed

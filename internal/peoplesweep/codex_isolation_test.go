@@ -378,7 +378,7 @@ func TestCodexVersionTimeoutKillsHangingFixture(t *testing.T) {
 
 	// The fixture hangs until the test ends, and this call returns only after the
 	// fixture exits. An error therefore means that the timeout killed it.
-	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout)
+	_, err = codexExecutableVersion(t.Context(), attestation.VerifiedExecutable(), codexVersionTimeout) //nolint:kennlint // deadlinetest: the timeout expiring is the asserted result
 	must.Error(err)
 	checks.NotContains(err.Error(), secret)
 	checks.NotContains(err.Error(), executable)
