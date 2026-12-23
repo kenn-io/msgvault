@@ -115,6 +115,16 @@ func TestImporterCreatesMessageAndSyncRun(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Equal(int64(0), latest.MessagesUpdated)
+
+	req := validRequest(t)
+	req.Message.ExternalID = "entry-43"
+	req.Message.SentAt = "0001-01-01T00:00:00Z"
+	result, err = importer.Import(t.Context(), req)
+	require.NoError(err)
+	var zeroSentAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id = ?"), result.MessageID).Scan(&zeroSentAt))
+	assert.True(zeroSentAt.Valid)
+	assert.True(zeroSentAt.Time.IsZero())
 }
 
 func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
