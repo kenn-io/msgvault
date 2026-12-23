@@ -902,7 +902,7 @@ func TestRedirectValidatorsFollowDocument(t *testing.T) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		_, _ = w.Write([]byte(`<rss version="2.0"><channel><title>Ferries</title><item><title>` + r.URL.Path + `</title></item></channel></rss>`))
+		_, _ = w.Write([]byte(`<rss version="2.0"><channel><title>Ferries</title><item><title>` + target + `</title></item></channel></rss>`))
 	}))
 	t.Cleanup(server.Close)
 	st := testutil.NewTestStore(t)
