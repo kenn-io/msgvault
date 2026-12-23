@@ -735,8 +735,13 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				       ), '')
 				FROM persons p
 				WHERE %s %s
+				   OR EXISTS (
+				       SELECT 1 FROM person_participants pp
+				       JOIN participants pt ON pt.id = pp.participant_id
+				       WHERE pp.person_id = p.id AND %s %s
+				   )
 				ORDER BY p.id
-				LIMIT ?`, personName, match), query, limit)
+				LIMIT ?`, personName, match, participantName, match), query, query, limit)
 				if err != nil {
 					return fmt.Errorf("resolve person name: %w", err)
 				}

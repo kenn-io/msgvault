@@ -2467,6 +2467,40 @@ func TestSettingsPatchPreservesConversationPolicy(t *testing.T) {
 	}
 }
 
+func TestPatchSettingsConnectionNeedsKey(t *testing.T) {
+	set := func(service, endpoint string) string {
+		return fmt.Sprintf(`{"key":"integrations.%[1]s.enabled","value":{"boolean":true}},{"key":"integrations.%[1]s.endpoint","value":{"string":%[2]q}}`, service, endpoint)
+	}
+	const loopback = "http://127.0.0.1:9106"
+	const savedKata = "[integrations.kata]\nenabled = true\nendpoint = 'http://127.0.0.1:9106'\n"
+	for _, tc := range []struct{ name, config, updates, message string }{
+		{"Kata without key", "", set("kata", loopback), taskclient.KeyRequiredMessage},
+		{"tasks without key", "", set("tasks", loopback), taskclient.KeyRequiredMessage},
+		{"Kata key cleared", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.api_key","secret":{"action":"clear"}}`, taskclient.KeyRequiredMessage},
+		{"new address drops saved key", savedKata + "api_key = 'saved'\n", `{"key":"integrations.kata.endpoint","value":{"string":"http://127.0.0.1:9107"}}`, taskclient.KeyRequiredMessage},
+		{"Kata with key", "", set("kata", loopback) + `,{"key":"integrations.kata.api_key","secret":{"action":"set","value":"new"}}`, ""},
+		{"Kata over HTTPS", "", set("kata", "https://kata.example.com"), ""},
+		{"turning off", savedKata, `{"key":"integrations.kata.enabled","value":{"boolean":false}}`, ""},
+		{"unrelated change", savedKata, `{"key":"web.theme","value":{"string":"dark"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, path := newSettingsTestServer(t, tc.config)
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			resp := patchSettings(t, srv, `{"updates":[`+tc.updates+`]}`)
+			if tc.message == "" {
+				require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), tc.message)
+			after, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
 func TestPatchSettingsLocalKata(t *testing.T) {
 	for _, tc := range []struct {
 		name, config, patch string
@@ -2478,9 +2512,6 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 		{"unrelated change", "[integrations.kata]\nenabled = true\n", `{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`, false, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.available && runtime.GOOS == "windows" {
-				t.Skip("local discovery is unavailable on Windows")
-			}
 			home := t.TempDir()
 			t.Setenv("KATA_HOME", home)
 			t.Setenv("KATA_DSN", "")
@@ -2498,7 +2529,7 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 			resp := patchSettings(t, srv, tc.patch)
 			require.Equal(t, tc.wantStatus, resp.Code, resp.Body.String())
 			if tc.wantStatus == http.StatusUnprocessableEntity {
-				assert.Contains(t, resp.Body.String(), taskclient.LocalKataMessage())
+				assert.Contains(t, resp.Body.String(), taskclient.NoLocalKataMessage)
 			}
 		})
 	}

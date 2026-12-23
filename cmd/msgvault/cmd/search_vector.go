@@ -159,7 +159,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 		}
 		row := []searchTableCell{
 			{text: strconv.FormatInt(r.ID, 10)},
-			{text: r.SentAt.Format("2006-01-02")},
+			{text: formatSummaryDate(r.SentAt)},
 			{text: normalizeSearchTableText(from)},
 			subject,
 		}

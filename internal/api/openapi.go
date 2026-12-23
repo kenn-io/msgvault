@@ -518,7 +518,8 @@ import (
 // 5.126.0 lets CLI search and stats select one exact source by ID.
 // 5.127.0 adds the telegram.media and telegram.max_media_mb settings.
 // 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
-const APISchemaVersion = "5.128.0"
+// 5.129.0 adds the sender's participant ID to activity entries.
+const APISchemaVersion = "5.129.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
