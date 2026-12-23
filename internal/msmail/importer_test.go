@@ -278,6 +278,9 @@ func (f *fakeGraph) delta(w http.ResponseWriter, folder string, q map[string][]s
 	if f.read != nil && get("token") == "" && get("skip") == "" {
 		assert.Contains(f.t, strings.Split(get("$select"), ","), "isRead")
 	}
+	if f.draft && get("token") == "" && get("skip") == "" {
+		assert.Contains(f.t, strings.Split(get("$select"), ","), "isDraft")
+	}
 	if id := f.changeOnWalk; id != "" && get("token") == "" && get("skip") == "" {
 		f.changeOnWalk = ""
 		f.version[id]++
