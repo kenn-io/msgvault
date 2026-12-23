@@ -79,7 +79,7 @@ func TestItemLinksShareOneFeedAllowance(t *testing.T) {
 		resolvedMP3 = base + enclosure
 	)
 	build := func(room *int) (string, any) {
-		item := &gofeed.Item{Content: published, Enclosures: []*gofeed.Enclosure{{URL: enclosure}}}
+		item := &gofeed.Item{Authors: []*gofeed.Person{{Name: "Alice"}}, Content: published, Enclosures: []*gofeed.Enclosure{{URL: enclosure}}}
 		message := itemMessage(base, "", "", &gofeed.Feed{}, item, time.Time{}, room)
 		enclosures, ok := message.Metadata["enclosures"].([]map[string]any)
 		require.True(t, ok)

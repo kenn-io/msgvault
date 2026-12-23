@@ -1028,22 +1028,24 @@ func TestSyncSharedLinkBulletins(t *testing.T) {
 	}
 }
 
-func TestSyncStopsAddingItemsWhenTheirAddressesUseUpTheRoom(t *testing.T) {
+func TestSyncFinishesALargeFeedOverSeveralSyncs(t *testing.T) {
 	previous := maxFeedLinkBytes
 	t.Cleanup(func() { maxFeedLinkBytes = previous })
 	st := testutil.NewTestStore(t)
 	server := newFeedServer(t, map[string]string{"/feed": statusFeed(
-		`<item><title>One</title><link>/1</link></item><item><title>Two</title><link>/2</link></item><item><title>Three</title><link>/3</link></item>`)})
+		`<item><title>One</title><link>/1</link><description>&lt;a href="/x"&gt;x&lt;/a&gt;</description></item>` +
+			`<item><title>Two</title><link>/2</link></item><item><title>Three</title><link>/3</link></item>`)})
 	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
 	require.NoError(t, err)
 	syncer := newTestSyncer(st, time.Now())
 	// Each item saves its own address and the address of the feed.
-	maxFeedLinkBytes = 2 * (len(server.url("/1")) + len(server.url("/feed")))
+	maxFeedLinkBytes = len(server.url("/1")) + len(server.url("/feed"))
 
-	for _, want := range []struct{ added, skipped int }{{2, 1}, {1, 0}} {
-		summary, err := syncer.Sync(t.Context(), SyncOptions{Full: true})
+	// The server answers "not modified" once a copy was fully archived.
+	for _, want := range []FeedResult{{Added: 1, Skipped: 2}, {Added: 1, Skipped: 1}, {Added: 1}, {NotModified: true}} {
+		summary, err := syncer.Sync(t.Context(), SyncOptions{})
 		require.NoError(t, err)
-		assert.Equal(t, want.added, summary.Added())
-		assert.Equal(t, want.skipped, summary.Feeds[0].Skipped)
+		got := summary.Feeds[0]
+		assert.Equal(t, want, FeedResult{Added: got.Added, Skipped: got.Skipped, NotModified: got.NotModified})
 	}
 }

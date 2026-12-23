@@ -63,7 +63,8 @@ func datedKey(key string, published time.Time) string {
 // resolve against documentURL, the address the feed document came from, as
 // RFC 4287 and RFC 3986 have it; gofeed has already applied any xml:base.
 // firstSeen dates an item that carries no date; feeds archive each item once,
-// so that date stays as first recorded.
+// so that date stays as first recorded. linkRoom is what this sync may still add
+// to the feed's items. Below zero, there was no room for this item's addresses.
 func itemMessage(
 	feedURL, documentURL, key string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time, linkRoom *int,
 ) messageimport.ImportedMessage {
@@ -71,6 +72,9 @@ func itemMessage(
 		documentURL = feedURL
 	}
 	link := resolveURL(documentURL, item.Link)
+	sender := itemSender(feedURL, documentURL, feed, item)
+	// These two must be absolute, so they come before the links in the content.
+	*linkRoom -= len(link) + len(sender.URL)
 	sentAt := firstSeen
 	switch {
 	case item.PublishedParsed != nil:
@@ -89,7 +93,7 @@ func itemMessage(
 			ExternalID: conversationKey(feedURL),
 			Title:      truncate(feedTitle(feedURL, feed), maxTitleChars),
 		},
-		Sender:   itemSender(feedURL, documentURL, feed, item),
+		Sender:   sender,
 		Title:    truncate(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
