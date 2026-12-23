@@ -19,15 +19,16 @@ import (
 )
 
 // TestSearchExactScopedChatBeyondVec0KNNLimit reproduces the selective-source
-// failure where an archived chat source sits outside the global top-4096
-// vectors across the full archive. With v.embedding_id IN (...) pushed down
-// into vec0, scoped exact search and stored-vector lookup succeed at limits 1
-// and 5 both with and without an accelerator and during concurrent indexing.
+// failure where an archived chat source sits outside the global top vectors
+// across the full archive. It lowers the 4,096-vector fetch limit to 8 to
+// stay small. With v.embedding_id IN (...) pushed down into vec0, scoped exact
+// search and stored-vector lookup succeed at limits 1 and 5 both with and
+// without an accelerator and during concurrent indexing.
 func TestSearchExactScopedChatBeyondVec0KNNLimit(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite vector regression requires SQLite")
 	const (
-		totalMessages = 5_200
-		chatMessages  = 600
+		totalMessages = 512
+		chatMessages  = 6
 		dimension     = 8
 	)
 	ctx := t.Context()
@@ -61,6 +62,7 @@ func TestSearchExactScopedChatBeyondVec0KNNLimit(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close()) })
+	backend.maxVec0KNN = 8
 
 	gen, err := backend.CreateGeneration(ctx, "test-model", dimension, "test-model:8")
 	require.NoError(t, err)
@@ -72,8 +74,8 @@ func TestSearchExactScopedChatBeyondVec0KNNLimit(t *testing.T) {
 			v[1] = 1
 			v[2] = float32(id) / float32(chatMessages)
 		} else {
-			// Place all >4,600 email vectors near axis 0 so they fill vec0's
-			// global top-4096 for an axis-0 query.
+			// Place all email vectors near axis 0 so they fill the global top
+			// vectors for an axis-0 query.
 			v[0] = 1
 			v[2] = float32(id-chatMessages) / float32(totalMessages-chatMessages)
 		}
@@ -144,7 +146,7 @@ func TestSearchExactScopedChatBeyondVec0KNNLimit(t *testing.T) {
 
 	t.Run("accelerated ANN above exact-filter threshold", func(t *testing.T) {
 		prevThreshold := backend.exactFilterVectorThreshold
-		backend.exactFilterVectorThreshold = 100
+		backend.exactFilterVectorThreshold = 1
 		t.Cleanup(func() { backend.exactFilterVectorThreshold = prevThreshold })
 		queryAxis1 := unitVec(dimension, 1)
 		for _, limit := range []int{1, 5} {
