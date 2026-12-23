@@ -101,7 +101,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 			continue
 		}
 		lines := strings.Split(string(chunks[i]), "\n")
-		end := indexBlank(lines, 1)
+		end := indexBlank(lines)
 		if end < 0 || !hasPlaceholder(lines[1:end]) {
 			continue
 		}
@@ -203,10 +203,10 @@ func delimiterLine(line string) string {
 	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t")
 }
 
-// indexBlank returns the index of the first empty line at or after from.
+// indexBlank returns the index of the first empty line after lines[0].
 // A line holding only the CR of a CRLF ending counts as empty.
-func indexBlank(lines []string, from int) int {
-	for i := from; i < len(lines); i++ {
+func indexBlank(lines []string) int {
+	for i := 1; i < len(lines); i++ {
 		if lines[i] == "" || lines[i] == "\r" {
 			return i
 		}
@@ -267,8 +267,21 @@ func unfold(header []string) string {
 }
 
 func findBoundary(header []string) string {
-	_, params, _, _ := mediatype.Parse(headerValue(unfold(header), "Content-Type"))
-	return params["boundary"]
+	return mediaParams(headerValue(unfold(header), "Content-Type"))["boundary"]
+}
+
+// mediaParams returns the parameters of a Content-Type value. A malformed
+// media type such as "multipart mixed" must not hide a valid boundary.
+func mediaParams(value string) map[string]string {
+	_, params, _, err := mediatype.Parse(value)
+	if err != nil {
+		_, list, _ := strings.Cut(value, ";")
+		_, params, _, err = mediatype.Parse("multipart/mixed;" + list)
+	}
+	if err != nil {
+		return nil
+	}
+	return params
 }
 
 // findFilename returns the attachment's filename from the part header, or ""

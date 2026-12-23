@@ -153,7 +153,7 @@ func partContent(part []byte) ([]byte, error) {
 // lines and body at the first blank line.
 func readPart(part []byte) ([]string, string, error) {
 	lines := strings.Split(string(part), "\n")
-	end := indexBlank(lines, 1)
+	end := indexBlank(lines)
 	if end < 0 {
 		return nil, "", errors.New("missing EMLX part headers")
 	}
@@ -173,7 +173,7 @@ func PopulatedParts(archived []byte) map[string]bool {
 			continue
 		}
 		lines := strings.Split(string(parts[i]), "\n")
-		if end := indexBlank(lines, 1); end >= 0 && !hasPlaceholder(lines[1:end]) {
+		if end := indexBlank(lines); end >= 0 && !hasPlaceholder(lines[1:end]) {
 			populated[key] = true
 		}
 	}
@@ -314,7 +314,7 @@ func splitParts(raw []byte) ([][]byte, error) {
 // restoration rewrites.
 func stablePartKey(part []byte) string {
 	lines := strings.Split(string(part), "\n")
-	end := indexBlank(lines, 1)
+	end := indexBlank(lines)
 	if end < 0 {
 		return string(part)
 	}

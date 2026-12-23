@@ -54,7 +54,7 @@ func MergeAttachmentsFromFile(
 			return result, err
 		}
 		lines := strings.Split(string(orig[i]), "\n")
-		end := indexBlank(lines, 1)
+		end := indexBlank(lines)
 		if end < 0 || !hasPlaceholder(lines[1:end]) {
 			continue
 		}
