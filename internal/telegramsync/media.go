@@ -53,14 +53,6 @@ func newMediaFetcher(api *tg.Client, st *store.Store, sourceID int64, opts SyncO
 		summary: summary}
 }
 
-func (f *mediaFetcher) wants(pm *telegram.PendingMedia) bool {
-	if f.policy.DisabledReason != "" {
-		pm.State, pm.SkipReason = attachmentpolicy.StateSkipped, f.policy.DisabledReason
-		return false
-	}
-	return true
-}
-
 // archived returns the archive IDs of the messages that are already stored.
 func (f *mediaFetcher) archived(ctx context.Context, items []mediaItem) (map[string]int64, error) {
 	keys := make([]string, len(items))
@@ -107,7 +99,11 @@ func (f *mediaFetcher) page(ctx context.Context, items []mediaItem, before map[s
 				continue
 			}
 		}
-		if err := f.fetch(ctx, item.media, &w); err != nil {
+		if w.State == attachmentpolicy.StateSkipped {
+			if !existed {
+				continue // WriteChat already saved the skip for new messages.
+			}
+		} else if err := f.fetch(ctx, item.media, &w); err != nil {
 			return err
 		}
 		// The cached views already hold a message archived earlier.

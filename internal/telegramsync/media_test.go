@@ -248,6 +248,25 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), server.files[documentID])
 }
 
+func TestSyncNoMediaSkipsPendingDownloadOnResume(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	opts := mediaOptions(t)
+	server := newFakeMediaServer(mediaMessage(1, documentMedia(5)))
+	server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
+	summary, err := Sync(t.Context(), server.client(t), st, sourceID, opts)
+	require.NoError(t, err)
+	require.NotNil(t, summary.Paused)
+
+	opts.NoMedia = true
+	server = newFakeMediaServer(mediaMessage(1, documentMedia(5)))
+	_, err = Sync(t.Context(), server.client(t), st, sourceID, opts)
+	require.NoError(t, err)
+	assert.Zero(t, server.getFiles)
+	doc := slotOfMessage(t, st, sourceID, "user11:1")
+	assert.Equal(t, attachmentpolicy.StateSkipped, doc.State)
+	assert.Equal(t, attachmentpolicy.SkipAccountPolicy, doc.SkipReason)
+}
+
 func TestSyncIgnoresReplacedDocumentOnResume(t *testing.T) {
 	st, sourceID := newSyncStore(t)
 	opts := mediaOptions(t)

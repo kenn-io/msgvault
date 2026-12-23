@@ -121,10 +121,11 @@ Video thumbnails, locations, polls, link previews, and stories are not
 downloaded.
 
 If a sync stops while it downloads media (rate limit, Ctrl-C, or the daemon
-pauses it for other work), the next sync downloads the files that are still
-missing. A failed download is not retried. Media of messages that were stored
-before you turned media on, or during a run with `--no-media`, is not
-downloaded.
+pauses it for other work), the next sync resumes unfinished downloads if
+media is still on and the files haven't changed. Resuming with `--no-media`
+or `media = false` marks unfinished downloads as skipped. Later syncs don't
+retry failed or skipped downloads, including media from messages archived
+before you turned media on.
 
 View-once and self-destructing media is never downloaded.
 

@@ -372,8 +372,11 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 				return err
 			}
 			messages = append(messages, mapped)
-			if mapped.PendingMedia != nil && media.wants(mapped.PendingMedia) {
-				withMedia = append(withMedia, mediaItem{key: dialog.Key + ":" + strconv.Itoa(msg.ID), media: msg.Media, slot: mapped.PendingMedia})
+			if slot := mapped.PendingMedia; slot != nil {
+				if reason := media.policy.DisabledReason; reason != "" {
+					slot.State, slot.SkipReason = attachmentpolicy.StateSkipped, reason
+				}
+				withMedia = append(withMedia, mediaItem{key: dialog.Key + ":" + strconv.Itoa(msg.ID), media: msg.Media, slot: slot})
 			}
 		}
 		if next == high {
