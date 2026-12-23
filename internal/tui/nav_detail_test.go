@@ -426,8 +426,8 @@ func TestDetailNavigationFromThreadView(t *testing.T) {
 }
 
 // Find searches message text before it is wrapped, so the window width does
-// not change what a phrase or address matches, even when it spans screen lines
-// or one of the email's own line breaks.
+// not change what a phrase or address matches, even when it spans screen lines.
+// The email's own line breaks still end a match.
 func TestDetailFindAcrossWrappedLines(t *testing.T) {
 	forceColorProfile(t)
 	address := "https://example.com/reports/quarterly/regional-results-summary?ref=newsletter"
@@ -453,7 +453,7 @@ func TestDetailFindAcrossWrappedLines(t *testing.T) {
 		{query: "signed renewal agreement", count: 1},
 		{query: address, count: 1},
 		{query: "renewal agreement", count: 2},
-		{query: "morning. The full figures", count: 1},
+		{query: "morning. The full figures", count: 0},
 	}
 	for _, width := range []int{200, 24} {
 		for _, tt := range tests {
