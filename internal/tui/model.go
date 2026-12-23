@@ -1676,6 +1676,7 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	loadedMore := m.textState.conversationsLoadingMore
 	m.textState.conversationsLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
@@ -1686,7 +1687,11 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		return m, nil
 	}
 	m.textState.conversationsComplete = msg.complete
-	m.textState.conversations = msg.conversations
+	if loadedMore {
+		m.textState.replaceConversationsKeepingSelection(msg.conversations)
+	} else {
+		m.textState.conversations = msg.conversations
+	}
 	m.textState.stats = msg.stats
 	// Clamp cursor/scrollOffset to new data bounds to prevent
 	// out-of-range panics after account change or filter.

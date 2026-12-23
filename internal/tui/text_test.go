@@ -482,6 +482,26 @@ func TestTextConversationsLoadMoreAfterReorder(t *testing.T) {
 	assert.Equal(t, engine.ids, conversationIDs(model.textState.conversations))
 }
 
+func TestTextConversationsLoadMoreKeepsHighlightedChat(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	engine := newPagedConversationTextEngine(messageListPageSize + 21)
+	model := newPagedConversationModel(t, engine)
+	model, cmd := sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
+	require.NotNil(cmd)
+	row := model.textState.cursor
+	highlighted := model.textState.conversations[row].ConversationID
+	screenRow := row - model.textState.scrollOffset
+
+	// The highlighted chat receives a message and moves to the top.
+	engine.ids = append([]int64{highlighted},
+		slices.DeleteFunc(engine.ids, func(id int64) bool { return id == highlighted })...)
+	model = sendMsg(t, model, cmd())
+
+	assert.Equal(highlighted, model.textState.conversations[model.textState.cursor].ConversationID)
+	assert.Equal(max(model.textState.cursor-screenRow, 0), model.textState.scrollOffset)
+}
+
 func TestTextConversationsLoadMoreAfterReorderBetweenPages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
