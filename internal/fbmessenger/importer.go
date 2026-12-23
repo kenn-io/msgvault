@@ -277,10 +277,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	for _, id := range ids {
 		stored[id] = true
 	}
-	folders := make(map[string]int)
-	for _, td := range threads {
-		folders[td.Name]++
-	}
+	folders := countThreadNames(threads)
 
 	for threadIdx, td := range threads {
 		if threadIdx < startThreadIdx {
@@ -319,7 +316,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 						syncErr = err
 						return nil, err
 					}
-					if !folder {
+					if !folder || folders[key] > 0 {
 						continue
 					}
 				}
@@ -360,6 +357,20 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 	summary.Duration = time.Since(start)
 	return summary, nil
+}
+
+// countThreadNames counts chat folders by name. Flat encrypted files are not
+// folders, so they count by the key they are stored under.
+func countThreadNames(threads []ThreadDir) map[string]int {
+	counts := make(map[string]int)
+	for _, td := range threads {
+		name := td.Name
+		if td.FilePath != "" {
+			name = td.Section + "/" + td.Name
+		}
+		counts[name]++
+	}
+	return counts
 }
 
 // sectionLabelNames returns the section label name mapping.

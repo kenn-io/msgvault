@@ -301,6 +301,30 @@ func TestImportDYI_SameNameSeparateThreads(t *testing.T) {
 	}
 }
 
+func TestImportDYI_FolderMoveBesideFlatFile(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root, dir := messengerThreadDir(t)
+	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
+	messages := filepath.Dir(filepath.Dir(dir))
+	writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
+	data, err := os.ReadFile("testdata/e2ee_simple/your_activity_across_facebook/messages/alice_1.json")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(messages, filepath.Base(dir)+".json"), data, 0600))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	before := snapshotRowCounts(t, st)
+	require.Equal(t, 2, before["conversations"])
+
+	moved := filepath.Join(messages, "archived_threads", filepath.Base(dir))
+	require.NoError(t, os.MkdirAll(filepath.Dir(moved), 0755))
+	require.NoError(t, os.Rename(dir, moved))
+	_, err = ImportDYI(t.Context(), st, opts)
+	require.NoError(t, err)
+	after := snapshotRowCounts(t, st)
+	assert.Equal(t, before["conversations"], after["conversations"])
+	assert.Equal(t, before["messages"], after["messages"])
+}
+
 func TestImportDYI_LimitedThreadLabels(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
