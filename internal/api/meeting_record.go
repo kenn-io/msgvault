@@ -20,14 +20,14 @@ type MeetingNotesStore interface {
 	MeetingNotesContext(ctx context.Context, ref store.MeetingLinkRef) (store.MeetingRecord, error)
 }
 
-func (s *Server) registerMeetingRecordRoute(api huma.API) {
+func registerMeetingRecordRoute(api huma.API) {
 	op := rawAPIV1Operation("getMeetingRecord", http.MethodGet, "/meetings/record", "Read an archived meeting from a note or event")
 	op.Tags = []string{"Meetings"}
 	op.Parameters = []*huma.Param{{Name: "ref", In: "query", Required: true, Schema: &huma.Schema{Type: huma.TypeString}}}
 	op.Responses = jsonResponsesFor[store.MeetingRecord](api)
 	op.Errors = []int{400, 401, 403, 404, 500, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
-	registerRawHumaRoute(api, op, s.handleMeetingRecord)
+	registerRawHumaRoute(api, op, withServer((*Server).handleMeetingRecord))
 }
 
 func parseMeetingLinkRef(value string) (store.MeetingLinkRef, error) {

@@ -34,7 +34,7 @@ type CreateCommunicationServiceRequest struct {
 	ProfileURLTemplate   *string  `json:"profile_url_template,omitzero" nullable:"false"`
 }
 
-func (s *Server) registerCommunicationServiceRoutes(api huma.API) {
+func registerCommunicationServiceRoutes(api huma.API) {
 	list := rawAPIV1Operation(
 		"listCommunicationServices", http.MethodGet, "/communication-services",
 		"List communication services",
@@ -47,7 +47,7 @@ func (s *Server) registerCommunicationServiceRoutes(api huma.API) {
 	})
 	list.Responses = jsonResponsesFor[CommunicationServicesResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListCommunicationServices)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListCommunicationServices))
 
 	create := rawAPIV1Operation(
 		"createCommunicationService", http.MethodPost, "/communication-services",
@@ -58,7 +58,7 @@ func (s *Server) registerCommunicationServiceRoutes(api huma.API) {
 	create.Responses = jsonResponsesFor[store.CommunicationService](api)
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict,
 		http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreateCommunicationService)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateCommunicationService))
 }
 
 func (s *Server) handleListCommunicationServices(w http.ResponseWriter, r *http.Request) {
