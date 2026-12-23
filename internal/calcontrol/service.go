@@ -434,6 +434,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		case actionCreate:
 			ev, err = s.Client.InsertEvent(ctx, step.CalendarID, step.Event, gcal.MutationOptions{SendUpdates: updates})
 		case actionUpdate, "respond":
+			opts.SwitchEventKind = step.Event.Start != nil && step.Event.Start.IsAllDay() != existing.Start.IsAllDay()
 			ev, err = s.Client.PatchEvent(ctx, step.CalendarID, step.EventID, step.Event, opts)
 		case "delete":
 			err = s.Client.DeleteEvent(ctx, step.CalendarID, step.EventID, opts)
