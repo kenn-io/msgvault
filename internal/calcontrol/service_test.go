@@ -576,3 +576,24 @@ func TestWriteGateRunsAfterPlanningAndReleasesAfterPersistence(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateSeriesKeepsEventTimeZone(t *testing.T) {
+	s, f, r := fixture(t)
+	f.Calendars[0].TimeZone = "America/New_York"
+	r.Action, r.EventID, r.Scope = actionUpdate, "series", "all"
+	start, err := time.Parse(time.RFC3339, "2026-10-12T10:30:00+05:30")
+	require.NoError(t, err)
+	f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+		ID: "series", ETag: `"v1"`, Recurrence: []string{"RRULE:FREQ=WEEKLY"},
+		Start: gcal.EventDateTime{DateTime: start.Add(-time.Hour), TimeZone: "Asia/Kolkata"},
+		End:   gcal.EventDateTime{DateTime: start.Add(-30 * time.Minute), TimeZone: "Asia/Kolkata"},
+	}}
+	r.Event = gcal.EventInput{
+		Start: &gcal.EventDateTime{DateTime: start},
+		End:   &gcal.EventDateTime{DateTime: start.Add(30 * time.Minute)},
+	}
+	_, err = s.Execute(t.Context(), r, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Asia/Kolkata", f.input.Start.TimeZone)
+	assert.Equal(t, "Asia/Kolkata", f.input.End.TimeZone)
+}
