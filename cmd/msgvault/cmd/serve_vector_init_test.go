@@ -699,33 +699,27 @@ func TestScheduledVisualPassRecordsPreflightFailure(t *testing.T) {
 	assert.Equal(operations.TriggerScheduled, *runs[0].Trigger)
 }
 
-func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *testing.T) {
+// startVisualHTTPServer registers a visual runtime on an API server the way
+// daemon startup does. configure sets what the runtime needs beyond its archive.
+func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeatures)) (*api.Server, *store.Store) {
+	t.Helper()
 	require := require.New(t)
-	assert := assert.New(t)
 	c := config.NewDefaultConfig()
 	c.Vector.Enabled = false
 	c.Vector.Multimodal.Enabled = true
 	c.Vector.Multimodal.Schedule.Cron = ""
 	c.Vector.Multimodal.Schedule.RunAfterSync = false
 	testCtx := withTestConfig(t, c)
-	_ = testCtx
 	st := testutil.NewSQLiteTestStore(t)
 	generation, err := st.EnsureVisualGeneration(testCtx, store.VisualGenerationSpec{
-		Fingerprint: "visual-http-production-registration", Model: "visual-test", Dimension: 1024,
+		Fingerprint: "visual-" + name, Model: "visual-test", Dimension: 1024,
 	})
 	require.NoError(err)
-	reconciler := newVectorInitVisualReconciler(
-		t, st, generation.ID, "visual-test/http-production-registration",
-	)
-	scopeChecks := 0
 	visualRuntime := &visualFeatures{
-		Archive: st, Reconciler: reconciler, Generation: generation,
-		PolicyFingerprint: "private-policy-fingerprint",
-		ScopeCheck: func(context.Context) error {
-			scopeChecks++
-			return nil
-		},
+		Archive: st, Generation: generation,
+		Reconciler: newVectorInitVisualReconciler(t, st, generation.ID, "visual-test/"+name),
 	}
+	configure(visualRuntime)
 	overrideSetupVectorFeatures(t, func(context.Context, *store.Store, string, bool) (*vectorFeatures, error) {
 		return &vectorFeatures{Cfg: c.Vector, Visual: visualRuntime, Close: func() error { return nil }}, nil
 	})
@@ -736,6 +730,20 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 	handle := startVectorInit(testCtx, st, "/tmp/msgvault.db", nil, srv, scheduler.New(nil))
 	require.True(handle.WaitTimeout(5 * time.Second))
 	t.Cleanup(func() { handle.CloseFeatures(testDiscardLogger()) })
+	return srv, st
+}
+
+func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	scopeChecks := 0
+	srv, st := startVisualHTTPServer(t, "http-production-registration", func(vf *visualFeatures) {
+		vf.PolicyFingerprint = "private-policy-fingerprint"
+		vf.ScopeCheck = func(context.Context) error {
+			scopeChecks++
+			return nil
+		}
+	})
 	router := srv.Router()
 	privateRequestID := "private-http-operation-request-owner"
 	privateBlobHash := strings.Repeat("ab", 32)
@@ -784,32 +792,9 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 
 func TestVisualStatusReportsBuiltinModelAsLocal(t *testing.T) {
 	require := require.New(t)
-	c := config.NewDefaultConfig()
-	c.Vector.Enabled = false
-	c.Vector.Multimodal.Enabled = true
-	c.Vector.Multimodal.Schedule.Cron = ""
-	c.Vector.Multimodal.Schedule.RunAfterSync = false
-	testCtx := withTestConfig(t, c)
-	st := testutil.NewSQLiteTestStore(t)
-	generation, err := st.EnsureVisualGeneration(testCtx, store.VisualGenerationSpec{
-		Fingerprint: "visual-status-builtin", Model: "visual-test", Dimension: 1024,
+	srv, _ := startVisualHTTPServer(t, "status-builtin", func(vf *visualFeatures) {
+		vf.Provider = visual.NewBuiltinProvider(nil, nil, "visual-status-builtin")
 	})
-	require.NoError(err)
-	visualRuntime := &visualFeatures{
-		Archive: st, Generation: generation,
-		Reconciler: newVectorInitVisualReconciler(t, st, generation.ID, "visual-test/status-builtin"),
-		Provider:   visual.NewBuiltinProvider(nil, nil, "visual-status-builtin"),
-	}
-	overrideSetupVectorFeatures(t, func(context.Context, *store.Store, string, bool) (*vectorFeatures, error) {
-		return &vectorFeatures{Cfg: c.Vector, Visual: visualRuntime, Close: func() error { return nil }}, nil
-	})
-	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: c, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
-		VectorStatus: api.VectorStatusInitializing,
-	})
-	handle := startVectorInit(testCtx, st, "/tmp/msgvault.db", nil, srv, scheduler.New(nil))
-	require.True(handle.WaitTimeout(5 * time.Second))
-	t.Cleanup(func() { handle.CloseFeatures(testDiscardLogger()) })
 
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/multimodal/status", nil))
