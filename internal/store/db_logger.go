@@ -480,10 +480,16 @@ func logStmtWith(
 	kind, reqID, query string, args []any,
 	err error, elapsed time.Duration, extra ...slog.Attr,
 ) {
-	stmt := normalizeStmt(query, int(sqlLogMaxChars.Load()))
 	ms := elapsed.Milliseconds()
 	slowMs := sqlLogSlowMs.Load()
 	fullTrace := sqlLogFull.Load()
+	// Most statements reach only the Debug case below. Formatting them when
+	// Debug is off costs measurable CPU for a line nobody sees.
+	if err == nil && !fullTrace && (slowMs <= 0 || ms < slowMs) &&
+		!slog.Default().Enabled(context.Background(), slog.LevelDebug) {
+		return
+	}
+	stmt := normalizeStmt(query, int(sqlLogMaxChars.Load()))
 
 	// Base attributes that are on every line.
 	attrs := []any{
@@ -525,8 +531,7 @@ func logStmtWith(
 		slog.Info("sql", attrs...)
 	default:
 		// Debug level: only visible when the handler is at
-		// Debug (e.g. --verbose). Produces zero allocations
-		// when the handler short-circuits on Enabled().
+		// Debug (e.g. --verbose).
 		slog.Debug("sql", attrs...)
 	}
 }

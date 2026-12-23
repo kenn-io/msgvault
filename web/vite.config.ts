@@ -1,5 +1,28 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { globSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { defineConfig } from 'vitest/config';
+
+// These files need a fresh module cache. A module mock cannot replace a module
+// that an earlier file loaded, and a helper that registers its own hooks
+// registers them only when it is first loaded. CronField.svelte keeps the first
+// time zone list it reads, so a file that fakes the list must not share it.
+const needsOwnModules = /\bvi\.(mock|doMock|resetModules)\(|\bvi\.spyOn\(Intl, 'supportedValuesOf'\)/;
+const registersHooks = /^\s*(before|after)(Each|All)\(/m;
+const read = (file: string) => readFileSync(file, 'utf8');
+const hookHelpers = globSync('src/**/*.test-support.ts')
+  .filter((file) => registersHooks.test(read(file)))
+  .map((file) => `/${basename(file, '.ts')}'`);
+const isolatedTests = globSync('src/**/*.test.ts')
+  .filter((file) => {
+    const source = read(file);
+    return needsOwnModules.test(source) || hookHelpers.some((helper) => source.replaceAll('"', "'").includes(helper));
+  })
+  .map((file) => file.replaceAll('\\', '/'));
+
+// Watch mode does not sort edited or new files again, so there every file keeps
+// its own environment.
+const watching = !process.argv.includes('run') || process.argv.some((arg) => /^(-w|--watch)/.test(arg));
 
 export default defineConfig({
   plugins: [svelte()],
@@ -25,6 +48,13 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // A file that resets modules loads kit-ui again, which is slow on a busy machine.
+    testTimeout: 15_000,
+    // Loading jsdom and the components again for each file took most of the run.
+    projects: [
+      { extends: true, test: { name: 'shared', isolate: watching, include: ['src/**/*.test.ts'], exclude: isolatedTests } },
+      { extends: true, test: { name: 'isolated', include: isolatedTests } }
+    ],
     setupFiles: ['./src/test/setup.ts'],
     exclude: ['tests/**', 'node_modules/**', 'dist/**'],
     // In GitHub Actions, retry a failed test twice and record every result in

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -564,6 +565,7 @@ func TestPersonPromoteReportsGateHolderWhileWaiting(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	participantID, err := st.EnsureParticipant("queued-promotion@example.com", "Queued Person", "example.com")
 	require.NoError(err)
+	t.Cleanup(api.SetOperationGateWaitLimitForTest(50 * time.Millisecond))
 	gate := api.NewSerialOperationGate()
 	release, ok := gate.BeginLabeledWorkContext(t.Context(), "person merge")
 	require.True(ok)
