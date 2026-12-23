@@ -225,6 +225,41 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 	assert.Empty(skipReason)
 }
 
+func TestUpsertAttachmentRecordPreservingStoredIgnoresEmptyTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name                                             string
+		storedMIME, storedMedia, resyncMIME, resyncMedia string
+	}{
+		{"resync has no type", "image/jpeg", "image", "", ""},
+		{"stored file has no type", "", "", "image/jpeg", "image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			messageID := f.CreateMessage("preserve-attachment-type")
+			hash := strings.Repeat("fa", 32)
+			write := store.AttachmentWrite{
+				Filename: "photo.jpg", MIMEType: tc.storedMIME, MediaType: tc.storedMedia,
+				StoragePath: hash[:2] + "/" + hash, ContentHash: hash, Size: 91,
+				Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+				SourcePartKey: "imazing:photo", State: attachmentpolicy.StateStored,
+			}
+			require.NoError(t, f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
+
+			write.MIMEType, write.MediaType = tc.resyncMIME, tc.resyncMedia
+			write.StoragePath, write.ContentHash, write.Size = "", "", 0
+			write.State, write.SkipReason = attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure
+			require.NoError(t, f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
+
+			var mimeType, mediaType string
+			require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
+				SELECT COALESCE(mime_type, ''), COALESCE(media_type, '')
+				FROM attachments WHERE message_id = ?`), messageID).Scan(&mimeType, &mediaType))
+			assert.Equal(t, "image/jpeg", mimeType)
+			assert.Equal(t, "image", mediaType)
+		})
+	}
+}
+
 // Regression: a missing attachment inserts a row with a NULL content_hash,
 // so a rerun while the bytes are still absent must not fail scanning that
 // NULL into a string when the stored occurrence is loaded.

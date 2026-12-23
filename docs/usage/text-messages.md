@@ -479,9 +479,10 @@ Alice/
 
 CSV discovery does not recurse into subdirectories, so import each chat folder
 separately. The importer accepts comma, tab, or semicolon delimiters. Each CSV
-file must include named `Chat Session`, `Message Date`, `Service`, and `Type`
-columns; msgvault also imports the other standard iMazing columns when they are
-present.
+file of messages must include named `Chat Session`, `Message Date`, `Service`,
+and `Type` columns; msgvault also imports the other standard iMazing columns
+when they are present. A CSV file without the required columns stops the import
+unless its name shows that a message could have it as an attachment.
 
 If you pass the export root or its `csv/` folder, msgvault looks in the
 export's `attachments/` folder first, then beside the CSV files. If you pass

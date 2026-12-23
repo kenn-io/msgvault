@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,16 +47,9 @@ func Discover(path string) (Layout, error) {
 	if err != nil {
 		return Layout{}, fmt.Errorf("read CSV directory %s: %w", csvDir, err)
 	}
-	var adjacent []string
 	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
-			if entry.Type().IsRegular() {
-				adjacent = append(adjacent, entry.Name())
-			}
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
 			continue
 		}
 		files = append(files, filepath.Join(csvDir, entry.Name()))
@@ -71,11 +65,27 @@ func Discover(path string) (Layout, error) {
 	if len(files) == 0 {
 		return Layout{}, fmt.Errorf("no CSV files found in %s", csvDir)
 	}
+	// ParseFiles rejects a CSV without iMazing's columns unless a message
+	// could have it as an attachment.
+	var messageFiles, adjacent []string
+	for _, file := range files {
+		if _, err := detectDelimiter(file); err != nil {
+			adjacent = append(adjacent, filepath.Base(file))
+		} else {
+			messageFiles = append(messageFiles, file)
+		}
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
+			adjacent = append(adjacent, entry.Name())
+		}
+	}
+	sort.Strings(adjacent)
 	return Layout{
 		Root:           root,
 		CSVDir:         csvDir,
 		AttachmentsDir: filepath.Join(root, "attachments"),
-		CSVFiles:       files,
+		CSVFiles:       messageFiles,
 		CSVDirFiles:    adjacent,
 	}, nil
 }
@@ -96,6 +106,17 @@ func ParseFiles(ctx context.Context, layout Layout, timezone string) ([]Row, err
 			return nil, err
 		}
 		rows = append(rows, parsed...)
+	}
+	// A CSV that no message could have as an attachment is a damaged chat.
+	for _, name := range layout.CSVDirFiles {
+		if !strings.EqualFold(filepath.Ext(name), ".csv") || slices.ContainsFunc(rows, func(row Row) bool {
+			return row.Attachment != "" && (name == row.Attachment || strings.HasPrefix(name, datedNamePrefix(row)))
+		}) {
+			continue
+		}
+		if _, err := detectDelimiter(filepath.Join(layout.CSVDir, name)); err != nil {
+			return nil, err
+		}
 	}
 	return rows, nil
 }

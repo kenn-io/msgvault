@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -190,8 +191,8 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 				write.StoragePath = storagePath
 				write.ContentHash = contentHash
 				write.Size = size
-				write.MIMEType = mimeType
-				write.MediaType = mediaType
+				write.MIMEType = cmp.Or(mimeType, write.MIMEType)
+				write.MediaType = cmp.Or(mediaType, write.MediaType)
 				write.State = attachmentpolicy.DownloadState(state)
 				write.SkipReason = attachmentpolicy.SkipReason(skipReason)
 			case err == nil, errors.Is(err, sql.ErrNoRows):

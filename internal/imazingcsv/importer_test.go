@@ -2351,6 +2351,7 @@ func TestImporterAttachmentLookupOrder(t *testing.T) {
 	}{
 		{"export root", "csv", ".", "export"},
 		{"csv directory", "csv", "csv", "export"},
+		{"uppercase CSV directory", "CSV", "CSV", "export"},
 		{"chat folder", "Alice", "Alice", "adjacent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2375,4 +2376,62 @@ func TestImporterAttachmentLookupOrder(t *testing.T) {
 			assert.Equal(t, tc.want, string(data))
 		})
 	}
+}
+
+func TestImporterCSVWithoutMessageColumns(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, wantErr string
+	}{
+		{"attachment with its own name", "budget.csv", ""},
+		{"attachment with a dated name", "2024-06-01 12 00 00 - Alice - budget.csv", ""},
+		{"damaged chat", "Messages - Bob.csv", "Messages - Bob.csv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The first line is Latin-1, as spreadsheet programs can write it.
+			const content = "caf\xe9,price\nlatte,4\n"
+			chat := filepath.Join(t.TempDir(), "Alice")
+			require.NoError(t, os.Mkdir(chat, 0o700))
+			writeTestCSV(t, filepath.Join(chat, "Messages - Alice.csv"), [][]string{
+				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "budget", "budget.csv", "text/csv"},
+			})
+			writeTestFile(t, filepath.Join(chat, tc.file), content)
+
+			st := testutil.NewTestStore(t)
+			dest := t.TempDir()
+			importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+			result, err := importer.ImportPath(t.Context(), chat)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.Files)
+			assert.Equal(t, 1, result.Messages)
+			data, err := os.ReadFile(filepath.Join(dest, singleImportedAttachment(t, st).storagePath))
+			require.NoError(t, err)
+			assert.Equal(t, content, string(data))
+		})
+	}
+}
+
+func TestImporterKeepsTypeOfUnreadableConvertedAttachment(t *testing.T) {
+	root := newTestExport(t, [][]string{
+		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", "IMG_0001.heic", "image/heic"},
+	})
+	converted := filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg")
+	writeTestFile(t, converted, "converted")
+	require.NoError(t, os.Chmod(converted, 0))
+	if file, err := os.Open(converted); err == nil {
+		_ = file.Close()
+		t.Skip("file permissions do not block reads here")
+	}
+
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: t.TempDir()})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsMissing)
+	var mimeType string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT mime_type FROM attachments`).Scan(&mimeType))
+	assert.Equal(t, "image/heic", mimeType)
 }
