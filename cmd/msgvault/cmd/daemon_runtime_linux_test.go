@@ -77,6 +77,9 @@ var daemonPIDNamespaceProbe struct {
 	err    error
 }
 
+// runDaemonPIDNamespace runs a helper test under Bubblewrap. Merge-queue runners
+// block pivot_root, so list every test that calls this in PID_NAMESPACE_TESTS in
+// .github/workflows/ci.yml, which runs them in a container there.
 func runDaemonPIDNamespace(t *testing.T, dataDir, mode string) {
 	t.Helper()
 	bwrap, err := exec.LookPath("bwrap")

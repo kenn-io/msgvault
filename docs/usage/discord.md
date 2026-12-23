@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-22"
 title: Discord
 description: Import personal Discord data packages or archive guild channels through a read-only bot.
 ---
@@ -363,6 +363,11 @@ msgvault backfill-discord-media --only-incomplete
 The default scan counts already-complete messages without downloading files or
 re-fetching them from Discord. Backfill re-fetches only messages with pending
 attachments to get fresh attachment URLs before retrying incomplete files.
+
+Backfill follows the guild's current `include` and `exclude` settings, with the
+same thread and forum-post rules as sync. It leaves pending files in excluded
+channels alone, even when those channels are already in the archive. Media
+scope, participant and size limits, and `media = false` still apply.
 
 Discord CDN URLs are signed and expire. A stored URL is provenance, not a
 durable lazy-download link. If an over-cap or failed attachment matters to you, raise the cap before the initial history sync when possible. Once a

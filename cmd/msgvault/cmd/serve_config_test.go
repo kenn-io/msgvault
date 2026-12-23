@@ -19,9 +19,10 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
-func TestQuickStartRestartsAutomaticDaemon(t *testing.T) {
+func testQuickStartRestartsAutomaticDaemon(t *testing.T, binary string) {
+	t.Helper()
 	assert, require := assert.New(t), require.New(t)
-	binary, home := buildNativeCLI(t), t.TempDir()
+	home := t.TempDir()
 	port := freeTCPPort(t)
 	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", port)), 0o600))
 	run := func(ctx context.Context, args ...string) string {

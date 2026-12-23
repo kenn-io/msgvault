@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-14"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -2978,6 +2978,12 @@ the available proof:
 | `unresolved` | Missing, invalid, incomplete, changed, stale, deleted, or failed evidence. Read `reasons` before using the identifiers. |
 | `group_context` | A group or channel containing the person. Membership does not prove a direct endpoint. |
 | `merged_container` | A Beeper container. Its member chat IDs require independent route evidence; `missing_member_chat_ids` identifies missing or ambiguous archived members. |
+
+A merged Beeper chat can appear with `sender_only` when an undeleted incoming
+message comes from a participant bound to the person but the roster omits them.
+An explicit departure prevents this fallback until a later inbound message. A sender match does not verify
+the chat as a direct endpoint. Messages from the account owner do not qualify.
+Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
 
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that

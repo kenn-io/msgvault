@@ -26,15 +26,13 @@ func seedMembershipEmbeddingGuard(tb testing.TB, s *Store, size int) {
 
 func TestMembershipEmbeddingGuardSeeksBeeperIndex(t *testing.T) {
 	requirements := require.New(t)
-	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "embedding-guard.db"))
-	requirements.NoError(err)
+	s := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "embedding-guard.db"))
 	t.Cleanup(func() { requirements.NoError(s.Close()) })
-	requirements.NoError(s.InitSchema())
 	s.db.SetMaxOpenConns(1)
 	seedMembershipEmbeddingGuard(t, s, 300)
 	// A mixed archive gives the timeline index a low average conversation size,
 	// while all 300 Beeper messages belong to one conversation.
-	_, err = s.db.ExecContext(t.Context(), `
+	_, err := s.db.ExecContext(t.Context(), `
 		WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
 		INSERT INTO messages (source_id, source_message_id, conversation_id, message_type)
 		SELECT 2, 'beeper-' || i, 2, 'beeper' FROM n`)

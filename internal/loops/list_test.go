@@ -198,6 +198,24 @@ func TestListRecomputesPortLinkCachedAsAQuestion(t *testing.T) {
 	require.Empty(list(t, f, loops.Options{}).Loops)
 }
 
+func TestListRecomputesNonbreakingSpaceRequestCachedAsAStatement(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	id := f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Please\u00a0confirm the booking.", SentAt: ago(3 * day)})
+
+	// Version 3 missed request phrases joined by a nonbreaking space. A list
+	// must replace those retained facts instead of reusing them.
+	const previousVersion = 3<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+	_, token, hit, err := f.Store.LoopMessageEvidenceContext(t.Context(), id, previousVersion)
+	require.NoError(err)
+	require.False(hit)
+	require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), id, previousVersion, token, store.LoopMessageEvidence{}))
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
 func TestListUsesStoredMIMEForAttachmentOnlyRepliesWithoutAttachmentRows(t *testing.T) {
 	const pdfOriginal = "MIME-Version: 1.0\r\n" +
 		"Content-Type: multipart/mixed; boundary=proof\r\n\r\n" +

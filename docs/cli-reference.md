@@ -2046,7 +2046,8 @@ msgvault backfill-discord-media 123456789012345678 --only-incomplete
 By default, the command scans every archived Discord message with attachments
 and skips downloads for messages that are already complete. If you omit the
 selector, guilds run sequentially with the same aggregate-failure behavior as
-`sync-discord`.
+`sync-discord`. Channels left out by the guild's `include` and `exclude`
+settings are not scanned.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -2509,6 +2510,29 @@ msgvault sync-beeper --full
 | `--limit` | `0` | Max messages per chat this run (0 = no limit; limited backfills resume next run) |
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
+
+### `source beeper sync repair-merged`
+
+Preview older cross-account merged-chat copies without changing the archive.
+The report counts copies eligible for hiding per account and lists retained
+candidates with their reasons. A copy is eligible only when the owning account
+has a matching live row and the archived payload, message content, sender,
+conversation policy tier, attachment, and transcript evidence agree. Missing or
+conflicting evidence leaves rows visible, for example a copy of a message that
+was later edited, a sender bound to a different person profile, or reactions
+and mentions stored under a different account's participants.
+
+```bash
+msgvault source beeper sync repair-merged
+msgvault source beeper sync repair-merged --yes
+msgvault source beeper sync repair-merged --undo <batch>
+```
+
+`--yes` rechecks the evidence and hides eligible copies atomically, returning a
+batch ID. Use `--undo` with that ID to restore the batch. The separate
+`msgvault deletion purge-deduped --all-hidden` operation permanently deletes
+all hidden duplicates, including these copies, and ends undo availability. It
+requires a separate interactive confirmation even when `--yes` is supplied.
 
 ### `sync-beeper reanchor`
 
@@ -6613,7 +6637,9 @@ and runtime files, or accepts that download automatically with `--yes`.
 message recipe keeps its index, while a different model requires
 `msgvault embeddings build --full-rebuild --yes`.
 
-Pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
+The [Nemotron message preset](usage/vector-search.md#use-nemotron-for-message-search) needs an explicit server and defaults to 4,096 dimensions on SQLite. It changes only message search and keeps the old index available during backfill.
+
+For other models, pass `--embedding-server URL --embedding-model MODEL --embedding-dimensions N` together to move search to an embedding server. Use the server's API base URL; msgvault posts to its Kit `/embed` route. With people search on, a dry run previews the move before you choose postures: the people search row lists `--retention-posture` and `--training-posture` in `required_flags`, and applying the move fails until you pass both. The JSON report gives the provider, model, endpoint, and dimension for each configured text and visual lane. A text lane with `local_only` set reports `local` as the provider and omits the endpoint.
 
 1. Setup prints the plan. Each moved lane names the server, what it sends, any stored key it will remove, and that its index rebuilds. One `server` consent covers the switch.
 2. Text search moves unless it uses Voyage contextual embeddings. Setup adds the expected document and query prefixes for `gemini-embedding-2`, `nomic-embed-text`, and known shared-server models (such as Nemotron and Nomic GGUF models), and no prefix for unrecognized models.
@@ -6641,7 +6667,7 @@ msgvault setup providers --yes
 
 | Flag                   | Default             | Description                                                                                                                                                                                                       |
 | ---------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--embedding-server` | absent | Embedding server API base URL; requires `--embedding-model` and `--embedding-dimensions`; cannot be combined with `--local-embeddings` |
+| `--embedding-server` | absent | Embedding server API base URL. Requires `--embedding-model` and, except for Nemotron, `--embedding-dimensions`. Incompatible with `--local-embeddings` |
 | `--embedding-model` | absent | Server embedding model |
 | `--embedding-dimensions` | absent | Positive vector width |
 | `--provider` | absent | Explicit people inference preset: `openai`, `openrouter`, or `venice`; requires model and privacy decisions |

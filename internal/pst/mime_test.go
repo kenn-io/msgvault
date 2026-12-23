@@ -84,40 +84,33 @@ func TestNoAttachments(t *testing.T) {
 	}
 }
 
-func TestWindowsFiletimeToTime(t *testing.T) {
+func TestUnixNanoToTime(t *testing.T) {
 	tests := []struct {
 		name string
-		ft   int64
+		ns   int64
 		want time.Time
 	}{
 		{
 			name: "zero",
-			ft:   0,
+			ns:   0,
 			want: time.Time{},
 		},
 		{
-			name: "unix epoch",
-			// 1970-01-01 00:00:00 UTC in Windows FILETIME
-			ft:   116444736000000000,
-			want: time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		},
-		{
 			name: "2024-01-15 10:30:00 UTC",
-			// (2024-01-15T10:30:00 UTC - 1601-01-01) in 100ns intervals
-			ft:   133497882000000000,
+			ns:   1705314600000000000,
 			want: time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
 		},
 		{
 			name: "negative",
-			ft:   -1,
+			ns:   -1,
 			want: time.Time{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := windowsFiletimeToTime(tt.ft)
-			assert.True(t, got.Equal(tt.want), "windowsFiletimeToTime(%d) = %v, want %v", tt.ft, got, tt.want)
+			got := unixNanoToTime(tt.ns)
+			assert.True(t, got.Equal(tt.want), "unixNanoToTime(%d) = %v, want %v", tt.ns, got, tt.want)
 		})
 	}
 }
@@ -169,6 +162,31 @@ func TestBuildRFC5322_SynthesizedHeaders(t *testing.T) {
 	assert.Contains(s, "X-Msgvault-Synthesized: true", "missing X-Msgvault-Synthesized header")
 	assert.Contains(s, "text/plain", "missing text/plain content type")
 	assert.Contains(s, "This is a test message", "body text not found in output")
+}
+
+func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
+	tests := []struct{ desc, name, email, wantName, wantEmail string }{
+		{"plain", "Casey Park", "casey@example.com", "Casey Park", "casey@example.com"},
+		{"comma", "Park, Casey", "casey@example.com", "Park, Casey", "casey@example.com"},
+		{"non-ASCII with comma", "García, Casey", "casey@example.com", "García, Casey", "casey@example.com"},
+		{"non-ASCII with backslash", `EXAMPLE\García`, "casey@example.com", `EXAMPLE\García`, "casey@example.com"},
+		{"colon", "Finance: Payments", "casey@example.com", "Finance: Payments", "casey@example.com"},
+		{"double quotes", `Casey "CJ" Park`, "casey@example.com", `Casey "CJ" Park`, "casey@example.com"},
+		{"angle-bracket address in name", "Casey <other@example.org>", "casey@example.com", "Casey <other@example.org>", "casey@example.com"},
+		{"line break in name", "Park, Casey\r\nBcc: other@example.org", "casey@example.com", "Park, CaseyBcc: other@example.org", "casey@example.com"},
+		{"no name", "", "casey@example.com", "", "casey@example.com"},
+		{"quoted local part", "Park, Casey", `"casey park"@example.com`, "Park, Casey", "casey park@example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{SenderName: tt.name, SenderEmail: tt.email, BodyText: "Body"}, nil)
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, []msgmime.Address{{Name: tt.wantName, Email: tt.wantEmail, Domain: "example.com"}}, parsed.From)
+			assert.Empty(t, parsed.Bcc)
+		})
+	}
 }
 
 func TestBuildRFC5322_TransportHeaders(t *testing.T) {

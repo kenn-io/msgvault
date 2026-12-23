@@ -164,6 +164,22 @@ func TestUnlisted(t *testing.T) {}
 	}
 }
 
+func TestPackageShardsUnixLeavesOutSkippedTests(t *testing.T) {
+	_, run := newPackageShardsUnixFixture(t, "2", `package shardfixture
+
+import "testing"
+
+func TestKept(t *testing.T) {}
+
+func TestElsewhere(t *testing.T) { t.Fatal("must not run") }
+`)
+	t.Setenv("TEST_SKIP", "^(TestElsewhere)$")
+	result, err := run(t)
+	require.NoError(t, err, result)
+	assert.Contains(t, result, "--- PASS: TestKept (")
+	assert.NotContains(t, result, "TestElsewhere (")
+}
+
 func newPackageShardsUnixFixture(t *testing.T, shards, source string) (string, func(*testing.T) (string, error)) {
 	t.Helper()
 	script, err := filepath.Abs("test-package-shards.sh")

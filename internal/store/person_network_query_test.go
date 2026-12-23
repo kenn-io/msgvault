@@ -50,10 +50,8 @@ func TestPersonNetworkIDValuesCTECastsEveryParameterOnlyIDRowAsBigint(t *testing
 // instead of probing the adjacency indexes for each frontier node. The
 // public-order sort over the candidates is expected; a table scan is not.
 func TestPersonNetworkLayerQueryProbesAdjacencyIndexes(t *testing.T) {
-	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "network-query-plan.db"))
-	require.NoError(t, err)
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "network-query-plan.db"))
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	require.NoError(t, st.InitSchema())
 
 	tests := []struct {
 		name          string
