@@ -67,6 +67,14 @@ func TestImportPst_SupportPST(t *testing.T) {
 	assert.Equal(17, withBody, "all 17 messages should have persisted bodies")
 	assert.Equal(16, withHTML, "16 messages should have persisted HTML bodies")
 	assert.Equal(17, withSnippet, "all 17 messages should have non-empty snippets")
+
+	var matchingDates int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*)
+		FROM messages
+		WHERE source_id = ? AND unixepoch(internal_date) = unixepoch(sent_at)
+	`, summary.SourceID).Scan(&matchingDates))
+	assert.Equal(17, matchingDates, "internal_date should match the Date header")
 }
 
 func TestImportPst_SearchFolderResume(t *testing.T) {
