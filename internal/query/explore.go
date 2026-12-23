@@ -683,7 +683,7 @@ SELECT
                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
@@ -881,7 +881,7 @@ SELECT
                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
@@ -1150,7 +1150,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
-			&row.CounterpartLabel,
+			&row.SenderParticipantID, &row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}
