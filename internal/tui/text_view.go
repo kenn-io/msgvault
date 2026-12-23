@@ -703,12 +703,12 @@ func (m Model) textFooterView() string {
 		keys = []string{
 			helpLabelUp, helpLabelDown, helpLabelEnter,
 			"Tab group", "s sort", "A acct",
-			"m email", helpLabelHelp,
+			helpLabelMode, helpLabelHelp,
 		}
 		if m.textState.level == textLevelDrillConversations {
 			keys = append([]string{helpLabelUp, helpLabelDown, helpLabelEnter,
 				helpLabelBack, "Tab group", "s sort",
-				"m email", helpLabelHelp}, []string{}...)
+				helpLabelMode, helpLabelHelp}, []string{}...)
 		}
 		n := len(m.textState.conversations)
 		if n > 0 {
@@ -721,7 +721,7 @@ func (m Model) textFooterView() string {
 		keys = []string{
 			helpLabelUp, helpLabelDown, helpLabelEnter,
 			helpLabelBack, "Tab group", "s sort",
-			"m email", helpLabelHelp,
+			helpLabelMode, helpLabelHelp,
 		}
 		n := len(m.textState.aggregateRows)
 		if n > 0 {
@@ -734,7 +734,7 @@ func (m Model) textFooterView() string {
 		keys = []string{
 			"\u2191/\u2193 navigate", "r reverse",
 			"/ search", helpLabelBack,
-			"m email", helpLabelHelp,
+			helpLabelMode, helpLabelHelp,
 		}
 		n := len(m.textState.messages)
 		if n > 0 {
