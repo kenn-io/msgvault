@@ -589,7 +589,7 @@ func (m Model) messageListView() string {
 		}
 
 		// Format date
-		date := msg.SentAt.Format("2006-01-02 15:04")
+		date := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
 
 		// Format from (rune-aware for international names)
 		// Sanitize untrusted metadata to prevent terminal control-sequence injection.
@@ -740,7 +740,7 @@ func (m Model) detailText() ([]string, string) {
 		"Subject: "+msg.Subject,
 		"",
 		// Date
-		"Date: "+msg.SentAt.Format("Mon, 02 Jan 2006 15:04:05 MST"),
+		"Date: "+textutil.FormatMessageDate(msg.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),
 	)
 
 	if msg.RelatedMessageID != nil {
@@ -1055,7 +1055,7 @@ func (m Model) threadView() string {
 		}
 
 		// Format date
-		dateStr := msg.SentAt.Format("2006-01-02 15:04")
+		dateStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
 
 		// Format from/subject with deleted indicator
 		// Sanitize untrusted metadata to prevent terminal control-sequence injection.
