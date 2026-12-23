@@ -81,7 +81,9 @@ func TestItemLinksShareOneFeedAllowance(t *testing.T) {
 	build := func(room *int) (string, any) {
 		item := &gofeed.Item{Content: published, Enclosures: []*gofeed.Enclosure{{URL: enclosure}}}
 		message := itemMessage(base, "", &gofeed.Feed{}, item, time.Time{}, room)
-		return message.BodyHTML, message.Metadata["enclosures"].([]map[string]any)[0]["url"]
+		enclosures, ok := message.Metadata["enclosures"].([]map[string]any)
+		require.True(t, ok)
+		return message.BodyHTML, enclosures[0]["url"]
 	}
 	for _, tc := range []struct {
 		name               string
