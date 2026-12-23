@@ -46,9 +46,16 @@ func Discover(path string) (Layout, error) {
 	if err != nil {
 		return Layout{}, fmt.Errorf("read CSV directory %s: %w", csvDir, err)
 	}
+	var adjacent []string
 	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
+		if entry.IsDir() {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
+			if entry.Type().IsRegular() {
+				adjacent = append(adjacent, entry.Name())
+			}
 			continue
 		}
 		files = append(files, filepath.Join(csvDir, entry.Name()))
@@ -69,6 +76,7 @@ func Discover(path string) (Layout, error) {
 		CSVDir:         csvDir,
 		AttachmentsDir: filepath.Join(root, "attachments"),
 		CSVFiles:       files,
+		CSVDirFiles:    adjacent,
 	}, nil
 }
 

@@ -198,6 +198,7 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 	fileID := singleAttachmentID(t, f, messageID)
 
 	write.Filename = "after.jpg"
+	write.MIMEType = "image/heic"
 	write.StoragePath = ""
 	write.ContentHash = ""
 	write.Size = 0
@@ -206,16 +207,17 @@ func TestUpsertAttachmentRecordPreservingStoredKeepsBlobForMissingResync(t *test
 	require.NoError(f.Store.UpsertAttachmentRecordPreservingStored(t.Context(), messageID, write))
 
 	var id, size int64
-	var filename, storagePath, contentHash, state, skipReason string
+	var filename, mimeType, storagePath, contentHash, state, skipReason string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
-		SELECT id, filename, storage_path, content_hash, size,
+		SELECT id, filename, mime_type, storage_path, content_hash, size,
 		       COALESCE(attachment_state, ''), COALESCE(attachment_skip_reason, '')
 		FROM attachments WHERE message_id = ? AND source_part_key = ?`),
 		messageID, write.SourcePartKey).Scan(
-		&id, &filename, &storagePath, &contentHash, &size, &state, &skipReason,
+		&id, &filename, &mimeType, &storagePath, &contentHash, &size, &state, &skipReason,
 	))
 	assert.Equal(fileID, id)
 	assert.Equal("after.jpg", filename)
+	assert.Equal("image/jpeg", mimeType)
 	assert.Equal(hash[:2]+"/"+hash, storagePath)
 	assert.Equal(hash, contentHash)
 	assert.Equal(int64(91), size)

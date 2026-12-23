@@ -177,3 +177,41 @@ func TestAttachmentWriteMapsAttachmentMediaType(t *testing.T) {
 		})
 	}
 }
+
+func TestMatchCSVDirFiles(t *testing.T) {
+	const prefix = "2024-06-01 12 00 00 - Alice - "
+	const stem = "1234567890123456789012345678901234567890"
+	for _, tc := range []struct {
+		name        string
+		refs, files []string
+		want        string
+	}{
+		{"exact", []string{"exact.jpg"}, []string{"exact.jpg"}, "exact.jpg"},
+		{"dated", []string{"photo[1].jpg"}, []string{prefix + "photo[1].jpg"}, prefix + "photo[1].jpg"},
+		{"converted", []string{"IMG_0001.heic"}, []string{prefix + "IMG_0001.jpg"}, prefix + "IMG_0001.jpg"},
+		{"stripped and truncated", []string{"é" + stem + "extra.jpg"}, []string{prefix + stem + ".jpg"}, prefix + stem + ".jpg"},
+		{"long directory", []string{stem + "/a.jpg"}, []string{prefix + stem + ".jpg"}, ""},
+		{"long directory backslash", []string{stem + `\a.jpg`}, []string{prefix + stem + ".jpg"}, ""},
+		{"dated before exact", []string{"photo.jpg"}, []string{prefix + "photo.jpg", "photo.jpg"}, prefix + "photo.jpg"},
+		{"disputed falls back to exact", []string{"photo.jpg", "photo.jpg"}, []string{prefix + "photo.jpg", "photo.jpg"}, "photo.jpg"},
+		{"two candidates", []string{"photo.jpg"}, []string{prefix + "Holiday - photo.jpg", prefix + "photo.jpg"}, ""},
+		{"two claimants", []string{"shared.heic", "shared.jpg"}, []string{prefix + "shared.jpg"}, ""},
+		{"one second off", []string{"other.jpg"}, []string{"2024-06-01 12 00 01 - Alice - other.jpg"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var plans []*plannedMessage
+			for _, ref := range tc.refs {
+				row := Row{MessageDate: "2024-06-01 12:00:00", Attachment: ref}
+				plans = append(plans, &plannedMessage{row: row})
+			}
+			matches := matchCSVDirFiles(tc.files, plans)
+			if tc.want == "" {
+				assert.Empty(t, matches)
+				return
+			}
+			for _, plan := range plans {
+				assert.Equal(t, tc.want, matches[plan])
+			}
+		})
+	}
+}

@@ -2321,3 +2321,58 @@ func messageLabelCount(t *testing.T, st *store.Store, messageID, labelID int64) 
 		messageID, labelID).Scan(&count))
 	return count
 }
+
+func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	const ref = "IMG_0001.heic"
+	root := newTestExport(t, [][]string{
+		{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", ref, "image/heic"},
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "attachments", ref), 0o700))
+	writeTestFile(t, filepath.Join(root, "csv", "2024-06-01 12 00 00 - Alice - IMG_0001.jpg"), "converted")
+
+	dest := t.TempDir()
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+	result, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.AttachmentsStored)
+	assert.Zero(t, result.AttachmentsMissing)
+	attachment := singleImportedAttachment(t, st)
+	assert.Equal(t, ref, attachment.filename)
+	assert.Equal(t, "image/jpeg", attachment.mimeType)
+	data, err := os.ReadFile(filepath.Join(dest, attachment.storagePath))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("converted"), data)
+}
+
+func TestImporterAttachmentLookupOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, csvDir, input, want string
+	}{
+		{"export root", "csv", ".", "export"},
+		{"csv directory", "csv", "csv", "export"},
+		{"chat folder", "Alice", "Alice", "adjacent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			csvDir := filepath.Join(root, tc.csvDir)
+			require.NoError(t, os.Mkdir(csvDir, 0o700))
+			require.NoError(t, os.Mkdir(filepath.Join(root, "attachments"), 0o700))
+			writeTestCSV(t, filepath.Join(csvDir, "messages.csv"), [][]string{
+				{"Alice", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "photo", "photo.jpg", "image/jpeg"},
+			})
+			writeTestFile(t, filepath.Join(csvDir, "photo.jpg"), "adjacent")
+			writeTestFile(t, filepath.Join(root, "attachments", "photo.jpg"), "export")
+
+			st := testutil.NewTestStore(t)
+			dest := t.TempDir()
+			importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC", AttachmentsDir: dest})
+			_, err := importer.ImportPath(t.Context(), filepath.Join(root, tc.input))
+			require.NoError(t, err)
+			attachment := singleImportedAttachment(t, st)
+			data, err := os.ReadFile(filepath.Join(dest, attachment.storagePath))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(data))
+		})
+	}
+}
