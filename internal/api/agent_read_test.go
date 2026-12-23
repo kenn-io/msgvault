@@ -1317,10 +1317,16 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	t.Cleanup(srv.agentGrants.Close)
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	require.NoError(t, err)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/cli/search?source_id=%d", src.ID), nil)
-	req.Header.Set(apiprotocol.AgentTokenHeader, token)
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
+	get := func(params string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?"+params, nil)
+		req.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w
+	}
+	w := get(fmt.Sprintf("source_id=%d", src.ID))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "Project plan")
+	w = get("q=Project&source_id=")
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }

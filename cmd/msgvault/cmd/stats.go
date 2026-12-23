@@ -90,10 +90,12 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	)
 
 	label := resp.ScopeLabel
+	if statsSourceID != 0 {
+		// Sources can share an address, so name the one counted.
+		label = fmt.Sprintf("%s (source ID %d)", label, statsSourceID)
+	}
 	if scoped && label == "" {
-		if statsSourceID != 0 {
-			label = fmt.Sprintf("source ID %d", statsSourceID)
-		} else if statsAccount != "" {
+		if statsAccount != "" {
 			label = statsAccount
 		} else {
 			label = statsCollection

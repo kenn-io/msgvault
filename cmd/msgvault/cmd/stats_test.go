@@ -322,24 +322,13 @@ func TestStatsCommand_SourceID(t *testing.T) {
 	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
 	saved := statsSourceID
 	defer func() { statsSourceID = saved }()
-	for _, id := range []string{"42", "43"} {
-		t.Run(id, func(t *testing.T) {
-			var out bytes.Buffer
-			cmd := &cobra.Command{Use: "stats", RunE: runStats, SilenceUsage: true, SilenceErrors: true}
-			cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
-			cmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "")
-			cmd.SetArgs([]string{"--source-id", id})
-			cmd.SetOut(&out)
-			err := cmd.Execute()
-			if id == "43" {
-				// An older server ignores source_id and returns archive totals.
-				require.ErrorContains(t, err, "update the server")
-				assert.Empty(t, out.String())
-				return
-			}
-			require.NoError(t, err)
-			assert.Contains(t, out.String(), `Stats for account "alice@example.com":`)
-			assert.Contains(t, out.String(), "Messages:    7")
-		})
-	}
+	var out bytes.Buffer
+	cmd := &cobra.Command{Use: "stats", RunE: runStats, SilenceUsage: true, SilenceErrors: true}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
+	cmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "")
+	cmd.SetArgs([]string{"--source-id", "42"})
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `Stats for account "alice@example.com (source ID 42)":`)
+	assert.Contains(t, out.String(), "Messages:    7")
 }

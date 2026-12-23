@@ -238,6 +238,9 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	if err != nil {
 		return newAPIHTTPError(400, "invalid_source", err.Error())
 	}
+	if !hasSingle && r.URL.Query().Has("source_id") {
+		return newAPIHTTPError(400, "invalid_source", "source_id must not be empty")
+	}
 	ids, hasMultiple, err := queryInt64s(r, "source_ids")
 	if err != nil {
 		return newAPIHTTPError(400, "invalid_source", err.Error())
