@@ -385,8 +385,17 @@ type BodySearchContext struct {
 	ContextSnippetsTruncated bool `json:"context_snippets_truncated,omitzero"`
 }
 
+// MessageRecipients keeps display names separate from addresses.
+type MessageRecipients struct {
+	To  []query.Address `json:"to,omitempty"`
+	Cc  []query.Address `json:"cc,omitempty"`
+	Bcc []query.Address `json:"bcc,omitempty"`
+}
+
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	Recipients *MessageRecipients `json:"recipients,omitempty"`
+
 	ID                int64    `json:"id"`
 	SourceID          int64    `json:"source_id,omitzero"`
 	SourceMessageID   string   `json:"source_message_id,omitempty"`
@@ -713,6 +722,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		From:              from,
 		FromEmail:         fromEmail,
 		FromName:          fromName,
+		Recipients:        &MessageRecipients{To: qMsg.To, Cc: qMsg.Cc, Bcc: qMsg.Bcc},
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
@@ -3716,6 +3726,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		FromEmail:         m.FromEmail,
 		FromName:          m.FromName,
 		FromPhone:         m.FromPhone,
+		Recipients:        &MessageRecipients{To: m.To, Cc: m.Cc, Bcc: m.Bcc},
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),

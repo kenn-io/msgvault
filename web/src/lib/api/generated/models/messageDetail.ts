@@ -8,6 +8,7 @@ import type { ImportedRecord } from "./importedRecord";
 import type { MessageDetailSenderClass } from "./messageDetailSenderClass";
 import type { MessageDetailSenderClassBasis } from "./messageDetailSenderClassBasis";
 import type { MessageDetailSenderRelationship } from "./messageDetailSenderRelationship";
+import type { MessageRecipients } from "./messageRecipients";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface MessageDetail {
@@ -42,6 +43,7 @@ export interface MessageDetail {
   /** Visible messages explicitly linked from either side of an import */
   linked_message_ids?: number[];
   message_type?: string;
+  recipients?: MessageRecipients;
   related_message_id?: number;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */
