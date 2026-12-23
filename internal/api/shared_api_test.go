@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,13 +43,7 @@ func TestServersSharingRoutesKeepTheirOwnState(t *testing.T) {
 				if !assert.Equal(t, http.StatusOK, w.Code, w.Body.String()) {
 					return
 				}
-				var stats struct {
-					TotalMessages int64 `json:"total_messages"`
-				}
-				if !assert.NoError(t, json.Unmarshal(w.Body.Bytes(), &stats)) {
-					return
-				}
-				assert.Equal(t, int64(100+i), stats.TotalMessages)
+				assert.Contains(t, w.Body.String(), fmt.Sprintf(`"total_messages":%d,`, 100+i))
 				assert.Equal(t, http.StatusUnauthorized, get(t, i, fmt.Sprintf("key-%d", (i+1)%servers)).Code)
 			}
 		})
