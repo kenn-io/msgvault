@@ -10,10 +10,11 @@ import (
 // MessageDateRepairCandidate is an email row whose canonical sent time is
 // missing or outside the configured plausibility range.
 type MessageDateRepairCandidate struct {
-	ID             int64
-	SentAt         sql.NullTime
-	InternalDate   sql.NullTime
-	LastModifiedAt string
+	ID              int64
+	SourceMessageID string
+	SentAt          sql.NullTime
+	InternalDate    sql.NullTime
+	LastModifiedAt  string
 }
 
 // MessageDateRepair updates one message's canonical sent time.
@@ -39,7 +40,7 @@ func (s *Store) ListMessageDateRepairCandidates(
 	lowerBound, upperBound time.Time,
 ) ([]MessageDateRepairCandidate, error) {
 	query := fmt.Sprintf(`
-		SELECT m.id, m.sent_at, m.internal_date, CAST(m.last_modified AS TEXT)
+		SELECT m.id, COALESCE(m.source_message_id, ''), m.sent_at, m.internal_date, CAST(m.last_modified AS TEXT)
 		FROM messages m
 		WHERE m.message_type = 'email'
 		  AND (
@@ -59,6 +60,7 @@ func (s *Store) ListMessageDateRepairCandidates(
 		var candidate MessageDateRepairCandidate
 		if err := rows.Scan(
 			&candidate.ID,
+			&candidate.SourceMessageID,
 			&candidate.SentAt,
 			&candidate.InternalDate,
 			&candidate.LastModifiedAt,

@@ -178,6 +178,36 @@ func TestAvailabilityWithExplicitCalendarIDsIgnoresPositionalCalendar(t *testing
 		})
 	}
 }
+
+func TestConflictsRequireTwoDifferentCalendars(t *testing.T) {
+	start := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		calendarID  string
+		calendarIDs []string
+	}{
+		{name: "calendar_id only", calendarID: "team"},
+		{name: "one listed calendar", calendarIDs: []string{"team"}},
+		{name: "alias and ID of one calendar", calendarIDs: []string{"team", "team@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := fixture(t)
+			// Google merges overlapping events in one calendar into one period.
+			f.busy = gcal.FreeBusyResponse{Calendars: map[string]gcal.CalendarBusy{
+				"team@example.com": {Busy: []gcal.BusyPeriod{{Start: start, End: start.Add(90 * time.Minute)}}},
+			}}
+
+			_, err := s.Execute(t.Context(), Request{
+				Action: "conflicts", Account: "person@example.com", CalendarID: tc.calendarID, CalendarIDs: tc.calendarIDs,
+				TimeMin: start, TimeMax: start.Add(2 * time.Hour),
+			}, nil)
+
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
 func TestAvailabilityRejectsUnauthorizedExplicitCalendarBeforeListing(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
