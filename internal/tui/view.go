@@ -850,11 +850,17 @@ func (m Model) detailFindMatches(query string) [][]detailSpan {
 			for first < len(segments) && segments[first].end <= found.start {
 				first++
 			}
+			// A match belongs on the line of its first visible character, not on
+			// an earlier line that holds only its leading spaces.
+			visible := found.start // a match of only spaces keeps every line
+			if rest := strings.TrimLeft(string(text[found.start:found.end]), " "); rest != "" {
+				visible = found.end - utf8.RuneCountInString(rest)
+			}
 			var spans []detailSpan
 			for j := first; j < len(segments) && segments[j].start < found.end; j++ {
 				segment := segments[j]
 				start, end := max(found.start, segment.start), min(found.end, segment.end)
-				if start < end {
+				if start < end && segment.end > visible {
 					spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, line + j})
 				}
 			}

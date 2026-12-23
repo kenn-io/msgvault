@@ -533,3 +533,27 @@ func TestDetailFindStylesCurrentMatch(t *testing.T) {
 	model, _ = sendKey(t, model, key('n'))
 	assert.Equal("▶ budget and ", leftOfCurrent())
 }
+
+// A match that starts with a space dropped at a wrap is marked on the line
+// that shows its text, not the line before.
+func TestDetailFindLeadingSpaceAtWrap(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().
+		WithDetail(&query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "please send quarterly budget"}).
+		WithLevel(levelMessageDetail).WithSize(24, 40).WithPageSize(35).Build()
+	model.loading = false
+	model, _ = sendKey(t, model, key('/'))
+	model.detailSearchInput.SetValue(" budget")
+	model, _ = sendKey(t, model, keyEnter())
+
+	lines := model.buildDetailLines()
+	require.Len(t, model.detailSearchMatches, 1)
+	assert.Equal("budget", stripANSI(lines[model.detailSearchMatches[0]]))
+	var marked []string
+	for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+		if rest, found := strings.CutPrefix(line, "▶ "); found {
+			marked = append(marked, strings.TrimSpace(rest))
+		}
+	}
+	assert.Equal([]string{"budget"}, marked)
+}
