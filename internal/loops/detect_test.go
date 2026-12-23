@@ -457,3 +457,27 @@ func TestDetectParsesOriginalsOnlyWhenTheyCanChangeTheAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestChatReaction(t *testing.T) {
+	for _, tt := range []struct {
+		body     string
+		reaction bool
+	}{
+		{"Loved “Friday” Can you send “the deck”", false},
+		{"Loved “Dune”. Can you get tickets for “Arrival”", false},
+		{"😮 to “Friday?”", true},
+		{"Reacted 😢 to “Friday?”", true},
+		{"Removed a heart from “Friday?”", true},
+		{"Removed an exclamation from “Friday?”", true},
+		{"Liked “Can you send “the deck”?”", true},
+		{"Liked “Friday?\n-- \nAlex”", true},
+		{"Liked “Friday?\n> Monday”", true},
+		{"Liked “Friday?\nOn Tuesday Alex wrote:\nMonday”", true},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			e := classify(tt.body, mime.AutomationSignals{}, false, false, true)
+			assert.Equal(t, tt.reaction, e.Acknowledgement)
+			assert.Equal(t, !tt.reaction, e.Asks)
+		})
+	}
+}

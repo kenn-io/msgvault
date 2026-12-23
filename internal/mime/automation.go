@@ -81,7 +81,7 @@ func hasReactionPart(root *enmime.Part) bool {
 		}
 		// A forwarded reaction says nothing about the message carrying it.
 		for ; p != nil; p = p.Parent {
-			if strings.EqualFold(p.Disposition, "attachment") || strings.EqualFold(p.ContentType, "message/rfc822") {
+			if strings.EqualFold(p.Disposition, "attachment") {
 				return false
 			}
 		}

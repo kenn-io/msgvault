@@ -781,29 +781,27 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
 }
 
-func TestListAutomaticReplies(t *testing.T) {
-	for _, header := range []string{"X-Autorespond: yes", "Precedence: auto_reply"} {
-		t.Run(header, func(t *testing.T) {
+func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
+	const fallback = "👍 Ann reacted via Gmail https://example.test/reaction"
+	const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
+		"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + fallback + "\r\n" +
+		"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
+
+	for _, tt := range []struct {
+		name, body, raw string
+	}{
+		{"X-Autorespond", "I am away.", "X-Autorespond: yes\r\n\r\nI am away."},
+		{"Precedence", "I am away.", "Precedence: auto_reply\r\n\r\nI am away."},
+		{"Gmail reaction", fallback, gmailReaction},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			f := storetest.New(t)
 			question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
-			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: "I am away.", Raw: header + "\r\n\r\nI am away.", SentAt: ago(4 * day)})
+			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: tt.body, Raw: tt.raw, SentAt: ago(4 * day)})
 			result := list(t, f, loops.Options{})
 			require.Len(t, result.Loops, 1)
 			assert.Equal(t, question, result.Loops[0].Anchor.ID)
 		})
 	}
-}
-
-const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
-	"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n👍 Ann reacted via Gmail https://example.test/reaction\r\n" +
-	"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
-	`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
-
-func TestListGmailReaction(t *testing.T) {
-	f := storetest.New(t)
-	question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
-	f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: "👍 Ann reacted via Gmail https://example.test/reaction", Raw: gmailReaction, SentAt: ago(4 * day)})
-	result := list(t, f, loops.Options{})
-	require.Len(t, result.Loops, 1)
-	assert.Equal(t, question, result.Loops[0].Anchor.ID)
 }
