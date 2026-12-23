@@ -172,6 +172,9 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 		}
 	}
 	for line := range strings.SplitSeq(headers, "\n") {
+		if len(field) == 0 && line != "" && !strings.Contains(line, ":") {
+			continue
+		}
 		if line == "" {
 			break
 		}
