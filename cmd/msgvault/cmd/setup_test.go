@@ -68,6 +68,7 @@ func TestCreateNASBundle(t *testing.T) {
 		"pull_policy: always",
 		"docker-compose.yml should refresh the latest image during reconciliation",
 	)
+	assert.NotContains(composeStr, "healthcheck", "the image's own health check applies")
 }
 
 func TestCreateNASBundle_NoSecrets(t *testing.T) {

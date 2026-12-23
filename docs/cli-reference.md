@@ -6483,8 +6483,11 @@ command prints the restart command. If an incompatible daemon is running and
 cannot be auto-restarted, the CLI reports it and asks you to stop or upgrade it
 first.
 
-These lifecycle commands take no command-specific flags; they read `config.toml`
-and any [runtime environment overrides](configuration.md#environment-variables).
+`status` exits 0 even when no daemon is running. For a health check, add
+`--check`, which exits 1 unless the daemon answers its health endpoint.
+
+These lifecycle commands read `config.toml` and any
+[runtime environment overrides](configuration.md#environment-variables).
 See [Web UI & API Server](/docs/api-server/) for endpoints, or inspect the
 generated OpenAPI contract with `msgvault openapi` or `/openapi.json` on a
 running server. See [Configuration](/docs/configuration/#server) for server

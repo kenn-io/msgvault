@@ -1087,7 +1087,9 @@ The command runs without a shell and receives the details in its environment:
 | `MSGVAULT_SYNC_ALERT_FAILING_SINCE` | RFC 3339 time of the first failure in the run |
 | `MSGVAULT_SYNC_ALERT_LAST_SUCCESS_AT` | RFC 3339 time of the last successful sync before the failures began; empty if none |
 
-For a webhook, call `curl` from the command. The daemon stops the command after
+For a webhook, call `curl` from the command. The container image has no shell or
+`curl`, so mount a statically linked program there, or build an image that adds
+what the command needs. The daemon stops the command after
 30 seconds and logs a failure, which never affects syncing. It checks the sync
 history after each daemon sync and every 5 minutes, so an alert for a sync run
 from the CLI can take up to 5 minutes. Restart the daemon

@@ -143,8 +143,10 @@ initialization, a DuckDB query, and the embedded Web UI and its JavaScript
 asset. The runtime smoke also starts from environment variables without a
 config file and verifies that its minted daemon key survives a restart.
 `scripts/smoke-container.sh` repeats these checks in the loaded image
-with networking disabled. These commands build and check local artifacts; they
-do not publish them.
+with networking disabled, and waits for the image's health check to pass. The
+runtime image is distroless, so both mount Busybox for the shell and tools that
+`scripts/smoke-image.sh` needs. These commands build and check local artifacts;
+they do not publish them.
 
 Repository-owned release-publishing workflows and the old release/tagging
 scripts have been removed. Pushing a tag no longer invokes those publishers. The
