@@ -292,29 +292,22 @@ func stripTrackingParams(s string) string {
 }
 
 func stripSignatures(s string, keepForwarded bool) string {
-	var kept strings.Builder
-nextMessage:
-	for {
-		loc := reSigDelim.FindStringIndex(s)
-		if loc == nil {
-			if kept.Len() == 0 {
-				return s
-			}
-			kept.WriteString(s)
-			return kept.String()
-		}
-		if !keepForwarded {
-			return s[:loc[0]]
-		}
-		kept.WriteString(s[:loc[0]])
-		tail := s[loc[0]:]
-		for _, segment := range msgsegment.Split(tail).Segments {
-			if segment.Kind == msgsegment.Forwarded {
-				kept.WriteByte('\n')
-				s = tail[segment.Start:]
-				continue nextMessage
-			}
-		}
-		return kept.String()
+	loc := reSigDelim.FindStringIndex(s)
+	if loc == nil {
+		return s
 	}
+	head := s[:loc[0]]
+	if !keepForwarded {
+		return head
+	}
+
+	// Keep the entire forward, including its own signatures, to avoid
+	// rescanning the remaining body for each nested message.
+	tail := s[loc[0]:]
+	for _, segment := range msgsegment.Split(tail).Segments {
+		if segment.Kind == msgsegment.Forwarded {
+			return head + "\n" + tail[segment.Start:]
+		}
+	}
+	return head
 }

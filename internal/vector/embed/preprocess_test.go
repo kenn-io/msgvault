@@ -66,7 +66,7 @@ func TestPreprocess(t *testing.T) {
 			maxChars:  1000,
 			cfg:       PreprocessConfigFor(vector.Config{}),
 			checkWant: true,
-			want:      "Cover\n-------- Forwarded Message --------\nUpdate\nBegin forwarded message:\nDetails",
+			want:      "Cover\n-------- Forwarded Message --------\nUpdate\n--\nSam\nBegin forwarded message:\nDetails\n--\nLee",
 		},
 		{
 			name:      "SignatureBeforeGerman",
