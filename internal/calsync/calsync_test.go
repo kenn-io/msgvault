@@ -1268,3 +1268,22 @@ func TestFullLinkedDescription(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), "href")
 }
+
+func TestFullDescriptionKeepsLinkAddresses(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	ev := allDayEvent("call", "2027-01-01", "2027-01-02")
+	s, st := newSyncer(t, m, Options{})
+	ev.Description = `<a href="https://zoom.us/j/987654321?pwd=a&amp;b=1">Join the meeting</a> <br><https://example.org/agenda>`
+	m.FullEvents["primary"] = [][]gcal.Event{{ev}}
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, ev.ID)
+	require.True(t, ok)
+	body := bodyText(t, st, row.id)
+	assert.Contains(t, body, "Join the meeting\nhttps://zoom.us/j/987654321?pwd=a&b=1\nhttps://example.org/agenda")
+	_, total, err := st.SearchMessagesQuery(search.Parse("987654321"), 0, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, total)
+}

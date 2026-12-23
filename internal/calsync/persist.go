@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"time"
 
@@ -342,7 +344,7 @@ func serializeBody(ev gcal.Event) string {
 	if ev.Location != "" {
 		writeLine("Location: " + ev.Location)
 	}
-	writeLine(mime.VisibleText(ev.Description))
+	writeLine(descriptionText(ev.Description))
 
 	var names []string
 	for _, a := range ev.Attendees {
@@ -354,6 +356,22 @@ func serializeBody(ev gcal.Event) string {
 		writeLine("Attendees: " + strings.Join(names, ", "))
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// linkAddressRe captures href values and angle-bracketed URLs.
+var linkAddressRe = regexp.MustCompile(`(?i)\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))|<((?:https?|mailto|tel):[^<>\s]*)>`)
+
+// descriptionText renders a description, then lists the link addresses its
+// visible text dropped, after the prose so phrases still run across links.
+func descriptionText(description string) string {
+	text := mime.VisibleText(description)
+	for _, m := range linkAddressRe.FindAllStringSubmatch(description, -1) {
+		address := html.UnescapeString(strings.TrimSpace(m[1] + m[2] + m[3] + m[4]))
+		if !strings.Contains(text, address) {
+			text += "\n" + address
+		}
+	}
+	return text
 }
 
 // whenLine renders a human/searchable time range.
