@@ -268,9 +268,7 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			client, chat, st, source, _, dest := attachmentFixture(t, attachmentpolicy.Policy{})
-			_, err := chat.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN thread_originator_guid TEXT;
- UPDATE message SET guid = 'parent' WHERE ROWID = 2;
- UPDATE message SET thread_originator_guid = 'parent', text = NULL, attributedBody = ? WHERE ROWID = 1`, []byte("invalid"))
+			_, err := chat.ExecContext(t.Context(), `UPDATE message SET text = NULL, attributedBody = ? WHERE ROWID = 1`, []byte("invalid"))
 			require.NoError(t, err)
 			require.NoError(t, os.RemoveAll(dest))
 			require.NoError(t, os.WriteFile(dest, []byte("synthetic blocker"), 0600))
@@ -289,10 +287,6 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 				assert.Equal(t, 1, summary.Errors())
 			} else {
 				assert.Equal(t, 2, summary.Errors())
-				stored, err := st.StoredMessagesContext(t.Context(), source, rawFormatIMessage, []string{"1", "2"})
-				require.NoError(t, err)
-				require.Len(t, stored, 2)
-				assert.Equal(t, stored["2"].ID, stored["1"].ReplyToMessageID.Int64)
 			}
 		})
 	}

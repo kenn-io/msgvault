@@ -348,19 +348,17 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				})
 				continue
 			}
+			if guid := msg.OriginatorGUID; guid != "" {
+				key := strconv.FormatInt(msg.ROWID, 10)
+				replies[guid] = append(replies[guid], key)
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
-			err := c.importMessage(
+			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID,
 				phoneCache, emailCache, convCache,
 				ownerPID, summary,
-			)
-			// Attachment failures still leave a persisted message.
-			if guid := msg.OriginatorGUID; guid != "" && guid != msg.GUID && (err == nil || errors.Is(err, ErrAttachmentImport)) {
-				key := strconv.FormatInt(msg.ROWID, 10)
-				replies[guid] = append(replies[guid], key)
-			}
-			if err != nil {
+			); err != nil {
 				if summary.BodiesUndecoded > undecodedBefore && (fatalImportError(ctx, err) == nil || summary.AttachmentFailures > attachmentsBefore) {
 					summary.unreadableAlsoFailed++
 				}
